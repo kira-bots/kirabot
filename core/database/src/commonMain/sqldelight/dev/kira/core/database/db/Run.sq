@@ -41,6 +41,12 @@ VALUES (:id, :space_id, :chat_id, :trigger_message_id, 'running', :now, :now, :l
 getRun:
 SELECT * FROM run WHERE id = :id;
 
+deleteToolCallsForChat:
+DELETE FROM tool_call WHERE run_id IN (SELECT id FROM run WHERE chat_id = :chat_id);
+
+deleteRunsForChat:
+DELETE FROM run WHERE chat_id = :chat_id;
+
 runsForChat:
 SELECT * FROM run WHERE chat_id = :chat_id ORDER BY created_at, id;
 

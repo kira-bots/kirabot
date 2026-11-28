@@ -47,6 +47,7 @@ class KiraStore internal constructor(
     val effects = EffectRepository(this)
     val events = EventLogReader(this)
     val outbox = OutboxQueue(this)
+    val search = SearchService(this)
 
     /** Runs [block] in one transaction. Nested calls join the outer transaction. */
     fun <T> write(block: WriteScope.() -> T): T = db.transactionWithResult {
@@ -72,7 +73,7 @@ class KiraStore internal constructor(
 
     companion object {
         /** The schema version this build writes. */
-        val SCHEMA_VERSION: Long get() = KiraDatabase.Schema.version
+        val SCHEMA_VERSION: Long get() = KiraSchema.version
     }
 }
 

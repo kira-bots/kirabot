@@ -28,11 +28,11 @@ abstract class KiraStoreContract {
     private var nowMillis = 1_800_000_000_000L
 
     private fun opener(
-        schema: SqlSchema<QueryResult.Value<Unit>> = KiraDatabase.Schema,
+        schema: SqlSchema<QueryResult.Value<Unit>> = KiraSchema,
         keys: StoreKeySource = storeKeySource { StoreKeyResult.Ready(StoreKey(keyBytes), created = false) },
     ) = KiraStoreOpener(factory, keys, appVersion = "test", name = name, clock = { nowMillis++ }, schema = schema)
 
-    private suspend fun openStore(schema: SqlSchema<QueryResult.Value<Unit>> = KiraDatabase.Schema): StoreOpenResult.Opened =
+    private suspend fun openStore(schema: SqlSchema<QueryResult.Value<Unit>> = KiraSchema): StoreOpenResult.Opened =
         assertIs<StoreOpenResult.Opened>(opener(schema).open())
 
     private fun cleanUp() {
@@ -328,7 +328,7 @@ abstract class KiraStoreContract {
 
 /** A stand-in for a future schema v(N+1): adds a column, or fails half-way when [fail] is set. */
 private class NextVersionSchema(private val fail: Boolean) : SqlSchema<QueryResult.Value<Unit>> {
-    private val base = KiraDatabase.Schema
+    private val base = KiraSchema
     override val version: Long = base.version + 1
 
     override fun create(driver: SqlDriver): QueryResult.Value<Unit> {

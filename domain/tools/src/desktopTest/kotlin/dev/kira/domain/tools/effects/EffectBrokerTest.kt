@@ -48,7 +48,7 @@ class EffectBrokerTest {
     private var now = 1_800_000_000_000L
     private val clock = KiraClock { now }
     private lateinit var store: KiraStore
-    private lateinit var space: SpaceId
+    private var space = SpaceId("")
     private lateinit var broker: EffectBroker
     private lateinit var taint: TaintTracker
 

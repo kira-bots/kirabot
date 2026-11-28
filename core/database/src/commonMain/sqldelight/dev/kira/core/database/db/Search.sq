@@ -1,0 +1,35 @@
+-- Search documents (T-R1-DATA-03, architecture §5.6). One row per indexed message, holding the normalized
+-- text. It is derived data, rebuilt from `message` by the `search.rebuild` job, so it carries no authority
+-- columns. The FTS5 index `message_fts` uses this table as external content; it and its sync triggers are
+-- created by SearchSchema, outside SQLDelight's parser.
+CREATE TABLE message_search (
+    doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    space_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    has_attachment INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    body_norm TEXT NOT NULL
+);
+CREATE INDEX message_search_by_chat ON message_search(chat_id);
+
+upsertDoc:
+INSERT INTO message_search(message_id, space_id, chat_id, role, has_attachment, created_at, body_norm)
+VALUES (:message_id, :space_id, :chat_id, :role, :has_attachment, :created_at, :body_norm)
+ON CONFLICT(message_id) DO UPDATE SET body_norm = excluded.body_norm, has_attachment = excluded.has_attachment;
+
+deleteDoc:
+DELETE FROM message_search WHERE message_id = :message_id;
+
+deleteDocsForChat:
+DELETE FROM message_search WHERE chat_id = :chat_id;
+
+deleteAllDocs:
+DELETE FROM message_search;
+
+countDocs:
+SELECT count(*) FROM message_search;
+
+docFor:
+SELECT * FROM message_search WHERE message_id = :message_id;

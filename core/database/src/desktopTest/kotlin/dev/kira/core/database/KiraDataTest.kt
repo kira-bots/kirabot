@@ -34,7 +34,7 @@ class KiraDataTest {
     private var nowMillis = 1_800_000_000_000L
     private lateinit var store: KiraStore
     private lateinit var data: KiraData
-    private lateinit var personal: SpaceId
+    private var personal = SpaceId("")
 
     @BeforeTest fun open() = runTest {
         val opener = KiraStoreOpener(

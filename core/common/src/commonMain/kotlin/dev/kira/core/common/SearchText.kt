@@ -15,15 +15,16 @@ package dev.kira.core.common
 object SearchText {
     fun normalize(text: String): String {
         val out = StringBuilder(text.length)
-        for (ch in text) {
-            when (ch) {
-                in 'ً'..'ٟ', 'ٰ', in 'ۖ'..'ۭ', 'ـ' -> Unit
-                'آ', 'أ', 'إ', 'ٱ' -> out.append('ا')
-                'ى' -> out.append('ي')
-                'ة' -> out.append('ه')
-                else -> out.append(ch)
-            }
-        }
+        for (ch in text) map(ch)?.let { out.append(it) }
         return out.toString()
+    }
+
+    /** The replacement for [ch], or null when it is removed. Shared with [ArabicNormalizer]. */
+    internal fun map(ch: Char): Char? = when (ch) {
+        in '\u064B'..'\u065F', '\u0670', in '\u06D6'..'\u06ED', '\u0640' -> null
+        '\u0622', '\u0623', '\u0625', '\u0671' -> '\u0627'
+        '\u0649' -> '\u064A'
+        '\u0629' -> '\u0647'
+        else -> ch
     }
 }

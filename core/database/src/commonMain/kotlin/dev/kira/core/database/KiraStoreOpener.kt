@@ -49,7 +49,7 @@ class KiraStoreOpener(
     private val appVersion: String,
     private val name: String = DEFAULT_NAME,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
-    internal val schema: SqlSchema<QueryResult.Value<Unit>> = KiraDatabase.Schema,
+    internal val schema: SqlSchema<QueryResult.Value<Unit>> = KiraSchema,
 ) {
     private val ids = UlidFactory(nowMillis = clock)
 

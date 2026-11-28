@@ -125,6 +125,10 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 - `CREATE INDEX message_by_chat ON message(chat_id, created_at)`
 - `CREATE INDEX message_by_state ON message(state)`
 
+## `message_fts` (virtual, fts5)
+
+Columns: `body_norm`
+
 ## `message_part`
 
 | Column | Type | Not null | Default | Primary key |
@@ -139,6 +143,21 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 | `updated_at` | INTEGER | yes |  |  |
 | `lineage_id` | TEXT | yes |  |  |
 | `epoch` | INTEGER | yes |  |  |
+
+## `message_search`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `doc_id` | INTEGER |  |  | 1 |
+| `message_id` | TEXT | yes |  |  |
+| `space_id` | TEXT | yes |  |  |
+| `chat_id` | TEXT | yes |  |  |
+| `role` | TEXT | yes |  |  |
+| `has_attachment` | INTEGER | yes | `0` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `body_norm` | TEXT | yes |  |  |
+
+- `CREATE INDEX message_search_by_chat ON message_search(chat_id)`
 
 ## `outbox`
 
@@ -239,3 +258,9 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 | `updated_at` | INTEGER | yes |  |  |
 | `lineage_id` | TEXT | yes |  |  |
 | `epoch` | INTEGER | yes |  |  |
+
+## Triggers
+
+- `message_search_ad` on `message_search`
+- `message_search_ai` on `message_search`
+- `message_search_au` on `message_search`

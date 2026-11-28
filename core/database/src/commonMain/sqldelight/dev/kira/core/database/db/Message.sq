@@ -80,6 +80,15 @@ SELECT * FROM message_part
 WHERE message_id IN (SELECT id FROM message WHERE chat_id = :chat_id)
 ORDER BY message_id, idx;
 
+messagesAfter:
+SELECT * FROM message WHERE id > :after ORDER BY id LIMIT :limit;
+
+deletePartsForChat:
+DELETE FROM message_part WHERE message_id IN (SELECT id FROM message WHERE chat_id = :chat_id);
+
+deleteMessagesForChat:
+DELETE FROM message WHERE chat_id = :chat_id;
+
 lastPartIdx:
 SELECT coalesce(max(idx), -1) FROM message_part WHERE message_id = :message_id;
 

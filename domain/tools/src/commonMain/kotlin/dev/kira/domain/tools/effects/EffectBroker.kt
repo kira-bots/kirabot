@@ -233,12 +233,12 @@ class EffectBroker(
         val result = try {
             executor.execute(effect)
         } catch (e: CancellationException) {
-            withContext(NonCancellable) { finish(effect.id, DispatchResult.Unknown("cancelled during dispatch")) }
+            withContext(NonCancellable) { finish(effect.id.value, DispatchResult.Unknown("cancelled during dispatch")) }
             throw e
         } catch (e: Exception) {
             DispatchResult.Unknown("executor threw ${e::class.simpleName}")
         }
-        return finish(effect.id, result)
+        return finish(effect.id.value, result)
     }
 
     /** Marks proposals and unused approvals past their expiry as `expired`. Returns how many. */

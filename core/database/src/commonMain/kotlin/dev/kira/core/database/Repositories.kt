@@ -118,6 +118,12 @@ class ChatRepository internal constructor(private val store: KiraStore) {
     fun purgeTrashed(cutoff: Long): Int = store.write {
         val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList()
         doomed.forEach { chat ->
+            // Foreign keys are not enforced, so dependent rows are deleted explicitly, children first.
+            db.searchQueries.deleteDocsForChat(chat.id)
+            db.runQueries.deleteToolCallsForChat(chat.id)
+            db.runQueries.deleteRunsForChat(chat.id)
+            db.messageQueries.deletePartsForChat(chat.id)
+            db.messageQueries.deleteMessagesForChat(chat.id)
             db.chatQueries.deleteChat(chat.id)
             event(chat.space_id, "chat", chat.id, "purge")
         }
@@ -150,6 +156,7 @@ class MessageRepository internal constructor(private val store: KiraStore) {
             val id = newId()
             insert(chat, id, "user", "sending", clientMsgId, parentId, routeId = null)
             putPart(chat.space_id, id, 0, "text", text, null)
+            SearchIndexer.index(this, db.messageQueries.getMessage(id).executeAsOne())
             db.chatQueries.touchChat(now = now, id = chatId)
             event(chat.space_id, "message", id, "create", buildJsonObject {
                 put("chat_id", chatId); put("role", "user"); put("client_msg_id", clientMsgId); put("text", text)
@@ -191,6 +198,7 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         db.messageQueries.setMessageStateIf(state = to, error_code = errorCode, now = now, id = messageId, expected = from)
         if (db.metaQueries.rowsChanged().executeAsOne() != 1L) return@write false
         val terminal = to in TERMINAL
+        if (terminal) SearchIndexer.index(this, db.messageQueries.getMessage(messageId).executeAsOne())
         event(message.space_id, "message", messageId, "state", buildJsonObject {
             put("from", from); put("to", to); put("error_code", errorCode)
             if (terminal) put("parts", partsJson(messageId))

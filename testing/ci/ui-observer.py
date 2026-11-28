@@ -6,7 +6,9 @@ $RUNNER_TEMP/ui-session-*/, then:
 
 1. records capabilities, health and a first screenshot,
 2. replays each workflow with the harness's workflow.py (semantic selectors, before/expect assertions),
-3. takes a final screenshot, closes the session and writes the exit code.
+3. saves a semantic tree snapshot (`tree.snapshot`) at the start and after each workflow, so selector gaps
+   can be investigated from the artifact (T-R1-UI-01 test-tag propagation),
+4. takes a final screenshot, closes the session and writes the exit code.
 
 The harness is the ui-test-actions repository checked out at the same pinned commit as the action. The
 bearer token stays in a private file; it is never printed or written to the evidence directory.
@@ -34,6 +36,15 @@ def wait_for_connection(runner_temp: Path, timeout_s: int) -> Path:
     raise SystemExit(f"no ui-test-actions connection.json within {timeout_s}s")
 
 
+def save_tree(client, path: Path) -> None:
+    """Best-effort semantic tree dump; a target without a tree records the error instead of failing the run."""
+    try:
+        result = client.command("tree.snapshot", {})
+    except Exception as error:  # the dump is evidence, not an assertion
+        result = {"ok": False, "error": f"{type(error).__name__}: {error}"}
+    path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--harness", type=Path, required=True)
@@ -59,6 +70,7 @@ def main() -> int:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
+        save_tree(client, args.evidence / "initial.tree.json")
         for workflow in args.workflow:
             out = args.evidence / workflow.stem
             command = [
@@ -70,6 +82,7 @@ def main() -> int:
             result = subprocess.run(command, capture_output=True, text=True, timeout=1200)
             (args.evidence / f"{workflow.stem}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
             summary["workflows"].append({"workflow": workflow.name, "exit": result.returncode})
+            save_tree(client, args.evidence / f"{workflow.stem}.tree.json")
             if result.returncode != 0:
                 failures += 1
         (args.evidence / "final.png").write_bytes(client.fetch("/v1/screenshot"))

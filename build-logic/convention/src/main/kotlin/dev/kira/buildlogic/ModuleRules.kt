@@ -12,6 +12,9 @@ object ModuleRules {
     const val DESIGN_SYSTEM = ":ui:designsystem"
     const val NET = ":core:net"
 
+    /** NativeCmpKit's Maven group. ADR-020: only [DESIGN_SYSTEM] wraps it, so feature code never imports it. */
+    const val NATIVE_CMP_KIT_GROUP = "io.github.apdelrahman1911.nativecmpkit"
+
     /** Core modules that UI code may use directly: value types, utilities and logging only. */
     val uiAllowedCore = setOf(":core:model", ":core:common", ":core:logging")
 
@@ -72,6 +75,10 @@ object ModuleRules {
 
     /** Returns a violation message for an external module dependency, or null when allowed. */
     fun checkExternal(from: String, group: String, name: String, configuration: String): String? {
+        if (group == NATIVE_CMP_KIT_GROUP) {
+            return if (from == DESIGN_SYSTEM) null else "$from -> $group:$name in '$configuration': only " +
+                "$DESIGN_SYSTEM may depend on NativeCmpKit; use the Kira components it exports (ADR-020)"
+        }
         if (group != "io.ktor") return null
         if (from == NET) return null
         val base = name.removeSuffix("-jvm")

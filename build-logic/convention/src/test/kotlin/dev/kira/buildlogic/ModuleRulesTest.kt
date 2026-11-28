@@ -71,6 +71,13 @@ class ModuleRulesTest {
         assertNull(ModuleRules.checkExternal(":providers:openai", "io.ktor", "ktor-client-core", "commonMainImplementation"))
         assertNull(ModuleRules.checkExternal(":providers:openai", "io.ktor", "ktor-client-mock", "commonTestImplementation"))
     }
+
+    @Test fun onlyTheDesignSystemDependsOnNativeCmpKit() {
+        val group = ModuleRules.NATIVE_CMP_KIT_GROUP
+        assertNull(ModuleRules.checkExternal(":ui:designsystem", group, "kira-ui", "commonMainImplementation"))
+        assertNotNull(ModuleRules.checkExternal(":ui:chat", group, "kira-ui", "commonMainImplementation"))
+        assertNotNull(ModuleRules.checkExternal(":app:shared", group, "kira-file-picker", "commonMainImplementation"))
+    }
 }
 
 class EgressRuleTest {

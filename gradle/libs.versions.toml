@@ -4,7 +4,10 @@
 kotlin = "2.4.21"
 agp = "9.5.3"
 compose-multiplatform = "1.12.2"
-compose-material3 = "1.9.0"
+# NativeCmpKit 0.1.0-preview.1 is built against Material3 1.12.0-alpha03 (its version catalog), so Kira pins the same.
+compose-material3 = "1.12.0-alpha03"
+# NativeCmpKit (ADR-020), maintained by the user. Pin exact versions; ui/designsystem is the only consumer.
+nativecmpkit = "0.1.0-preview.1"
 androidx-activity = "1.13.0"
 androidx-lifecycle = "2.11.0"
 # JetBrains multiplatform builds of androidx.lifecycle, matching Compose Multiplatform 1.12.
@@ -40,6 +43,8 @@ compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.re
 compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose-multiplatform" }
 compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose-multiplatform" }
 compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "compose-material3" }
+compose-ui-test = { module = "org.jetbrains.compose.ui:ui-test", version.ref = "compose-multiplatform" }
+nativecmpkit-ui = { module = "io.github.apdelrahman1911.nativecmpkit:kira-ui", version.ref = "nativecmpkit" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
 
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }

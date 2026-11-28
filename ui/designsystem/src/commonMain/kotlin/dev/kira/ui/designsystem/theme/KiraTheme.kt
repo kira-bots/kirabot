@@ -1,0 +1,79 @@
+package dev.kira.ui.designsystem.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+/** Type scale: display 28, title 20, body 16, label 14, caption 12 (UI plan §2). Fonts arrive with T-R1-UI-02. */
+@Immutable
+data class KiraTypography(
+    val display: TextStyle = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold),
+    val title: TextStyle = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+    val body: TextStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp),
+    val label: TextStyle = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+    val caption: TextStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+)
+
+val LocalKiraColors = staticCompositionLocalOf { KiraColors.Light }
+val LocalKiraTypography = staticCompositionLocalOf { KiraTypography() }
+
+/** Accessors for the current theme, in the style of `MaterialTheme`. */
+object Kira {
+    val colors: KiraColors
+        @Composable @ReadOnlyComposable get() = LocalKiraColors.current
+    val typography: KiraTypography
+        @Composable @ReadOnlyComposable get() = LocalKiraTypography.current
+}
+
+/**
+ * The Kira theme. It provides the Kira tokens and maps them onto Material 3, which NativeCmpKit's Material
+ * actuals (Android, desktop) read.
+ */
+@Composable
+fun KiraTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val colors = if (dark) KiraColors.Dark else KiraColors.Light
+    val typography = remember { KiraTypography() }
+    val scheme = remember(colors) { colors.toMaterial() }
+    val material = remember(typography) {
+        Typography(
+            headlineSmall = typography.display,
+            titleLarge = typography.title,
+            titleMedium = typography.title.copy(fontSize = 18.sp),
+            bodyLarge = typography.body,
+            bodyMedium = typography.body.copy(fontSize = 15.sp),
+            labelLarge = typography.label,
+            labelMedium = typography.caption,
+            bodySmall = typography.caption,
+        )
+    }
+    CompositionLocalProvider(LocalKiraColors provides colors, LocalKiraTypography provides typography) {
+        MaterialTheme(colorScheme = scheme, typography = material, content = content)
+    }
+}
+
+private fun KiraColors.toMaterial() = if (isDark) {
+    darkColorScheme(
+        primary = primary, onPrimary = onPrimary, secondary = accent, tertiary = accent,
+        background = surface, onBackground = onSurface, surface = surface, onSurface = onSurface,
+        surfaceVariant = surfaceVariant, onSurfaceVariant = onSurfaceVariant, error = danger,
+        outline = outline, scrim = scrim, surfaceContainer = surfaceVariant, surfaceContainerHigh = surfaceVariant,
+    )
+} else {
+    lightColorScheme(
+        primary = primary, onPrimary = onPrimary, secondary = accent, tertiary = accent,
+        background = surface, onBackground = onSurface, surface = surface, onSurface = onSurface,
+        surfaceVariant = surfaceVariant, onSurfaceVariant = onSurfaceVariant, error = danger,
+        outline = outline, scrim = scrim, surfaceContainer = surfaceVariant, surfaceContainerHigh = surfaceVariant,
+    )
+}

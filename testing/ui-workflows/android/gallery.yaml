@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Open the component gallery from the launch screen (T-R1-UI-01 spike).",
+      "action": {"selector": {"resource_id": "kira.open-gallery", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.root"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Tap the primary button; the tap counter shows one tap.",
+      "action": {"selector": {"resource_id": "gallery.button.primary", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.button.state", "text": "Taps: 1"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "The disabled button is exposed as disabled.",
+      "expect": {"element": {"selector": {"resource_id": "gallery.button.disabled", "enabled": false}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "The icon button is named for TalkBack and counts a tap.",
+      "action": {"selector": {"resource_id": "gallery.iconbutton.add", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.iconbutton.state", "text": "Icon taps: 1"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Bring the switch into view.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.switch.toggle"}}}
+    },
+    {
+      "summary": "Turn the switch on through its checked state, not a coordinate tap.",
+      "action": {"command": "element.toggle", "params": {"selector": {"resource_id": "gallery.switch.toggle"}, "target_state": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.switch.state", "text": "Switch: on"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Bring the dialog trigger into view.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.dialog.open"}}}
+    },
+    {
+      "summary": "Open the destructive confirmation dialog.",
+      "action": {"selector": {"resource_id": "gallery.dialog.open", "visible": true}},
+      "expect": {"element": {"selector": {"text": "Delete chat?", "visible": true}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Capture the dialog over the gallery.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Confirm; the dialog closes and the gallery records the confirmation.",
+      "action": {"selector": {"text": "Delete", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.dialog.state", "text": "Dialog: confirmed"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Bring the sheet trigger into view.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.sheet.open"}}}
+    },
+    {
+      "summary": "Open the bottom sheet.",
+      "action": {"selector": {"resource_id": "gallery.sheet.open", "visible": true}},
+      "expect": {"element": {"selector": {"text": "Approve this action?", "visible": true}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Close the sheet from its own button.",
+      "action": {"selector": {"resource_id": "gallery.sheet.close", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.sheet.state", "text": "Sheet: closed"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Return to the top of the gallery.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.rtl"}}}
+    },
+    {
+      "summary": "Switch the gallery to right-to-left.",
+      "action": {"command": "element.toggle", "params": {"selector": {"resource_id": "gallery.rtl"}, "target_state": true}},
+      "expect": {"element": {"selector": {"resource_id": "gallery.layout.state", "text": "Layout: rtl"}, "state": "present"}, "timeout_ms": 5000}
+    },
+    {
+      "summary": "Capture the RTL layout as evidence.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Switch to the dark theme.",
+      "action": {"command": "element.toggle", "params": {"selector": {"resource_id": "gallery.dark"}, "target_state": true}}
+    },
+    {
+      "summary": "Capture RTL plus dark as evidence.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Close the gallery; the launch screen is back.",
+      "action": {"selector": {"resource_id": "gallery.close", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "kira.placeholder"}, "state": "present"}, "timeout_ms": 5000}
+    }
+  ]
+}

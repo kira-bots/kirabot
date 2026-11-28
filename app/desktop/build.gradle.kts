@@ -18,6 +18,24 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Kira"
             packageVersion = "0.1.0"
+            description = "Kira personal assistant"
+            vendor = "Kira"
+            // jlink keeps only the modules Kira needs, plus what the JNA keystore and JDBC store use.
+            modules("java.sql", "jdk.unsupported", "java.naming")
+            macOS {
+                // Placeholder identifier until the user confirms it (production-plan README, decision 7).
+                bundleID = "dev.kira.app"
+                minimumSystemVersion = "14.0"
+                dockName = "Kira"
+            }
+            windows {
+                menuGroup = "Kira"
+                perUserInstall = true
+                upgradeUuid = "6f7c1b1e-3f0e-4f8e-9a51-1d2c7c0b9a11"
+            }
+            linux {
+                packageName = "kira"
+            }
         }
     }
 }

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Prepares a ui-test-actions session on this runner (T-R1-PLAT-02, T-R1-CI-02):
+#   ui-session.sh prepare            -> private one-time bearer, prints sha256 to $GITHUB_OUTPUT
+#   ui-session.sh observe <workflows…> -> starts ui-observer.py in the background
+#   ui-session.sh verify             -> waits for the observer, prints its log, fails if it failed
+#   ui-session.sh cleanup            -> removes the bearer
+set -euo pipefail
+work="${RUNNER_TEMP:?}/kira-ui"
+py="$(command -v python3 || command -v python)"
+case "${1:-}" in
+  prepare)
+    mkdir -m 700 -p "$work"
+    "$py" - "$work/token" <<'PY'
+import hashlib, os, secrets, sys
+token = secrets.token_hex(32)
+print(f"::add-mask::{token}", flush=True)
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as handle:
+    handle.write(token)
+with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+    print(f"digest={hashlib.sha256(token.encode()).hexdigest()}", file=out)
+PY
+    ;;
+  observe)
+    shift
+    args=()
+    for wf in "$@"; do args+=(--workflow "$wf"); done
+    (
+      set +e
+      "$py" testing/ci/ui-observer.py --harness "${UI_HARNESS:-$PWD/.ui-harness}" --token-file "$work/token" \
+        --evidence "$work/evidence" "${args[@]}"
+      echo "$?" > "$work/observer.exit"
+    ) > "$work/observer.log" 2>&1 &
+    ;;
+  verify)
+    for _ in $(seq 1 120); do [[ -f "$work/observer.exit" ]] && break; sleep 1; done
+    cat "$work/observer.log" || true
+    test "$(cat "$work/observer.exit" 2>/dev/null)" = 0
+    ;;
+  cleanup)
+    rm -f "$work/token"
+    ;;
+  *)
+    echo "usage: $0 prepare|observe|verify|cleanup" >&2
+    exit 2
+    ;;
+esac

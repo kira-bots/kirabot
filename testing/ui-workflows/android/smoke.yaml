@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The Kira shell is in the foreground and shows its placeholder (T-R1-PLAT-02 smoke launch).",
+      "expect": {
+        "element": {"selector": {"resource_id": "kira.placeholder", "visible": true}, "state": "present"},
+        "timeout_ms": 20000
+      }
+    },
+    {
+      "summary": "The placeholder text is readable through the semantic tree.",
+      "expect": {
+        "element": {"selector": {"text": "Kira", "visible": true}, "state": "present"},
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture a stable screenshot as launch evidence.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
+    }
+  ]
+}

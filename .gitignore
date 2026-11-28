@@ -34,3 +34,6 @@ app/ios/Pods/
 google-services.json
 GoogleService-Info.plist
 secrets.properties
+app/ios/Kira.xcodeproj/
+app/ios/build/
+.ui-harness/

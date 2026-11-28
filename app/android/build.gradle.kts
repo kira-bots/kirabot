@@ -14,7 +14,16 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+        // Driven by ui-test-actions in CI (T-R1-CI-02). Test-only entry points live in src/uiTest and are
+        // compiled into this build type only, never into release.
+        create("uiTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".uitest"
+            versionNameSuffix = "-uitest"
+            matchingFallbacks += listOf("debug")
         }
     }
 }
@@ -22,4 +31,6 @@ android {
 dependencies {
     implementation(projects.app.shared)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
 }

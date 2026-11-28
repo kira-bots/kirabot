@@ -1,0 +1,248 @@
+# Real-app UI runs with ui-test-actions (ADR-021, docs/production-plan/ci-and-testing.md §4).
+# Each job builds the test-flavored app, starts a same-runner observer, then holds a ui-test-actions session
+# on loopback (`transport: local`): no tunnel, no public URL, a one-time bearer generated in the job.
+# T-R1-PLAT-02 adds the smoke launch on all five targets; T-R1-CI-02 grows the workflow catalog.
+name: ui
+
+on:
+  push:
+    branches: [main]
+  merge_group:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+  UI_HARNESS_REF: 1c0d90debd7319c7580279bcbe2fb5ab19d6feea # ui-test-actions v4.0.0
+
+jobs:
+  android:
+    name: Android app (emulator, ui-test-actions)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build the uiTest APK
+        run: |
+          ./gradlew :app:android:assembleUiTest
+          apk=$(find app/android/build/outputs/apk/uiTest -name '*.apk' | head -1)
+          test -n "$apk"
+          echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
+      - name: Boot the emulator
+        timeout-minutes: 12
+        run: testing/ci/android-emulator.sh 36 5554
+      - name: Prepare the session bearer
+        id: session
+        run: testing/ci/ui-session.sh prepare
+      - name: Start the observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml
+      - name: ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@1c0d90debd7319c7580279bcbe2fb5ab19d6feea # v4.0.0
+        with:
+          target: android
+          device: emulator-5554
+          transport: local
+          token-sha256: ${{ steps.session.outputs.digest }}
+          duration-minutes: "10"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          launch: |
+            adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
+          ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
+      - name: Check the observer result
+        if: ${{ !cancelled() }}
+        run: testing/ci/ui-session.sh verify
+      - name: Remove the bearer
+        if: always()
+        run: testing/ci/ui-session.sh cleanup
+      - name: Upload evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-android
+          path: |
+            ${{ runner.temp }}/kira-ui/evidence/
+            ${{ runner.temp }}/kira-ui/observer.log
+          retention-days: 14
+
+  ios:
+    name: iOS app (simulator, ui-test-actions)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+      - name: Select Xcode
+        run: testing/ci/select-xcode.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Generate the Xcode project
+        run: testing/ci/xcodegen.sh
+      - name: Build the simulator app (UITest configuration)
+        run: |
+          xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath app/ios/build CODE_SIGNING_ALLOWED=NO build | tail -40
+          app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
+          test -d "$app"
+          echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
+      - name: Boot an iPhone simulator
+        run: |
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          udid=$(python3 - "$RUNNER_TEMP/simulators.json" <<'PY'
+          import json, sys
+          runtimes = json.load(open(sys.argv[1]))["devices"]
+          print(next(d["udid"] for key in reversed(sorted(runtimes)) if ".iOS-" in key
+                     for d in runtimes[key] if d["name"].startswith("iPhone") and d["isAvailable"]))
+          PY
+          )
+          xcrun simctl bootstatus "$udid" -b
+          open -a Simulator --args -CurrentDeviceUDID "$udid"
+          echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
+      - name: Prepare the session bearer
+        id: session
+        run: testing/ci/ui-session.sh prepare
+      - name: Start the observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml
+      - name: ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@1c0d90debd7319c7580279bcbe2fb5ab19d6feea # v4.0.0
+        with:
+          target: ios
+          device: ${{ env.UI_DEVICE }}
+          transport: local
+          token-sha256: ${{ steps.session.outputs.digest }}
+          duration-minutes: "10"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
+          launch: |
+            xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
+            xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
+          ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
+      - name: Check the observer result
+        if: ${{ !cancelled() }}
+        run: testing/ci/ui-session.sh verify
+      - name: Remove the bearer
+        if: always()
+        run: testing/ci/ui-session.sh cleanup
+      - name: Upload evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-ios
+          path: |
+            ${{ runner.temp }}/kira-ui/evidence/
+            ${{ runner.temp }}/kira-ui/observer.log
+          retention-days: 14
+
+  desktop:
+    name: Desktop app (${{ matrix.target }}, ui-test-actions)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            os: macos-15
+          - target: linux
+            os: ubuntu-24.04
+          - target: windows
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build the desktop distributable
+        run: |
+          ./gradlew :app:desktop:createDistributable
+          ls -R app/desktop/build/compose/binaries/main/app | head -20
+      - name: Prepare the session bearer
+        id: session
+        run: testing/ci/ui-session.sh prepare
+      - name: Start the observer
+        run: testing/ci/ui-session.sh observe "testing/ui-workflows/${{ matrix.target }}/smoke.yaml"
+      - name: ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@1c0d90debd7319c7580279bcbe2fb5ab19d6feea # v4.0.0
+        with:
+          target: ${{ matrix.target }}
+          transport: local
+          token-sha256: ${{ steps.session.outputs.digest }}
+          duration-minutes: "10"
+          launch: testing/ci/launch-desktop.sh ${{ matrix.target }}
+      - name: Check the observer result
+        if: ${{ !cancelled() }}
+        run: testing/ci/ui-session.sh verify
+      - name: Remove the bearer
+        if: always()
+        run: testing/ci/ui-session.sh cleanup
+      - name: Upload evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-desktop-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/kira-ui/evidence/
+            ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-desktop.log
+          retention-days: 14

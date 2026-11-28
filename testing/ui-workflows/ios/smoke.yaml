@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Capture a stable screenshot of the launched Kira shell (T-R1-PLAT-02 smoke launch). Semantic assertions for this target arrive with T-R1-CI-02.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 15000}}
+    }
+  ]
+}

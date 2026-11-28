@@ -27,6 +27,9 @@ compose.desktop {
                 bundleID = "dev.kira.app"
                 minimumSystemVersion = "14.0"
                 dockName = "Kira"
+                // jpackage on macOS refuses a version whose first number is 0, so internal macOS builds use
+                // 1.0.0 until the release pipeline (T-R1-CI-04) stamps real versions.
+                packageVersion = "1.0.0"
             }
             windows {
                 menuGroup = "Kira"

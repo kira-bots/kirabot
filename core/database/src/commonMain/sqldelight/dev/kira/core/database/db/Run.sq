@@ -41,6 +41,9 @@ VALUES (:id, :space_id, :chat_id, :trigger_message_id, 'running', :now, :now, :l
 getRun:
 SELECT * FROM run WHERE id = :id;
 
+runsForChat:
+SELECT * FROM run WHERE chat_id = :chat_id ORDER BY created_at, id;
+
 setRunStateIf:
 UPDATE run SET state = :state, updated_at = :now WHERE id = :id AND state = :expected;
 

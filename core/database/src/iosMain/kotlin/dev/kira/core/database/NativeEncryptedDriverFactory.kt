@@ -36,14 +36,34 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
                 },
             ),
         )
-        val driver = NativeSqliteDriver(configuration)
+        val driver = try {
+            NativeSqliteDriver(configuration)
+        } catch (t: Throwable) {
+            throw newerSchemaOrNull(t) ?: t
+        }
         try {
             StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
         } catch (t: Throwable) {
             driver.close()
-            throw t
+            throw newerSchemaOrNull(t) ?: t
         }
         return driver
+    }
+
+    /**
+     * SQLiter checks the version itself before calling [DatabaseConfiguration.upgrade], and refuses a newer file
+     * with `IllegalStateException("Database version X newer than config version Y")`. Map it to Kira's type.
+     */
+    private fun newerSchemaOrNull(error: Throwable): NewerSchemaException? {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is NewerSchemaException) return current
+            NEWER.find(current.message.orEmpty())?.let { match ->
+                return NewerSchemaException(match.groupValues[1].toLong(), match.groupValues[2].toLong())
+            }
+            current = current.cause
+        }
+        return null
     }
 
     override fun path(name: String): String = co.touchlab.sqliter.DatabaseFileContext.databasePath(name, basePath)
@@ -54,5 +74,6 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
 
     private companion object {
         const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
+        val NEWER = Regex("""Database version (\d+) newer than config version (\d+)""")
     }
 }

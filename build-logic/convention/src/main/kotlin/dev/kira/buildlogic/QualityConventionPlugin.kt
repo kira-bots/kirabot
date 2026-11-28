@@ -24,6 +24,9 @@ import org.gradle.kotlin.dsl.register
 class QualityConventionPlugin : Plugin<Project> {
     override fun apply(target: Project): Unit = with(target) {
         pluginManager.apply(BasePlugin::class.java)
+        // SQLDelight's sqlite-driver brings org.xerial:sqlite-jdbc, but the store uses the encrypting fork,
+        // which ships the same org.sqlite classes. Keep the plain one off every classpath (T-R1-DATA-01).
+        configurations.configureEach { exclude(mapOf("group" to "org.xerial", "module" to "sqlite-jdbc")) }
         // Captured here: inside a task's configure block, `path` would be the task's path.
         val modulePath = path
 

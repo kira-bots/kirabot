@@ -1,5 +1,6 @@
 package dev.kira.core.database
 
+import dev.kira.core.database.db.Approval
 import dev.kira.core.database.db.Chat
 import dev.kira.core.database.db.Effect
 import dev.kira.core.database.db.Event_log
@@ -7,6 +8,7 @@ import dev.kira.core.database.db.Message
 import dev.kira.core.database.db.Message_part
 import dev.kira.core.database.db.Run
 import dev.kira.core.database.db.Space
+import dev.kira.core.database.db.Standing_rule
 import dev.kira.core.database.db.Tool_call
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -205,6 +207,9 @@ class MessageRepository internal constructor(private val store: KiraStore) {
 
     fun parts(messageId: String): List<Message_part> = store.db.messageQueries.partsFor(messageId).executeAsList()
 
+    /** Every part of every message in [chatId], ordered by message id and index. */
+    fun partsForChat(chatId: String): List<Message_part> = store.db.messageQueries.partsForChat(chatId).executeAsList()
+
     private fun WriteScope.insert(chat: Chat, id: String, role: String, state: String, clientMsgId: String, parentId: String?, routeId: String?) {
         db.messageQueries.insertMessage(
             id = id, space_id = chat.space_id, chat_id = chat.id, parent_id = parentId, branch_root_id = null,
@@ -267,6 +272,8 @@ class RunRepository internal constructor(private val store: KiraStore) {
 
     fun get(id: String): Run? = store.db.runQueries.getRun(id).executeAsOneOrNull()
 
+    fun forChat(chatId: String): List<Run> = store.db.runQueries.runsForChat(chatId).executeAsList()
+
     fun startToolCall(runId: String, tool: String, argsJson: String, tainted: Boolean): Tool_call = store.write {
         val run = requireNotNull(db.runQueries.getRun(runId).executeAsOneOrNull()) { "no run $runId" }
         val id = newId()
@@ -319,6 +326,30 @@ class EffectRepository internal constructor(private val store: KiraStore) {
     fun get(id: String): Effect? = store.db.effectQueries.getEffect(id).executeAsOneOrNull()
 
     fun inState(state: String): List<Effect> = store.db.effectQueries.effectsInState(state).executeAsList()
+
+    fun approvals(effectId: String): List<Approval> = store.db.effectQueries.approvalsForEffect(effectId).executeAsList()
+
+    /** Adds a standing rule: effects of [tool] whose target matches [targetSelector] need no prompt until [expiresAt]. */
+    fun addStandingRule(spaceId: String, tool: String, targetSelector: String, expiresAt: Long?): Standing_rule = store.write {
+        val id = newId()
+        db.effectQueries.insertStandingRule(
+            id = id, space_id = spaceId, tool = tool, target_selector = targetSelector, expires_at = expiresAt,
+            now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
+        )
+        event(spaceId, "standing_rule", id, "create", buildJsonObject {
+            put("tool", tool); put("target_selector", targetSelector); put("expires_at", expiresAt)
+        })
+        db.effectQueries.standingRulesFor(tool = tool, now = now).executeAsList().first { it.id == id }
+    }
+
+    /** Unexpired standing rules for [tool] in [spaceId]. */
+    fun standingRules(spaceId: String, tool: String, now: Long): List<Standing_rule> =
+        store.db.effectQueries.standingRulesFor(tool = tool, now = now).executeAsList().filter { it.space_id == spaceId }
+
+    fun deleteStandingRule(id: String, spaceId: String) = store.write {
+        db.effectQueries.deleteStandingRule(id)
+        event(spaceId, "standing_rule", id, "delete")
+    }
 
     /** Compare-and-set transition. Moving to `dispatching` goes through [beginDispatch] only. */
     fun transition(effectId: String, from: String, to: String, lastError: String? = null): Boolean = store.write {

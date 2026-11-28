@@ -4,6 +4,10 @@ import app.cash.sqldelight.db.SqlDriver
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.db.KiraDatabase
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonObject
 
 /** The authority identity stamped on every authoritative row. Constant in R1; R2 authority moves change it. */
@@ -27,6 +31,15 @@ class KiraStore internal constructor(
     /** Signalled after a commit that enqueued outbox jobs, so the worker wakes without polling. */
     internal val outboxSignal = Channel<Unit>(Channel.CONFLATED)
 
+    private val commits = MutableStateFlow(0L)
+
+    /**
+     * A counter that increases after every committed [write]. Observers re-read when it changes, so every
+     * store-backed `Flow` sees each commit without per-table listeners. It is a [StateFlow], so a burst of
+     * commits is conflated into one re-read.
+     */
+    val changes: StateFlow<Long> = commits.asStateFlow()
+
     val spaces = SpaceRepository(this)
     val chats = ChatRepository(this)
     val messages = MessageRepository(this)
@@ -39,6 +52,7 @@ class KiraStore internal constructor(
     fun <T> write(block: WriteScope.() -> T): T = db.transactionWithResult {
         val scope = WriteScope(this@KiraStore, clock())
         val result = scope.block()
+        afterCommit { commits.update { it + 1 } }
         if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
         result
     }

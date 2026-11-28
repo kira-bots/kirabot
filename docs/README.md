@@ -22,6 +22,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - Developer docs: [continuous integration](dev/ci.md), [DATA-01 encrypted store spike](dev/spikes/data-01.md). Build instructions are in the repository [README](../README.md) and [CONTRIBUTING](../CONTRIBUTING.md).
 - [Platform floors and app shells](platforms.md): minimum OS versions, build variants and launch evidence (T-R1-PLAT-02).
 - [Store schema v1 reference](dev/schema-v1.md): generated from a real store by CI (T-R1-DATA-02).
+- [Effects, approvals and the CEO schema](dev/effects.md) (T-R1-SEC-04).
 - [Key hierarchy](dev/key-hierarchy.md): R1 keys, platform secret stores and the store-key lifecycle (T-R1-SEC-01).
 
 The documents below remain the specification of record for their subjects, as amended by those ADRs.

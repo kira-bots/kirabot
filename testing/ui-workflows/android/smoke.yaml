@@ -7,7 +7,7 @@
       "summary": "The Kira shell is in the foreground and shows its placeholder (T-R1-PLAT-02 smoke launch).",
       "expect": {
         "element": {"selector": {"resource_id": "kira.placeholder", "visible": true}, "state": "present"},
-        "timeout_ms": 20000
+        "timeout_ms": 10000
       }
     },
     {

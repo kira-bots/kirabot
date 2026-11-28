@@ -9,7 +9,9 @@ work="${RUNNER_TEMP:?}/kira-ui"
 py="$(command -v python3 || command -v python)"
 case "${1:-}" in
   prepare)
-    mkdir -m 700 -p "$work"
+    mkdir -p "$work"
+    # Git Bash on Windows cannot set POSIX modes; RUNNER_TEMP is private to the job there anyway.
+    chmod 700 "$work" 2>/dev/null || true
     "$py" - "$work/token" <<'PY'
 import hashlib, os, secrets, sys
 token = secrets.token_hex(32)

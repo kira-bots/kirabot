@@ -75,6 +75,11 @@ ON CONFLICT(message_id, idx) DO UPDATE SET kind = excluded.kind, body = excluded
 partsFor:
 SELECT * FROM message_part WHERE message_id = :message_id ORDER BY idx;
 
+partsForChat:
+SELECT * FROM message_part
+WHERE message_id IN (SELECT id FROM message WHERE chat_id = :chat_id)
+ORDER BY message_id, idx;
+
 lastPartIdx:
 SELECT coalesce(max(idx), -1) FROM message_part WHERE message_id = :message_id;
 

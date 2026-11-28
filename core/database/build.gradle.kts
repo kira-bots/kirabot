@@ -42,11 +42,7 @@ kotlin {
     }
 }
 
-// sqlite-driver brings org.xerial:sqlite-jdbc; the encrypting fork ships the same org.sqlite classes,
-// so the plain one must never reach the desktop classpath.
-configurations.matching { it.name.startsWith("desktop") }.configureEach {
-    exclude(group = "org.xerial", module = "sqlite-jdbc")
-}
+// The plain org.xerial:sqlite-jdbc is excluded from every module by the kira.quality convention.
 
 // commonTest holds only the abstract contract; the Android host run has no concrete subclass (the real
 // Android run is androidDeviceTest on an emulator), so an empty host run is expected here.

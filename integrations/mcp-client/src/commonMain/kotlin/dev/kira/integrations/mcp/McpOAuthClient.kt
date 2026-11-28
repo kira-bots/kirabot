@@ -1,0 +1,250 @@
+package dev.kira.integrations.mcp
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.OpenRouterAuth
+import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Parameters
+import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+data class ProtectedResourceMetadata(
+    val resource: String,
+    val authorizationServers: List<String>,
+)
+
+data class AuthServerMetadata(
+    val issuer: String,
+    val authorizationEndpoint: String,
+    val tokenEndpoint: String,
+    val registrationEndpoint: String?,
+)
+
+data class RegisteredOAuthClient(
+    val clientId: String,
+    val clientSecret: String? = null,
+)
+
+data class OAuthTokenResponse(
+    val accessToken: String,
+    val refreshToken: String? = null,
+    val expiresInSeconds: Long? = null,
+)
+
+/**
+ * MCP / T3 Code OAuth 2.1 client: RFC 9728 protected-resource discovery, RFC 8414 auth server metadata,
+ * RFC 7591 Dynamic Client Registration (DCR), and PKCE S256 token exchange & refresh (T-R1-MCP-01, T-R1-T3-02).
+ */
+class McpOAuthClient(
+    private val broker: EgressBroker,
+    private val purpose: EgressPurpose = EgressPurpose.MCP,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Parses `resource_metadata="..."` from a 401 `WWW-Authenticate` header (RFC 9728). */
+    fun parseResourceMetadataUrl(wwwAuthenticateHeader: String): String? =
+        RESOURCE_META_REGEX.find(wwwAuthenticateHeader)?.groupValues?.get(1)
+
+    suspend fun discoverProtectedResource(metadataUrl: String): Outcome<ProtectedResourceMetadata> {
+        val origin = Origin.parse(metadataUrl) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid metadata URL"))
+        return try {
+            val resp = broker.client(purpose, origin).get(metadataUrl)
+            if (resp.status.value !in 200..299) {
+                return Outcome.Failure(KiraError.ProviderUnavailable("RFC 9728 HTTP ${resp.status.value}"))
+            }
+            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val resource = obj["resource"]?.jsonPrimitive?.contentOrNull ?: metadataUrl
+            val servers = obj["authorization_servers"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+            if (servers.isEmpty()) return Outcome.Failure(KiraError.InvalidRequest("no authorization_servers in metadata"))
+            Outcome.Success(ProtectedResourceMetadata(resource, servers))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    suspend fun discoverAuthServer(issuerUrl: String): Outcome<AuthServerMetadata> {
+        val clean = issuerUrl.trimEnd('/')
+        val wellKnown = "$clean/.well-known/oauth-authorization-server"
+        val origin = Origin.parse(wellKnown) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid issuer URL"))
+        return try {
+            val resp = broker.client(purpose, origin).get(wellKnown)
+            if (resp.status.value !in 200..299) {
+                return Outcome.Failure(KiraError.ProviderUnavailable("RFC 8414 HTTP ${resp.status.value}"))
+            }
+            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val authEp = obj["authorization_endpoint"]?.jsonPrimitive?.contentOrNull
+                ?: return Outcome.Failure(KiraError.InvalidRequest("missing authorization_endpoint"))
+            val tokenEp = obj["token_endpoint"]?.jsonPrimitive?.contentOrNull
+                ?: return Outcome.Failure(KiraError.InvalidRequest("missing token_endpoint"))
+            Outcome.Success(
+                AuthServerMetadata(
+                    issuer = obj["issuer"]?.jsonPrimitive?.contentOrNull ?: clean,
+                    authorizationEndpoint = authEp,
+                    tokenEndpoint = tokenEp,
+                    registrationEndpoint = obj["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    /** RFC 7591 Dynamic Client Registration (public PKCE client). */
+    suspend fun registerClient(
+        registrationEndpoint: String,
+        clientName: String = "Kira Bot",
+        redirectUri: String,
+    ): Outcome<RegisteredOAuthClient> {
+        val origin = Origin.parse(registrationEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid DCR URL"))
+        val body = buildJsonObject {
+            put("client_name", clientName)
+            put("redirect_uris", JsonArray(listOf(JsonPrimitive(redirectUri))))
+            put("grant_types", JsonArray(listOf(JsonPrimitive("authorization_code"), JsonPrimitive("refresh_token"))))
+            put("response_types", JsonArray(listOf(JsonPrimitive("code"))))
+            put("token_endpoint_auth_method", "none")
+        }.toString()
+        return try {
+            val resp = broker.client(purpose, origin).post(registrationEndpoint) {
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+            if (resp.status.value !in 200..299) {
+                return Outcome.Failure(KiraError.ProviderUnavailable("DCR HTTP ${resp.status.value}"))
+            }
+            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val cid = obj["client_id"]?.jsonPrimitive?.contentOrNull
+                ?: return Outcome.Failure(KiraError.InvalidRequest("missing client_id from DCR"))
+            Outcome.Success(RegisteredOAuthClient(cid, obj["client_secret"]?.jsonPrimitive?.contentOrNull))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    /** Creates an in-memory PKCE S256 challenge and authorization URL (verifier never persisted). */
+    fun beginAuthorization(
+        authEndpoint: String,
+        clientId: String,
+        redirectUri: String,
+        resource: String? = null,
+        scope: String? = null,
+    ): Pair<OpenRouterAuth.PkceSession, String> {
+        val pkce = OpenRouterAuth.createPkceSession()
+        val params = buildList {
+            add("response_type=code")
+            add("client_id=$clientId")
+            add("redirect_uri=$redirectUri")
+            add("code_challenge=${pkce.codeChallenge}")
+            add("code_challenge_method=S256")
+            add("state=${pkce.state}")
+            if (!resource.isNullOrBlank()) add("resource=$resource")
+            if (!scope.isNullOrBlank()) add("scope=$scope")
+        }.joinToString("&")
+        return pkce to "$authEndpoint?$params"
+    }
+
+    suspend fun exchangeCode(
+        tokenEndpoint: String,
+        clientId: String,
+        redirectUri: String,
+        code: String,
+        expectedState: String,
+        receivedState: String,
+        pkceVerifier: String,
+    ): Outcome<OAuthTokenResponse> {
+        if (expectedState != receivedState) {
+            return Outcome.Failure(KiraError.Auth("OAuth state mismatch"))
+        }
+        val origin = Origin.parse(tokenEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid token URL"))
+        return try {
+            val resp = broker.client(purpose, origin).post(tokenEndpoint) {
+                setBody(
+                    FormDataContent(
+                        Parameters.build {
+                            append("grant_type", "authorization_code")
+                            append("client_id", clientId)
+                            append("redirect_uri", redirectUri)
+                            append("code", code)
+                            append("code_verifier", pkceVerifier)
+                        },
+                    ),
+                )
+            }
+            parseTokenResponse(resp.status.value, resp.bodyAsText())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    suspend fun refreshToken(
+        tokenEndpoint: String,
+        clientId: String,
+        refreshToken: String,
+    ): Outcome<OAuthTokenResponse> {
+        val origin = Origin.parse(tokenEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid token URL"))
+        return try {
+            val resp = broker.client(purpose, origin).post(tokenEndpoint) {
+                setBody(
+                    FormDataContent(
+                        Parameters.build {
+                            append("grant_type", "refresh_token")
+                            append("client_id", clientId)
+                            append("refresh_token", refreshToken)
+                        },
+                    ),
+                )
+            }
+            parseTokenResponse(resp.status.value, resp.bodyAsText())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    private fun parseTokenResponse(status: Int, body: String): Outcome<OAuthTokenResponse> {
+        if (status == 401 || status == 403) return Outcome.Failure(KiraError.Auth("OAuth token HTTP $status"))
+        if (status !in 200..299) return Outcome.Failure(KiraError.ProviderUnavailable("OAuth token HTTP $status"))
+        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: return Outcome.Failure(KiraError.Unknown("invalid token JSON"))
+        val access = obj["access_token"]?.jsonPrimitive?.contentOrNull
+            ?: return Outcome.Failure(KiraError.Auth("missing access_token"))
+        return Outcome.Success(
+            OAuthTokenResponse(
+                accessToken = access,
+                refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull,
+                expiresInSeconds = obj["expires_in"]?.jsonPrimitive?.longOrNull,
+            ),
+        )
+    }
+
+    companion object {
+        private val RESOURCE_META_REGEX = Regex("""resource_metadata="([^"]+)"""")
+    }
+}

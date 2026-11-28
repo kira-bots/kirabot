@@ -1,0 +1,153 @@
+-- T3 Code machines, cached projects/threads, summary checkpoints, and watchers (T-R1-T3-02..06, ADR-017).
+
+CREATE TABLE t3_machine (
+    id TEXT NOT NULL PRIMARY KEY,
+    label TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL,
+    environment_id TEXT NOT NULL,
+    oauth_client_id TEXT NOT NULL DEFAULT '',
+    mode_limit TEXT NOT NULL DEFAULT 'supervised' CHECK (mode_limit IN ('read_only', 'supervised', 'full_access')),
+    secret_ref TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'signed_out', 'unreachable', 'incompatible', 'identity_mismatch')),
+    event_cursor TEXT,
+    token_expires_at INTEGER,
+    last_seen_at INTEGER,
+    quarantined INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+CREATE TABLE t3_project (
+    machine_id TEXT NOT NULL REFERENCES t3_machine(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    workspace_root TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, project_id)
+);
+
+CREATE TABLE t3_thread (
+    machine_id TEXT NOT NULL REFERENCES t3_machine(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    project_id TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'idle',
+    last_position INTEGER NOT NULL DEFAULT 0,
+    last_seen_position INTEGER NOT NULL DEFAULT 0,
+    items_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, thread_id)
+);
+CREATE INDEX t3_thread_by_machine ON t3_thread(machine_id, updated_at DESC);
+
+CREATE TABLE t3_summary_checkpoint (
+    machine_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    up_to_position INTEGER NOT NULL,
+    summary_text TEXT NOT NULL,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, thread_id)
+);
+
+CREATE TABLE t3_watch (
+    machine_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    space_id TEXT NOT NULL,
+    last_notified_milestone TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, thread_id)
+);
+
+insertMachine:
+INSERT INTO t3_machine(id, label, endpoint_url, environment_id, oauth_client_id, mode_limit, secret_ref, status, event_cursor, token_expires_at, last_seen_at, quarantined, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :label, :endpoint_url, :environment_id, :oauth_client_id, :mode_limit, :secret_ref, :status, NULL, :token_expires_at, :now, :quarantined, :now, :now, :lineage_id, :epoch);
+
+getMachine:
+SELECT * FROM t3_machine WHERE id = :id;
+
+listMachines:
+SELECT * FROM t3_machine ORDER BY created_at ASC;
+
+updateMachineStatus:
+UPDATE t3_machine SET status = :status, last_seen_at = :last_seen_at, updated_at = :now WHERE id = :id;
+
+updateMachineCursor:
+UPDATE t3_machine SET event_cursor = :event_cursor, last_seen_at = :now, updated_at = :now WHERE id = :id;
+
+updateMachineModeLimit:
+UPDATE t3_machine SET mode_limit = :mode_limit, updated_at = :now WHERE id = :id;
+
+renameMachine:
+UPDATE t3_machine SET label = :label, updated_at = :now WHERE id = :id;
+
+quarantineMachine:
+UPDATE t3_machine SET quarantined = :quarantined, status = CASE WHEN :quarantined = 1 THEN 'signed_out' ELSE status END, updated_at = :now WHERE id = :id;
+
+deleteMachine:
+DELETE FROM t3_machine WHERE id = :id;
+
+upsertProject:
+INSERT INTO t3_project(machine_id, project_id, name, workspace_root, updated_at)
+VALUES (:machine_id, :project_id, :name, :workspace_root, :now)
+ON CONFLICT(machine_id, project_id) DO UPDATE SET name = excluded.name, workspace_root = excluded.workspace_root, updated_at = excluded.updated_at;
+
+listProjectsForMachine:
+SELECT * FROM t3_project WHERE machine_id = :machine_id ORDER BY name ASC;
+
+deleteProjectsForMachine:
+DELETE FROM t3_project WHERE machine_id = :machine_id;
+
+upsertThread:
+INSERT INTO t3_thread(machine_id, thread_id, project_id, title, status, last_position, last_seen_position, items_json, updated_at)
+VALUES (:machine_id, :thread_id, :project_id, :title, :status, :last_position, :last_seen_position, :items_json, :now)
+ON CONFLICT(machine_id, thread_id) DO UPDATE SET
+    project_id = excluded.project_id,
+    title = excluded.title,
+    status = excluded.status,
+    last_position = excluded.last_position,
+    items_json = excluded.items_json,
+    updated_at = excluded.updated_at;
+
+getThread:
+SELECT * FROM t3_thread WHERE machine_id = :machine_id AND thread_id = :thread_id;
+
+listThreadsForMachine:
+SELECT * FROM t3_thread WHERE machine_id = :machine_id ORDER BY updated_at DESC;
+
+markThreadSeen:
+UPDATE t3_thread SET last_seen_position = :position, updated_at = :now WHERE machine_id = :machine_id AND thread_id = :thread_id;
+
+deleteThreadsForMachine:
+DELETE FROM t3_thread WHERE machine_id = :machine_id;
+
+upsertCheckpoint:
+INSERT INTO t3_summary_checkpoint(machine_id, thread_id, up_to_position, summary_text, citations_json, updated_at)
+VALUES (:machine_id, :thread_id, :up_to_position, :summary_text, :citations_json, :now)
+ON CONFLICT(machine_id, thread_id) DO UPDATE SET
+    up_to_position = excluded.up_to_position,
+    summary_text = excluded.summary_text,
+    citations_json = excluded.citations_json,
+    updated_at = excluded.updated_at;
+
+getCheckpoint:
+SELECT * FROM t3_summary_checkpoint WHERE machine_id = :machine_id AND thread_id = :thread_id;
+
+deleteCheckpointsForMachine:
+DELETE FROM t3_summary_checkpoint WHERE machine_id = :machine_id;
+
+upsertWatch:
+INSERT INTO t3_watch(machine_id, thread_id, space_id, last_notified_milestone, created_at)
+VALUES (:machine_id, :thread_id, :space_id, :last_notified_milestone, :now)
+ON CONFLICT(machine_id, thread_id) DO UPDATE SET last_notified_milestone = excluded.last_notified_milestone;
+
+listWatches:
+SELECT * FROM t3_watch ORDER BY created_at ASC;
+
+deleteWatch:
+DELETE FROM t3_watch WHERE machine_id = :machine_id AND thread_id = :thread_id;
+
+deleteWatchesForMachine:
+DELETE FROM t3_watch WHERE machine_id = :machine_id;

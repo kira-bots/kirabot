@@ -1,0 +1,106 @@
+-- MCP servers, discovered tools, digest pins, and per-space policies (T-R1-MCP-01/02, ADR-018).
+
+CREATE TABLE mcp_server (
+    id TEXT NOT NULL PRIMARY KEY,
+    label TEXT NOT NULL,
+    transport TEXT NOT NULL CHECK (transport IN ('http', 'stdio')),
+    endpoint TEXT NOT NULL,
+    auth_kind TEXT NOT NULL DEFAULT 'none' CHECK (auth_kind IN ('none', 'header', 'oauth')),
+    secret_ref TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_connected_at INTEGER,
+    quarantined INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+CREATE TABLE mcp_tool (
+    server_id TEXT NOT NULL REFERENCES mcp_server(id) ON DELETE CASCADE,
+    tool_name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    input_schema_json TEXT NOT NULL DEFAULT '{}',
+    annotations_json TEXT NOT NULL DEFAULT '{}',
+    digest_sha256 TEXT NOT NULL,
+    pinned_digest_sha256 TEXT,
+    digest_changed INTEGER NOT NULL DEFAULT 0,
+    write_like INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (server_id, tool_name)
+);
+
+CREATE TABLE mcp_tool_policy (
+    space_id TEXT NOT NULL,
+    server_id TEXT NOT NULL REFERENCES mcp_server(id) ON DELETE CASCADE,
+    tool_name TEXT NOT NULL,
+    policy TEXT NOT NULL DEFAULT 'ask' CHECK (policy IN ('allow', 'ask', 'deny')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (space_id, server_id, tool_name)
+);
+
+insertServer:
+INSERT INTO mcp_server(id, label, transport, endpoint, auth_kind, secret_ref, enabled, consecutive_failures, last_error, last_connected_at, quarantined, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :label, :transport, :endpoint, :auth_kind, :secret_ref, :enabled, 0, NULL, NULL, :quarantined, :now, :now, :lineage_id, :epoch);
+
+getServer:
+SELECT * FROM mcp_server WHERE id = :id;
+
+listServers:
+SELECT * FROM mcp_server ORDER BY created_at ASC;
+
+setServerEnabled:
+UPDATE mcp_server SET enabled = :enabled, last_error = :last_error, updated_at = :now WHERE id = :id;
+
+recordServerSuccess:
+UPDATE mcp_server SET consecutive_failures = 0, last_error = NULL, last_connected_at = :now, updated_at = :now WHERE id = :id;
+
+recordServerFailure:
+UPDATE mcp_server SET consecutive_failures = consecutive_failures + 1, last_error = :last_error, enabled = CASE WHEN consecutive_failures + 1 >= :auto_disable_threshold THEN 0 ELSE enabled END, updated_at = :now WHERE id = :id;
+
+setServerQuarantined:
+UPDATE mcp_server SET quarantined = :quarantined, enabled = CASE WHEN :quarantined = 1 THEN 0 ELSE enabled END, updated_at = :now WHERE id = :id;
+
+deleteServer:
+DELETE FROM mcp_server WHERE id = :id;
+
+upsertTool:
+INSERT INTO mcp_tool(server_id, tool_name, description, input_schema_json, annotations_json, digest_sha256, pinned_digest_sha256, digest_changed, write_like, updated_at)
+VALUES (:server_id, :tool_name, :description, :input_schema_json, :annotations_json, :digest_sha256, :pinned_digest_sha256, :digest_changed, :write_like, :now)
+ON CONFLICT(server_id, tool_name) DO UPDATE SET
+    description = excluded.description,
+    input_schema_json = excluded.input_schema_json,
+    annotations_json = excluded.annotations_json,
+    digest_sha256 = excluded.digest_sha256,
+    pinned_digest_sha256 = excluded.pinned_digest_sha256,
+    digest_changed = excluded.digest_changed,
+    write_like = excluded.write_like,
+    updated_at = excluded.updated_at;
+
+getTool:
+SELECT * FROM mcp_tool WHERE server_id = :server_id AND tool_name = :tool_name;
+
+listToolsForServer:
+SELECT * FROM mcp_tool WHERE server_id = :server_id ORDER BY tool_name ASC;
+
+deleteToolsForServer:
+DELETE FROM mcp_tool WHERE server_id = :server_id;
+
+upsertPolicy:
+INSERT INTO mcp_tool_policy(space_id, server_id, tool_name, policy, updated_at)
+VALUES (:space_id, :server_id, :tool_name, :policy, :now)
+ON CONFLICT(space_id, server_id, tool_name) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at;
+
+getPolicy:
+SELECT * FROM mcp_tool_policy WHERE space_id = :space_id AND server_id = :server_id AND tool_name = :tool_name;
+
+listPoliciesForSpace:
+SELECT * FROM mcp_tool_policy WHERE space_id = :space_id;
+
+resetPoliciesForTool:
+UPDATE mcp_tool_policy SET policy = 'ask', updated_at = :now WHERE server_id = :server_id AND tool_name = :tool_name AND policy = 'allow';
+
+deletePoliciesForServer:
+DELETE FROM mcp_tool_policy WHERE server_id = :server_id;

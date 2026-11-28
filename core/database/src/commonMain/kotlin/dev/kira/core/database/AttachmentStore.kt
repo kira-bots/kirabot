@@ -113,7 +113,7 @@ class AttachmentStore(
         if (existing != null) return Outcome.Success(existing)
 
         val relPath = "blobs/${sha256.take(2)}/$sha256.enc"
-        val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes, "attachment:$sha256".encodeToByteArray())
+        val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes(), "attachment:$sha256".encodeToByteArray())
         val sealed = SymmetricCrypto.encrypt(cleanBytes, blobKey, associatedData = sha256.encodeToByteArray())
         blobs.writeAtomic(relPath, sealed)
 
@@ -148,7 +148,7 @@ class AttachmentStore(
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown attachment $sha256"))
         val sealed = blobs.read(row.enc_path)
             ?: return Outcome.Failure(KiraError.Storage("missing encrypted blob ${row.enc_path}"))
-        val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes, "attachment:$sha256".encodeToByteArray())
+        val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes(), "attachment:$sha256".encodeToByteArray())
         val plain = SymmetricCrypto.decrypt(sealed, blobKey, associatedData = sha256.encodeToByteArray())
             ?: return Outcome.Failure(KiraError.Storage("corrupt or tampered attachment blob $sha256"))
         val actualHash = Sha256.digest(plain).toHex()

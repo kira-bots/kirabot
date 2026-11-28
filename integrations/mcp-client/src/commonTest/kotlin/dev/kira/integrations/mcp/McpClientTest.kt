@@ -1,0 +1,144 @@
+package dev.kira.integrations.mcp
+
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressLogSink
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.EngineFactory
+import dev.kira.core.net.Origin
+import dev.kira.core.secrets.SecretRef
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.mcp.McpAuthKind
+import dev.kira.domain.mcp.McpCallResult
+import dev.kira.domain.mcp.McpServerEndpoint
+import dev.kira.domain.mcp.McpToolSpec
+import dev.kira.domain.mcp.McpTransportKind
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Streamable HTTP session/re-init, raw extension JSON-RPC, and RFC 9728/8414/7591 + PKCE OAuth (T-R1-MCP-01). */
+class McpClientTest {
+    @Test fun streamableHttpListCallExtensionAndOAuthDiscoveryWork() = runTest {
+        var sawOriginHeader = false
+        var sessionReinitTriggered = false
+        var calls = 0
+        val mockEngine = MockEngine { req ->
+            if (req.headers[HttpHeaders.Origin] != null) sawOriginHeader = true
+            when (req.url.encodedPath) {
+                "/mcp" -> {
+                    calls++
+                    val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                    when {
+                        "\"method\":\"initialize\"" in body -> respond(
+                            """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}""",
+                            HttpStatusCode.OK,
+                            headersOf(
+                                HttpHeaders.ContentType to listOf("application/json"),
+                                "Mcp-Session-Id" to listOf("sess-2"),
+                            ),
+                        )
+                        "\"method\":\"tools/list\"" in body && !sessionReinitTriggered && req.headers["Mcp-Session-Id"] == "sess-2" -> {
+                            sessionReinitTriggered = true
+                            respond("session expired", HttpStatusCode.NotFound)
+                        }
+                        "\"method\":\"tools/list\"" in body -> respond(
+                            """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        "\"method\":\"events/poll\"" in body -> respond(
+                            """{"jsonrpc":"2.0","id":3,"result":{"cursor":"c-42","events":[]}}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        else -> respond(
+                            """{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"pong"}],"isError":false}}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                "/.well-known/oauth-protected-resource" -> respond(
+                    """{"resource":"https://mcp.example.com/mcp","authorization_servers":["https://auth.example.com"]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/.well-known/oauth-authorization-server" -> respond(
+                    """{"issuer":"https://auth.example.com","authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token","registration_endpoint":"https://auth.example.com/register"}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/register" -> respond(
+                    """{"client_id":"dcr-client-9"}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/token" -> respond(
+                    """{"access_token":"tok-fresh","refresh_token":"ref-1","expires_in":3600}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy().apply {
+            allow(
+                EgressPurpose.MCP,
+                setOf(Origin("https", "mcp.example.com", 443), Origin("https", "auth.example.com", 443)),
+            )
+        }
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val secrets = InMemorySecretStore().apply { put(SecretRef("mcp/s1"), "bearer-tok".encodeToByteArray()) }
+        val client = StreamableHttpMcpClient(broker, secrets)
+        val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.OAUTH, SecretRef("mcp/s1"))
+
+        assertIs<Outcome.Success<JsonObject>>(client.initialize(server))
+        // First tools/list gets 404 (expired session) -> auto re-inits and succeeds!
+        val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
+        assertEquals(listOf("ping"), tools.map { it.name })
+        assertTrue(sessionReinitTriggered)
+        assertTrue(!sawOriginHeader, "MCP client must never send a browser Origin header")
+
+        val call = assertIs<Outcome.Success<McpCallResult>>(client.callTool(server, "ping", JsonObject(emptyMap()))).value
+        assertEquals("pong", call.text)
+
+        val ext = assertIs<Outcome.Success<*>>(client.callExtension(server, "events/poll", buildJsonObject { put("cursor", "c-1") }))
+        assertEquals("c-42", (ext.value as JsonObject)["cursor"]?.jsonPrimitive?.content)
+
+        // OAuth 2.1 RFC 9728 -> RFC 8414 -> RFC 7591 DCR -> PKCE exchange
+        val oauth = McpOAuthClient(broker)
+        val metaUrl = oauth.parseResourceMetadataUrl("""Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"""")
+        assertEquals("https://mcp.example.com/.well-known/oauth-protected-resource", metaUrl)
+        val prm = assertIs<Outcome.Success<ProtectedResourceMetadata>>(oauth.discoverProtectedResource(metaUrl!!)).value
+        val asm = assertIs<Outcome.Success<AuthServerMetadata>>(oauth.discoverAuthServer(prm.authorizationServers.first())).value
+        val dcr = assertIs<Outcome.Success<RegisteredOAuthClient>>(oauth.registerClient(asm.registrationEndpoint!!, redirectUri = "http://127.0.0.1:8765/cb")).value
+        assertEquals("dcr-client-9", dcr.clientId)
+        val (pkce, _) = oauth.beginAuthorization(asm.authorizationEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", prm.resource)
+        val tok = assertIs<Outcome.Success<OAuthTokenResponse>>(
+            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, pkce.state, pkce.codeVerifier),
+        ).value
+        assertEquals("tok-fresh", tok.accessToken)
+        // State mismatch rejected
+        assertIs<Outcome.Failure>(
+            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, "wrong-state", pkce.codeVerifier),
+        )
+        assertNull(null)
+        broker.close()
+    }
+}

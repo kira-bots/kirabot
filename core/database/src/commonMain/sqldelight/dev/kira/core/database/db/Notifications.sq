@@ -1,0 +1,84 @@
+-- Reminders, activity inbox items, and notification audit log (T-R1-NOTIF-01/02, ADR-011).
+
+CREATE TABLE reminder (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    due_at INTEGER NOT NULL,
+    timezone TEXT NOT NULL,
+    local_iso TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'scheduled' CHECK (state IN ('scheduled', 'snoozed', 'done', 'missed', 'cancelled')),
+    snooze_count INTEGER NOT NULL DEFAULT 0,
+    source_memory_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX reminder_by_due ON reminder(state, due_at ASC);
+
+CREATE TABLE inbox_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('reminder_due', 'reminder_missed', 'nudge', 't3_milestone', 'approval_pending', 'system')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    deep_link TEXT NOT NULL DEFAULT 'kira://inbox',
+    dedupe_key TEXT NOT NULL UNIQUE,
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
+    read_at INTEGER,
+    dismissed_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX inbox_by_active ON inbox_item(dismissed_at, created_at DESC);
+
+CREATE TABLE notification_log (
+    id TEXT NOT NULL PRIMARY KEY,
+    category TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    redacted_title TEXT NOT NULL,
+    deep_link TEXT NOT NULL
+);
+
+insertReminder:
+INSERT INTO reminder(id, space_id, title, notes, due_at, timezone, local_iso, state, snooze_count, source_memory_id, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :title, :notes, :due_at, :timezone, :local_iso, 'scheduled', 0, :source_memory_id, :now, :now, :lineage_id, :epoch);
+
+getReminder:
+SELECT * FROM reminder WHERE id = :id;
+
+listRemindersInSpace:
+SELECT * FROM reminder WHERE space_id = :space_id ORDER BY due_at ASC;
+
+listScheduledReminders:
+SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') ORDER BY due_at ASC LIMIT :limit;
+
+updateReminderState:
+UPDATE reminder SET state = :state, updated_at = :now WHERE id = :id;
+
+snoozeReminder:
+UPDATE reminder SET due_at = :due_at, local_iso = :local_iso, state = 'snoozed', snooze_count = snooze_count + 1, updated_at = :now WHERE id = :id;
+
+insertInboxItem:
+INSERT INTO inbox_item(id, space_id, kind, title, body, deep_link, dedupe_key, priority, read_at, dismissed_at, created_at)
+VALUES (:id, :space_id, :kind, :title, :body, :deep_link, :dedupe_key, :priority, NULL, NULL, :now)
+ON CONFLICT(dedupe_key) DO NOTHING;
+
+listActiveInbox:
+SELECT * FROM inbox_item WHERE dismissed_at IS NULL ORDER BY created_at DESC LIMIT :limit;
+
+markInboxRead:
+UPDATE inbox_item SET read_at = :now WHERE id = :id;
+
+dismissInboxItem:
+UPDATE inbox_item SET dismissed_at = :now WHERE id = :id;
+
+insertNotificationLog:
+INSERT INTO notification_log(id, category, dedupe_key, scheduled_at, delivered_at, redacted_title, deep_link)
+VALUES (:id, :category, :dedupe_key, :scheduled_at, :delivered_at, :redacted_title, :deep_link);
+
+listNotificationLog:
+SELECT * FROM notification_log ORDER BY scheduled_at DESC LIMIT :limit;

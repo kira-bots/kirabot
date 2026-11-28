@@ -1,0 +1,176 @@
+package dev.kira.domain.t3
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.EffectState
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.tools.effects.EffectBroker
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.Proposal
+import dev.kira.domain.tools.effects.ReconcileResult
+import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** T3 identity verification, truncation resync, cited delta summary, effect reconciliation, monitoring & wipe (T-R1-T3-02..06). */
+class T3ServicesTest {
+    @Test fun fullT3LifecycleIdentityMismatchResyncSummaryReconcileAndWipe() = runTest {
+        val dir = Files.createTempDirectory("kira-t3-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var reportedEnvId = "env-mac-1"
+            var dropSendResponse = false
+            val sentClientIds = mutableListOf<String>()
+            var threadListCalls = 0
+            val transport = object : T3TransportPort {
+                override suspend fun readEnvironment(target: T3MachineTarget) =
+                    Outcome.Success(T3EnvironmentInfo(reportedEnvId, "Mac Studio", "0.1.13"))
+                override suspend fun listProjects(target: T3MachineTarget) =
+                    Outcome.Success(listOf(T3ProjectDto("p1", "kirabot", "/code/kirabot")))
+                override suspend fun listThreads(target: T3MachineTarget): Outcome<List<T3ThreadDto>> {
+                    threadListCalls++
+                    return Outcome.Success(
+                        listOf(
+                            T3ThreadDto(
+                                threadId = "t1",
+                                projectId = "p1",
+                                title = "Fix CI",
+                                status = "running",
+                                lastPosition = 2,
+                                activeRunId = "run-9",
+                                items = listOf(
+                                    T3ThreadItem(1, "user", "Run compile check"),
+                                    T3ThreadItem(2, "assistant", "Compile check passed"),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long) =
+                    Outcome.Success(
+                        T3ThreadDto(
+                            threadId = threadId,
+                            projectId = "p1",
+                            title = "Fix CI",
+                            status = "running",
+                            lastPosition = 3,
+                            activeRunId = "run-9",
+                            items = listOf(
+                                T3ThreadItem(1, "user", "Run compile check"),
+                                T3ThreadItem(2, "assistant", "Compile check passed"),
+                                T3ThreadItem(3, "user", "Now run tests", clientRequestId = sentClientIds.lastOrNull()),
+                            ),
+                        ),
+                    )
+                override suspend fun pollEvents(target: T3MachineTarget, cursor: String?) =
+                    Outcome.Success(
+                        T3PollResult(
+                            nextCursor = "cur-2",
+                            truncated = cursor == null,
+                            events = listOf(
+                                T3MilestoneEvent("ev-1", "t1", "needs_input", "Approve PR merge?", 3, 1000L),
+                            ),
+                        ),
+                    )
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String) =
+                    Outcome.Success(T3ThreadDto("t2", projectId, title, "running", 1))
+                override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String): Outcome<String> {
+                    sentClientIds += clientRequestId
+                    return if (dropSendResponse) Outcome.Failure(KiraError.Network("dropped after apply"))
+                    else Outcome.Success("run-10")
+                }
+                override suspend fun interruptRun(target: T3MachineTarget, threadId: String, runId: String, stop: Boolean, clientRequestId: String) =
+                    Outcome.Success(Unit)
+            }
+
+            val policy = DestinationPolicy()
+            val machines = MachineService(store, secrets, transport, policy)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+
+            // Full access without explicit confirmation is refused
+            assertIs<Outcome.Failure>(
+                machines.pairMachine("Mac", "https://mac.ts.net/mcp", "env-mac-1", "cid-1", "tok-1", T3ModeLimit.FULL_ACCESS, confirmFullAccess = false),
+            )
+            val machine = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Mac", "https://mac.ts.net/mcp", "env-mac-1", "cid-1", "tok-1"),
+            ).value
+            assertEquals(T3ConnectionStatus.CONNECTED, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
+
+            // Spoofed environmentId triggers IDENTITY_MISMATCH
+            reportedEnvId = "env-evil-99"
+            assertEquals(T3ConnectionStatus.IDENTITY_MISMATCH, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
+            reportedEnvId = "env-mac-1"
+            assertEquals(T3ConnectionStatus.CONNECTED, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
+
+            // Monitor + poll truncation triggers full resync + deduplicated high-priority inbox item
+            val projection = T3Projection(store, machines, transport)
+            val monitor = T3Monitor(store, projection, KiraClock.System)
+            monitor.watch(machine.id, "t1", spaceId)
+            assertEquals(1, monitor.pollWatchedMachines())
+            assertEquals(1, threadListCalls) // truncated=true triggered refreshMachine
+            // Second poll with same eventId must dedupe to 0 new inbox items
+            assertEquals(0, monitor.pollWatchedMachines())
+            assertEquals("high", store.notifications.listActiveInbox().single().priority)
+
+            // Incremental cited delta summary
+            val summarizer = T3Summarizer(store, projection)
+            val delta = summarizer.summarizeChanges(machine.id, "t1")
+            assertEquals(listOf(1L, 2L), delta.citations)
+            assertTrue(delta.citedBullets.all { "[pos:" in it })
+            assertTrue("Mac" in summarizer.statusTableMarkdown())
+
+            // EffectBroker + T3EffectAdapter + crash-during-dispatch -> outcome_unknown -> reconcile -> reconciled_succeeded
+            val adapter = T3EffectAdapter(machines, transport)
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store), reconcilers = listOf(adapter))
+            val proposal = assertIs<Outcome.Success<Proposal>>(
+                broker.propose(
+                    EffectRequest(
+                        spaceId = spaceId,
+                        runId = null,
+                        kind = T3EffectAdapter.KIND_SEND,
+                        tool = "t3_send",
+                        target = "${machine.id}/t1",
+                        args = buildJsonObject {
+                            put("machine_id", machine.id)
+                            put("thread_id", "t1")
+                            put("message", "Now run tests")
+                        },
+                    ),
+                ),
+            ).value
+            assertIs<Proposal.NeedsApproval>(proposal)
+            assertIs<Outcome.Success<*>>(broker.approvalSheet.approve(proposal.effect.id))
+            dropSendResponse = true
+            val dispatched = assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(proposal.effect.id, adapter)).value
+            assertEquals(EffectState.OUTCOME_UNKNOWN, dispatched.state)
+            val reconciled = broker.reconcileUnknown()
+            assertEquals(ReconcileResult.SUCCEEDED, reconciled[proposal.effect.id])
+            assertEquals(EffectState.RECONCILED_SUCCEEDED.wire, store.effects.get(proposal.effect.id.value)!!.state)
+
+            // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
+            machines.removeMachine(machine.id)
+            assertNull(secrets.get(dev.kira.core.secrets.SecretRef("t3/${machine.id}")))
+            assertTrue(store.t3.listThreads(machine.id).isEmpty())
+            assertTrue(store.t3.listWatches().isEmpty())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+}

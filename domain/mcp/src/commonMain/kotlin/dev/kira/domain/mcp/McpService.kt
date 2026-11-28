@@ -1,0 +1,356 @@
+package dev.kira.domain.mcp
+
+import dev.kira.core.crypto.CanonicalJson
+import dev.kira.core.crypto.Sha256
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Mcp_server
+import dev.kira.core.database.db.Mcp_tool
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.core.secrets.SecretRef
+import dev.kira.core.secrets.SecretStore
+import dev.kira.domain.orchestrator.EffectClass
+import dev.kira.domain.orchestrator.KiraTool
+import dev.kira.domain.orchestrator.ToolContext
+import dev.kira.domain.orchestrator.ToolOutcome
+import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.tools.effects.DispatchResult
+import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.TaintSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+enum class McpTransportKind(val wire: String) { HTTP("http"), STDIO("stdio") }
+enum class McpAuthKind(val wire: String) { NONE("none"), HEADER("header"), OAUTH("oauth") }
+enum class McpToolPolicyKind(val wire: String) { ALLOW("allow"), ASK("ask"), DENY("deny") }
+
+data class McpToolSpec(
+    val name: String,
+    val description: String,
+    val inputSchema: JsonObject,
+    val annotations: JsonObject = JsonObject(emptyMap()),
+) {
+    /** Annotations are untrusted hints (ADR-018): treat tools as write-like unless explicitly readOnlyHint=true AND destructiveHint!=true. */
+    val isWriteLike: Boolean
+        get() {
+            val readOnly = annotations["readOnlyHint"]?.jsonPrimitive?.booleanOrNull == true
+            val destructive = annotations["destructiveHint"]?.jsonPrimitive?.booleanOrNull == true
+            return !readOnly || destructive
+        }
+}
+
+data class McpCallResult(
+    val text: String,
+    val structured: JsonObject = JsonObject(emptyMap()),
+    val isError: Boolean = false,
+)
+
+data class McpServerEndpoint(
+    val serverId: String,
+    val transport: McpTransportKind,
+    val endpoint: String,
+    val authKind: McpAuthKind,
+    val secretRef: SecretRef?,
+    val extraHeaders: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Hexagonal port implemented by `integrations/mcp-client` (T-R1-MCP-01).
+ * Supports Streamable HTTP (`2025-06-18`), raw JSON-RPC extensions (for T3 `events/poll`), and desktop stdio.
+ */
+interface McpClientPort {
+    suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject>
+    suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>>
+    suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult>
+    suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement>
+}
+
+/** Deterministic SHA-256 tool digest over canonical JSON of name, description, inputSchema, and annotations (AT-MCP-04). */
+object ToolDigest {
+    fun compute(spec: McpToolSpec): String {
+        val canonical = CanonicalJson.canonicalize(
+            buildJsonObject {
+                put("name", spec.name)
+                put("description", spec.description)
+                put("inputSchema", spec.inputSchema)
+                put("annotations", spec.annotations)
+            },
+        )
+        return Sha256.hex(canonical)
+    }
+}
+
+data class SyncToolsReport(
+    val discovered: Int,
+    val changedTools: List<String>,
+)
+
+/**
+ * MCP server management, digest pinning, per-space tool policy, auto-disable, and ToolRegistry binding
+ * (T-R1-MCP-02, AT-MCP-01..04).
+ */
+class McpServerService(
+    private val store: KiraStore,
+    private val secrets: SecretStore,
+    private val client: McpClientPort,
+    private val egressPolicy: DestinationPolicy,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun addServer(
+        label: String,
+        transport: McpTransportKind,
+        endpoint: String,
+        authKind: McpAuthKind = McpAuthKind.NONE,
+        secretToken: String? = null,
+    ): Outcome<Mcp_server> {
+        val id = store.newId()
+        if (transport == McpTransportKind.HTTP) {
+            val origin = Origin.parse(endpoint)
+                ?: return Outcome.Failure(KiraError.InvalidRequest("invalid MCP endpoint URL"))
+            if (origin.scheme != "https" && origin.host !in LOCAL_HOSTS) {
+                return Outcome.Failure(KiraError.Policy("remote MCP servers must use https"))
+            }
+        }
+        val secretRef = if (!secretToken.isNullOrEmpty()) {
+            val ref = SecretRef("mcp/$id")
+            secrets.put(ref, secretToken.encodeToByteArray())
+            ref.value
+        } else {
+            null
+        }
+        val row = store.mcp.addServer(
+            id = id,
+            label = label,
+            transport = transport.wire,
+            endpoint = endpoint,
+            authKind = authKind.wire,
+            secretRef = secretRef,
+        )
+        syncDestinations()
+        return Outcome.Success(row)
+    }
+
+    fun removeServer(serverId: String) {
+        val existing = store.mcp.getServer(serverId)
+        existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
+        store.mcp.removeServer(serverId)
+        syncDestinations()
+    }
+
+    fun listServers(): List<Mcp_server> = store.mcp.listServers()
+
+    fun syncDestinations() {
+        val origins = store.mcp.listServers()
+            .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
+            .mapNotNull { Origin.parse(it.endpoint) }
+            .toSet()
+        egressPolicy.allow(EgressPurpose.MCP, origins)
+    }
+
+    /** Discovers tools, computes canonical SHA-256 digests, and flags/resets any changed tool to `ask` (AT-MCP-04). */
+    suspend fun syncTools(serverId: String): Outcome<SyncToolsReport> {
+        val server = store.mcp.getServer(serverId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
+        if (server.quarantined != 0L) {
+            return Outcome.Failure(KiraError.Policy("MCP server is quarantined after restore; re-approve before connecting"))
+        }
+        val endpoint = server.toEndpoint()
+        return when (val listed = client.listTools(endpoint)) {
+            is Outcome.Failure -> {
+                store.mcp.recordFailure(serverId, listed.error.detail ?: "listTools failed", AUTO_DISABLE_THRESHOLD)
+                listed
+            }
+            is Outcome.Success -> {
+                store.mcp.recordSuccess(serverId)
+                val changed = mutableListOf<String>()
+                for (spec in listed.value) {
+                    val digest = ToolDigest.compute(spec)
+                    val prev = store.mcp.getTool(serverId, spec.name)
+                    val pinned = prev?.pinned_digest_sha256 ?: digest
+                    val isChanged = prev != null && pinned != digest
+                    if (isChanged) changed += spec.name
+                    store.mcp.upsertTool(
+                        serverId = serverId,
+                        toolName = spec.name,
+                        description = spec.description,
+                        inputSchemaJson = spec.inputSchema.toString(),
+                        annotationsJson = spec.annotations.toString(),
+                        digestSha256 = digest,
+                        pinnedDigestSha256 = pinned,
+                        digestChanged = isChanged,
+                        writeLike = spec.isWriteLike,
+                    )
+                }
+                Outcome.Success(SyncToolsReport(discovered = listed.value.size, changedTools = changed))
+            }
+        }
+    }
+
+    /** User reviews and accepts a changed tool digest, re-pinning it. */
+    fun approveDigest(serverId: String, toolName: String): Outcome<Unit> {
+        val tool = store.mcp.getTool(serverId, toolName)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP tool $serverId/$toolName"))
+        store.mcp.upsertTool(
+            serverId = serverId,
+            toolName = toolName,
+            description = tool.description,
+            inputSchemaJson = tool.input_schema_json,
+            annotationsJson = tool.annotations_json,
+            digestSha256 = tool.digest_sha256,
+            pinnedDigestSha256 = tool.digest_sha256,
+            digestChanged = false,
+            writeLike = tool.write_like != 0L,
+        )
+        return Outcome.Success(Unit)
+    }
+
+    fun setToolPolicy(spaceId: SpaceId, serverId: String, toolName: String, policy: McpToolPolicyKind) {
+        store.mcp.setPolicy(spaceId.value, serverId, toolName, policy.wire)
+    }
+
+    fun effectivePolicy(spaceId: SpaceId, tool: Mcp_tool): McpToolPolicyKind {
+        if (tool.digest_changed != 0L) return McpToolPolicyKind.ASK
+        val explicit = store.mcp.getPolicy(spaceId.value, tool.server_id, tool.tool_name)?.policy
+        if (explicit != null) {
+            return McpToolPolicyKind.entries.firstOrNull { it.wire == explicit } ?: McpToolPolicyKind.ASK
+        }
+        return McpToolPolicyKind.ASK
+    }
+
+    /** Registers all currently discovered tools from enabled, non-quarantined servers into [registry]. */
+    fun registerToolsInto(registry: ToolRegistry) {
+        for (server in store.mcp.listServers()) {
+            if (server.enabled == 0L || server.quarantined != 0L) continue
+            for (tool in store.mcp.listTools(server.id)) {
+                registry.register(McpKiraToolAdapter(server, tool))
+            }
+        }
+    }
+
+    /** Executor for approved `mcp.call` effects from `EffectBroker`. */
+    fun effectExecutor(): EffectExecutor = EffectExecutor { effect ->
+        val ceo = json.parseToJsonElement(effect.ceoJson).jsonObject
+        val args = ceo["args"]?.jsonObject ?: return@EffectExecutor DispatchResult.Failed("missing args")
+        val serverId = args["server_id"]?.jsonPrimitive?.contentOrNull
+            ?: return@EffectExecutor DispatchResult.Failed("missing server_id")
+        val toolName = args["tool_name"]?.jsonPrimitive?.contentOrNull
+            ?: return@EffectExecutor DispatchResult.Failed("missing tool_name")
+        val toolArgs = args["arguments"]?.jsonObject ?: JsonObject(emptyMap())
+        val server = store.mcp.getServer(serverId)
+            ?: return@EffectExecutor DispatchResult.Failed("server removed")
+        when (val res = client.callTool(server.toEndpoint(), toolName, toolArgs)) {
+            is Outcome.Success -> {
+                store.mcp.recordSuccess(serverId)
+                DispatchResult.Succeeded(res.value.text.take(MAX_OUTPUT_CHARS))
+            }
+            is Outcome.Failure -> {
+                store.mcp.recordFailure(serverId, res.error.detail ?: "call failed", AUTO_DISABLE_THRESHOLD)
+                when (res.error) {
+                    is KiraError.Network, is KiraError.Timeout -> DispatchResult.Unknown(res.error.detail ?: "network failure")
+                    else -> DispatchResult.Failed(res.error.detail ?: "MCP call failed")
+                }
+            }
+        }
+    }
+
+    private inner class McpKiraToolAdapter(
+        private val server: Mcp_server,
+        private val toolRow: Mcp_tool,
+    ) : KiraTool {
+        private val sanitizedServer = server.id.lowercase().replace(Regex("[^a-z0-9]"), "").take(12)
+        private val sanitizedTool = toolRow.tool_name.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").take(40)
+        override val name: String = "mcp_${sanitizedServer}_$sanitizedTool"
+        override val description: String = "[MCP:${server.label}] ${toolRow.description.take(240)}"
+        override val inputSchema: JsonObject = runCatching {
+            json.parseToJsonElement(toolRow.input_schema_json).jsonObject
+        }.getOrDefault(JsonObject(emptyMap()))
+        override val effectClass: EffectClass =
+            if (toolRow.write_like != 0L) EffectClass.EXTERNAL_WRITE else EffectClass.EXTERNAL_READ
+        override val scope: ToolScope = ToolScope.MCP
+
+        override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+            val latestServer = store.mcp.getServer(server.id)
+                ?: return ToolOutcome.Error("server_removed", "MCP server no longer exists")
+            if (latestServer.enabled == 0L || latestServer.quarantined != 0L) {
+                return ToolOutcome.Error("server_disabled", "MCP server ${latestServer.label} is disabled")
+            }
+            val latestTool = store.mcp.getTool(server.id, toolRow.tool_name) ?: toolRow
+            val policy = effectivePolicy(ctx.spaceId, latestTool)
+            if (policy == McpToolPolicyKind.DENY) {
+                return ToolOutcome.Error("policy_denied", "Tool ${toolRow.tool_name} is denied in this space")
+            }
+            val mustApprove = policy == McpToolPolicyKind.ASK || latestTool.digest_changed != 0L ||
+                (latestTool.write_like != 0L && ctx.isTainted)
+            if (mustApprove) {
+                return ToolOutcome.ProposedEffect(
+                    request = EffectRequest(
+                        spaceId = ctx.spaceId,
+                        runId = ctx.runId,
+                        kind = "mcp.call",
+                        tool = name,
+                        target = "${server.id}/${toolRow.tool_name}",
+                        args = buildJsonObject {
+                            put("server_id", server.id)
+                            put("tool_name", toolRow.tool_name)
+                            put("arguments", args)
+                        },
+                    ),
+                    displaySummary = "Call MCP tool ${toolRow.tool_name} on ${server.label}",
+                )
+            }
+            return when (val res = client.callTool(latestServer.toEndpoint(), toolRow.tool_name, args)) {
+                is Outcome.Failure -> {
+                    store.mcp.recordFailure(server.id, res.error.detail ?: "tool failed", AUTO_DISABLE_THRESHOLD)
+                    ToolOutcome.Error("mcp_error", res.error.detail ?: "MCP call failed")
+                }
+                is Outcome.Success -> {
+                    store.mcp.recordSuccess(server.id)
+                    val capped = res.value.text.take(MAX_OUTPUT_CHARS)
+                    val truncated = res.value.text.length > MAX_OUTPUT_CHARS
+                    ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("server", server.label)
+                            put("tool", toolRow.tool_name)
+                            put("text", capped)
+                            put("truncated", truncated)
+                            put("is_error", res.value.isError)
+                        },
+                        displayText = capped,
+                        tainted = true,
+                        taintSource = TaintSource.MCP_TOOL,
+                        provenanceRefs = listOf("mcp:${server.id}/${toolRow.tool_name}"),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun Mcp_server.toEndpoint() = McpServerEndpoint(
+        serverId = id,
+        transport = McpTransportKind.entries.first { it.wire == transport },
+        endpoint = endpoint,
+        authKind = McpAuthKind.entries.first { it.wire == auth_kind },
+        secretRef = secret_ref?.let(::SecretRef),
+    )
+
+    companion object {
+        const val MAX_OUTPUT_CHARS: Int = 32_000
+        const val AUTO_DISABLE_THRESHOLD: Long = 5L
+        private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+    }
+}

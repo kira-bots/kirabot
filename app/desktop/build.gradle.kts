@@ -16,6 +16,7 @@ dependencies {
     implementation(projects.platform.keystore)
     implementation(projects.platform.notifications)
     implementation(projects.platform.shareIn)
+    implementation(libs.koin.core)
     implementation(compose.desktop.currentOs)
 }
 

@@ -1,0 +1,39 @@
+package dev.kira.core.database
+
+import android.content.Context
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlSchema
+import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+
+/** SQLCipher 4 through `net.zetetic:sqlcipher-android` (architecture §5.1). */
+class AndroidEncryptedDriverFactory(private val context: Context) : EncryptedDriverFactory {
+    override val engine: String = "sqlcipher-android"
+
+    override fun open(name: String, key: StoreKey, schema: SqlSchema<QueryResult.Value<Unit>>): SqlDriver {
+        loadNativeLibrary
+        // sqlite3_key treats a 67-byte "x'<hex>'" value as a raw key, so no KDF runs on open.
+        val password = key.rawKeyLiteral().encodeToByteArray()
+        val factory = SupportOpenHelperFactory(password, null, true)
+        val driver = AndroidSqliteDriver(schema, context, name, factory)
+        try {
+            StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
+        } catch (t: Throwable) {
+            driver.close()
+            throw t
+        } finally {
+            password.fill(0)
+        }
+        return driver
+    }
+
+    override fun delete(name: String) {
+        context.deleteDatabase(name)
+    }
+
+    private companion object {
+        const val CIPHER_VERSION_QUERY = "PRAGMA cipher_version"
+        val loadNativeLibrary: Unit by lazy { System.loadLibrary("sqlcipher") }
+    }
+}

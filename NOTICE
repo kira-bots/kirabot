@@ -1,0 +1,9 @@
+Kira
+Copyright 2026 The Kira authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The name "Kira" and the Kira icon are not licensed under the Apache License.
+
+Third-party components and their licenses are listed in THIRD_PARTY_NOTICES.md,
+which is generated from the resolved dependency graph before each release
+(docs/production-plan/tasks/integrations-and-release.md, T-R1-REL-01).

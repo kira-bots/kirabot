@@ -1,0 +1,103 @@
+package dev.kira.buildlogic
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class ModuleRulesTest {
+    private fun ok(from: String, to: String, config: String = "commonMainImplementation") =
+        assertNull(ModuleRules.checkProject(from, to, config), "$from -> $to should be allowed")
+
+    private fun bad(from: String, to: String, config: String = "commonMainImplementation") =
+        assertNotNull(ModuleRules.checkProject(from, to, config), "$from -> $to should be rejected")
+
+    @Test fun uiMayUseDomainDesignSystemAndValueTypes() {
+        ok(":ui:feature-chat", ":domain:conversations")
+        ok(":ui:feature-chat", ":ui:designsystem")
+        ok(":ui:feature-chat", ":core:model")
+    }
+
+    @Test fun uiMayNotReachStorageNetworkAdaptersOrOtherFeatures() {
+        bad(":ui:feature-chat", ":core:database")
+        bad(":ui:feature-chat", ":core:net")
+        bad(":ui:feature-chat", ":providers:openai")
+        bad(":ui:feature-chat", ":integrations:t3code")
+        bad(":ui:feature-chat", ":ui:feature-memory")
+        bad(":ui:designsystem", ":ui:feature-chat")
+    }
+
+    @Test fun domainDependsOnlyOnCoreAndDomain() {
+        ok(":domain:orchestrator", ":core:model")
+        ok(":domain:orchestrator", ":domain:providers")
+        bad(":domain:orchestrator", ":providers:anthropic")
+        bad(":domain:orchestrator", ":platform:audio")
+        bad(":domain:orchestrator", ":ui:designsystem")
+    }
+
+    @Test fun coreIsTheBottomLayer() {
+        ok(":core:database", ":core:crypto")
+        bad(":core:database", ":domain:memory")
+    }
+
+    @Test fun adaptersImplementDomainInterfaces() {
+        ok(":providers:openai", ":core:net")
+        ok(":providers:openai", ":domain:providers")
+        ok(":integrations:t3code", ":domain:t3")
+        ok(":platform:audio", ":domain:voice")
+        bad(":providers:openai", ":integrations:mcp-client")
+        bad(":platform:audio", ":ui:feature-voice")
+    }
+
+    @Test fun appIsTheCompositionRoot() {
+        ok(":app:shared", ":providers:openai")
+        ok(":app:shared", ":core:database")
+        ok(":app:android", ":app:shared", "implementation")
+    }
+
+    @Test fun testOnlyModulesStayInTests() {
+        ok(":domain:memory", ":core:testing", "commonTestImplementation")
+        ok(":ui:feature-chat", ":testing:fixtures", "desktopTestImplementation")
+        bad(":domain:memory", ":core:testing")
+        bad(":app:shared", ":testing:fixtures")
+        ok(":testing:eval", ":testing:fixtures", "implementation")
+        bad(":testing:eval", ":app:shared", "implementation")
+    }
+
+    @Test fun onlyCoreNetMayUseKtorEngines() {
+        assertNull(ModuleRules.checkExternal(":core:net", "io.ktor", "ktor-client-okhttp", "androidMainImplementation"))
+        assertNotNull(ModuleRules.checkExternal(":providers:openai", "io.ktor", "ktor-client-okhttp", "jvmMainImplementation"))
+        assertNotNull(ModuleRules.checkExternal(":app:shared", "io.ktor", "ktor-client-darwin-jvm", "iosMainImplementation"))
+        assertNull(ModuleRules.checkExternal(":providers:openai", "io.ktor", "ktor-client-core", "commonMainImplementation"))
+        assertNull(ModuleRules.checkExternal(":providers:openai", "io.ktor", "ktor-client-mock", "commonTestImplementation"))
+    }
+}
+
+class EgressRuleTest {
+    @Test fun findsConstructorsAndDslBuilders() {
+        val src = """
+            package x
+            val a = HttpClient(OkHttp)
+            val b = HttpClient {
+                expectSuccess = true
+            }
+            val c = io.ktor.client.HttpClient()
+        """.trimIndent()
+        assertEquals(listOf(2, 3, 6), EgressRule.findConstructions(src))
+    }
+
+    @Test fun ignoresTypesCommentsStringsAndSimilarNames() {
+        val src = """
+            fun client(): HttpClient {
+                return broker.client()
+            }
+            val x: HttpClient = broker.client()
+            // HttpClient(OkHttp) in a comment
+            /* HttpClient { } */
+            val s = "HttpClient()"
+            val cfg = HttpClientConfig<Nothing>()
+            class Wrapper(private val client: HttpClient)
+        """.trimIndent()
+        assertEquals(emptyList(), EgressRule.findConstructions(src))
+    }
+}

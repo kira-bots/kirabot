@@ -1,0 +1,20 @@
+title = "Kira gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Build output, caches and dependency checksums (public hashes) are not sources."
+paths = [
+  '''(^|/)build/''',
+  '''(^|/)\.gradle/''',
+  '''(^|/)\.kotlin/''',
+  '''gradle/verification-metadata\.xml''',
+]
+
+[[allowlists]]
+description = "Planning IDs such as AT-VOICE-FAULT-01 match the generic-api-key shape."
+regexTarget = "secret"
+regexes = [
+  '''^(AT|R|F|T|ADR|MF|K)-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,3}$''',
+]

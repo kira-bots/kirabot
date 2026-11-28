@@ -1,0 +1,80 @@
+pluginManagement {
+    includeBuild("build-logic")
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+    }
+}
+
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+
+rootProject.name = "kira"
+
+// Module layout and dependency rules: docs/production-plan/phase-1-architecture.md §2 and CONTRIBUTING.md.
+include(":core:model")
+include(":core:common")
+include(":core:database")
+include(":core:crypto")
+include(":core:secrets")
+include(":core:net")
+include(":core:logging")
+include(":core:testing")
+include(":domain:conversations")
+include(":domain:orchestrator")
+include(":domain:tools")
+include(":domain:memory")
+include(":domain:providers")
+include(":domain:voice")
+include(":domain:t3")
+include(":domain:mcp")
+include(":domain:notifications")
+include(":domain:backup")
+include(":domain:usage")
+include(":providers:openai")
+include(":providers:anthropic")
+include(":providers:gemini")
+include(":providers:openai-compatible")
+include(":integrations:t3code")
+include(":integrations:mcp-client")
+include(":platform:audio")
+include(":platform:notifications")
+include(":platform:calendar")
+include(":platform:keystore")
+include(":platform:background")
+include(":platform:share-in")
+include(":platform:pdf")
+include(":ui:designsystem")
+include(":ui:feature-onboarding")
+include(":ui:feature-chat")
+include(":ui:feature-search")
+include(":ui:feature-voice")
+include(":ui:feature-machines")
+include(":ui:feature-inbox")
+include(":ui:feature-memory")
+include(":ui:feature-settings")
+include(":ui:feature-mcp")
+include(":testing:fixtures")
+include(":app:shared")
+include(":app:android")
+include(":app:desktop")

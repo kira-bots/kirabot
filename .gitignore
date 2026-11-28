@@ -1,0 +1,36 @@
+# Gradle and Kotlin
+.gradle/
+build/
+.kotlin/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.fleet/
+
+# Android
+local.properties
+*.keystore
+*.jks
+captures/
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcworkspace/xcuserdata/
+app/ios/Pods/
+
+# macOS
+.DS_Store
+
+# Secrets: never committed (see CONTRIBUTING.md and docs/production-plan/ci-and-testing.md)
+.env
+.env.*
+*.p8
+*.p12
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+secrets.properties

@@ -1,0 +1,47 @@
+# Continuous integration
+
+Owner: Opus 5.5. Date: 2026-11-28 (Africa/Cairo). Status: workflows written and checked locally (`actionlint`, the policy script, gitleaks). Repository: [kira-bots/kirabot](https://github.com/kira-bots/kirabot).
+
+This describes the workflows that exist today. The full pipeline design is in [ci-and-testing.md](../production-plan/ci-and-testing.md); workflows for UI, nightly-live, release and catalog are added by T-R1-CI-02, T-R1-CI-03 and T-R1-REL-*.
+
+## Workflows
+
+| Workflow | Trigger | Jobs |
+| --- | --- | --- |
+| [`pr.yml`](../../.github/workflows/pr.yml) | `pull_request`, every push, manual | `policy` (workflow policy script and actionlint), `secret-scan` (pinned gitleaks over full history), `jvm` (`./gradlew build checkAll` on ubuntu-24.04: Android, desktop and JVM targets, module rules, egress rule, unit tests), `apple` (iOS simulator tests and the `KiraShared` framework link on macos-15) |
+| [`integration.yml`](../../.github/workflows/integration.yml) | `pull_request`, `merge_group`, pushes to `main`, manual | `security` (egress broker suites: SSRF vectors, DNS rebinding against real OkHttp, allowlist enforcement) and `store-durability` (1,000 SIGKILL iterations against the encrypted JVM store). Further suites join as their tasks land. |
+
+## Policies
+
+The [policy script](../../testing/ci/check_workflows.py) enforces these rules (it has a `--self-test`):
+
+- No `pull_request_target` trigger anywhere.
+- Every action is pinned to a full commit SHA, with the tag in a comment. Docker images are pinned by digest.
+- Every workflow declares top-level `permissions:`. Today all workflows use `contents: read`.
+- PR and merge-queue workflows reference no secrets. Fork PRs therefore run the same checks and receive nothing.
+
+Other rules:
+
+- Checkouts use `persist-credentials: false`.
+- The gitleaks binary is downloaded at a pinned version and its SHA-256 is verified before it runs. Findings are redacted in logs.
+- The Gradle cache is written only from `main`. PR runs read it.
+- Failed jobs upload test reports for 7 days. Reports contain test names and assertion messages, never secrets: tests use no real credentials.
+- A flaky test is quarantined only with a `flaky` label and a tracked issue. It is never silently skipped.
+
+## Required checks for `main` (to configure once the repository is on GitHub)
+
+`pr / Workflow policy and lint`, `pr / Secret scan`, `pr / Build, rules and tests (Android, desktop, JVM)`, `pr / iOS simulator tests and framework`, `integration / Security suites (egress, SSRF, DNS rebinding)`, `integration / Store durability (1,000 SIGKILL iterations)`. Then turn on the merge queue, protect tags, and allow no direct pushes to `main`.
+
+## Running the same checks locally
+
+```bash
+./gradlew build checkAll
+```
+
+```bash
+python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
+```
+
+```bash
+testing/ci/gitleaks.sh
+```

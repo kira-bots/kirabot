@@ -1,0 +1,44 @@
+# R1 implementation status
+
+Owner: Opus 5.5 (High). Started: 2026-11-28 (Africa/Cairo), after the user authorized R1 implementation.
+
+This page records what exists in the repository, with the evidence for each claim. "Done" means the task's acceptance and DoD are met, with evidence linked. Statuses:
+
+- **Not started**
+- **In progress**
+- **Done locally**: built and tested on this Mac only. The CI workflows have not run on GitHub yet.
+- **Done**: CI evidence on GitHub.
+
+Nothing on this page has been checked on a physical device.
+
+## Environment used for local evidence
+
+| Item | Value |
+| --- | --- |
+| Host | Apple Silicon Mac, macOS 27.0 |
+| JDK | Homebrew OpenJDK 21.0.11 |
+| Xcode | 27.0 (27A266a) |
+| Android SDK | compile platform 37, build tools 36.1.0 |
+| Gradle | 9.9.3 (wrapper with SHA-256 verification) |
+
+## Wave 0 and wave 1
+
+| Task | Status | Evidence and notes |
+| --- | --- | --- |
+| T-R1-PLAT-01 Repository and module skeleton | Done locally | `./gradlew build checkAll` passes on macOS for all targets (Android, iOS device and simulator, JVM desktop), with tests running on the JVM, Android host and iOS simulator. The rule checkers have unit tests, and they caught a real bug in their own wiring during setup. Remaining: run on `ubuntu-24.04` and `macos-15` CI; generate `gradle/verification-metadata.xml` once the dependency set settles; ktlint and detekt are not yet wired in (see deviations). |
+| T-R1-SEC-03 Egress broker | In progress | 21 tests pass on the JVM; the same common suites (all except the real-OkHttp DNS tests) pass on the iOS simulator. `core/net`: destination policy, SSRF guard, IP classifier, egress log, URL reader with per-hop checks, and OkHttp DNS pinning. Tests cover SSRF vectors, DNS rebinding against real OkHttp, allowlist and purpose enforcement, revocation, redirects and log contents. Remaining: the persistent `egress_log` sink (needs T-R1-DATA-02), and certificate pinning for the static domain (needs the domain). |
+| T-R1-CI-01 PR and integration CI | In progress | [`pr.yml`, `integration.yml`](../dev/ci.md). Checked locally with actionlint, the policy self-test and gitleaks. Not yet run on GitHub. Branch protection waits for the GitHub repository. |
+| T-R1-PLAT-02 Application shells | In progress | Android (single activity), desktop window and the iOS `KiraShared` framework entry point all compile. Not yet done: the Xcode host project, flavors, launch checks and the floors document. |
+| T-R1-DATA-01 Encrypted store spike | In progress | [Spike report](../dev/spikes/data-01.md). JVM (SQLite3MC) and Android 16 emulator (SQLCipher 4.20.0) pass the full contract. iOS fails closed until a cipher library is linked; that is the remaining work. Finding: Arabic search needs Kira-side normalization. |
+| T-R1-SEC-01 Secret storage | Not started | |
+
+## Deviations from the plan, with reasons
+
+| Plan said | Done instead | Reason |
+| --- | --- | --- |
+| Monorepo root `kira/` with user docs in `docs/` | The existing `kirabot` folder is the repository root. Planning documents stay in `docs/`. Developer docs go in `docs/dev/`, user docs in `docs/user/`. | Keeps planning history and IDs where they are, and the planning links keep working. |
+| `compileSdk` matched `targetSdk` | `compileSdk` 37, `targetSdk` 36 | The Compose 1.12 AndroidX artifacts require compile SDK 37. Target stays at 36 until the platform behavior changes are reviewed. |
+| AGP "latest stable compatible with Kotlin 2.4" | AGP 9.5.3 with `com.android.kotlin.multiplatform.library` | AGP 9 requires the KMP-specific Android library plugin. The Android app module is Android-only, as AGP 9 requires. |
+| ktlint and detekt in T-R1-PLAT-01 | Deferred inside PLAT-01 | detekt 1.23.8 targets Kotlin 2.0, and 2.0.0 is still an alpha. The rule checkers that guard the architecture (module rules, egress choke point) are in place. Lint tools are added before PLAT-01 is marked Done. |
+| `EgressBroker.client(purpose, destination)` | Same, plus `urlReader()` for untrusted URLs | `url_read` has no fixed destination. It gets its own SSRF-guarded engine instead. |
+| SSRF pinning on all platforms | Pinning on Android and the JVM desktop (including macOS). iOS checks before every hop. | `NSURLSession` does not accept resolved addresses. This was the planned fallback. The residual DNS-rebinding window on iOS is tracked under T-R1-SEC-03. |

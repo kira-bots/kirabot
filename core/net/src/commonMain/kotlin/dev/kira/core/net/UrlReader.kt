@@ -1,0 +1,101 @@
+package dev.kira.core.net
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import io.ktor.client.HttpClient
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import io.ktor.http.takeFrom
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.io.Buffer
+import kotlinx.io.readByteArray
+
+class UrlReadResult(
+    val finalUrl: String,
+    val status: Int,
+    val contentType: String?,
+    val body: ByteArray,
+    val truncated: Boolean,
+    val redirects: Int,
+)
+
+/**
+ * Fetches untrusted URLs for the `url_read` tool. Each hop, including every redirect target, passes the SSRF
+ * guard before a connection is made; at most [maxRedirects] redirects are followed and at most [maxBodyBytes]
+ * are read. Content from here is untrusted and is tainted by the caller.
+ */
+class UrlReader internal constructor(
+    private val client: HttpClient,
+    private val maxRedirects: Int,
+    private val maxBodyBytes: Long,
+) {
+    suspend fun read(url: String): Outcome<UrlReadResult> {
+        var current = runCatching { Url(url) }.getOrNull()
+            ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
+        var redirects = 0
+        while (true) {
+            if (current.user != null || current.password != null) {
+                return Outcome.Failure(KiraError.Policy("credentials in URL"))
+            }
+            val outcome = try {
+                client.prepareGet(current).execute { response ->
+                    val status = response.status.value
+                    val location = response.headers[HttpHeaders.Location]
+                    if (status in 300..399 && location != null) {
+                        Hop.Redirect(URLBuilder(current).takeFrom(location).build())
+                    } else {
+                        val channel = response.bodyAsChannel()
+                        val buffer = ByteArray(8 * 1024)
+                        val out = Buffer()
+                        var truncated = false
+                        while (true) {
+                            val n = channel.readAvailable(buffer, 0, buffer.size)
+                            if (n == -1) break
+                            val room = maxBodyBytes - out.size
+                            if (n > room) {
+                                out.write(buffer, 0, room.toInt())
+                                truncated = true
+                                break
+                            }
+                            out.write(buffer, 0, n)
+                        }
+                        Hop.Done(
+                            UrlReadResult(
+                                finalUrl = current.toString(),
+                                status = status,
+                                contentType = response.headers[HttpHeaders.ContentType],
+                                body = out.readByteArray(),
+                                truncated = truncated,
+                                redirects = redirects,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                return Outcome.Failure(t.toKiraError())
+            }
+            when (outcome) {
+                is Hop.Done -> return Outcome.Success(outcome.result)
+                is Hop.Redirect -> {
+                    redirects++
+                    if (redirects > maxRedirects) {
+                        return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
+                    }
+                    current = outcome.target
+                }
+            }
+        }
+    }
+
+    private sealed interface Hop {
+        class Done(val result: UrlReadResult) : Hop
+
+        class Redirect(val target: Url) : Hop
+    }
+}

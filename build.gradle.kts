@@ -1,0 +1,17 @@
+// Plugins are declared here (not applied) so build-logic's compileOnly plugin classes share one classloader.
+plugins {
+    alias(libs.plugins.kotlin.multiplatform) apply false
+    alias(libs.plugins.kotlin.jvm) apply false
+    alias(libs.plugins.kotlin.serialization) apply false
+    alias(libs.plugins.compose.compiler) apply false
+    alias(libs.plugins.compose.multiplatform) apply false
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.kmp.library) apply false
+}
+
+tasks.register("checkAll") {
+    group = "verification"
+    description = "Runs the build-logic unit tests and every module's check task."
+    dependsOn(gradle.includedBuild("build-logic").task(":convention:test"))
+    dependsOn(subprojects.filter { it.buildFile.exists() }.map { "${it.path}:check" })
+}

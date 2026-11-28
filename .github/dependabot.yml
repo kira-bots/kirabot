@@ -1,0 +1,18 @@
+# Update PRs are reviewed by a human and never auto-merged (architecture §2).
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      kotlin-and-compose:
+        patterns:
+          - "org.jetbrains.kotlin*"
+          - "org.jetbrains.compose*"
+          - "com.android.tools.build*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

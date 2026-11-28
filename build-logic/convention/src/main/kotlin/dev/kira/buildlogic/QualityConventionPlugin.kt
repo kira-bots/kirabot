@@ -1,0 +1,123 @@
+package dev.kira.buildlogic
+
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.Plugin
+import org.gradle.api.Project
+import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.ProjectDependency
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.plugins.BasePlugin
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.kotlin.dsl.register
+
+/** Applies Kira's structural checks to a module and wires them into `check`. */
+class QualityConventionPlugin : Plugin<Project> {
+    override fun apply(target: Project): Unit = with(target) {
+        pluginManager.apply(BasePlugin::class.java)
+        // Captured here: inside a task's configure block, `path` would be the task's path.
+        val modulePath = path
+
+        val declared = provider {
+            val suffixes = listOf("Api", "Implementation", "CompileOnly", "RuntimeOnly")
+            val roots = setOf("api", "implementation", "compileOnly", "runtimeOnly")
+            configurations
+                .filter { c -> c.name in roots || suffixes.any { c.name.endsWith(it) } }
+                .flatMap { c ->
+                    c.dependencies.mapNotNull { d ->
+                        when (d) {
+                            is ProjectDependency -> "${c.name}|project|${d.path}"
+                            is ExternalModuleDependency -> "${c.name}|module|${d.group}:${d.name}"
+                            else -> null
+                        }
+                    }
+                }
+                .distinct()
+                .sorted()
+        }
+
+        val moduleRules = tasks.register<CheckModuleRulesTask>("checkModuleRules") {
+            group = "verification"
+            description = "Fails when this module breaks the dependency rules in architecture §2."
+            projectPath.set(modulePath)
+            declaredDependencies.set(declared)
+            report.set(layout.buildDirectory.file("reports/kira/module-rules.txt"))
+        }
+
+        val egress = tasks.register<CheckEgressChokePointTask>("checkEgressChokePoint") {
+            group = "verification"
+            description = "Fails when HttpClient is constructed outside :core:net."
+            projectPath.set(modulePath)
+            sources.from(fileTree("src") { include("**/*.kt") })
+            report.set(layout.buildDirectory.file("reports/kira/egress-choke-point.txt"))
+        }
+
+        tasks.named("check") { dependsOn(moduleRules, egress) }
+    }
+}
+
+@CacheableTask
+abstract class CheckModuleRulesTask : DefaultTask() {
+    @get:Input abstract val projectPath: Property<String>
+
+    @get:Input abstract val declaredDependencies: ListProperty<String>
+
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun run() {
+        val from = projectPath.get()
+        val violations = declaredDependencies.get().mapNotNull { entry ->
+            val (configuration, kind, coordinate) = entry.split('|', limit = 3)
+            when (kind) {
+                "project" -> ModuleRules.checkProject(from, coordinate, configuration)
+                else -> {
+                    val (group, name) = coordinate.split(':', limit = 2)
+                    ModuleRules.checkExternal(from, group, name, configuration)
+                }
+            }
+        }
+        report.get().asFile.writeText(violations.joinToString("\n", postfix = if (violations.isEmpty()) "" else "\n"))
+        if (violations.isNotEmpty()) {
+            throw GradleException("Module rule violations:\n" + violations.joinToString("\n") { "  - $it" })
+        }
+    }
+}
+
+@CacheableTask
+abstract class CheckEgressChokePointTask : DefaultTask() {
+    @get:Input abstract val projectPath: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun run() {
+        val violations = if (projectPath.get() == ModuleRules.NET) {
+            emptyList()
+        } else {
+            sources.files.sorted().flatMap { file ->
+                EgressRule.findConstructions(file.readText()).map { line -> "${file.path}:$line" }
+            }
+        }
+        report.get().asFile.writeText(violations.joinToString("\n"))
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "HttpClient may be constructed only in ${ModuleRules.NET} (the egress broker). Found:\n" +
+                    violations.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+}

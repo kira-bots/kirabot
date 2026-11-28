@@ -89,7 +89,7 @@ class QualityAndBenchmarkSuitesTest {
             // 3. Deterministic T0 routing bilingual check (EN + AR)
             val rCalc = DeterministicRouter.route("145 * 22")
             assertTrue(rCalc is T0Decision.PureMath)
-            val rT3 = DeterministicRouter.route("Check status on my T3 machine threads", knownT3Machines = listOf("Mac"))
+            val rT3 = DeterministicRouter.route("Check status on my T3 machine threads")
             assertTrue(rT3 is T0Decision.ProceedToModel && rT3.heuristicPlan.t3Machines.isNotEmpty())
             val rMemAr = DeterministicRouter.route("هل تتذكر ما قلته لك عن القاهرة؟")
             assertTrue(rMemAr is T0Decision.ProceedToModel && rMemAr.heuristicPlan.retrieveMemory)

@@ -15,6 +15,8 @@ import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.TaintSource
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -265,14 +267,14 @@ class TodayBuilder(
     }
 }
 
-/** Read-only device calendar tool (T-R1-TOOL-03, product spec N-07). Never auto-saves results to memory. */
+/** Read-only device calendar tool (T-R1-TOOL-03, product spec N-07, Issue #17). Always marks results tainted. */
 class CalendarReadTool(
     private val calendar: CalendarPort,
     private val clock: KiraClock = KiraClock.System,
 ) : KiraTool {
     override val name = "calendar_read"
     override val description = "Read upcoming events from the user's device calendars (read-only)."
-    override val effectClass = EffectClass.READ
+    override val effectClass = EffectClass.EXTERNAL_READ
     override val scope = ToolScope.CALENDAR
     override val inputSchema = buildJsonObject {
         put("type", "object")
@@ -308,12 +310,14 @@ class CalendarReadTool(
                 },
                 displayText = if (res.value.isEmpty()) "No events in the next $days days."
                 else res.value.joinToString("\n") { "- ${it.title} (${it.calendarName})" },
+                tainted = true,
+                taintSource = TaintSource.CALENDAR,
             )
         }
     }
 }
 
-/** Local reminder creation tool wired to [ReminderService] (T-R1-TOOL-01 & T-R1-NOTIF-02). */
+/** Local reminder creation tool wired to [ReminderService] (T-R1-TOOL-01 & T-R1-NOTIF-02, Issue #17). */
 class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
     override val name = "reminder_create"
     override val description = "Create a local reminder at a specific local date/time and IANA timezone."
@@ -335,6 +339,12 @@ class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
         val localIso = args["local_iso"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val tz = args["timezone"]?.jsonPrimitive?.contentOrNull ?: "UTC"
         val notes = args["notes"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.reminder_create", name, "${ctx.spaceId.value}/$title", args),
+                displaySummary = "Create reminder \"$title\" at $localIso ($tz)",
+            )
+        }
         return when (val created = reminders.create(ctx.spaceId, title, localIso, tz, notes)) {
             is Outcome.Failure -> ToolOutcome.Error("reminder_error", created.error.detail ?: "failed to create reminder")
             is Outcome.Success -> ToolOutcome.Result(

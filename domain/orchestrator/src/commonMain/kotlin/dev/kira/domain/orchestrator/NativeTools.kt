@@ -11,6 +11,7 @@ import dev.kira.domain.memory.MemoryService
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.tools.HtmlReadability
 import dev.kira.domain.tools.SafeCalculator
+import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -223,7 +224,22 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
         val display = args["display"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: "$subject $predicate: $value"
         val sensitive = args["sensitive"]?.jsonPrimitive?.booleanOrNull ?: false
-        return when (val saved = memoryService.saveExplicit(
+        // In tainted runs, require explicit user approval before even queuing a memory candidate (Issue #17).
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.memory_save",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/$subject/$predicate",
+                    args = args,
+                ),
+                displaySummary = "Save memory candidate: $display",
+            )
+        }
+        // Model-initiated memory saves NEVER become EXPLICIT/ACTIVE without user confirmation (Issue #17).
+        return when (val saved = memoryService.saveFromTool(
             spaceId = ctx.spaceId,
             type = type,
             subject = subject,
@@ -239,14 +255,14 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
                     put("status", saved.value.status.wire)
                     put("scope", saved.value.scope.wire)
                 },
-                displayText = "Saved [m:${saved.value.id}] (${saved.value.status.wire}): ${saved.value.displayText}",
+                displayText = "Saved candidate [m:${saved.value.id}] (${saved.value.status.wire}): ${saved.value.displayText}",
                 provenanceRefs = listOf("m:${saved.value.id}"),
             )
         }
     }
 }
 
-/** Local notes & checklists tools (T-R1-TOOL-01). */
+/** Local notes & checklists tools (T-R1-TOOL-01, Issue #17). */
 class NoteCreateTool(private val store: KiraStore) : KiraTool {
     override val name = "note_create"
     override val description = "Create a local note in the current space."
@@ -261,6 +277,12 @@ class NoteCreateTool(private val store: KiraStore) : KiraTool {
         val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (title.isEmpty()) return ToolOutcome.Error("invalid_args", "title is required")
         val body = args["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.note_create", name, "${ctx.spaceId.value}/$title", args),
+                displaySummary = "Create note \"$title\"",
+            )
+        }
         val note = store.notes.createNote(ctx.spaceId.value, title, body)
         return ToolOutcome.Result(
             data = buildJsonObject { put("id", note.id); put("title", note.title) },
@@ -319,6 +341,12 @@ class ChecklistAddTool(private val store: KiraStore) : KiraTool {
         val noteId = args["note_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val text = args["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (noteId.isEmpty() || text.isEmpty()) return ToolOutcome.Error("invalid_args", "note_id and text are required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.checklist_add", name, "${ctx.spaceId.value}/$noteId", args),
+                displaySummary = "Add checklist item to note $noteId",
+            )
+        }
         return runCatching { store.notes.addChecklistItem(ctx.spaceId.value, noteId, text) }.fold(
             onSuccess = { item ->
                 ToolOutcome.Result(
@@ -374,6 +402,13 @@ class UrlReadTool(private val broker: EgressBroker) : KiraTool {
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (url.isEmpty()) return ToolOutcome.Error("invalid_args", "url is required")
+        // Block covert exfiltration through url_read after untrusted content or private data access (Issue #17).
+        if (ctx.isTainted || ctx.privateDataAccessed) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "web.url_read", name, url.take(200), args),
+                displaySummary = "Fetch external URL after private/untrusted context: $url",
+            )
+        }
         val reader = broker.urlReader(maxRedirects = 5, maxBodyBytes = 2L * 1024 * 1024)
         return when (val res = reader.read(url)) {
             is Outcome.Failure -> ToolOutcome.Error("url_read_blocked", res.error.detail ?: "URL could not be read")

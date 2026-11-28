@@ -34,6 +34,7 @@ data class ToolContext(
     val chatId: ChatId,
     val runId: RunId,
     val isTainted: Boolean,
+    val privateDataAccessed: Boolean = false,
 )
 
 sealed interface ToolOutcome {
@@ -81,7 +82,7 @@ class ToolRegistry(initial: Collection<KiraTool> = emptyList()) {
     }
 
     fun register(tool: KiraTool) {
-        require(tool.name.matches(NAME_REGEX)) { "tool name must be snake_case/dot/dash: ${tool.name}" }
+        require(tool.name.matches(NAME_REGEX)) { "tool name must match ^[a-z][a-z0-9_-]{1,63}$: ${tool.name}" }
         lock.withLock { tools[tool.name] = tool }
     }
 
@@ -102,6 +103,7 @@ class ToolRegistry(initial: Collection<KiraTool> = emptyList()) {
     fun allNames(): List<String> = lock.withLock { tools.keys.sorted() }
 
     companion object {
-        private val NAME_REGEX = Regex("^[a-z][a-z0-9_.-]{1,63}$")
+        // Matches OpenAI & Anthropic tool name constraints (no dots, max 64 chars, Issue #27).
+        private val NAME_REGEX = Regex("^[a-z][a-z0-9_-]{1,63}$")
     }
 }

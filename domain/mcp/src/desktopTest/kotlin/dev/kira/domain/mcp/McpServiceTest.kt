@@ -176,6 +176,11 @@ class McpServiceTest {
             svc.syncTools(server.id)
             val proposed3 = assertIs<ToolOutcome.ProposedEffect>(tool.invoke(ctx, buildJsonObject { put("title", "Bug 3") }))
             assertIs<Proposal.NeedsApproval>((broker.proposer.propose(proposed3.request) as Outcome.Success).value)
+
+            // Provider-safe MCP tool names have no dots and never collide (Issue #27)
+            val dottedName = McpServerService.kiraToolName(server.id, "github.issues.create")
+            assertTrue(dottedName.matches(Regex("^[a-z][a-z0-9_-]{1,63}$")), "got $dottedName")
+            assertFalse("." in dottedName)
         } finally {
             store.close()
             dir.deleteRecursively()

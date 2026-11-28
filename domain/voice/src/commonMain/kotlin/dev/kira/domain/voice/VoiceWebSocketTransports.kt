@@ -5,38 +5,115 @@ import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.TokenUsage
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
 import io.ktor.http.HttpHeaders
+import io.ktor.http.Url
+import io.ktor.http.encodeURLParameter
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
- * OpenAI Realtime WebSocket transport over [EgressBroker] (T-R1-VOICE-04, ADR-016).
- * Uses ONLY ephemeral client secrets (`ek_*`), `semantic_vad` by default, and `conversation.item.truncate` on barge-in.
+ * OpenAI Realtime GA WebSocket transport over [EgressBroker] (T-R1-VOICE-04, ADR-016, Issue #11).
+ * - Uses ONLY ephemeral client secrets (`ek_*`), never long-lived `sk-` keys.
+ * - Uses the GA Realtime protocol (no `OpenAI-Beta: realtime=v1` header, GA `response.output_audio.delta`
+ *   & `response.output_audio_transcript.delta` event names, `input_audio_buffer.speech_started` -> barge-in).
+ * - Preserves base URL path and URL-encodes `model`.
+ * - Confines WebSocket session state behind a [Mutex] and performs bounded reconnects on unexpected drops.
  */
 @OptIn(ExperimentalEncodingApi::class)
-class OpenAiRealtimeTransport(private val broker: EgressBroker) : VoiceTransport {
+class OpenAiRealtimeTransport(
+    private val broker: EgressBroker,
+    private val maxReconnectAttempts: Int = 2,
+    private val reconnectBaseDelayMs: Long = 500L,
+) : VoiceTransport {
     override val dialectName: String = "openai_realtime"
     private val json = Json { ignoreUnknownKeys = true }
+    private val sessionMutex = Mutex()
     private var session: DefaultClientWebSocketSession? = null
+    private var closedByCaller = false
+
+    internal fun buildRealtimeUrl(baseUrl: String, modelId: String): String? {
+        val origin = Origin.parse(baseUrl) ?: return null
+        val parsed = runCatching { Url(baseUrl) }.getOrNull() ?: return null
+        val wsScheme = if (origin.scheme == "http") "ws" else "wss"
+        val basePath = parsed.encodedPath.trimEnd('/')
+        val realtimePath = when {
+            basePath.endsWith("/realtime") -> basePath
+            basePath.endsWith("/v1") -> "$basePath/realtime"
+            basePath.isEmpty() -> "/v1/realtime"
+            else -> "$basePath/v1/realtime"
+        }
+        return "$wsScheme://${origin.host}:${origin.port}$realtimePath?model=${modelId.encodeURLParameter()}"
+    }
+
+    internal fun parseServerEvent(rawText: String): VoiceEvent? {
+        val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return null
+        return when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+            "input_audio_buffer.speech_started" -> VoiceEvent.UserSpeechStarted
+            "response.output_audio.delta", "response.audio.delta" -> {
+                val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: return null
+                val pcm = runCatching { Base64.decode(b64) }.getOrNull() ?: return null
+                VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, pcm), itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull)
+            }
+            "response.output_audio_transcript.delta", "response.output_text.delta",
+            "response.audio_transcript.delta", "response.text.delta",
+            -> {
+                val delta = obj["delta"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+                VoiceEvent.AssistantTextDelta(delta, obj["item_id"]?.jsonPrimitive?.contentOrNull)
+            }
+            "conversation.item.input_audio_transcription.completed" -> {
+                val text = obj["transcript"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+                VoiceEvent.UserTranscriptDelta(text, isFinal = true)
+            }
+            "response.function_call_arguments.done" -> {
+                val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: return null
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return null
+                val args = runCatching { json.parseToJsonElement(obj["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}").jsonObject }
+                    .getOrDefault(JsonObject(emptyMap()))
+                VoiceEvent.ToolCallRequested(callId, name, args)
+            }
+            "response.done" -> {
+                val usageObj = (obj["response"] as? JsonObject)?.get("usage") as? JsonObject ?: return null
+                val inputDetails = usageObj["input_token_details"] as? JsonObject
+                VoiceEvent.ProviderUsage(
+                    TokenUsage(
+                        inputTokens = usageObj["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        cachedInputTokens = inputDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
+                        outputTokens = usageObj["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    ),
+                )
+            }
+            "error" -> {
+                val msg = (obj["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: "realtime error"
+                VoiceEvent.Failed(KiraError.ProviderUnavailable(msg))
+            }
+            else -> null
+        }
+    }
 
     override fun connect(config: VoiceSessionConfig): Flow<VoiceEvent> = flow {
         if (config.ephemeralSecret.startsWith("sk-")) {
@@ -47,73 +124,78 @@ class OpenAiRealtimeTransport(private val broker: EgressBroker) : VoiceTransport
             emit(VoiceEvent.Failed(KiraError.InvalidRequest("invalid OpenAI base URL")))
             return@flow
         }
-        val wsScheme = if (origin.scheme == "http") "ws" else "wss"
-        val wsUrl = "$wsScheme://${origin.host}:${origin.port}/v1/realtime?model=${config.route.modelId}"
+        val wsUrl = buildRealtimeUrl(config.account.baseUrl, config.route.modelId) ?: run {
+            emit(VoiceEvent.Failed(KiraError.InvalidRequest("invalid OpenAI Realtime URL")))
+            return@flow
+        }
+        sessionMutex.withLock { closedByCaller = false }
         val client = broker.client(EgressPurpose.VOICE, origin)
-        try {
-            val ws = client.webSocketSession(wsUrl) {
-                header(HttpHeaders.Authorization, "Bearer ${config.ephemeralSecret}")
-                header("OpenAI-Beta", "realtime=v1")
-            }
-            session = ws
-            // Send initial session.update with semantic_vad and instructions
-            ws.send(
-                Frame.Text(
-                    buildJsonObject {
-                        put("type", "session.update")
-                        put("session", buildJsonObject {
-                            put("instructions", config.instructions)
-                            put("voice", config.voiceName)
-                            put("input_audio_format", "pcm16")
-                            put("output_audio_format", "pcm16")
-                            put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
-                        })
-                    }.toString(),
-                ),
-            )
-            emit(VoiceEvent.Connected(sessionId = "oai-rt", dialect = dialectName))
-            for (frame in ws.incoming) {
-                if (frame !is Frame.Text) continue
-                val obj = runCatching { json.parseToJsonElement(frame.readText()).jsonObject }.getOrNull() ?: continue
-                when (obj["type"]?.jsonPrimitive?.contentOrNull) {
-                    "response.audio.delta" -> {
-                        val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: continue
-                        val pcm = runCatching { Base64.decode(b64) }.getOrNull() ?: continue
-                        emit(VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, pcm), itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull))
-                    }
-                    "response.audio_transcript.delta", "response.text.delta" -> {
-                        val delta = obj["delta"]?.jsonPrimitive?.contentOrNull
-                        if (!delta.isNullOrEmpty()) emit(VoiceEvent.AssistantTextDelta(delta, obj["item_id"]?.jsonPrimitive?.contentOrNull))
-                    }
-                    "conversation.item.input_audio_transcription.completed" -> {
-                        val text = obj["transcript"]?.jsonPrimitive?.contentOrNull
-                        if (!text.isNullOrEmpty()) emit(VoiceEvent.UserTranscriptDelta(text, isFinal = true))
-                    }
-                    "response.function_call_arguments.done" -> {
-                        val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: continue
-                        val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: continue
-                        val args = runCatching { json.parseToJsonElement(obj["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}").jsonObject }
-                            .getOrDefault(JsonObject(emptyMap()))
-                        emit(VoiceEvent.ToolCallRequested(callId, name, args))
-                    }
-                    "error" -> {
-                        val msg = (obj["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: "realtime error"
-                        emit(VoiceEvent.Failed(KiraError.ProviderUnavailable(msg)))
-                    }
+        var attempt = 0
+        while (true) {
+            try {
+                val ws = client.webSocketSession(wsUrl) {
+                    header(HttpHeaders.Authorization, "Bearer ${config.ephemeralSecret}")
                 }
+                sessionMutex.withLock { session = ws }
+                // Send GA session.update with semantic_vad and instructions
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("type", "session.update")
+                            put("session", buildJsonObject {
+                                put("type", "realtime")
+                                put("instructions", config.instructions)
+                                put("audio", buildJsonObject {
+                                    put("input", buildJsonObject {
+                                        put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                                        put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
+                                    })
+                                    put("output", buildJsonObject {
+                                        put("voice", config.voiceName)
+                                        put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                                    })
+                                })
+                            })
+                        }.toString(),
+                    ),
+                )
+                emit(VoiceEvent.Connected(sessionId = "oai-rt", dialect = dialectName))
+                for (frame in ws.incoming) {
+                    if (frame !is Frame.Text) continue
+                    parseServerEvent(frame.readText())?.let { emit(it) }
+                }
+                val wasClosed = sessionMutex.withLock {
+                    session = null
+                    closedByCaller
+                }
+                if (wasClosed || attempt >= maxReconnectAttempts) {
+                    emit(VoiceEvent.Ended("closed"))
+                    return@flow
+                }
+                attempt++
+                emit(VoiceEvent.Reconnecting(attempt))
+                delay(reconnectBaseDelayMs * attempt)
+            } catch (e: CancellationException) {
+                sessionMutex.withLock { session = null }
+                throw e
+            } catch (t: Throwable) {
+                val wasClosed = sessionMutex.withLock {
+                    session = null
+                    closedByCaller
+                }
+                if (wasClosed || attempt >= maxReconnectAttempts) {
+                    emit(VoiceEvent.Failed(t.toKiraError()))
+                    return@flow
+                }
+                attempt++
+                emit(VoiceEvent.Reconnecting(attempt))
+                delay(reconnectBaseDelayMs * attempt)
             }
-            emit(VoiceEvent.Ended("closed"))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            emit(VoiceEvent.Failed(t.toKiraError()))
-        } finally {
-            session = null
         }
     }
 
     override suspend fun sendAudio(frame: PcmFrame) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -125,7 +207,7 @@ class OpenAiRealtimeTransport(private val broker: EgressBroker) : VoiceTransport
     }
 
     override suspend fun sendToolResult(callId: String, outputJson: String) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -142,7 +224,7 @@ class OpenAiRealtimeTransport(private val broker: EgressBroker) : VoiceTransport
     }
 
     override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -156,31 +238,80 @@ class OpenAiRealtimeTransport(private val broker: EgressBroker) : VoiceTransport
     }
 
     override suspend fun updateInstructions(instructions: String) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
                     put("type", "session.update")
-                    put("session", buildJsonObject { put("instructions", instructions) })
+                    put("session", buildJsonObject { put("type", "realtime"); put("instructions", instructions) })
                 }.toString(),
             ),
         )
     }
 
     override suspend fun close() {
-        session?.close()
-        session = null
+        val ws = sessionMutex.withLock {
+            closedByCaller = true
+            session.also { session = null }
+        }
+        ws?.close()
     }
 }
 
 /**
- * Gemini Live (`BidiGenerateContent`) WebSocket transport over [EgressBroker] (T-R1-VOICE-04, ADR-016).
+ * Gemini Live (`BidiGenerateContent`) WebSocket transport over [EgressBroker] (T-R1-VOICE-04, ADR-016, Issue #11).
  */
 @OptIn(ExperimentalEncodingApi::class)
-class GeminiLiveTransport(private val broker: EgressBroker) : VoiceTransport {
+class GeminiLiveTransport(
+    private val broker: EgressBroker,
+    private val maxReconnectAttempts: Int = 2,
+    private val reconnectBaseDelayMs: Long = 500L,
+) : VoiceTransport {
     override val dialectName: String = "gemini_live"
     private val json = Json { ignoreUnknownKeys = true }
+    private val sessionMutex = Mutex()
     private var session: DefaultClientWebSocketSession? = null
+    private var closedByCaller = false
+
+    internal fun parseServerMessage(rawText: String): List<VoiceEvent> {
+        val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return emptyList()
+        val events = mutableListOf<VoiceEvent>()
+        val sc = obj["serverContent"] as? JsonObject
+        if (sc?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true) {
+            events += VoiceEvent.UserSpeechStarted
+        }
+        val modelTurn = sc?.get("modelTurn") as? JsonObject
+        modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
+            val part = partEl as? JsonObject ?: return@forEach
+            part["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
+                events += VoiceEvent.AssistantTextDelta(it)
+            }
+            val inlineData = part["inlineData"] as? JsonObject
+            val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull
+            if (b64 != null) {
+                runCatching { Base64.decode(b64) }.getOrNull()?.let { pcm ->
+                    events += VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, pcm))
+                }
+            }
+        }
+        (obj["usageMetadata"] as? JsonObject)?.let { u ->
+            events += VoiceEvent.ProviderUsage(
+                TokenUsage(
+                    inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    outputTokens = (u["responseTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L) +
+                        (u["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L),
+                ),
+            )
+        }
+        (obj["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray.orEmpty().forEach { fcEl ->
+            val fc = fcEl as? JsonObject ?: return@forEach
+            val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"
+            val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
+            events += VoiceEvent.ToolCallRequested(id, name, args)
+        }
+        return events
+    }
 
     override fun connect(config: VoiceSessionConfig): Flow<VoiceEvent> = flow {
         val origin = Origin.parse(config.account.baseUrl) ?: run {
@@ -189,67 +320,68 @@ class GeminiLiveTransport(private val broker: EgressBroker) : VoiceTransport {
         }
         val wsScheme = if (origin.scheme == "http") "ws" else "wss"
         val wsUrl = "$wsScheme://${origin.host}:${origin.port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        sessionMutex.withLock { closedByCaller = false }
         val client = broker.client(EgressPurpose.VOICE, origin)
-        try {
-            val ws = client.webSocketSession(wsUrl) {
-                header("x-goog-api-key", config.ephemeralSecret)
-            }
-            session = ws
-            val modelPath = if (config.route.modelId.startsWith("models/")) config.route.modelId else "models/${config.route.modelId}"
-            ws.send(
-                Frame.Text(
-                    buildJsonObject {
-                        put("setup", buildJsonObject {
-                            put("model", modelPath)
-                            put("generationConfig", buildJsonObject {
-                                put("responseModalities", JsonArray(listOf(JsonPrimitive("AUDIO"))))
-                            })
-                            put("systemInstruction", buildJsonObject {
-                                put("parts", JsonArray(listOf(buildJsonObject { put("text", config.instructions) })))
-                            })
-                        })
-                    }.toString(),
-                ),
-            )
-            emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
-            for (frame in ws.incoming) {
-                if (frame !is Frame.Text) continue
-                val obj = runCatching { json.parseToJsonElement(frame.readText()).jsonObject }.getOrNull() ?: continue
-                val sc = obj["serverContent"] as? JsonObject
-                val modelTurn = sc?.get("modelTurn") as? JsonObject
-                modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
-                    val part = partEl as? JsonObject ?: return@forEach
-                    part["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
-                        emit(VoiceEvent.AssistantTextDelta(it))
-                    }
-                    val inlineData = part["inlineData"] as? JsonObject
-                    val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull
-                    if (b64 != null) {
-                        runCatching { Base64.decode(b64) }.getOrNull()?.let { pcm ->
-                            emit(VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, pcm)))
-                        }
-                    }
+        var attempt = 0
+        while (true) {
+            try {
+                val ws = client.webSocketSession(wsUrl) {
+                    header("x-goog-api-key", config.ephemeralSecret)
                 }
-                (obj["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray.orEmpty().forEach { fcEl ->
-                    val fc = fcEl as? JsonObject ?: return@forEach
-                    val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"
-                    val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                    val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
-                    emit(VoiceEvent.ToolCallRequested(id, name, args))
+                sessionMutex.withLock { session = ws }
+                val modelPath = if (config.route.modelId.startsWith("models/")) config.route.modelId else "models/${config.route.modelId}"
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("setup", buildJsonObject {
+                                put("model", modelPath)
+                                put("generationConfig", buildJsonObject {
+                                    put("responseModalities", JsonArray(listOf(JsonPrimitive("AUDIO"))))
+                                })
+                                put("systemInstruction", buildJsonObject {
+                                    put("parts", JsonArray(listOf(buildJsonObject { put("text", config.instructions) })))
+                                })
+                            })
+                        }.toString(),
+                    ),
+                )
+                emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
+                for (frame in ws.incoming) {
+                    if (frame !is Frame.Text) continue
+                    parseServerMessage(frame.readText()).forEach { emit(it) }
                 }
+                val wasClosed = sessionMutex.withLock {
+                    session = null
+                    closedByCaller
+                }
+                if (wasClosed || attempt >= maxReconnectAttempts) {
+                    emit(VoiceEvent.Ended("closed"))
+                    return@flow
+                }
+                attempt++
+                emit(VoiceEvent.Reconnecting(attempt))
+                delay(reconnectBaseDelayMs * attempt)
+            } catch (e: CancellationException) {
+                sessionMutex.withLock { session = null }
+                throw e
+            } catch (t: Throwable) {
+                val wasClosed = sessionMutex.withLock {
+                    session = null
+                    closedByCaller
+                }
+                if (wasClosed || attempt >= maxReconnectAttempts) {
+                    emit(VoiceEvent.Failed(t.toKiraError()))
+                    return@flow
+                }
+                attempt++
+                emit(VoiceEvent.Reconnecting(attempt))
+                delay(reconnectBaseDelayMs * attempt)
             }
-            emit(VoiceEvent.Ended("closed"))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            emit(VoiceEvent.Failed(t.toKiraError()))
-        } finally {
-            session = null
         }
     }
 
     override suspend fun sendAudio(frame: PcmFrame) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -265,7 +397,7 @@ class GeminiLiveTransport(private val broker: EgressBroker) : VoiceTransport {
     }
 
     override suspend fun sendToolResult(callId: String, outputJson: String) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -285,7 +417,7 @@ class GeminiLiveTransport(private val broker: EgressBroker) : VoiceTransport {
     }
 
     override suspend fun updateInstructions(instructions: String) {
-        val ws = session ?: return
+        val ws = sessionMutex.withLock { session } ?: return
         ws.send(
             Frame.Text(
                 buildJsonObject {
@@ -302,7 +434,10 @@ class GeminiLiveTransport(private val broker: EgressBroker) : VoiceTransport {
     }
 
     override suspend fun close() {
-        session?.close()
-        session = null
+        val ws = sessionMutex.withLock {
+            closedByCaller = true
+            session.also { session = null }
+        }
+        ws?.close()
     }
 }

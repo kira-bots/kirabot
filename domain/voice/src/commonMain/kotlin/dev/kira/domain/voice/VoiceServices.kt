@@ -12,14 +12,24 @@ import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.orchestrator.UntrustedDataWrapper
+import dev.kira.domain.providers.ModelPricing
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.tools.effects.EffectProposer
 import dev.kira.domain.tools.effects.Proposal
+import dev.kira.domain.tools.effects.TaintSource
+import dev.kira.domain.tools.effects.TaintTracker
+import dev.kira.domain.usage.CostCalculator
+import dev.kira.domain.usage.UsageService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -160,11 +170,13 @@ class VoiceMessageService(
 /** Live voice session events (T-R1-VOICE-04, architecture §9.3). */
 sealed interface VoiceEvent {
     data class Connected(val sessionId: String, val dialect: String) : VoiceEvent
+    data object UserSpeechStarted : VoiceEvent
     data class UserTranscriptDelta(val text: String, val isFinal: Boolean) : VoiceEvent
     data class AssistantTextDelta(val text: String, val itemId: String? = null) : VoiceEvent
     data class AssistantAudioChunk(val frame: PcmFrame, val itemId: String? = null) : VoiceEvent
     data class ToolCallRequested(val callId: String, val name: String, val args: JsonObject) : VoiceEvent
     data class BargeInTruncated(val itemId: String?, val playedMillis: Long, val generation: Long) : VoiceEvent
+    data class ProviderUsage(val usage: TokenUsage) : VoiceEvent
     data class UsageTick(val audioInSeconds: Double, val audioOutSeconds: Double, val costMicros: Long) : VoiceEvent
     data class Reconnecting(val attempt: Int) : VoiceEvent
     data class Ended(val reason: String) : VoiceEvent
@@ -223,9 +235,25 @@ class VoiceCostMeter(
         val next = Snapshot(
             audioInSeconds = nextIn,
             audioOutSeconds = nextOut,
-            costMicros = cost,
-            softCapReached = cost >= softCapMicros,
-            hardCapReached = cost >= hardCapMicros,
+            costMicros = maxOf(prev.costMicros, cost),
+            softCapReached = maxOf(prev.costMicros, cost) >= softCapMicros,
+            hardCapReached = maxOf(prev.costMicros, cost) >= hardCapMicros,
+        )
+        state.value = next
+        return next
+    }
+
+    /** Incorporates provider-reported token/audio usage into the live session cost cap (Issue #21). */
+    fun addProviderUsage(usage: TokenUsage, pricing: ModelPricing?): Snapshot {
+        val prev = state.value
+        val deltaCost = CostCalculator.calculate(usage, pricing, "live").costMicros
+        val totalCost = prev.costMicros + deltaCost
+        val next = prev.copy(
+            audioInSeconds = prev.audioInSeconds + usage.audioInputSeconds,
+            audioOutSeconds = prev.audioOutSeconds + usage.audioOutputSeconds,
+            costMicros = totalCost,
+            softCapReached = totalCost >= softCapMicros,
+            hardCapReached = totalCost >= hardCapMicros,
         )
         state.value = next
         return next
@@ -233,14 +261,18 @@ class VoiceCostMeter(
 }
 
 /**
- * Voice tool bridge (ADR-013, AT-LIVE-04):
- * Holds ONLY [EffectProposer], NEVER `ApprovalSheet` — voice speech can NEVER approve consequential actions!
- * Consequential (`EXTERNAL_WRITE`) tool calls create a pending approval card in the UI and return
- * `awaiting_user_approval` to the voice model.
+ * Voice tool bridge (ADR-013, AT-LIVE-04, Issue #11):
+ * - Holds ONLY [EffectProposer], NEVER `ApprovalSheet` — voice speech can NEVER approve consequential actions!
+ * - Enforces [allowedScopesProvider] just like the text orchestrator.
+ * - Rejects `ToolOutcome.Result` from `EXTERNAL_WRITE` tools (blocks write bypasses).
+ * - Marks [taintTracker] and wraps untrusted results with [UntrustedDataWrapper].
  */
 class VoiceToolBridge(
     private val registry: ToolRegistry,
     private val effectProposer: EffectProposer,
+    private val taintTracker: TaintTracker? = null,
+    private val allowedScopesProvider: (SpaceId) -> Set<ToolScope> = { setOf(ToolScope.BASE, ToolScope.MEMORY) },
+    private val untrustedWrapper: UntrustedDataWrapper = UntrustedDataWrapper(),
 ) {
     suspend fun handleToolCall(
         spaceId: SpaceId,
@@ -248,17 +280,53 @@ class VoiceToolBridge(
         runId: RunId,
         toolName: String,
         args: JsonObject,
-        isTainted: Boolean,
+        isTainted: Boolean = false,
     ): String {
         val tool = registry.get(toolName)
             ?: return buildJsonObject { put("error", "unknown_tool"); put("tool", toolName) }.toString()
-        val outcome = tool.invoke(ToolContext(spaceId, chatId, runId, isTainted), args)
-        return when (outcome) {
-            is ToolOutcome.Result -> buildJsonObject {
-                put("status", "ok")
-                put("display", outcome.displayText)
-                put("data", outcome.data)
+        val allowedScopes = allowedScopesProvider(spaceId)
+        if (tool.scope !in allowedScopes) {
+            return buildJsonObject {
+                put("status", "error")
+                put("code", "scope_denied")
+                put("message", "Tool $toolName is outside allowed voice scopes")
             }.toString()
+        }
+        val effectiveTainted = isTainted || (taintTracker?.isTainted(runId) == true)
+        val outcome = tool.invoke(ToolContext(spaceId, chatId, runId, effectiveTainted), args)
+        return when (outcome) {
+            is ToolOutcome.Result -> {
+                if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("code", "external_write_bypass_rejected")
+                        put("message", "Tool $toolName is EXTERNAL_WRITE and must return ProposedEffect")
+                    }.toString()
+                }
+                val resultTainted = outcome.tainted ||
+                    tool.effectClass == EffectClass.EXTERNAL_READ ||
+                    tool.scope in setOf(ToolScope.WEB, ToolScope.MCP, ToolScope.T3, ToolScope.CALENDAR)
+                if (resultTainted) {
+                    val source = outcome.taintSource ?: when (tool.scope) {
+                        ToolScope.WEB -> TaintSource.URL_READ
+                        ToolScope.MCP -> TaintSource.MCP_TOOL
+                        ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
+                        ToolScope.CALENDAR -> TaintSource.CALENDAR
+                        else -> TaintSource.URL_READ
+                    }
+                    taintTracker?.mark(runId, source)
+                    buildJsonObject {
+                        put("status", "ok")
+                        put("untrusted_data", untrustedWrapper.wrap(toolName, outcome.data.toString()))
+                    }.toString()
+                } else {
+                    buildJsonObject {
+                        put("status", "ok")
+                        put("display", outcome.displayText)
+                        put("data", outcome.data)
+                    }.toString()
+                }
+            }
             is ToolOutcome.Error -> buildJsonObject {
                 put("status", "error")
                 put("code", outcome.code)
@@ -290,42 +358,62 @@ class VoiceToolBridge(
 enum class LiveVoiceState { IDLE, CONNECTING, LISTENING, SPEAKING, RECONNECTING, ENDED }
 
 /**
- * Live voice session manager handling barge-in truncation with generation counters, captions,
- * cost caps, tool calls via [VoiceToolBridge], and ephemeral-secret enforcement (T-R1-VOICE-04, AT-LIVE-01..05).
+ * Live voice session manager handling Mutex-confined barge-in truncation with generation counters,
+ * captions, cost caps, provider usage metering, tool calls via [VoiceToolBridge], and ephemeral-secret
+ * enforcement (T-R1-VOICE-04, AT-LIVE-01..05, Issues #11 & #21).
  */
 class VoiceSessionManager(
     private val audio: AudioIOPort,
     private val toolBridge: VoiceToolBridge,
     private val clock: KiraClock = KiraClock.System,
+    private val usageService: UsageService? = null,
 ) {
     private val _state = MutableStateFlow(LiveVoiceState.IDLE)
     val state: StateFlow<LiveVoiceState> = _state.asStateFlow()
 
+    private val stateMutex = Mutex()
     private var turnGeneration: Long = 0L
     private var currentAssistantItemId: String? = null
     private var currentAssistantPlayedMs: Long = 0L
 
-    fun currentGeneration(): Long = turnGeneration
+    suspend fun currentGeneration(): Long = stateMutex.withLock { turnGeneration }
 
     /**
      * Triggered when user speech interrupts assistant playback (AT-LIVE-02):
-     * immediately stops local audio (`<= 50 ms`), bumps turn generation, and sends server truncation.
+     * immediately stops local audio (`<= 50 ms`), bumps turn generation under [stateMutex], and sends server truncation.
      */
     suspend fun handleBargeIn(transport: VoiceTransport): VoiceEvent.BargeInTruncated {
         audio.stopPlaybackNow()
-        turnGeneration++
-        val item = currentAssistantItemId
-        val played = currentAssistantPlayedMs
-        currentAssistantItemId = null
-        currentAssistantPlayedMs = 0L
-        _state.value = LiveVoiceState.LISTENING
+        val (item, played, gen) = stateMutex.withLock {
+            turnGeneration++
+            val i = currentAssistantItemId
+            val p = currentAssistantPlayedMs
+            currentAssistantItemId = null
+            currentAssistantPlayedMs = 0L
+            _state.value = LiveVoiceState.LISTENING
+            Triple(i, p, turnGeneration)
+        }
         if (item != null) {
             transport.truncateAssistantItem(item, played)
         }
-        return VoiceEvent.BargeInTruncated(item, played, turnGeneration)
+        return VoiceEvent.BargeInTruncated(item, played, gen)
     }
 
-    /** Processes one incoming [VoiceEvent], enforcing cost caps, barge-in accounting, and tool bridging. */
+    /** Sends captured mic audio and meters input audio seconds (Issue #21). */
+    suspend fun sendMicFrame(frame: PcmFrame, transport: VoiceTransport, meter: VoiceCostMeter): Boolean {
+        transport.sendAudio(frame)
+        val snap = meter.addAudio(inSeconds = frame.durationMillis / 1000.0)
+        if (snap.hardCapReached) {
+            audio.stopPlaybackNow()
+            audio.stopCapture()
+            transport.close()
+            _state.value = LiveVoiceState.ENDED
+            return false
+        }
+        return true
+    }
+
+    /** Processes one incoming [VoiceEvent], enforcing cost caps, VAD barge-in, usage metering, and tool bridging. */
     suspend fun onTransportEvent(
         event: VoiceEvent,
         config: VoiceSessionConfig,
@@ -333,15 +421,41 @@ class VoiceSessionManager(
         transport: VoiceTransport,
         meter: VoiceCostMeter,
         isTainted: Boolean = false,
+        pricing: ModelPricing? = null,
     ): Boolean {
         when (event) {
             is VoiceEvent.Connected -> _state.value = LiveVoiceState.LISTENING
+            is VoiceEvent.UserSpeechStarted -> {
+                handleBargeIn(transport)
+            }
             is VoiceEvent.AssistantAudioChunk -> {
-                _state.value = LiveVoiceState.SPEAKING
-                currentAssistantItemId = event.itemId ?: currentAssistantItemId
-                currentAssistantPlayedMs += event.frame.durationMillis
+                stateMutex.withLock {
+                    _state.value = LiveVoiceState.SPEAKING
+                    currentAssistantItemId = event.itemId ?: currentAssistantItemId
+                    currentAssistantPlayedMs += event.frame.durationMillis
+                }
                 audio.playPcm(event.frame)
                 val snap = meter.addAudio(outSeconds = event.frame.durationMillis / 1000.0)
+                if (snap.hardCapReached) {
+                    audio.stopPlaybackNow()
+                    transport.close()
+                    _state.value = LiveVoiceState.ENDED
+                    return false
+                }
+            }
+            is VoiceEvent.ProviderUsage -> {
+                val snap = meter.addProviderUsage(event.usage, pricing)
+                usageService?.enqueueRecord(
+                    dedupeKey = "voice:${runId.value}:${clock.nowMillis()}",
+                    spaceId = config.spaceId,
+                    chatId = config.chatId,
+                    runId = runId,
+                    accountId = config.account.id,
+                    routeId = config.route.id,
+                    dialect = config.account.dialect,
+                    modelId = config.route.modelId,
+                    usage = event.usage,
+                )
                 if (snap.hardCapReached) {
                     audio.stopPlaybackNow()
                     transport.close()

@@ -101,7 +101,34 @@ data class T3ThreadDto(
     val lastPosition: Long,
     val activeRunId: String? = null,
     val items: List<T3ThreadItem> = emptyList(),
+    val clientRequestId: String? = null,
+    val runStatus: String? = null,
 )
+
+data class T3PendingRequestDto(
+    val requestId: String,
+    val threadId: String,
+    val kind: String,
+    val summary: String,
+)
+
+data class T3WaitResult(
+    val threadId: String,
+    val runId: String?,
+    val status: String,
+    val completed: Boolean,
+)
+
+data class T3RefreshedToken(
+    val accessToken: String,
+    val refreshToken: String? = null,
+    val expiresAtMillis: Long? = null,
+)
+
+/** OAuth token refresh SPI wired to `McpOAuthClient` (Issue #15). */
+fun interface T3TokenRefresher {
+    suspend fun refresh(endpointUrl: String, oauthClientId: String, refreshToken: String): Outcome<T3RefreshedToken>
+}
 
 data class T3MilestoneEvent(
     val eventId: String,
@@ -147,18 +174,38 @@ interface T3TransportPort {
         stop: Boolean,
         clientRequestId: String,
     ): Outcome<Unit>
+    suspend fun waitThread(
+        target: T3MachineTarget,
+        threadId: String,
+        runId: String? = null,
+        timeoutMs: Long = 15_000L,
+    ): Outcome<T3WaitResult> = Outcome.Failure(KiraError.Policy("t3_thread_wait not supported by transport"))
+    suspend fun listPendingRequests(
+        target: T3MachineTarget,
+        threadId: String,
+    ): Outcome<List<T3PendingRequestDto>> = Outcome.Success(emptyList())
+    suspend fun respondPendingRequest(
+        target: T3MachineTarget,
+        threadId: String,
+        requestId: String,
+        answers: JsonObject,
+    ): Outcome<Unit> = Outcome.Failure(KiraError.Policy("t3_pending_request respond not supported by transport"))
 }
 
 /**
- * T3 machine connection manager: pairing/identity binding, `T3-Mode-Limit`, health check, and cleanup
- * (T-R1-T3-02, AT-T3-01/02/07).
+ * T3 machine connection manager: pairing/identity binding, `T3-Mode-Limit`, health check, OAuth refresh, and cleanup
+ * (T-R1-T3-02, AT-T3-01/02/07, Issues #15 & #26).
  */
 class MachineService(
     private val store: KiraStore,
     private val secrets: SecretStore,
     private val transport: T3TransportPort,
     private val egressPolicy: DestinationPolicy,
+    private val tokenRefresher: T3TokenRefresher? = null,
+    private val clock: KiraClock = KiraClock.System,
 ) {
+    private val verifiedAtMillis = mutableMapOf<String, Long>()
+
     suspend fun pairMachine(
         label: String,
         endpointUrl: String,
@@ -168,6 +215,7 @@ class MachineService(
         modeLimit: T3ModeLimit = T3ModeLimit.SUPERVISED,
         confirmFullAccess: Boolean = false,
         tokenExpiresAt: Long? = null,
+        refreshToken: String? = null,
     ): Outcome<T3_machine> {
         val origin = Origin.parse(endpointUrl)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint URL"))
@@ -180,6 +228,9 @@ class MachineService(
         val id = store.newId()
         val secretRef = SecretRef("t3/$id")
         secrets.put(secretRef, accessToken.encodeToByteArray())
+        if (!refreshToken.isNullOrBlank()) {
+            secrets.put(SecretRef("t3/$id/refresh"), refreshToken.encodeToByteArray())
+        }
         val row = store.t3.addMachine(
             id = id,
             label = label,
@@ -194,6 +245,32 @@ class MachineService(
         return Outcome.Success(row)
     }
 
+    /** Refreshes the machine's OAuth token via [tokenRefresher] when expired or on demand (Issue #15). */
+    suspend fun refreshToken(machineId: String): Outcome<Unit> {
+        val refresher = tokenRefresher
+            ?: return Outcome.Failure(KiraError.Policy("OAuth token refresher not configured"))
+        val m = store.t3.getMachine(machineId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
+        val refreshBytes = secrets.get(SecretRef("t3/$machineId/refresh"))
+            ?: return Outcome.Failure(KiraError.Auth("no refresh token stored for machine $machineId"))
+        return when (val res = refresher.refresh(m.endpoint_url, m.oauth_client_id, refreshBytes.decodeToString())) {
+            is Outcome.Failure -> {
+                store.t3.updateStatus(machineId, T3ConnectionStatus.SIGNED_OUT.wire)
+                syncDestinations()
+                res
+            }
+            is Outcome.Success -> {
+                secrets.put(SecretRef(m.secret_ref), res.value.accessToken.encodeToByteArray())
+                res.value.refreshToken?.takeIf { it.isNotBlank() }?.let {
+                    secrets.put(SecretRef("t3/$machineId/refresh"), it.encodeToByteArray())
+                }
+                store.t3.updateStatus(machineId, T3ConnectionStatus.CONNECTED.wire)
+                syncDestinations()
+                Outcome.Success(Unit)
+            }
+        }
+    }
+
     fun setModeLimit(machineId: String, modeLimit: T3ModeLimit, confirmFullAccess: Boolean = false): Outcome<Unit> {
         if (modeLimit == T3ModeLimit.FULL_ACCESS && !confirmFullAccess) {
             return Outcome.Failure(KiraError.Policy("full_access requires explicit confirmation"))
@@ -202,12 +279,17 @@ class MachineService(
         return Outcome.Success(Unit)
     }
 
-    /** Verifies bound `environmentId` on connect; flags `identity_mismatch` if a different host answers (AT-T3-02). */
+    /**
+     * Verifies bound `environmentId` on connect; flags `identity_mismatch` if a different host answers
+     * and ALWAYS re-syncs egress destinations immediately (AT-T3-02, Issue #26).
+     */
     suspend fun checkHealth(machineId: String): Outcome<T3ConnectionStatus> {
         val m = store.t3.getMachine(machineId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
         if (m.quarantined != 0L) {
             store.t3.updateStatus(machineId, T3ConnectionStatus.SIGNED_OUT.wire)
+            verifiedAtMillis.remove(machineId)
+            syncDestinations()
             return Outcome.Success(T3ConnectionStatus.SIGNED_OUT)
         }
         return when (val env = transport.readEnvironment(m.toTarget())) {
@@ -218,24 +300,58 @@ class MachineService(
                     else -> T3ConnectionStatus.UNREACHABLE
                 }
                 store.t3.updateStatus(machineId, nextStatus.wire)
+                verifiedAtMillis.remove(machineId)
+                syncDestinations()
                 Outcome.Success(nextStatus)
             }
             is Outcome.Success -> {
                 val status = if (env.value.environmentId != m.environment_id) {
+                    verifiedAtMillis.remove(machineId)
                     T3ConnectionStatus.IDENTITY_MISMATCH
                 } else {
+                    verifiedAtMillis[machineId] = clock.nowMillis()
                     T3ConnectionStatus.CONNECTED
                 }
                 store.t3.updateStatus(machineId, status.wire)
+                syncDestinations()
                 Outcome.Success(status)
             }
         }
     }
 
-    /** Removes machine, deletes its token from `SecretStore`, revokes egress, and wipes all cached data (AT-T3-07). */
+    /**
+     * Ensures the machine's bound `environmentId` has been verified recently before sending any
+     * write command and bearer token (Issue #26).
+     */
+    suspend fun verifyIdentityForWrite(machineId: String): Outcome<T3MachineTarget> {
+        val m = store.t3.getMachine(machineId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
+        if (m.quarantined != 0L) {
+            return Outcome.Failure(KiraError.Policy("machine $machineId is quarantined"))
+        }
+        if (m.status == T3ConnectionStatus.IDENTITY_MISMATCH.wire) {
+            return Outcome.Failure(KiraError.Policy("machine $machineId failed identity verification"))
+        }
+        val lastOk = verifiedAtMillis[machineId]
+        if (lastOk == null || clock.nowMillis() - lastOk > IDENTITY_VERIFY_TTL_MS) {
+            when (val h = checkHealth(machineId)) {
+                is Outcome.Failure -> return h
+                is Outcome.Success -> if (h.value != T3ConnectionStatus.CONNECTED) {
+                    return Outcome.Failure(KiraError.Policy("machine $machineId identity check status: ${h.value.wire}"))
+                }
+            }
+        }
+        val refreshed = store.t3.getMachine(machineId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
+        return Outcome.Success(refreshed.toTarget())
+    }
+
+    /** Removes machine, deletes its tokens from `SecretStore`, revokes egress, and wipes all cached data (AT-T3-07). */
     suspend fun removeMachine(machineId: String) {
         val m = store.t3.getMachine(machineId)
         m?.let { secrets.delete(SecretRef(it.secret_ref)) }
+        secrets.delete(SecretRef("t3/$machineId/refresh"))
+        verifiedAtMillis.remove(machineId)
         store.t3.removeMachine(machineId)
         syncDestinations()
     }
@@ -266,6 +382,7 @@ class MachineService(
 
     companion object {
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+        private const val IDENTITY_VERIFY_TTL_MS = 60_000L
     }
 }
 
@@ -456,8 +573,10 @@ class T3EffectAdapter(
         val args = ceo["args"]?.jsonObject ?: return DispatchResult.Failed("missing args")
         val machineId = args["machine_id"]?.jsonPrimitive?.contentOrNull
             ?: return DispatchResult.Failed("missing machine_id")
-        val target = machines.targetFor(machineId)
-            ?: return DispatchResult.Failed("unknown machine $machineId")
+        val target = when (val verified = machines.verifyIdentityForWrite(machineId)) {
+            is Outcome.Failure -> return DispatchResult.Failed(verified.error.detail ?: "machine identity verification failed")
+            is Outcome.Success -> verified.value
+        }
         val reqId = effect.clientRequestId
 
         return when (effect.kind) {
@@ -471,7 +590,7 @@ class T3EffectAdapter(
                 val projectId = args["project_id"]?.jsonPrimitive?.contentOrNull
                 when (val res = transport.launchThread(target, projectId, title, message, runtimeMode, reqId)) {
                     is Outcome.Success -> DispatchResult.Succeeded("thread:${res.value.threadId}")
-                    is Outcome.Failure -> mapFailure(res.error)
+                    is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
             KIND_SEND -> {
@@ -485,7 +604,7 @@ class T3EffectAdapter(
                 val mode = args["mode"]?.jsonPrimitive?.contentOrNull ?: "auto"
                 when (val res = transport.sendMessage(target, threadId, message, mode, reqId)) {
                     is Outcome.Success -> DispatchResult.Succeeded("run:${res.value}")
-                    is Outcome.Failure -> mapFailure(res.error)
+                    is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
             KIND_INTERRUPT -> {
@@ -499,14 +618,29 @@ class T3EffectAdapter(
                 val stop = args["stop"]?.jsonPrimitive?.booleanOrNull ?: false
                 when (val res = transport.interruptRun(target, threadId, runId, stop, reqId)) {
                     is Outcome.Success -> DispatchResult.Succeeded("interrupted:$runId")
-                    is Outcome.Failure -> mapFailure(res.error)
+                    is Outcome.Failure -> mapPostSendFailure(res.error)
+                }
+            }
+            KIND_RESPOND_PENDING -> {
+                if (target.modeLimit == T3ModeLimit.READ_ONLY) {
+                    return DispatchResult.Failed("machine is read_only")
+                }
+                val threadId = args["thread_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return DispatchResult.Failed("missing thread_id")
+                val requestId = args["request_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return DispatchResult.Failed("missing request_id")
+                val answers = args["answers"]?.jsonObject ?: JsonObject(emptyMap())
+                when (val res = transport.respondPendingRequest(target, threadId, requestId, answers)) {
+                    is Outcome.Success -> DispatchResult.Succeeded("responded:$requestId")
+                    is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
             else -> DispatchResult.Failed("unsupported T3 effect kind ${effect.kind}")
         }
     }
 
-    override fun handles(kind: String): Boolean = kind == KIND_LAUNCH || kind == KIND_SEND || kind == KIND_INTERRUPT
+    override fun handles(kind: String): Boolean =
+        kind == KIND_LAUNCH || kind == KIND_SEND || kind == KIND_INTERRUPT || kind == KIND_RESPOND_PENDING
 
     override suspend fun reconcile(effect: Effect): ReconcileResult {
         val ceo = json.parseToJsonElement(effect.ceoJson).jsonObject
@@ -532,16 +666,26 @@ class T3EffectAdapter(
                 val runId = args["run_id"]?.jsonPrimitive?.contentOrNull ?: return ReconcileResult.UNKNOWN
                 when (val thread = transport.readThread(target, threadId)) {
                     is Outcome.Success -> {
-                        if (thread.value.activeRunId != runId) ReconcileResult.SUCCEEDED else ReconcileResult.UNKNOWN
+                        // Only treat interrupt as succeeded if T3 explicitly reports interrupted/cancelled (Issue #15).
+                        val status = (thread.value.runStatus ?: thread.value.status).lowercase()
+                        if (thread.value.activeRunId != runId && status in setOf("interrupted", "cancelled")) {
+                            ReconcileResult.SUCCEEDED
+                        } else {
+                            ReconcileResult.UNKNOWN
+                        }
                     }
                     is Outcome.Failure -> ReconcileResult.UNKNOWN
                 }
             }
             KIND_LAUNCH -> {
-                val title = args["title"]?.jsonPrimitive?.contentOrNull ?: return ReconcileResult.UNKNOWN
+                // Reconcile strictly by clientRequestId, NEVER by title (Issue #15).
                 when (val list = transport.listThreads(target)) {
                     is Outcome.Success -> {
-                        if (list.value.any { it.title == title }) ReconcileResult.SUCCEEDED else ReconcileResult.UNKNOWN
+                        val matched = list.value.any { t ->
+                            t.clientRequestId == effect.clientRequestId ||
+                                t.items.any { it.clientRequestId == effect.clientRequestId }
+                        }
+                        if (matched) ReconcileResult.SUCCEEDED else ReconcileResult.UNKNOWN
                     }
                     is Outcome.Failure -> ReconcileResult.UNKNOWN
                 }
@@ -550,15 +694,20 @@ class T3EffectAdapter(
         }
     }
 
-    private fun mapFailure(error: KiraError): DispatchResult = when (error) {
-        is KiraError.Network -> DispatchResult.Unknown(error.detail ?: "transport error")
-        else -> DispatchResult.Failed(error.detail ?: "rejected")
+    /**
+     * Any error after request bytes left the device (network, 5xx, parse error, JSON-RPC error) leaves the
+     * effect in `outcome_unknown` so Kira never falsely claims a remote write did not happen (Issue #15).
+     */
+    private fun mapPostSendFailure(error: KiraError): DispatchResult = when (error) {
+        is KiraError.Policy, is KiraError.Auth -> DispatchResult.Failed(error.detail ?: "rejected before execution")
+        else -> DispatchResult.Unknown(error.detail ?: "outcome unknown after send")
     }
 
     companion object {
         const val KIND_LAUNCH = "t3.launch"
         const val KIND_SEND = "t3.send"
         const val KIND_INTERRUPT = "t3.interrupt"
+        const val KIND_RESPOND_PENDING = "t3.pending_request_respond"
     }
 }
 
@@ -628,11 +777,13 @@ class T3Monitor(
     }
 }
 
-/** Registers T3 read and control tools into [ToolRegistry] (T-R1-T3-04 & T-R1-T3-05). */
+/** Registers T3 read and control tools into [ToolRegistry] (T-R1-T3-04 & T-R1-T3-05, Issue #15). */
 fun registerT3Tools(
     registry: ToolRegistry,
     summarizer: T3Summarizer,
     projection: T3Projection,
+    machines: MachineService? = null,
+    transport: T3TransportPort? = null,
 ) {
     registry.register(object : KiraTool {
         override val name = "t3_status"
@@ -765,4 +916,112 @@ fun registerT3Tools(
             )
         }
     })
+
+    if (machines != null && transport != null) {
+        registry.register(object : KiraTool {
+            override val name = "t3_thread_wait"
+            override val description = "Wait for a T3 thread's current run to finish and return its status."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                    put("run_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("thread_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rid = args["run_id"]?.jsonPrimitive?.contentOrNull
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.waitThread(target, tid, rid)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_wait_error", res.error.detail ?: "wait failed")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("thread_id", res.value.threadId)
+                            put("run_id", res.value.runId ?: "")
+                            put("status", res.value.status)
+                            put("completed", res.value.completed)
+                        },
+                        displayText = "Thread ${res.value.threadId}: ${res.value.status}",
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_pending_request"
+            override val description = "List pending user questions/requests on a T3 thread."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("thread_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.listPendingRequests(target, tid)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_pending_error", res.error.detail ?: "failed to read pending requests")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("count", res.value.size)
+                            put("requests", buildJsonArray {
+                                res.value.forEach { req ->
+                                    add(buildJsonObject {
+                                        put("request_id", req.requestId)
+                                        put("kind", req.kind)
+                                        put("summary", req.summary)
+                                    })
+                                }
+                            })
+                        },
+                        displayText = if (res.value.isEmpty()) "No pending requests."
+                        else res.value.joinToString("\n") { "- [${it.requestId}] ${it.summary}" },
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_pending_request_respond"
+            override val description = "Propose answering a pending user question on a T3 thread (requires user approval)."
+            override val effectClass = EffectClass.EXTERNAL_WRITE
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                    put("request_id", buildJsonObject { put("type", "string") })
+                    put("answers", buildJsonObject { put("type", "object") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("thread_id"), JsonPrimitive("request_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rid = args["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (mid.isEmpty() || tid.isEmpty() || rid.isEmpty()) {
+                    return ToolOutcome.Error("invalid_args", "machine_id, thread_id, and request_id are required")
+                }
+                return ToolOutcome.ProposedEffect(
+                    EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_RESPOND_PENDING, name, "$mid/$tid/$rid", args),
+                    displaySummary = "Respond to pending T3 request $rid on thread $tid",
+                )
+            }
+        })
+    }
 }

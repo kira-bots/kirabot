@@ -112,11 +112,13 @@ class T3ServicesTest {
             ).value
             assertEquals(T3ConnectionStatus.CONNECTED, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
 
-            // Spoofed environmentId triggers IDENTITY_MISMATCH
+            // Spoofed environmentId triggers IDENTITY_MISMATCH and immediately revokes egress allowlist (Issue #26)
             reportedEnvId = "env-evil-99"
             assertEquals(T3ConnectionStatus.IDENTITY_MISMATCH, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
+            assertTrue(policy.destinations.value.none { dev.kira.core.net.EgressPurpose.T3 in it.purposes }, "IDENTITY_MISMATCH must revoke egress allowlist immediately")
             reportedEnvId = "env-mac-1"
             assertEquals(T3ConnectionStatus.CONNECTED, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
+            assertTrue(policy.destinations.value.any { dev.kira.core.net.EgressPurpose.T3 in it.purposes })
 
             // Monitor + poll truncation triggers full resync + deduplicated high-priority inbox item
             val projection = T3Projection(store, machines, transport)
@@ -162,6 +164,25 @@ class T3ServicesTest {
             val reconciled = broker.reconcileUnknown()
             assertEquals(ReconcileResult.SUCCEEDED, reconciled[proposal.effect.id])
             assertEquals(EffectState.RECONCILED_SUCCEEDED.wire, store.effects.get(proposal.effect.id.value)!!.state)
+
+            // Launch reconciliation must NEVER match an unrelated thread by title alone (Issue #15)
+            val launchProp = assertIs<Outcome.Success<Proposal>>(
+                broker.propose(
+                    EffectRequest(
+                        spaceId = spaceId,
+                        runId = null,
+                        kind = T3EffectAdapter.KIND_LAUNCH,
+                        tool = "t3_launch",
+                        target = "${machine.id}/Fix CI",
+                        args = buildJsonObject {
+                            put("machine_id", machine.id)
+                            put("title", "Fix CI") // matches existing unrelated thread t1's title!
+                            put("message", "Start fresh")
+                        },
+                    ),
+                ),
+            ).value
+            assertEquals(ReconcileResult.UNKNOWN, adapter.reconcile(launchProp.effect))
 
             // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
             machines.removeMachine(machine.id)

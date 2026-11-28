@@ -37,6 +37,7 @@ import kotlin.test.assertTrue
 class McpClientTest {
     @Test fun streamableHttpListCallExtensionAndOAuthDiscoveryWork() = runTest {
         var sawOriginHeader = false
+        var sawInitializedNotification = false
         var sessionReinitTriggered = false
         var calls = 0
         val mockEngine = MockEngine { req ->
@@ -54,12 +55,21 @@ class McpClientTest {
                                 "Mcp-Session-Id" to listOf("sess-2"),
                             ),
                         )
+                        "\"method\":\"notifications/initialized\"" in body -> {
+                            sawInitializedNotification = true
+                            respond("", HttpStatusCode.Accepted)
+                        }
                         "\"method\":\"tools/list\"" in body && !sessionReinitTriggered && req.headers["Mcp-Session-Id"] == "sess-2" -> {
                             sessionReinitTriggered = true
                             respond("session expired", HttpStatusCode.NotFound)
                         }
+                        "\"method\":\"tools/list\"" in body && "\"cursor\":\"page-2\"" in body -> respond(
+                            """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"pong","description":"Pong","inputSchema":{"type":"object"}}]}}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
                         "\"method\":\"tools/list\"" in body -> respond(
-                            """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}""",
+                            """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}],"nextCursor":"page-2"}}""",
                             HttpStatusCode.OK,
                             headersOf(HttpHeaders.ContentType, "application/json"),
                         )
@@ -110,9 +120,10 @@ class McpClientTest {
         val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.OAUTH, SecretRef("mcp/s1"))
 
         assertIs<Outcome.Success<JsonObject>>(client.initialize(server))
-        // First tools/list gets 404 (expired session) -> auto re-inits and succeeds!
+        assertTrue(sawInitializedNotification, "initialize must send notifications/initialized (Issue #27)")
+        // First tools/list gets 404 (expired session) -> auto re-inits and follows nextCursor pagination!
         val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
-        assertEquals(listOf("ping"), tools.map { it.name })
+        assertEquals(listOf("ping", "pong"), tools.map { it.name })
         assertTrue(sessionReinitTriggered)
         assertTrue(!sawOriginHeader, "MCP client must never send a browser Origin header")
 

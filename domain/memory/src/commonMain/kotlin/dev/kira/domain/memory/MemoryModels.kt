@@ -176,6 +176,52 @@ class MemoryService(
         }
     }
 
+    /**
+     * Model/tool-initiated memory save (Issue #17): ALWAYS stored with `origin = AUTO` and
+     * `status = PENDING_CONFIRMATION` (never `EXPLICIT`/`ACTIVE`), so injected content cannot poison
+     * the system profile block without explicit user confirmation.
+     */
+    suspend fun saveFromTool(
+        spaceId: SpaceId,
+        type: MemoryType,
+        subject: String,
+        predicate: String,
+        valueText: String,
+        displayText: String = "$subject $predicate: $valueText",
+        language: String = "en",
+        sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
+        sourceMessageId: String? = null,
+        quoteText: String = "",
+    ): Outcome<MemoryItem> = withContext(io) {
+        if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
+            return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
+        }
+        val isolated = isIsolated(spaceId)
+        val scope = if (isolated) MemoryScopeKind.SPACE else MemoryScopeKind.PERSONAL
+        try {
+            val row = store.memories.create(
+                spaceId = spaceId.value,
+                scope = scope.wire,
+                type = type.wire,
+                subject = subject.trim(),
+                predicate = predicate.trim(),
+                valueText = valueText.trim(),
+                displayText = displayText.trim(),
+                language = language,
+                confidence = 0.8,
+                sensitivity = sensitivity.wire,
+                status = MemoryStatus.PENDING_CONFIRMATION.wire,
+                origin = MemoryOrigin.AUTO.wire,
+                pinned = false,
+                sourceMessageId = sourceMessageId,
+                quoteText = quoteText,
+            )
+            Outcome.Success(row.toDomain())
+        } catch (e: Exception) {
+            Outcome.Failure(KiraError.Storage(e::class.simpleName))
+        }
+    }
+
     suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
         store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire).map { it.toDomain() }
     }

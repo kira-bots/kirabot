@@ -396,7 +396,7 @@ class EffectBroker(
 }
 
 /** Where untrusted content entered a run (architecture §6.6). */
-enum class TaintSource { URL_READ, WEB_SEARCH, MCP_TOOL, T3_TRANSCRIPT, ATTACHMENT }
+enum class TaintSource { URL_READ, WEB_SEARCH, MCP_TOOL, T3_TRANSCRIPT, ATTACHMENT, CALENDAR }
 
 /**
  * Run taint: a run is tainted once untrusted content entered its model context. Tool calls flagged `tainted`

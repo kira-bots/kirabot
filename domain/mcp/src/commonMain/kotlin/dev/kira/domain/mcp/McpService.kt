@@ -268,10 +268,14 @@ class McpServerService(
 
     /** Registers all currently discovered tools from enabled, non-quarantined servers into [registry]. */
     fun registerToolsInto(registry: ToolRegistry) {
+        val seenNames = mutableSetOf<String>()
         for (server in store.mcp.listServers()) {
             if (server.enabled == 0L || server.quarantined != 0L) continue
             for (tool in store.mcp.listTools(server.id)) {
-                registry.register(McpKiraToolAdapter(server, tool))
+                val adapter = McpKiraToolAdapter(server, tool)
+                if (seenNames.add(adapter.name) && registry.get(adapter.name) == null) {
+                    registry.register(adapter)
+                }
             }
         }
     }
@@ -358,8 +362,11 @@ class McpServerService(
                 }
                 is Outcome.Success -> {
                     store.mcp.recordSuccess(server.id)
-                    val capped = res.value.text.take(MAX_OUTPUT_CHARS)
-                    val truncated = res.value.text.length > MAX_OUTPUT_CHARS
+                    val combinedText = res.value.text.ifBlank {
+                        if (res.value.structured.isNotEmpty()) res.value.structured.toString() else ""
+                    }
+                    val capped = combinedText.take(MAX_OUTPUT_CHARS)
+                    val truncated = combinedText.length > MAX_OUTPUT_CHARS
                     ToolOutcome.Result(
                         data = buildJsonObject {
                             put("server", server.label)
@@ -391,10 +398,15 @@ class McpServerService(
         const val AUTO_DISABLE_THRESHOLD: Long = 5L
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
 
+        /**
+         * Provider-safe MCP tool name (`^[a-z][a-z0-9_-]{1,63}$`, no dots) with a deterministic 8-char SHA-256
+         * suffix so truncated or similarly-named tools across servers never collide (Issue #27).
+         */
         fun kiraToolName(serverId: String, toolName: String): String {
-            val sanitizedServer = serverId.lowercase().replace(Regex("[^a-z0-9]"), "").take(12)
-            val sanitizedTool = toolName.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").take(40)
-            return "mcp_${sanitizedServer}_$sanitizedTool"
+            val sanitizedServer = serverId.lowercase().replace(Regex("[^a-z0-9]"), "").takeLast(8).ifEmpty { "srv" }
+            val sanitizedTool = toolName.lowercase().replace(Regex("[^a-z0-9_-]"), "_").trim('_').take(36).ifEmpty { "tool" }
+            val hash = Sha256.hex("$serverId/$toolName").take(8)
+            return "mcp_${sanitizedServer}_${sanitizedTool}_$hash".take(64)
         }
     }
 }

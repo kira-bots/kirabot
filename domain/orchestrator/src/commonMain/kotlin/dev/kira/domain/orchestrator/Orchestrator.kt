@@ -129,6 +129,7 @@ class Orchestrator(
         val callCache = mutableMapOf<String, String>()
         val toolErrors = mutableMapOf<String, Int>()
         val unknownWriteTools = mutableSetOf<String>()
+        val privateDataState = PrivateDataFlag()
         val untrustedWrapper = UntrustedDataWrapper()
         var totalUsage = TokenUsage()
         var step = 0
@@ -238,6 +239,7 @@ class Orchestrator(
                                 callCache = callCache,
                                 toolErrors = toolErrors,
                                 unknownWriteTools = unknownWriteTools,
+                                privateDataState = privateDataState,
                                 untrustedWrapper = untrustedWrapper,
                             )
                         }
@@ -295,6 +297,7 @@ class Orchestrator(
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
         unknownWriteTools: MutableSet<String>,
+        privateDataState: PrivateDataFlag,
         untrustedWrapper: UntrustedDataWrapper,
     ): ToolExecResult {
         val rawArgs = call.args.toString().ifBlank { "{}" }
@@ -349,10 +352,19 @@ class Orchestrator(
         }
 
         val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ ||
-            (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3))
+            (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
-        val ctx = ToolContext(spaceId, chatId, runId, isTainted = taintTracker.isTainted(runId))
+        val ctx = ToolContext(
+            spaceId = spaceId,
+            chatId = chatId,
+            runId = runId,
+            isTainted = taintTracker.isTainted(runId),
+            privateDataAccessed = privateDataState.accessed,
+        )
+        if (call.name in PRIVATE_DATA_READ_TOOLS) {
+            privateDataState.accessed = true
+        }
 
         return try {
             when (val outcome = tool.invoke(ctx, parsedArgs)) {
@@ -377,6 +389,7 @@ class Orchestrator(
                             ToolScope.WEB -> TaintSource.URL_READ
                             ToolScope.MCP -> TaintSource.MCP_TOOL
                             ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
+                            ToolScope.CALENDAR -> TaintSource.CALENDAR
                             else -> TaintSource.URL_READ
                         }
                         taintTracker.mark(runId, source)
@@ -487,12 +500,18 @@ class Orchestrator(
     private fun capOutput(text: String, maxChars: Int): String =
         if (text.length <= maxChars) text else text.take(maxChars) + "\n...[truncated ${text.length - maxChars} chars]"
 
+    private class PrivateDataFlag(var accessed: Boolean = false)
+
     private class MutableToolCall(
         val callId: String,
         val name: String,
         val args: StringBuilder = StringBuilder(),
         val thoughtSignature: String? = null,
     )
+
+    companion object {
+        private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read")
+    }
 
     private data class ToolExecResult(
         val callId: String,

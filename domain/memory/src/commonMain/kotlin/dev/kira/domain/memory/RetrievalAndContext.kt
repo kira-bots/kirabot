@@ -98,7 +98,11 @@ object ProfileBlockBuilder {
 
     fun build(activeMemories: List<MemoryItem>): String {
         val selected = activeMemories
-            .filter { it.type in PROFILE_TYPES && (it.pinned || it.useCount > 0 || it.origin == MemoryOrigin.EXPLICIT) }
+            .filter {
+                it.status == MemoryStatus.ACTIVE &&
+                    it.type in PROFILE_TYPES &&
+                    (it.pinned || it.origin == MemoryOrigin.EXPLICIT)
+            }
             .sortedWith(compareByDescending<MemoryItem> { it.pinned }.thenByDescending { it.useCount }.thenBy { it.id })
             .take(MAX_ITEMS)
         if (selected.isEmpty()) return ""

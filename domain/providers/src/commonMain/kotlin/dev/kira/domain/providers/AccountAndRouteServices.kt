@@ -90,9 +90,8 @@ class AccountRepository(
 
     fun listCached(): List<ProviderAccount> {
         val currentCommit = store.changes.value
-        cacheLock.withLock {
-            if (cachedCommit == currentCommit) return cachedAccounts
-        }
+        val hit = cacheLock.withLock { if (cachedCommit == currentCommit) cachedAccounts else null }
+        if (hit != null) return hit
         val fresh = store.read { store.providers.listAccounts().map { it.toDomain() } }
         return cacheLock.withLock {
             cachedCommit = store.changes.value
@@ -228,9 +227,8 @@ class RouteRepository(
 
     fun listCached(): List<ProviderRoute> {
         val currentCommit = store.changes.value
-        cacheLock.withLock {
-            if (cachedCommit == currentCommit) return cachedRoutes
-        }
+        val hit = cacheLock.withLock { if (cachedCommit == currentCommit) cachedRoutes else null }
+        if (hit != null) return hit
         val fresh = store.read { store.providers.listRoutes().map { it.toDomain() } }
         return cacheLock.withLock {
             cachedCommit = store.changes.value

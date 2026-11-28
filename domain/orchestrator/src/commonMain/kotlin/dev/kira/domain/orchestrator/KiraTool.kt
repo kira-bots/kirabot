@@ -1,0 +1,107 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.RunId
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.ToolDefinition
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.TaintSource
+import kotlinx.serialization.json.JsonObject
+
+/** Side-effect classification governing parallelism, approval and taint (architecture §6.3). */
+enum class EffectClass {
+    PURE,
+    READ,
+    LOCAL_WRITE,
+    EXTERNAL_READ,
+    EXTERNAL_WRITE,
+}
+
+/** Tool group used by [ToolSubsetter] to keep prompt tool schemas compact and prefix-cacheable. */
+enum class ToolScope {
+    BASE,
+    MEMORY,
+    WEB,
+    CALENDAR,
+    T3,
+    MCP,
+    VOICE,
+}
+
+data class ToolContext(
+    val spaceId: SpaceId,
+    val chatId: ChatId,
+    val runId: RunId,
+    val isTainted: Boolean,
+)
+
+sealed interface ToolOutcome {
+    data class Result(
+        val data: JsonObject,
+        val displayText: String,
+        val tainted: Boolean = false,
+        val taintSource: TaintSource? = null,
+        val provenanceRefs: List<String> = emptyList(),
+    ) : ToolOutcome
+
+    /** Returned by `EXTERNAL_WRITE` tools: handed to [dev.kira.domain.tools.effects.EffectBroker], never executed directly. */
+    data class ProposedEffect(
+        val request: EffectRequest,
+        val displaySummary: String,
+    ) : ToolOutcome
+
+    data class Error(
+        val code: String,
+        val message: String,
+        val retryable: Boolean = false,
+    ) : ToolOutcome
+}
+
+/**
+ * Unified contract for native local tools, MCP tools and T3 tools (architecture §6.3, T-R1-ORCH-01).
+ */
+interface KiraTool {
+    val name: String
+    val description: String
+    val inputSchema: JsonObject
+    val effectClass: EffectClass
+    val scope: ToolScope
+
+    suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome
+}
+
+/** Thread-safe tool registry with deterministic sorted schema output for provider prefix caching. */
+class ToolRegistry(initial: Collection<KiraTool> = emptyList()) {
+    private val lock = SimpleLock()
+    private val tools = linkedMapOf<String, KiraTool>()
+
+    init {
+        initial.forEach { register(it) }
+    }
+
+    fun register(tool: KiraTool) {
+        require(tool.name.matches(NAME_REGEX)) { "tool name must be snake_case/dot/dash: ${tool.name}" }
+        lock.withLock { tools[tool.name] = tool }
+    }
+
+    fun unregister(name: String) {
+        lock.withLock { tools.remove(name) }
+    }
+
+    fun get(name: String): KiraTool? = lock.withLock { tools[name] }
+
+    /** Returns definitions for [allowedScopes], sorted stably by tool name so prompt caches stay warm. */
+    fun definitionsFor(allowedScopes: Set<ToolScope>): List<ToolDefinition> = lock.withLock {
+        tools.values
+            .filter { it.scope in allowedScopes }
+            .sortedBy { it.name }
+            .map { ToolDefinition(name = it.name, description = it.description, inputSchema = it.inputSchema) }
+    }
+
+    fun allNames(): List<String> = lock.withLock { tools.keys.sorted() }
+
+    companion object {
+        private val NAME_REGEX = Regex("^[a-z][a-z0-9_.-]{1,63}$")
+    }
+}

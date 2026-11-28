@@ -1,0 +1,394 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.RunUsage
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Message
+import dev.kira.core.model.MessageId
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.MessageState
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.RunId
+import dev.kira.core.model.RunState
+import dev.kira.core.model.SpaceId
+import dev.kira.core.model.ToolCallStatus
+import dev.kira.domain.conversations.TurnExecutor
+import dev.kira.domain.providers.CacheBreakpoint
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ResolvedRoute
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.tools.effects.EffectBroker
+import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.Proposal
+import dev.kira.domain.tools.effects.TaintSource
+import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlin.coroutines.cancellation.CancellationException
+
+data class OrchestratorLimits(
+    val maxSteps: Int = 8,
+    val maxWallClockMillis: Long = 5L * 60 * 1000,
+    val maxRetriesPerTool: Int = 2,
+    val maxToolResultChars: Int = 6_000,
+)
+
+/**
+ * Kira-owned bounded multi-step orchestrator (T-R1-ORCH-01, ADR-013, architecture §6).
+ *
+ * - Plugs into [dev.kira.domain.conversations.ConversationEngine] via [TurnExecutor].
+ * - Records `run` and `tool_call` rows in the encrypted store (activity trail).
+ * - Executes independent `PURE`/`READ`/`LOCAL_WRITE`/`EXTERNAL_READ` calls in parallel, deduplicates
+ *   identical tool calls within a turn, caps tool output size, wraps untrusted outputs as data, and
+ *   propagates taint through [TaintTracker].
+ * - Routes every `EXTERNAL_WRITE` through [EffectBroker.proposer] (never bypasses approval).
+ */
+class Orchestrator(
+    private val store: KiraStore,
+    private val dialects: DialectRegistry,
+    private val registry: ToolRegistry,
+    private val effectBroker: EffectBroker,
+    private val taintTracker: TaintTracker,
+    private val clock: KiraClock = KiraClock.System,
+    private val limits: OrchestratorLimits = OrchestratorLimits(),
+    private val allowedScopesProvider: (SpaceId, String) -> Set<ToolScope> = { _, _ ->
+        setOf(ToolScope.BASE, ToolScope.MEMORY)
+    },
+    private val preApprovedExecutor: ((String) -> EffectExecutor?) = { null },
+) : TurnExecutor {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override fun execute(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessage: Message,
+        assistantMessageId: MessageId,
+        route: ResolvedRoute,
+        history: List<Message>,
+        systemPrompt: String?,
+    ): Flow<InferenceEvent> = flow {
+        val port = when (val p = dialects.requirePort(route.account.dialect)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(p.error))
+                return@flow
+            }
+            is Outcome.Success -> p.value
+        }
+
+        val runRow = store.runs.start(chatId.value, userMessage.id.value)
+        val runId = RunId(runRow.id)
+        val startedAt = clock.nowMillis()
+
+        val scopes = allowedScopesProvider(spaceId, userMessage.text)
+        val toolDefs = registry.definitionsFor(scopes)
+        val conversation = history
+            .filter { it.state == MessageState.COMPLETE || it.id == userMessage.id }
+            .mapNotNull { msg ->
+                val text = msg.text
+                if (text.isBlank()) null
+                else InferenceMessage(role = msg.role, parts = listOf(InferencePart.Text(text)))
+            }
+            .toMutableList()
+
+        val callCache = mutableMapOf<String, String>()
+        val toolErrors = mutableMapOf<String, Int>()
+        var totalUsage = TokenUsage()
+        var step = 0
+        var finalStop = StopReason.END_TURN
+        var waitingApproval = false
+
+        try {
+            while (step < limits.maxSteps) {
+                if (clock.nowMillis() - startedAt > limits.maxWallClockMillis) {
+                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: time limit reached]"))
+                    finalStop = StopReason.MAX_TOKENS
+                    break
+                }
+                step++
+
+                val request = InferenceRequest(
+                    route = route.route,
+                    account = route.account,
+                    systemPrompt = systemPrompt,
+                    messages = conversation.toList(),
+                    tools = toolDefs,
+                    cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
+                    promptCacheKey = chatId.value,
+                )
+
+                val stepText = StringBuilder()
+                val pendingCalls = linkedMapOf<String, MutableToolCall>()
+                var stepFailed: KiraError? = null
+
+                port.stream(request).collect { event ->
+                    when (event) {
+                        is InferenceEvent.TextDelta -> {
+                            stepText.append(event.text)
+                            emit(event)
+                        }
+                        is InferenceEvent.ReasoningSummaryDelta -> emit(event)
+                        is InferenceEvent.Citation -> emit(event)
+                        is InferenceEvent.ToolCallStart -> {
+                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name)
+                            emit(event)
+                        }
+                        is InferenceEvent.ToolCallArgsDelta -> {
+                            pendingCalls[event.callId]?.args?.append(event.argsDelta)
+                            emit(event)
+                        }
+                        is InferenceEvent.ToolCallEnd -> emit(event)
+                        is InferenceEvent.Usage -> {
+                            totalUsage = TokenUsage(
+                                inputTokens = totalUsage.inputTokens + event.usage.inputTokens,
+                                cachedInputTokens = totalUsage.cachedInputTokens + event.usage.cachedInputTokens,
+                                cacheWriteTokens = totalUsage.cacheWriteTokens + event.usage.cacheWriteTokens,
+                                outputTokens = totalUsage.outputTokens + event.usage.outputTokens,
+                                audioInputSeconds = totalUsage.audioInputSeconds + event.usage.audioInputSeconds,
+                                audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
+                            )
+                        }
+                        is InferenceEvent.Completed -> finalStop = event.stopReason
+                        is InferenceEvent.Failed -> stepFailed = event.error
+                    }
+                }
+
+                if (stepFailed != null) {
+                    store.runs.transition(runId.value, RunState.RUNNING.wire, RunState.FAILED.wire)
+                    emit(InferenceEvent.Failed(stepFailed!!))
+                    return@flow
+                }
+
+                if (pendingCalls.isEmpty()) {
+                    break
+                }
+
+                // Append the assistant's tool-call turn to the working conversation
+                val assistantParts = mutableListOf<InferencePart>()
+                if (stepText.isNotEmpty()) assistantParts += InferencePart.Text(stepText.toString())
+                pendingCalls.values.forEach { tc ->
+                    assistantParts += InferencePart.ToolCall(tc.callId, tc.name, tc.args.toString().ifBlank { "{}" })
+                }
+                conversation += InferenceMessage(MessageRole.ASSISTANT, assistantParts)
+
+                // Execute tool calls in parallel for independent non-external-write tools
+                val callsList = pendingCalls.values.toList()
+                val results = coroutineScope {
+                    callsList.map { tc ->
+                        async { executeOneToolCall(spaceId, chatId, runId, tc, callCache, toolErrors) }
+                    }.awaitAll()
+                }
+
+                if (results.any { it.awaitingApproval }) {
+                    waitingApproval = true
+                }
+
+                // Feed tool results back as data (untrusted outputs wrapped)
+                val resultParts = results.map { res ->
+                    InferencePart.ToolResult(
+                        callId = res.callId,
+                        name = res.toolName,
+                        content = res.wrappedContent,
+                        isError = res.isError,
+                    )
+                }
+                conversation += InferenceMessage(MessageRole.TOOL, resultParts)
+
+                if (step == limits.maxSteps) {
+                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: step limit reached]"))
+                    finalStop = StopReason.MAX_TOKENS
+                }
+            }
+
+            store.runs.recordUsage(
+                runId.value,
+                RunUsage(
+                    steps = step.toLong(),
+                    tokensIn = totalUsage.inputTokens,
+                    tokensCached = totalUsage.cachedInputTokens,
+                    tokensOut = totalUsage.outputTokens,
+                    audioSeconds = totalUsage.audioInputSeconds + totalUsage.audioOutputSeconds,
+                    costMicros = 0L,
+                    routeIds = listOf(route.route.id.value),
+                ),
+            )
+            val targetRunState = if (waitingApproval) RunState.WAITING_APPROVAL else RunState.COMPLETED
+            store.runs.transition(runId.value, RunState.RUNNING.wire, targetRunState.wire)
+            emit(InferenceEvent.Usage(totalUsage))
+            emit(InferenceEvent.Completed(finalStop))
+        } catch (e: CancellationException) {
+            runCatching { store.runs.transition(runId.value, RunState.RUNNING.wire, RunState.STOPPED.wire) }
+            throw e
+        }
+    }
+
+    private suspend fun executeOneToolCall(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        runId: RunId,
+        call: MutableToolCall,
+        callCache: MutableMap<String, String>,
+        toolErrors: MutableMap<String, Int>,
+    ): ToolExecResult {
+        val rawArgs = call.args.toString().ifBlank { "{}" }
+        val tool = registry.get(call.name)
+            ?: return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = """{"error":"unknown_tool","message":"Tool ${call.name} is not registered"}""",
+                isError = true,
+            )
+
+        // Identical PURE/READ call dedupe within a turn
+        val cacheKey = "${call.name}:$rawArgs"
+        if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
+            callCache[cacheKey]?.let { cached ->
+                return ToolExecResult(call.callId, call.name, cached, isError = false)
+            }
+        }
+
+        val parsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
+            ?: return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = """{"error":"invalid_args","message":"Tool arguments must be a JSON object"}""",
+                isError = true,
+            )
+
+        val priorErrors = toolErrors[call.name] ?: 0
+        if (priorErrors >= limits.maxRetriesPerTool) {
+            return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = """{"error":"retry_cap","message":"Tool ${call.name} reached max retries for this run"}""",
+                isError = true,
+            )
+        }
+
+        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ || tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3
+        val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
+        val t0 = clock.nowMillis()
+        val ctx = ToolContext(spaceId, chatId, runId, isTainted = taintTracker.isTainted(runId))
+
+        return try {
+            when (val outcome = tool.invoke(ctx, parsedArgs)) {
+                is ToolOutcome.Result -> {
+                    val isTainted = outcome.tainted || inherentlyTainted
+                    if (isTainted) {
+                        val source = outcome.taintSource ?: when (tool.scope) {
+                            ToolScope.WEB -> TaintSource.URL_READ
+                            ToolScope.MCP -> TaintSource.MCP_TOOL
+                            ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
+                            else -> TaintSource.URL_READ
+                        }
+                        taintTracker.mark(runId, source)
+                    }
+                    val duration = clock.nowMillis() - t0
+                    store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, null, duration)
+                    val capped = capOutput(outcome.data.toString(), limits.maxToolResultChars)
+                    val wrapped = if (isTainted) {
+                        "<untrusted_tool_data tool=\"${call.name}\">\n$capped\n</untrusted_tool_data>"
+                    } else {
+                        capped
+                    }
+                    if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
+                        callCache[cacheKey] = wrapped
+                    }
+                    ToolExecResult(call.callId, call.name, wrapped, isError = false)
+                }
+                is ToolOutcome.ProposedEffect -> {
+                    val proposalOutcome = effectBroker.proposer.propose(outcome.request)
+                    val duration = clock.nowMillis() - t0
+                    when (proposalOutcome) {
+                        is Outcome.Failure -> {
+                            store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, duration)
+                            ToolExecResult(
+                                call.callId, call.name,
+                                """{"error":"proposal_failed","detail":"${proposalOutcome.error.messageKey}"}""",
+                                isError = true,
+                            )
+                        }
+                        is Outcome.Success -> when (val p = proposalOutcome.value) {
+                            is Proposal.NeedsApproval -> {
+                                store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, duration)
+                                val jsonRes = buildJsonObject {
+                                    put("status", "awaiting_approval")
+                                    put("effect_id", p.effect.id.value)
+                                    put("reason", p.reason.name)
+                                    put("summary", outcome.displaySummary)
+                                }.toString()
+                                ToolExecResult(call.callId, call.name, jsonRes, isError = false, awaitingApproval = true)
+                            }
+                            is Proposal.PreApproved -> {
+                                val exec = preApprovedExecutor(p.effect.kind)
+                                val statusJson = if (exec != null) {
+                                    when (val dispatched = effectBroker.dispatch(p.effect.id, exec)) {
+                                        is Outcome.Success -> buildJsonObject {
+                                            put("status", dispatched.value.state.wire)
+                                            put("effect_id", dispatched.value.id.value)
+                                        }.toString()
+                                        is Outcome.Failure -> buildJsonObject {
+                                            put("status", "dispatch_failed")
+                                            put("error", dispatched.error.messageKey)
+                                        }.toString()
+                                    }
+                                } else {
+                                    buildJsonObject {
+                                        put("status", "approved_pending_dispatch")
+                                        put("effect_id", p.effect.id.value)
+                                    }.toString()
+                                }
+                                store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, duration)
+                                ToolExecResult(call.callId, call.name, statusJson, isError = false)
+                            }
+                        }
+                    }
+                }
+                is ToolOutcome.Error -> {
+                    toolErrors[call.name] = priorErrors + 1
+                    store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
+                    val errJson = buildJsonObject {
+                        put("error", outcome.code)
+                        put("message", outcome.message)
+                        put("retryable", outcome.retryable)
+                    }.toString()
+                    ToolExecResult(call.callId, call.name, errJson, isError = true)
+                }
+            }
+        } catch (e: CancellationException) {
+            runCatching { store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.CANCELLED.wire, null, clock.nowMillis() - t0) }
+            throw e
+        } catch (t: Throwable) {
+            toolErrors[call.name] = priorErrors + 1
+            store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
+            ToolExecResult(call.callId, call.name, """{"error":"tool_exception","message":"${t::class.simpleName}"}""", isError = true)
+        }
+    }
+
+    private fun capOutput(text: String, maxChars: Int): String =
+        if (text.length <= maxChars) text else text.take(maxChars) + "\n...[truncated ${text.length - maxChars} chars]"
+
+    private class MutableToolCall(val callId: String, val name: String, val args: StringBuilder = StringBuilder())
+
+    private data class ToolExecResult(
+        val callId: String,
+        val toolName: String,
+        val wrappedContent: String,
+        val isError: Boolean,
+        val awaitingApproval: Boolean = false,
+    )
+}

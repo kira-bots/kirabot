@@ -17,6 +17,12 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryStatus
+import dev.kira.domain.memory.ProfileBlockBuilder
+import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -33,7 +39,9 @@ import dev.kira.domain.usage.CostCalculator
 import dev.kira.domain.usage.UsageService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +50,57 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * Resolves the single active linear branch ending at [leafId] by walking `parentId` links (Issue #18),
+ * eliminating duplicate regenerated/retried sibling replies from the model prompt.
+ * Falls back to keeping the latest sibling per `parentId` when legacy messages lack `parentId` chaining.
+ */
+object ActiveBranchResolver {
+    fun resolve(allMessages: List<Message>, leafId: MessageId): List<Message> {
+        if (allMessages.isEmpty()) return emptyList()
+        val byId = allMessages.associateBy { it.id }
+        val leaf = byId[leafId] ?: return allMessages
+
+        // First walk explicit parent_id chain from leaf back to root.
+        val chain = ArrayDeque<Message>()
+        val visited = mutableSetOf<MessageId>()
+        var cursor: Message? = leaf
+        while (cursor != null && visited.add(cursor.id)) {
+            chain.addFirst(cursor)
+            cursor = cursor.parentId?.let(byId::get)
+        }
+
+        // If every message in the chat has parent links wired (chain covers root user turn), return chain.
+        // If earlier user turns had null parentId (legacy callers), deduplicate sibling assistant replies per parentId
+        // so regenerated replies never appear twice!
+        if (chain.size > 1 || allMessages.size == 1) {
+            val root = chain.first()
+            val earlier = allMessages.takeWhile { it.id != root.id }
+            if (earlier.isEmpty()) return chain.toList()
+            return deduplicateSiblings(earlier) + chain.toList()
+        }
+        return deduplicateSiblings(allMessages)
+    }
+
+    private fun deduplicateSiblings(messages: List<Message>): List<Message> {
+        val latestAssistantByParent = mutableMapOf<MessageId, MessageId>()
+        for (m in messages) {
+            if (m.role == MessageRole.ASSISTANT && m.parentId != null) {
+                latestAssistantByParent[m.parentId] = m.id
+            }
+        }
+        val replacedIds = messages.mapNotNull { it.versionOf }.toSet()
+        return messages.filter { m ->
+            if (m.id in replacedIds) return@filter false
+            if (m.role == MessageRole.ASSISTANT && m.parentId != null) {
+                latestAssistantByParent[m.parentId] == m.id
+            } else {
+                true
+            }
+        }
+    }
+}
 
 /**
  * Inner turn execution seam (T-R1-CORE-03).
@@ -60,7 +119,7 @@ fun interface TurnExecutor {
     ): Flow<InferenceEvent>
 }
 
-/** Direct single-step provider turn executor used until ORCH-01 plugs in the tool loop. */
+/** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
 class DirectProviderTurnExecutor(
     private val dialects: DialectRegistry,
 ) : TurnExecutor {
@@ -77,17 +136,27 @@ class DirectProviderTurnExecutor(
             is Outcome.Failure -> return flow { emit(InferenceEvent.Failed(p.error)) }
             is Outcome.Success -> p.value
         }
-        val messages = history
-            .filter { it.state == MessageState.COMPLETE || it.id == userMessage.id }
-            .mapNotNull { msg ->
-                val text = msg.text
-                if (text.isBlank()) null
-                else InferenceMessage(role = msg.role, parts = listOf(InferencePart.Text(text)))
-            }
+        val activeHistory = ActiveBranchResolver.resolve(
+            history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
+            userMessage.id,
+        )
+        val assembled = ContextAssembler.assemble(
+            spaceInstructions = systemPrompt,
+            profileBlock = "",
+            rollingSummary = null,
+            recentHistory = activeHistory,
+            retrievedMemories = emptyList(),
+            maxContextTokens = route.capabilities.contextWindow,
+        )
+        val messages = assembled.historyMessages.mapNotNull { msg ->
+            val text = msg.text
+            if (text.isBlank()) null
+            else InferenceMessage(role = msg.role, parts = listOf(InferencePart.Text(text)))
+        }
         val req = InferenceRequest(
             route = route.route,
             account = route.account,
-            systemPrompt = systemPrompt,
+            systemPrompt = assembled.systemPrompt,
             messages = messages,
             promptCacheKey = chatId.value,
         )
@@ -118,6 +187,8 @@ class ConversationEngine(
     private val checkpointIntervalMillis: Long = DEFAULT_CHECKPOINT_INTERVAL_MS,
     private val io: CoroutineDispatcher = storeDispatcher,
     private val isOnline: () -> Boolean = { true },
+    private val memoryService: MemoryService? = null,
+    private val retriever: HybridRetriever? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -144,11 +215,18 @@ class ConversationEngine(
         val space = store.spaces.get(spaceId.value)
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("space not found"))
 
+        // Cancel and join any in-flight stream in this chat before starting a new turn (Issue #25).
+        cancel(chatId)
+
+        val resolvedParentId = parentId?.value ?: store.messages.list(chatId.value)
+            .lastOrNull { it.state == MessageState.COMPLETE.wire }
+            ?.id
+
         val insertResult = store.messages.insertUserMessage(
             chatId = chatId.value,
             clientMsgId = clientMessageId.value,
             text = text,
-            parentId = parentId?.value,
+            parentId = resolvedParentId,
         )
         val userMsg = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
         if (insertResult is UserMessageInsert.Duplicate) {
@@ -175,8 +253,11 @@ class ConversationEngine(
             is Outcome.Success -> r.value
         }
 
+        val activeHistory = loadActiveBranch(chatId, userMsg.id)
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow)
+        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
-            estimatedInputTokens = (text.length / 4L).coerceAtLeast(100L),
+            estimatedInputTokens = estimatedInputTokens,
             maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
             pricing = resolved.pricing,
         )
@@ -196,28 +277,28 @@ class ConversationEngine(
             chatId = chatId,
             userMessage = committedUser,
             resolved = resolved,
-            systemPrompt = space.instructions,
+            systemPrompt = assembledSystem,
             assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
+            versionOf = null,
+            estimatedInputTokens = estimatedInputTokens,
         )
         Outcome.Success(SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning))
     }
 
-    /** Retries or regenerates a reply for [userMessageId] (using a fresh assistant message). */
+    /** Retries or regenerates a reply for [userMessageId], enforcing [BudgetGuard] and recording `version_of` (Issues #18, #21, #25). */
     suspend fun retry(
         spaceId: SpaceId,
         chatId: ChatId,
         userMessageId: MessageId,
         explicitRouteId: RouteId? = null,
     ): Outcome<Message> = withContext(io) {
+        cancel(chatId)
         val space = store.spaces.get(spaceId.value)
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("space not found"))
         val userRow = store.messages.get(userMessageId.value)
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
-        if (userMsg.state == MessageState.QUEUED || userMsg.state == MessageState.SENDING || userMsg.state == MessageState.FAILED || userMsg.state == MessageState.INTERRUPTED) {
-            store.messages.transition(userMsg.id.value, userMsg.state.wire, MessageState.COMPLETE.wire)
-        }
         val resolved = when (
             val r = routeSelector.select(
                 role = ModelRole.MAIN,
@@ -228,13 +309,32 @@ class ConversationEngine(
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
+        val activeHistory = loadActiveBranch(chatId, userMsg.id)
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow)
+        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
+        val estimatedMicros = CostCalculator.estimateMaxCostMicros(
+            estimatedInputTokens = estimatedInputTokens,
+            maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+            pricing = resolved.pricing,
+        )
+        if (budgetGuard.evaluate(resolved.account.id, estimatedMicros) is BudgetCheck.Blocked) {
+            return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
+        }
+        if (userMsg.state == MessageState.QUEUED || userMsg.state == MessageState.SENDING || userMsg.state == MessageState.FAILED || userMsg.state == MessageState.INTERRUPTED) {
+            store.messages.transition(userMsg.id.value, userMsg.state.wire, MessageState.COMPLETE.wire)
+        }
+        val previousReplyId = store.messages.list(chatId.value)
+            .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
+            ?.id
         val assistant = startAssistantStream(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = userMsg.copy(state = MessageState.COMPLETE),
             resolved = resolved,
-            systemPrompt = space.instructions,
+            systemPrompt = assembledSystem,
             assistantClientMsgId = "retry:${userMsg.id.value}:${store.newId()}",
+            versionOf = previousReplyId,
+            estimatedInputTokens = estimatedInputTokens,
         )
         Outcome.Success(assistant)
     }
@@ -270,6 +370,47 @@ class ConversationEngine(
         stale
     }
 
+    private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
+        val all = store.messages.list(chatId.value)
+            .map { it.toModel(store.messages.parts(it.id)) }
+            .filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
+        return ActiveBranchResolver.resolve(all, leafUserMessageId)
+    }
+
+    private fun buildEnrichedSystemPrompt(
+        spaceId: SpaceId,
+        spaceInstructions: String?,
+        userText: String,
+        activeHistory: List<Message>,
+        contextWindow: Int,
+    ): String {
+        val isolated = memoryService?.isIsolated(spaceId) ?: false
+        val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
+            .map { it.toDomain() }
+        val profileBlock = ProfileBlockBuilder.build(activeMemories)
+        val retrieved = retriever?.retrieve(spaceId, userText).orEmpty()
+        val assembled = ContextAssembler.assemble(
+            spaceInstructions = spaceInstructions,
+            profileBlock = profileBlock,
+            rollingSummary = null,
+            recentHistory = activeHistory,
+            retrievedMemories = retrieved,
+            maxContextTokens = contextWindow,
+        )
+        return buildString {
+            append(assembled.systemPrompt)
+            assembled.retrievedContextBlock?.let { block ->
+                append("\n\n")
+                append(block)
+            }
+        }
+    }
+
+    private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {
+        val chars = (systemPrompt?.length ?: 0) + history.sumOf { it.text.length }
+        return (chars / 4L).coerceAtLeast(100L)
+    }
+
     private fun startAssistantStream(
         spaceId: SpaceId,
         chatId: ChatId,
@@ -277,19 +418,22 @@ class ConversationEngine(
         resolved: ResolvedRoute,
         systemPrompt: String?,
         assistantClientMsgId: String,
+        versionOf: String?,
+        estimatedInputTokens: Long,
     ): Message {
         val assistantRow = store.messages.startAssistant(
             chatId = chatId.value,
             parentId = userMessage.id.value,
             routeId = resolved.route.id.value,
             clientMsgId = assistantClientMsgId,
+            versionOf = versionOf,
         )
         val assistantId = MessageId(assistantRow.id)
-        val history = store.messages.list(chatId.value)
-            .filter { it.id != assistantRow.id }
-            .map { it.toModel(store.messages.parts(it.id)) }
+        val history = loadActiveBranch(chatId, userMessage.id)
+            .filter { it.id != assistantId }
 
-        val job = scope.launch(io) {
+        // Start LAZY so the job is ALWAYS registered in activeTurns before running (fixes stuck-streaming race, Issue #25).
+        val job = scope.launch(context = io, start = CoroutineStart.LAZY) {
             val textBuf = StringBuilder()
             val reasoningBuf = StringBuilder()
             var lastCheckpoint = clock.nowMillis()
@@ -306,6 +450,29 @@ class ConversationEngine(
                     store.messages.checkpoint(assistantId.value, 1L, PartKind.REASONING_SUMMARY.wire, reasoningBuf.toString())
                 }
                 lastCheckpoint = clock.nowMillis()
+            }
+
+            suspend fun recordTerminalUsage() {
+                // On cancelled/interrupted turns without a provider usage event, record a conservative estimate (Issue #21).
+                val effectiveUsage = finalUsage ?: if (textBuf.isNotEmpty() || reasoningBuf.isNotEmpty()) {
+                    TokenUsage(
+                        inputTokens = estimatedInputTokens,
+                        outputTokens = ((textBuf.length + reasoningBuf.length) / 4L).coerceAtLeast(1L),
+                    )
+                } else {
+                    null
+                }
+                usageService.enqueueRecord(
+                    dedupeKey = assistantId.value,
+                    spaceId = spaceId,
+                    chatId = chatId,
+                    runId = null,
+                    accountId = resolved.account.id,
+                    routeId = resolved.route.id,
+                    dialect = resolved.account.dialect,
+                    modelId = resolved.route.modelId,
+                    usage = effectiveUsage,
+                )
             }
 
             try {
@@ -350,6 +517,8 @@ class ConversationEngine(
                                 MessageState.FAILED
                             }
                         }
+                        is InferenceEvent.ThinkingBlock,
+                        is InferenceEvent.OpaqueReasoning,
                         is InferenceEvent.ToolCallStart,
                         is InferenceEvent.ToolCallArgsDelta,
                         is InferenceEvent.ToolCallEnd,
@@ -358,27 +527,23 @@ class ConversationEngine(
                 }
                 flushParts()
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
-                usageService.enqueueRecord(
-                    dedupeKey = assistantId.value,
-                    spaceId = spaceId,
-                    chatId = chatId,
-                    runId = null,
-                    accountId = resolved.account.id,
-                    routeId = resolved.route.id,
-                    dialect = resolved.account.dialect,
-                    modelId = resolved.route.modelId,
-                    usage = finalUsage,
-                )
+                recordTerminalUsage()
             } catch (e: CancellationException) {
-                runCatching {
-                    flushParts()
-                    store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.STOPPED.wire)
+                withContext(NonCancellable) {
+                    runCatching {
+                        flushParts()
+                        store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.STOPPED.wire)
+                        recordTerminalUsage()
+                    }
                 }
                 throw e
             } catch (t: Throwable) {
-                runCatching {
-                    flushParts()
-                    store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.INTERRUPTED.wire, t::class.simpleName)
+                withContext(NonCancellable) {
+                    runCatching {
+                        flushParts()
+                        store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.INTERRUPTED.wire, t::class.simpleName)
+                        recordTerminalUsage()
+                    }
                 }
             } finally {
                 activeLock.withLock {
@@ -393,6 +558,7 @@ class ConversationEngine(
             activeTurns[chatId] = ActiveTurn(assistantId, job)
             _streamingChats.value = activeTurns.keys.toSet()
         }
+        job.start()
         return assistantRow.toModel(emptyList())
     }
 

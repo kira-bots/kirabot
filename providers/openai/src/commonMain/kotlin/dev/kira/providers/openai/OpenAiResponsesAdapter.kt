@@ -173,6 +173,14 @@ class OpenAiResponsesAdapter(
                             val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: itemId?.let(callIdByItemId::get) ?: return@collect
                             send(InferenceEvent.ToolCallEnd(callId))
                         }
+                        "response.output_item.done" -> {
+                            val item = obj["item"] as? JsonObject ?: return@collect
+                            if (item["type"]?.jsonPrimitive?.contentOrNull == "reasoning" &&
+                                item["encrypted_content"] != null
+                            ) {
+                                send(InferenceEvent.OpaqueReasoning(item.toString()))
+                            }
+                        }
                         "response.output_text.annotation.added" -> {
                             val ann = obj["annotation"] as? JsonObject ?: return@collect
                             if (ann["type"]?.jsonPrimitive?.contentOrNull == "url_citation") {
@@ -221,7 +229,7 @@ class OpenAiResponsesAdapter(
                 }
             }
             if (!completedEmitted) {
-                send(InferenceEvent.Completed(if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN))
+                send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
             }
         } catch (e: CancellationException) {
             throw e
@@ -278,13 +286,26 @@ class OpenAiResponsesAdapter(
     }
 
     internal fun buildResponsesRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
+        val isReasoningModel = isReasoningModel(request)
         put("model", request.route.modelId)
         put("stream", true)
         put("store", false)
         request.systemPrompt?.takeIf { it.isNotBlank() }?.let { put("instructions", it) }
         request.promptCacheKey?.takeIf { it.isNotBlank() }?.let { put("prompt_cache_key", it) }
         request.maxOutputTokens?.let { put("max_output_tokens", it) }
-        request.temperature?.let { put("temperature", it) }
+        if (!isReasoningModel) {
+            request.temperature?.let { put("temperature", it) }
+        } else {
+            val effort = request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull
+            put(
+                "reasoning",
+                buildJsonObject {
+                    put("summary", "auto")
+                    if (!effort.isNullOrBlank()) put("effort", effort)
+                },
+            )
+            put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
+        }
         put("input", buildInputItems(request))
 
         val toolsArray = buildJsonArray {
@@ -300,7 +321,7 @@ class OpenAiResponsesAdapter(
                 )
             }
             if (request.enableWebSearch) {
-                add(buildJsonObject { put("type", "web_search_preview") })
+                add(buildJsonObject { put("type", "web_search") })
             }
         }
         if (toolsArray.isNotEmpty()) {
@@ -336,6 +357,7 @@ class OpenAiResponsesAdapter(
     private fun buildInputItems(request: InferenceRequest): JsonArray = buildJsonArray {
         request.messages.forEach { msg ->
             val contentParts = mutableListOf<JsonElement>()
+            val opaqueReasoning = mutableListOf<JsonObject>()
             val toolCalls = mutableListOf<InferencePart.ToolCall>()
             val toolResults = mutableListOf<InferencePart.ToolResult>()
 
@@ -362,11 +384,17 @@ class OpenAiResponsesAdapter(
                             }
                         }
                     }
+                    is InferencePart.OpaqueReasoning -> {
+                        runCatching { json.parseToJsonElement(part.rawJson).jsonObject }.getOrNull()?.let {
+                            opaqueReasoning += it
+                        }
+                    }
                     is InferencePart.ToolCall -> toolCalls += part
                     is InferencePart.ToolResult -> toolResults += part
-                    is InferencePart.ReasoningSummary -> Unit
+                    is InferencePart.ReasoningSummary, is InferencePart.ThinkingBlock -> Unit
                 }
             }
+            opaqueReasoning.forEach { add(it) }
             if (contentParts.isNotEmpty()) {
                 add(
                     buildJsonObject {
@@ -405,6 +433,13 @@ class OpenAiResponsesAdapter(
             cachedInputTokens = inputDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
             outputTokens = obj["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
         )
+    }
+
+    private fun isReasoningModel(request: InferenceRequest): Boolean {
+        if (request.route.capabilityOverrides.reasoning == true) return true
+        if (request.options["reasoning_effort"] != null) return true
+        val id = request.route.modelId.lowercase()
+        return id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") || id.startsWith("gpt-5")
     }
 }
 

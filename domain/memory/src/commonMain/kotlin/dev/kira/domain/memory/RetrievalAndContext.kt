@@ -138,6 +138,7 @@ object ContextAssembler {
         recentHistory: List<Message>,
         retrievedMemories: List<RetrievedMemory>,
         historySnippets: List<String> = emptyList(),
+        maxContextTokens: Int? = null,
     ): AssembledContext {
         val system = buildString {
             appendLine(CORE_SYSTEM_PROMPT)
@@ -173,10 +174,29 @@ object ContextAssembler {
             }
         }.trimEnd().takeIf { it.isNotEmpty() }
 
-        val totalChars = system.length + recentHistory.sumOf { it.text.length } + (retrieved?.length ?: 0)
+        val trimmedHistory = if (maxContextTokens != null && maxContextTokens > 0 && recentHistory.isNotEmpty()) {
+            // Reserve 25% of context window for model output + tool schemas; keep newest turns within budget (Issue #18).
+            val inputTokenBudget = (maxContextTokens * 3) / 4
+            val fixedTokens = ((system.length + (retrieved?.length ?: 0)) / 4) + 64
+            val historyBudgetTokens = (inputTokenBudget - fixedTokens).coerceAtLeast(128)
+            val kept = ArrayDeque<Message>()
+            var usedTokens = 0
+            for (i in recentHistory.lastIndex downTo 0) {
+                val msg = recentHistory[i]
+                val msgTokens = (msg.text.length / 4).coerceAtLeast(1) + 8
+                if (kept.isNotEmpty() && usedTokens + msgTokens > historyBudgetTokens) break
+                kept.addFirst(msg)
+                usedTokens += msgTokens
+            }
+            kept.toList()
+        } else {
+            recentHistory
+        }
+
+        val totalChars = system.length + trimmedHistory.sumOf { it.text.length } + (retrieved?.length ?: 0)
         return AssembledContext(
             systemPrompt = system,
-            historyMessages = recentHistory,
+            historyMessages = trimmedHistory,
             retrievedContextBlock = retrieved,
             estimatedTokens = (totalChars / 4).coerceAtLeast(1),
         )

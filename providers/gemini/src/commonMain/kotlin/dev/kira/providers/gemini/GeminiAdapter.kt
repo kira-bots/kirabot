@@ -127,6 +127,7 @@ class GeminiAdapter(
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
+        var sawTerminalEvent = false
         var callSeq = 0
         var failed = false
 
@@ -153,13 +154,16 @@ class GeminiAdapter(
                         ?.get("blockReason")?.jsonPrimitive?.contentOrNull
                     if (!blockReason.isNullOrBlank()) {
                         stopReason = StopReason.CONTENT_FILTER
+                        sawTerminalEvent = true
                     }
 
                     (chunk["usageMetadata"] as? JsonObject)?.let { u ->
+                        val candidateOut = u["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+                        val thoughtsOut = u["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
                         lastUsage = TokenUsage(
                             inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
                             cachedInputTokens = u["cachedContentTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            outputTokens = u["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            outputTokens = candidateOut + thoughtsOut,
                         )
                     }
 
@@ -177,8 +181,9 @@ class GeminiAdapter(
                             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
                             val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
                             val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
+                            val thoughtSig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
                             sawToolCall = true
-                            send(InferenceEvent.ToolCallStart(callId, name))
+                            send(InferenceEvent.ToolCallStart(callId, name, thoughtSignature = thoughtSig))
                             send(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
                             send(InferenceEvent.ToolCallEnd(callId))
                         }
@@ -197,6 +202,7 @@ class GeminiAdapter(
                     }
 
                     candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        sawTerminalEvent = true
                         stopReason = when (reason) {
                             "STOP" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
                             "MAX_TOKENS" -> StopReason.MAX_TOKENS
@@ -207,8 +213,12 @@ class GeminiAdapter(
                 }
             }
             if (!failed) {
-                lastUsage?.let { send(InferenceEvent.Usage(it)) }
-                send(InferenceEvent.Completed(stopReason))
+                if (!sawTerminalEvent) {
+                    send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
+                } else {
+                    lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                    send(InferenceEvent.Completed(stopReason))
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -304,8 +314,13 @@ class GeminiAdapter(
                                         buildJsonObject {
                                             put(
                                                 "functionCall",
-                                                buildJsonObject { put("name", part.name); put("args", argsObj) },
+                                                buildJsonObject {
+                                                    put("id", part.callId)
+                                                    put("name", part.name)
+                                                    put("args", argsObj)
+                                                },
                                             )
+                                            part.thoughtSignature?.let { put("thoughtSignature", it) }
                                         },
                                     )
                                 }
@@ -314,6 +329,7 @@ class GeminiAdapter(
                                         put(
                                             "functionResponse",
                                             buildJsonObject {
+                                                put("id", part.callId)
                                                 put("name", part.name)
                                                 put("response", buildJsonObject { put("content", part.content) })
                                             },
@@ -331,7 +347,10 @@ class GeminiAdapter(
                                     )
                                     part.extractedText != null -> add(buildJsonObject { put("text", part.extractedText) })
                                 }
-                                is InferencePart.ReasoningSummary -> Unit
+                                is InferencePart.ReasoningSummary,
+                                is InferencePart.ThinkingBlock,
+                                is InferencePart.OpaqueReasoning,
+                                -> Unit
                             }
                         }
                     }
@@ -384,11 +403,25 @@ class GeminiAdapter(
             request.temperature?.let { put("temperature", it) }
             request.responseSchema?.let { schema ->
                 put("responseMimeType", "application/json")
-                put("responseSchema", schema.schema)
+                put("responseSchema", sanitizeForGeminiSchema(schema.schema))
             }
         }
         if (genConfig.isNotEmpty()) put("generationConfig", genConfig)
     }
+
+    /** Strips JSON Schema keywords unsupported by Gemini's OpenAPI subset (e.g. `additionalProperties`, Issue #19). */
+    private fun sanitizeForGeminiSchema(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
+        when (element) {
+            is JsonObject -> JsonObject(
+                element
+                    .filterKeys { it != "additionalProperties" && it != "\$schema" }
+                    .mapValues { (_, v) -> sanitizeForGeminiSchema(v) },
+            )
+            is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(
+                element.map { sanitizeForGeminiSchema(it) },
+            )
+            else -> element
+        }
 
     private fun normalizeModelPath(modelId: String): String =
         if (modelId.startsWith("models/")) modelId else "models/$modelId"

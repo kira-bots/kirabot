@@ -119,7 +119,11 @@ class AnthropicMessagesAdapter(
             is Outcome.Success -> c.value
         }
         val payload = buildMessagesRequestBody(request).toString()
+        val structuredOutputToolName = request.responseSchema?.takeIf { request.tools.isEmpty() }?.name
         val toolCallIdsByIndex = mutableMapOf<Int, String>()
+        val structuredOutputBuffers = mutableMapOf<Int, StringBuilder>()
+        val thinkingTextByIndex = mutableMapOf<Int, StringBuilder>()
+        val thinkingSigByIndex = mutableMapOf<Int, StringBuilder>()
         var inputTokens = 0L
         var cachedInputTokens = 0L
         var cacheWriteTokens = 0L
@@ -163,8 +167,19 @@ class AnthropicMessagesAdapter(
                                 "tool_use" -> {
                                     val id = block["id"]?.jsonPrimitive?.contentOrNull ?: return@collect
                                     val name = block["name"]?.jsonPrimitive?.contentOrNull ?: return@collect
-                                    toolCallIdsByIndex[index] = id
-                                    send(InferenceEvent.ToolCallStart(callId = id, name = name))
+                                    if (structuredOutputToolName != null && name == structuredOutputToolName) {
+                                        structuredOutputBuffers[index] = StringBuilder()
+                                    } else {
+                                        toolCallIdsByIndex[index] = id
+                                        send(InferenceEvent.ToolCallStart(callId = id, name = name))
+                                    }
+                                }
+                                "thinking" -> {
+                                    val initial = block["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    val initialSig = block["signature"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    thinkingTextByIndex[index] = StringBuilder(initial)
+                                    thinkingSigByIndex[index] = StringBuilder(initialSig)
+                                    if (initial.isNotEmpty()) send(InferenceEvent.ReasoningSummaryDelta(initial))
                                 }
                                 "text" -> {
                                     val initial = block["text"]?.jsonPrimitive?.contentOrNull
@@ -182,12 +197,30 @@ class AnthropicMessagesAdapter(
                                 }
                                 "thinking_delta" -> {
                                     val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull
-                                    if (!thinking.isNullOrEmpty()) send(InferenceEvent.ReasoningSummaryDelta(thinking))
+                                    if (!thinking.isNullOrEmpty()) {
+                                        if (index != null) {
+                                            thinkingTextByIndex.getOrPut(index) { StringBuilder() }.append(thinking)
+                                        }
+                                        send(InferenceEvent.ReasoningSummaryDelta(thinking))
+                                    }
+                                }
+                                "signature_delta" -> {
+                                    val sig = delta["signature"]?.jsonPrimitive?.contentOrNull
+                                    if (!sig.isNullOrEmpty() && index != null) {
+                                        thinkingSigByIndex.getOrPut(index) { StringBuilder() }.append(sig)
+                                    }
                                 }
                                 "input_json_delta" -> {
-                                    val callId = index?.let(toolCallIdsByIndex::get) ?: return@collect
                                     val partial = delta["partial_json"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                    if (partial.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, partial))
+                                    if (partial.isNotEmpty() && index != null) {
+                                        val structuredBuf = structuredOutputBuffers[index]
+                                        if (structuredBuf != null) {
+                                            structuredBuf.append(partial)
+                                        } else {
+                                            val callId = toolCallIdsByIndex[index] ?: return@collect
+                                            send(InferenceEvent.ToolCallArgsDelta(callId, partial))
+                                        }
+                                    }
                                 }
                                 "citations_delta" -> {
                                     val citation = delta["citation"] as? JsonObject ?: return@collect
@@ -204,8 +237,16 @@ class AnthropicMessagesAdapter(
                         }
                         "content_block_stop" -> {
                             val index = obj["index"]?.jsonPrimitive?.intOrNull ?: return@collect
+                            structuredOutputBuffers.remove(index)?.let { buf ->
+                                if (buf.isNotEmpty()) send(InferenceEvent.TextDelta(buf.toString()))
+                            }
                             toolCallIdsByIndex.remove(index)?.let { callId ->
                                 send(InferenceEvent.ToolCallEnd(callId))
+                            }
+                            val thinkingText = thinkingTextByIndex.remove(index)?.toString()
+                            val thinkingSig = thinkingSigByIndex.remove(index)?.toString().orEmpty()
+                            if (thinkingText != null && thinkingSig.isNotEmpty()) {
+                                send(InferenceEvent.ThinkingBlock(thinkingText, thinkingSig))
                             }
                         }
                         "message_delta" -> {
@@ -213,7 +254,7 @@ class AnthropicMessagesAdapter(
                             delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { reason ->
                                 stopReason = when (reason) {
                                     "end_turn" -> StopReason.END_TURN
-                                    "tool_use" -> StopReason.TOOL_USE
+                                    "tool_use" -> if (structuredOutputToolName != null) StopReason.END_TURN else StopReason.TOOL_USE
                                     "max_tokens" -> StopReason.MAX_TOKENS
                                     "stop_sequence" -> StopReason.STOP_SEQUENCE
                                     "refusal" -> StopReason.CONTENT_FILTER
@@ -224,10 +265,12 @@ class AnthropicMessagesAdapter(
                             usage?.get("output_tokens")?.jsonPrimitive?.longOrNull?.let { outputTokens = it }
                         }
                         "message_stop" -> {
+                            // Normalized TokenUsage contract (Issue #21):
+                            // inputTokens = uncached + cachedInput (excluding cacheWriteTokens which is billed separately).
                             send(
                                 InferenceEvent.Usage(
                                     TokenUsage(
-                                        inputTokens = inputTokens + cachedInputTokens + cacheWriteTokens,
+                                        inputTokens = inputTokens + cachedInputTokens,
                                         cachedInputTokens = cachedInputTokens,
                                         cacheWriteTokens = cacheWriteTokens,
                                         outputTokens = outputTokens,
@@ -254,7 +297,7 @@ class AnthropicMessagesAdapter(
                 }
             }
             if (!terminated) {
-                send(InferenceEvent.Completed(stopReason))
+                send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
             }
         } catch (e: CancellationException) {
             throw e
@@ -295,6 +338,7 @@ class AnthropicMessagesAdapter(
             )
         }
 
+        val structuredSchema = request.responseSchema?.takeIf { request.tools.isEmpty() }
         val toolsArray = buildJsonArray {
             val cacheTools = CacheBreakpoint.TOOLS in request.cachePlan && remainingBreakpoints > 0 && request.tools.isNotEmpty()
             if (cacheTools) remainingBreakpoints--
@@ -308,20 +352,33 @@ class AnthropicMessagesAdapter(
                     },
                 )
             }
+            if (structuredSchema != null) {
+                add(
+                    buildJsonObject {
+                        put("name", structuredSchema.name)
+                        put("description", "Return structured JSON matching the required schema.")
+                        put("input_schema", structuredSchema.schema)
+                    },
+                )
+            }
             if (request.enableWebSearch) {
                 add(buildJsonObject { put("type", "web_search_20250305"); put("name", "web_search") })
             }
         }
         if (toolsArray.isNotEmpty()) {
             put("tools", toolsArray)
-            when (val choice = request.toolChoice) {
-                ToolChoice.Auto -> put("tool_choice", buildJsonObject { put("type", "auto") })
-                ToolChoice.None -> put("tool_choice", buildJsonObject { put("type", "none") })
-                ToolChoice.Required -> put("tool_choice", buildJsonObject { put("type", "any") })
-                is ToolChoice.Specific -> put(
-                    "tool_choice",
-                    buildJsonObject { put("type", "tool"); put("name", choice.name) },
-                )
+            if (structuredSchema != null) {
+                put("tool_choice", buildJsonObject { put("type", "tool"); put("name", structuredSchema.name) })
+            } else {
+                when (val choice = request.toolChoice) {
+                    ToolChoice.Auto -> put("tool_choice", buildJsonObject { put("type", "auto") })
+                    ToolChoice.None -> put("tool_choice", buildJsonObject { put("type", "none") })
+                    ToolChoice.Required -> put("tool_choice", buildJsonObject { put("type", "any") })
+                    is ToolChoice.Specific -> put(
+                        "tool_choice",
+                        buildJsonObject { put("type", "tool"); put("name", choice.name) },
+                    )
+                }
             }
         }
 
@@ -397,7 +454,12 @@ class AnthropicMessagesAdapter(
                     }
                     part.extractedText != null -> raw += buildJsonObject { put("type", "text"); put("text", part.extractedText) }
                 }
-                is InferencePart.ReasoningSummary -> Unit
+                is InferencePart.ThinkingBlock -> raw += buildJsonObject {
+                    put("type", "thinking")
+                    put("thinking", part.thinking)
+                    put("signature", part.signature)
+                }
+                is InferencePart.ReasoningSummary, is InferencePart.OpaqueReasoning -> Unit
             }
         }
         if (applyCacheControl && raw.isNotEmpty()) {

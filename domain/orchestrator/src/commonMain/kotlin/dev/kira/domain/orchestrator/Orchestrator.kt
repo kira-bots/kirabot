@@ -15,7 +15,12 @@ import dev.kira.core.model.RunId
 import dev.kira.core.model.RunState
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ToolCallStatus
+import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TurnExecutor
+import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.memory.MemoryStatus
+import dev.kira.domain.memory.ProfileBlockBuilder
+import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
@@ -97,8 +102,23 @@ class Orchestrator(
 
         val scopes = allowedScopesProvider(spaceId, userMessage.text)
         val toolDefs = registry.definitionsFor(scopes)
-        val conversation = history
-            .filter { it.state == MessageState.COMPLETE || it.id == userMessage.id }
+        val activeHistory = ActiveBranchResolver.resolve(
+            history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
+            userMessage.id,
+        )
+        val activeMemories = store.memories.listVisible(spaceId.value, isolatedSpace = false, status = MemoryStatus.ACTIVE.wire)
+            .map { it.toDomain() }
+        val profileBlock = ProfileBlockBuilder.build(activeMemories)
+        val assembled = ContextAssembler.assemble(
+            spaceInstructions = systemPrompt,
+            profileBlock = profileBlock,
+            rollingSummary = null,
+            recentHistory = activeHistory,
+            retrievedMemories = emptyList(),
+            maxContextTokens = route.capabilities.contextWindow,
+        )
+        val effectiveSystemPrompt = assembled.systemPrompt
+        val conversation = assembled.historyMessages
             .mapNotNull { msg ->
                 val text = msg.text
                 if (text.isBlank()) null
@@ -127,7 +147,7 @@ class Orchestrator(
                 val request = InferenceRequest(
                     route = route.route,
                     account = route.account,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = effectiveSystemPrompt,
                     messages = conversation.toList(),
                     tools = toolDefs,
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
@@ -135,6 +155,8 @@ class Orchestrator(
                 )
 
                 val stepText = StringBuilder()
+                val thinkingBlocks = mutableListOf<InferencePart.ThinkingBlock>()
+                val opaqueReasoning = mutableListOf<InferencePart.OpaqueReasoning>()
                 val pendingCalls = linkedMapOf<String, MutableToolCall>()
                 var stepFailed: KiraError? = null
 
@@ -145,9 +167,17 @@ class Orchestrator(
                             emit(event)
                         }
                         is InferenceEvent.ReasoningSummaryDelta -> emit(event)
+                        is InferenceEvent.ThinkingBlock -> {
+                            thinkingBlocks += InferencePart.ThinkingBlock(event.thinking, event.signature)
+                            emit(event)
+                        }
+                        is InferenceEvent.OpaqueReasoning -> {
+                            opaqueReasoning += InferencePart.OpaqueReasoning(event.rawJson)
+                            emit(event)
+                        }
                         is InferenceEvent.Citation -> emit(event)
                         is InferenceEvent.ToolCallStart -> {
-                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name)
+                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name, thoughtSignature = event.thoughtSignature)
                             emit(event)
                         }
                         is InferenceEvent.ToolCallArgsDelta -> {
@@ -180,11 +210,18 @@ class Orchestrator(
                     break
                 }
 
-                // Append the assistant's tool-call turn to the working conversation
+                // Append the assistant's tool-call turn (preserving thinking blocks & thought signatures, Issues #9 & #20)
                 val assistantParts = mutableListOf<InferencePart>()
+                assistantParts += thinkingBlocks
+                assistantParts += opaqueReasoning
                 if (stepText.isNotEmpty()) assistantParts += InferencePart.Text(stepText.toString())
                 pendingCalls.values.forEach { tc ->
-                    assistantParts += InferencePart.ToolCall(tc.callId, tc.name, tc.args.toString().ifBlank { "{}" })
+                    assistantParts += InferencePart.ToolCall(
+                        callId = tc.callId,
+                        name = tc.name,
+                        argsJson = tc.args.toString().ifBlank { "{}" },
+                        thoughtSignature = tc.thoughtSignature,
+                    )
                 }
                 conversation += InferenceMessage(MessageRole.ASSISTANT, assistantParts)
 
@@ -311,7 +348,8 @@ class Orchestrator(
             }
         }
 
-        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ || tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3
+        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ ||
+            (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3))
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
         val ctx = ToolContext(spaceId, chatId, runId, isTainted = taintTracker.isTainted(runId))
@@ -449,7 +487,12 @@ class Orchestrator(
     private fun capOutput(text: String, maxChars: Int): String =
         if (text.length <= maxChars) text else text.take(maxChars) + "\n...[truncated ${text.length - maxChars} chars]"
 
-    private class MutableToolCall(val callId: String, val name: String, val args: StringBuilder = StringBuilder())
+    private class MutableToolCall(
+        val callId: String,
+        val name: String,
+        val args: StringBuilder = StringBuilder(),
+        val thoughtSignature: String? = null,
+    )
 
     private data class ToolExecResult(
         val callId: String,

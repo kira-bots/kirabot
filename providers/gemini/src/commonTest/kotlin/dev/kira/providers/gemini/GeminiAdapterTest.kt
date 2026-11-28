@@ -1,5 +1,6 @@
 package dev.kira.providers.gemini
 
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
@@ -25,6 +26,7 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -33,10 +35,16 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** Contract replay tests for the Gemini adapter (T-R1-PROV-04, AT-PROV-01/05). */
 class GeminiAdapterTest {
@@ -147,6 +155,60 @@ class GeminiAdapterTest {
         val tx = GeminiAudioTranscription(broker, creds).transcribe(account, "gemini-2.5-flash", "AAAA", "audio/mp4", languageHint = "ar")
         assertIs<Outcome.Success<String>>(tx)
         assertEquals("Transcribed text", tx.value)
+        broker.close()
+    }
+
+    @Test fun truncatedStreamFailsAndCountsThinkingTokensAndPreservesThoughtSignaturesAndIds() = runTest {
+        val truncated = """data: {"candidates":[{"content":{"parts":[{"text":"Cut off"}]}}]}""" + "\n\n"
+        val withThoughtsAndSig = """data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc-9","name":"lookup","args":{"q":"a"}},"thoughtSignature":"tsig_xyz"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":30,"thoughtsTokenCount":170}}""" + "\n\n"
+        var call = 0
+        val engine = MockEngine {
+            respond(if (call++ == 0) truncated else withThoughtsAndSig, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = GeminiAdapter(broker, creds)
+
+        val truncEvents = adapter.stream(
+            InferenceRequest(route, account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        assertTrue(truncEvents.filterIsInstance<InferenceEvent.Completed>().isEmpty())
+        assertIs<KiraError.Network>(truncEvents.filterIsInstance<InferenceEvent.Failed>().single().error)
+
+        val okEvents = adapter.stream(
+            InferenceRequest(route, account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        val tc = okEvents.filterIsInstance<InferenceEvent.ToolCallStart>().single()
+        assertEquals("fc-9", tc.callId)
+        assertEquals("tsig_xyz", tc.thoughtSignature)
+        // outputTokens = candidatesTokenCount (30) + thoughtsTokenCount (170) = 200 (Issue #21)
+        assertEquals(200L, okEvents.filterIsInstance<InferenceEvent.Usage>().single().usage.outputTokens)
+
+        // Verify replay includes thoughtSignature, id on functionCall & functionResponse, and strips additionalProperties
+        val replayBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(
+                    InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.ToolCall("fc-9", "lookup", """{"q":"a"}""", thoughtSignature = "tsig_xyz"))),
+                    InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("fc-9", "lookup", """{"ok":true}"""))),
+                ),
+                responseSchema = ResponseSchema(
+                    name = "plan",
+                    schema = buildJsonObject {
+                        put("type", "object")
+                        put("additionalProperties", false)
+                    },
+                ),
+            ),
+        )
+        val contents = replayBody["contents"]!!.jsonArray
+        val fcPart = contents[0].jsonObject["parts"]!!.jsonArray[0].jsonObject
+        assertEquals("tsig_xyz", fcPart["thoughtSignature"]!!.jsonPrimitive.content)
+        assertEquals("fc-9", fcPart["functionCall"]!!.jsonObject["id"]!!.jsonPrimitive.content)
+        val frPart = contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject
+        assertEquals("fc-9", frPart["functionResponse"]!!.jsonObject["id"]!!.jsonPrimitive.content)
+        val respSchema = replayBody["generationConfig"]!!.jsonObject["responseSchema"]!!.jsonObject
+        assertFalse(respSchema.containsKey("additionalProperties"))
         broker.close()
     }
 }

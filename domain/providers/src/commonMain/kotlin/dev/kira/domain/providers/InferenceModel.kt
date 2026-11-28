@@ -158,7 +158,18 @@ sealed interface InferencePart {
 
     data class ReasoningSummary(val text: String) : InferencePart
 
-    data class ToolCall(val callId: String, val name: String, val argsJson: String) : InferencePart
+    /** Opaque Anthropic thinking block + signature preserved across multi-step tool loops (Issue #9). */
+    data class ThinkingBlock(val thinking: String, val signature: String) : InferencePart
+
+    /** Opaque provider reasoning item (e.g. OpenAI encrypted_content) preserved across tool steps (Issue #20). */
+    data class OpaqueReasoning(val rawJson: String) : InferencePart
+
+    data class ToolCall(
+        val callId: String,
+        val name: String,
+        val argsJson: String,
+        val thoughtSignature: String? = null,
+    ) : InferencePart
 
     data class ToolResult(val callId: String, val name: String, val content: String, val isError: Boolean = false) : InferencePart
 
@@ -240,7 +251,17 @@ sealed interface InferenceEvent {
 
     data class ReasoningSummaryDelta(val text: String) : InferenceEvent
 
-    data class ToolCallStart(val callId: String, val name: String) : InferenceEvent
+    /** Completed signed thinking block from Anthropic extended thinking (Issue #9). */
+    data class ThinkingBlock(val thinking: String, val signature: String) : InferenceEvent
+
+    /** Completed opaque reasoning item from OpenAI Responses (`reasoning.encrypted_content`, Issue #20). */
+    data class OpaqueReasoning(val rawJson: String) : InferenceEvent
+
+    data class ToolCallStart(
+        val callId: String,
+        val name: String,
+        val thoughtSignature: String? = null,
+    ) : InferenceEvent
 
     data class ToolCallArgsDelta(val callId: String, val argsDelta: String) : InferenceEvent
 

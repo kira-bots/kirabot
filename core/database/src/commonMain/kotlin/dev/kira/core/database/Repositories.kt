@@ -147,14 +147,20 @@ sealed interface UserMessageInsert {
  */
 class MessageRepository internal constructor(private val store: KiraStore) {
     /** Commits the user's message (state `sending`) with its text part. Re-sending the same [clientMsgId] is a no-op. */
-    fun insertUserMessage(chatId: String, clientMsgId: String, text: String, parentId: String? = null): UserMessageInsert =
+    fun insertUserMessage(
+        chatId: String,
+        clientMsgId: String,
+        text: String,
+        parentId: String? = null,
+        versionOf: String? = null,
+    ): UserMessageInsert =
         store.write {
             db.messageQueries.getByClientMsgId(clientMsgId).executeAsOneOrNull()?.let {
                 return@write UserMessageInsert.Duplicate(it)
             }
             val chat = requireNotNull(db.chatQueries.getChat(chatId).executeAsOneOrNull()) { "no chat $chatId" }
             val id = newId()
-            insert(chat, id, "user", "sending", clientMsgId, parentId, routeId = null)
+            insert(chat, id, "user", "sending", clientMsgId, parentId, routeId = null, versionOf = versionOf)
             putPart(chat.space_id, id, 0, "text", text, null)
             SearchIndexer.index(this, db.messageQueries.getMessage(id).executeAsOne())
             db.chatQueries.touchChat(now = now, id = chatId)
@@ -165,11 +171,17 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         }
 
     /** Creates the assistant reply in state `streaming`. */
-    fun startAssistant(chatId: String, parentId: String, routeId: String?, clientMsgId: String): Message = store.write {
+    fun startAssistant(
+        chatId: String,
+        parentId: String,
+        routeId: String?,
+        clientMsgId: String,
+        versionOf: String? = null,
+    ): Message = store.write {
         db.messageQueries.getByClientMsgId(clientMsgId).executeAsOneOrNull()?.let { return@write it }
         val chat = requireNotNull(db.chatQueries.getChat(chatId).executeAsOneOrNull()) { "no chat $chatId" }
         val id = newId()
-        insert(chat, id, "assistant", "streaming", clientMsgId, parentId, routeId)
+        insert(chat, id, "assistant", "streaming", clientMsgId, parentId, routeId, versionOf = versionOf)
         event(chat.space_id, "message", id, "create", buildJsonObject {
             put("chat_id", chatId); put("role", "assistant"); put("parent_id", parentId); put("route_id", routeId)
         })
@@ -227,10 +239,19 @@ class MessageRepository internal constructor(private val store: KiraStore) {
     /** Every part of every message in [chatId], ordered by message id and index. */
     fun partsForChat(chatId: String): List<Message_part> = store.db.messageQueries.partsForChat(chatId).executeAsList()
 
-    private fun WriteScope.insert(chat: Chat, id: String, role: String, state: String, clientMsgId: String, parentId: String?, routeId: String?) {
+    private fun WriteScope.insert(
+        chat: Chat,
+        id: String,
+        role: String,
+        state: String,
+        clientMsgId: String,
+        parentId: String?,
+        routeId: String?,
+        versionOf: String? = null,
+    ) {
         db.messageQueries.insertMessage(
-            id = id, space_id = chat.space_id, chat_id = chat.id, parent_id = parentId, branch_root_id = null,
-            version_of = null, role = role, state = state, route_id = routeId, client_msg_id = clientMsgId,
+            id = id, space_id = chat.space_id, chat_id = chat.id, parent_id = parentId, branch_root_id = versionOf,
+            version_of = versionOf, role = role, state = state, route_id = routeId, client_msg_id = clientMsgId,
             now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
         )
     }

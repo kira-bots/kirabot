@@ -144,6 +144,7 @@ class OpenAiCompatAdapter(
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
+        var sawTerminalEvent = false
         var failed = false
 
         try {
@@ -161,7 +162,11 @@ class OpenAiCompatAdapter(
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
                     val data = sse.data.trim()
-                    if (data.isEmpty() || data == "[DONE]") return@collect
+                    if (data.isEmpty()) return@collect
+                    if (data == "[DONE]") {
+                        sawTerminalEvent = true
+                        return@collect
+                    }
                     val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
 
                     (chunk["usage"] as? JsonObject)?.let { u ->
@@ -205,6 +210,7 @@ class OpenAiCompatAdapter(
                     }
 
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        sawTerminalEvent = true
                         stopReason = when (reason) {
                             "stop" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
                             "tool_calls", "function_call" -> StopReason.TOOL_USE
@@ -216,9 +222,13 @@ class OpenAiCompatAdapter(
                 }
             }
             if (!failed) {
-                activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it)) }
-                lastUsage?.let { send(InferenceEvent.Usage(it)) }
-                send(InferenceEvent.Completed(stopReason))
+                if (!sawTerminalEvent) {
+                    send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
+                } else {
+                    activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it)) }
+                    lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                    send(InferenceEvent.Completed(stopReason))
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -277,7 +287,9 @@ class OpenAiCompatAdapter(
         put("stream", true)
         put("stream_options", buildJsonObject { put("include_usage", true) })
         request.maxOutputTokens?.let { put("max_tokens", it) }
-        request.temperature?.let { put("temperature", it) }
+        if (!isReasoningModel(request)) {
+            request.temperature?.let { put("temperature", it) }
+        }
         put(
             "messages",
             buildJsonArray {
@@ -401,17 +413,22 @@ class OpenAiCompatAdapter(
         }
     }
 
+    private fun isReasoningModel(request: InferenceRequest): Boolean {
+        if (request.route.capabilityOverrides.reasoning == true) return true
+        val modelPart = request.route.modelId.substringAfter('/').lowercase()
+        return modelPart.startsWith("o1") || modelPart.startsWith("o3") || modelPart.startsWith("o4") || modelPart.startsWith("gpt-5")
+    }
+
     private fun io.ktor.client.request.HttpRequestBuilder.applyHeaders(account: ProviderAccount, apiKey: String?) {
         if (apiKey != null) header(HttpHeaders.Authorization, "Bearer $apiKey")
         if ("openrouter.ai" in account.baseUrl.lowercase()) {
-            if (!account.extraHeaders.containsKey("HTTP-Referer")) header("HTTP-Referer", OPENROUTER_REFERER)
+            // Only send HTTP-Referer when explicitly configured (avoid unconfirmed hard-coded domain, Issue #20).
             if (!account.extraHeaders.containsKey("X-Title")) header("X-Title", OPENROUTER_TITLE)
         }
         account.extraHeaders.forEach { (k, v) -> header(k, v) }
     }
 
     companion object {
-        const val OPENROUTER_REFERER: String = "https://kira.app"
         const val OPENROUTER_TITLE: String = "Kira Assistant"
     }
 }

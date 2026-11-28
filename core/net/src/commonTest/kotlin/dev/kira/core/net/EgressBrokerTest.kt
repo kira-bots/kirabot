@@ -114,6 +114,19 @@ class EgressBrokerTest {
             if (error is KiraError.RateLimit) assertEquals(3_000L, error.retryAfterMillis)
         }
     }
+
+    @Test fun cachesClientsPerPurposeAndOriginAcrossRepeatedCalls() = runTest {
+        val b = broker(policy(AllowedDestination(openai, setOf(EgressPurpose.PROVIDER), label = "OpenAI")))
+        repeat(1_000) {
+            val res = b.client(EgressPurpose.PROVIDER, openai).post("https://api.openai.com/v1/responses") {
+                setBody("ok")
+            }
+            assertEquals(HttpStatusCode.OK, res.status)
+        }
+        assertEquals(1, b.cachedClientCount(), "broker must reuse one client per (purpose, origin)")
+        b.close()
+        assertEquals(0, b.cachedClientCount())
+    }
 }
 
 class UrlReaderTest {

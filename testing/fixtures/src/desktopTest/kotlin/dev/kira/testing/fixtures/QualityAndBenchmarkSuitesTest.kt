@@ -24,7 +24,7 @@ import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.ProfileBlockBuilder
 import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.orchestrator.DeterministicRouter
-import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.orchestrator.T0Decision
 import dev.kira.platform.audio.FileAudioSource
 import dev.kira.platform.audio.WavCodec
 import kotlinx.coroutines.flow.toList
@@ -61,14 +61,16 @@ class QualityAndBenchmarkSuitesTest {
                     spaceId = spaceId,
                     chatId = ChatId("c1"),
                     parentId = null,
+                    branchRootId = null,
+                    versionOf = null,
                     role = if (i % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT,
                     state = MessageState.COMPLETE,
                     routeId = null,
-                    clientMsgId = ClientMessageId("cm$i"),
+                    clientMessageId = ClientMessageId("cm$i"),
                     errorCode = null,
                     createdAt = i.toLong(),
                     updatedAt = i.toLong(),
-                    parts = listOf(MessagePart(0, PartKind.TEXT, "Turn $i discussion content with architecture details ".repeat(8))),
+                    parts = listOf(MessagePart(0, PartKind.TEXT, "Turn $i discussion content with architecture details ".repeat(8), ref = null)),
                 )
             }
             val naiveTokens = all80.sumOf { it.text.length } / 4
@@ -85,12 +87,12 @@ class QualityAndBenchmarkSuitesTest {
             assertTrue(ctxA.estimatedTokens < naiveTokens / 2, "Expected >=50% token savings: assembled=${ctxA.estimatedTokens}, naive=$naiveTokens")
 
             // 3. Deterministic T0 routing bilingual check (EN + AR)
-            val rCalc = DeterministicRouter.route("Calculate 145 * 22")
-            assertTrue(rCalc.skipPlanner)
-            val rT3 = DeterministicRouter.route("Check status on my T3 machine threads")
-            assertTrue(ToolScope.T3 in rT3.toolScopes)
+            val rCalc = DeterministicRouter.route("145 * 22")
+            assertTrue(rCalc is T0Decision.PureMath)
+            val rT3 = DeterministicRouter.route("Check status on my T3 machine threads", knownT3Machines = listOf("Mac"))
+            assertTrue(rT3 is T0Decision.ProceedToModel && rT3.heuristicPlan.t3Machines.isNotEmpty())
             val rMemAr = DeterministicRouter.route("هل تتذكر ما قلته لك عن القاهرة؟")
-            assertTrue(ToolScope.MEMORY in rMemAr.toolScopes)
+            assertTrue(rMemAr is T0Decision.ProceedToModel && rMemAr.heuristicPlan.retrieveMemory)
         } finally {
             store.close()
             dir.deleteRecursively()
@@ -145,7 +147,7 @@ class QualityAndBenchmarkSuitesTest {
             repeat(200) { i -> store.messages.insertUserMessage(chat.id, "eb-$i", "Message $i") }
             val mgmt = ConversationManagementService(store)
             val tExp = System.nanoTime()
-            val exported = assertTrue(mgmt.exportChatJson(SpaceId(sp.id), dev.kira.core.model.ChatId(chat.id)) is Outcome.Success)
+            assertTrue(mgmt.exportJson(SpaceId(sp.id), ChatId(chat.id)) is Outcome.Success<*>)
             val expMs = (System.nanoTime() - tExp) / 1_000_000.0
             assertTrue(expMs < 2_000.0, "Export took ${expMs}ms")
         } finally {

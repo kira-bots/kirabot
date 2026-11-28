@@ -7,6 +7,7 @@ import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.OpenRouterAuth
+import dev.kira.domain.providers.PkceSession
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -152,13 +153,13 @@ class McpOAuthClient(
         redirectUri: String,
         resource: String? = null,
         scope: String? = null,
-    ): Pair<OpenRouterAuth.PkceSession, String> {
-        val pkce = OpenRouterAuth.createPkceSession()
+    ): Pair<PkceSession, String> {
+        val pkce = OpenRouterAuth.createPkceSession(redirectUri)
         val params = buildList {
             add("response_type=code")
             add("client_id=$clientId")
             add("redirect_uri=$redirectUri")
-            add("code_challenge=${pkce.codeChallenge}")
+            add("code_challenge=${pkce.challenge}")
             add("code_challenge_method=S256")
             add("state=${pkce.state}")
             if (!resource.isNullOrBlank()) add("resource=$resource")

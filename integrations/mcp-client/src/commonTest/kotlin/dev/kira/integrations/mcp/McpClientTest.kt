@@ -132,12 +132,12 @@ class McpClientTest {
         assertEquals("dcr-client-9", dcr.clientId)
         val (pkce, _) = oauth.beginAuthorization(asm.authorizationEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", prm.resource)
         val tok = assertIs<Outcome.Success<OAuthTokenResponse>>(
-            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, pkce.state, pkce.codeVerifier),
+            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, pkce.state, pkce.verifier),
         ).value
         assertEquals("tok-fresh", tok.accessToken)
         // State mismatch rejected
         assertIs<Outcome.Failure>(
-            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, "wrong-state", pkce.codeVerifier),
+            oauth.exchangeCode(asm.tokenEndpoint, dcr.clientId, "http://127.0.0.1:8765/cb", "auth-code", pkce.state, "wrong-state", pkce.verifier),
         )
         assertNull(null)
         broker.close()

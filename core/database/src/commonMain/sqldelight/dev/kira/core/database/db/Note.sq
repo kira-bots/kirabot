@@ -1,0 +1,57 @@
+-- Notes and checklists for native local tools (T-R1-TOOL-01).
+
+CREATE TABLE note (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX note_by_space ON note(space_id, pinned DESC, updated_at DESC);
+
+CREATE TABLE checklist_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    note_id TEXT NOT NULL REFERENCES note(id),
+    text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX checklist_by_note ON checklist_item(note_id, position ASC);
+
+insertNote:
+INSERT INTO note(id, space_id, title, body, pinned, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :title, :body, :pinned, :now, :now, :lineage_id, :epoch);
+
+getNote:
+SELECT * FROM note WHERE id = :id;
+
+listNotesInSpace:
+SELECT * FROM note WHERE space_id = :space_id ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
+
+updateNote:
+UPDATE note SET title = :title, body = :body, updated_at = :now WHERE id = :id;
+
+deleteNote:
+DELETE FROM note WHERE id = :id;
+
+insertChecklistItem:
+INSERT INTO checklist_item(id, space_id, note_id, text, done, position, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :note_id, :text, :done, :position, :now, :now, :lineage_id, :epoch);
+
+listChecklistForNote:
+SELECT * FROM checklist_item WHERE note_id = :note_id ORDER BY position ASC, created_at ASC;
+
+toggleChecklistItem:
+UPDATE checklist_item SET done = :done, updated_at = :now WHERE id = :id;
+
+deleteChecklistForNote:
+DELETE FROM checklist_item WHERE note_id = :note_id;

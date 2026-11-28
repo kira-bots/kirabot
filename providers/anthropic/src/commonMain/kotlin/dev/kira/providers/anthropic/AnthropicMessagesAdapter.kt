@@ -138,6 +138,7 @@ class AnthropicMessagesAdapter(
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
+                    terminated = true
                     emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }

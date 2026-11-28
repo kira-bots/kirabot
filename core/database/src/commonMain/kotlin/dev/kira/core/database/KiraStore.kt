@@ -48,6 +48,8 @@ class KiraStore internal constructor(
     val providers = ProviderRepository(this)
     val usage = UsageRepository(this)
     val memories = MemoryRepository(this)
+    val notes = NoteRepository(this)
+    val egressLog = EgressLogRepository(this)
     val events = EventLogReader(this)
     val outbox = OutboxQueue(this)
     val search = SearchService(this)

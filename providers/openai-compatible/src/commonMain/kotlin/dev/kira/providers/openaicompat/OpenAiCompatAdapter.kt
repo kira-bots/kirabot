@@ -144,6 +144,7 @@ class OpenAiCompatAdapter(
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
+        var failed = false
 
         try {
             client.preparePost(ProviderHttp.endpoint(request.account.baseUrl, "/chat/completions")) {
@@ -154,6 +155,7 @@ class OpenAiCompatAdapter(
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
+                    failed = true
                     emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
@@ -213,9 +215,11 @@ class OpenAiCompatAdapter(
                     }
                 }
             }
-            activeCallsByIndex.values.forEach { emit(InferenceEvent.ToolCallEnd(it)) }
-            lastUsage?.let { emit(InferenceEvent.Usage(it)) }
-            emit(InferenceEvent.Completed(stopReason))
+            if (!failed) {
+                activeCallsByIndex.values.forEach { emit(InferenceEvent.ToolCallEnd(it)) }
+                lastUsage?.let { emit(InferenceEvent.Usage(it)) }
+                emit(InferenceEvent.Completed(stopReason))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

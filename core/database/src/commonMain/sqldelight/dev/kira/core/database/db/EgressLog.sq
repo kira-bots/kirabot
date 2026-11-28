@@ -1,0 +1,29 @@
+-- Persistent egress log for the privacy view (T-R1-SEC-03, AT-DIAG-02).
+-- Never stores request/response bodies, headers, query strings, or paths.
+
+CREATE TABLE egress_log (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    purpose TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    method TEXT NOT NULL,
+    result TEXT NOT NULL,
+    status INTEGER,
+    request_bytes INTEGER,
+    response_bytes INTEGER,
+    denial_reason TEXT
+);
+CREATE INDEX egress_log_by_at ON egress_log(at DESC);
+
+insertEntry:
+INSERT INTO egress_log(at, purpose, origin, method, result, status, request_bytes, response_bytes, denial_reason)
+VALUES (:at, :purpose, :origin, :method, :result, :status, :request_bytes, :response_bytes, :denial_reason);
+
+listRecent:
+SELECT * FROM egress_log ORDER BY at DESC, id DESC LIMIT :limit;
+
+pruneBefore:
+DELETE FROM egress_log WHERE at < :cutoff;
+
+countAll:
+SELECT count(*) FROM egress_log;

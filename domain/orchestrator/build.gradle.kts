@@ -12,12 +12,16 @@ kotlin {
             api(projects.domain.tools)
             api(projects.domain.conversations)
             api(projects.domain.usage)
+            api(projects.domain.memory)
             implementation(projects.core.database)
+            implementation(projects.core.net)
+            implementation(libs.kotlinx.datetime)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
             implementation(projects.core.testing)
         }
     }

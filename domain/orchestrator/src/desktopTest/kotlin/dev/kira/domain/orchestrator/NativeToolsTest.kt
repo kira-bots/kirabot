@@ -1,0 +1,153 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.RunId
+import dev.kira.core.model.SpaceId
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressLogSink
+import dev.kira.core.net.EngineFactory
+import dev.kira.core.net.SsrfGuard
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.VectorIndex
+import dev.kira.domain.tools.effects.TaintSource
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class NativeToolsTest {
+    @Test fun localToolsAndUrlReadWithTaintAndSsrf() = runTest {
+        val dir = Files.createTempDirectory("kira-native-tools").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val mockEngine = MockEngine { req ->
+            when (req.url.host) {
+                "example.com" -> respond(
+                    content = "<html><head><title>Kira Doc</title><script>evil()</script></head><body><p>Hello world</p></body></html>",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "text/html"),
+                )
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(
+            policy = DestinationPolicy(),
+            log = EgressLogSink { },
+            guard = SsrfGuard(resolve = { host ->
+                when (host) {
+                    "example.com" -> listOf("93.184.216.34")
+                    "127.0.0.1", "localhost" -> listOf("127.0.0.1")
+                    else -> listOf("169.254.169.254")
+                }
+            }),
+            engines = EngineFactory { mockEngine },
+        )
+        try {
+            val space = store.spaces.list().first()
+            val chat = store.chats.create(space.id, "Test")
+            store.messages.append(chat.id, "user", "Let's discuss the Riyadh deployment schedule")
+
+            val memoryService = MemoryService(store)
+            val retriever = HybridRetriever(store, memoryService, VectorIndex(store))
+            val registry = ToolRegistry()
+            registerNativeTools(
+                registry = registry,
+                store = store,
+                memoryService = memoryService,
+                retriever = retriever,
+                egressBroker = broker,
+                clock = KiraClock { 1_760_000_000_000L },
+            )
+            val ctx = ToolContext(SpaceId(space.id), ChatId(chat.id), RunId("run-1"), isTainted = false)
+
+            // calculator
+            val calc = assertIs<ToolOutcome.Result>(
+                registry.get("calculator")!!.invoke(ctx, buildJsonObject { put("expression", "(2 + 3) * 4") }),
+            )
+            assertEquals("20", calc.data["formatted"]?.jsonPrimitive?.content)
+
+            // datetime
+            val dt = assertIs<ToolOutcome.Result>(
+                registry.get("datetime")!!.invoke(ctx, buildJsonObject { put("timezone", "UTC") }),
+            )
+            assertEquals("UTC", dt.data["timezone"]?.jsonPrimitive?.content)
+
+            // history_search
+            val hist = assertIs<ToolOutcome.Result>(
+                registry.get("history_search")!!.invoke(ctx, buildJsonObject { put("query", "Riyadh") }),
+            )
+            assertEquals("1", hist.data["count"]?.jsonPrimitive?.content)
+
+            // memory_save + memory_search
+            val saved = assertIs<ToolOutcome.Result>(
+                registry.get("memory_save")!!.invoke(ctx, buildJsonObject {
+                    put("type", "preference")
+                    put("subject", "user")
+                    put("predicate", "prefers")
+                    put("value", "dark mode")
+                }),
+            )
+            assertTrue(saved.provenanceRefs.single().startsWith("m:"))
+            val foundMem = assertIs<ToolOutcome.Result>(
+                registry.get("memory_search")!!.invoke(ctx, buildJsonObject { put("query", "dark mode") }),
+            )
+            assertEquals("1", foundMem.data["count"]?.jsonPrimitive?.content)
+
+            // note + checklist
+            val note = assertIs<ToolOutcome.Result>(
+                registry.get("note_create")!!.invoke(ctx, buildJsonObject { put("title", "Packing") }),
+            )
+            val noteId = note.data["id"]!!.jsonPrimitive.content
+            val item = assertIs<ToolOutcome.Result>(
+                registry.get("checklist_add")!!.invoke(ctx, buildJsonObject { put("note_id", noteId); put("text", "Passport") }),
+            )
+            val itemId = item.data["id"]!!.jsonPrimitive.content
+            assertIs<ToolOutcome.Result>(
+                registry.get("checklist_toggle")!!.invoke(ctx, buildJsonObject { put("item_id", itemId); put("done", true) }),
+            )
+            val listed = assertIs<ToolOutcome.Result>(
+                registry.get("note_list")!!.invoke(ctx, buildJsonObject {}),
+            )
+            assertEquals("1", listed.data["count"]?.jsonPrimitive?.content)
+
+            // url_read public OK + tainted
+            val page = assertIs<ToolOutcome.Result>(
+                registry.get("url_read")!!.invoke(ctx, buildJsonObject { put("url", "https://example.com/page") }),
+            )
+            assertTrue(page.tainted)
+            assertEquals(TaintSource.URL_READ, page.taintSource)
+            assertTrue("Hello world" in page.displayText)
+            assertTrue("evil" !in page.displayText)
+
+            // url_read SSRF blocked (loopback + metadata)
+            assertIs<ToolOutcome.Error>(
+                registry.get("url_read")!!.invoke(ctx, buildJsonObject { put("url", "http://127.0.0.1/secret") }),
+            )
+            assertIs<ToolOutcome.Error>(
+                registry.get("url_read")!!.invoke(ctx, buildJsonObject { put("url", "http://metadata.internal/latest") }),
+            )
+        } finally {
+            broker.close()
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+}

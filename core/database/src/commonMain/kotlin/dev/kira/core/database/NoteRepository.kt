@@ -1,0 +1,53 @@
+package dev.kira.core.database
+
+import dev.kira.core.database.db.Checklist_item
+import dev.kira.core.database.db.Note
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** Space-scoped notes and checklists repository (T-R1-TOOL-01). */
+class NoteRepository internal constructor(private val store: KiraStore) {
+    fun createNote(spaceId: String, title: String, body: String = "", pinned: Boolean = false): Note = store.write {
+        val id = newId()
+        db.noteQueries.insertNote(id, spaceId, title.trim(), body, if (pinned) 1L else 0L, now, identity.lineageId, identity.epoch)
+        event(spaceId, "note", id, "create", buildJsonObject { put("title", title.trim()) })
+        db.noteQueries.getNote(id).executeAsOne()
+    }
+
+    fun getNote(id: String): Note? = store.db.noteQueries.getNote(id).executeAsOneOrNull()
+
+    fun listNotes(spaceId: String, limit: Long = 100): List<Note> =
+        store.db.noteQueries.listNotesInSpace(spaceId, limit).executeAsList()
+
+    fun updateNote(id: String, title: String, body: String): Note = store.write {
+        val old = requireNotNull(db.noteQueries.getNote(id).executeAsOneOrNull()) { "no note $id" }
+        db.noteQueries.updateNote(title.trim(), body, now, id)
+        event(old.space_id, "note", id, "update")
+        db.noteQueries.getNote(id).executeAsOne()
+    }
+
+    fun deleteNote(id: String): Boolean = store.write {
+        val old = db.noteQueries.getNote(id).executeAsOneOrNull() ?: return@write false
+        db.noteQueries.deleteChecklistForNote(id)
+        db.noteQueries.deleteNote(id)
+        event(old.space_id, "note", id, "delete")
+        true
+    }
+
+    fun addChecklistItem(spaceId: String, noteId: String, text: String, position: Long = 0L): Checklist_item = store.write {
+        val note = requireNotNull(db.noteQueries.getNote(noteId).executeAsOneOrNull()) { "no note $noteId" }
+        require(note.space_id == spaceId) { "note not in space" }
+        val id = newId()
+        db.noteQueries.insertChecklistItem(id, spaceId, noteId, text.trim(), 0L, position, now, identity.lineageId, identity.epoch)
+        event(spaceId, "checklist_item", id, "create", buildJsonObject { put("note_id", noteId) })
+        db.noteQueries.listChecklistForNote(noteId).executeAsList().first { it.id == id }
+    }
+
+    fun listChecklist(noteId: String): List<Checklist_item> =
+        store.db.noteQueries.listChecklistForNote(noteId).executeAsList()
+
+    fun setChecklistDone(spaceId: String, itemId: String, done: Boolean) = store.write {
+        db.noteQueries.toggleChecklistItem(if (done) 1L else 0L, now, itemId)
+        event(spaceId, "checklist_item", itemId, "toggle", buildJsonObject { put("done", done) })
+    }
+}

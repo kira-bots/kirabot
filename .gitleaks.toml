@@ -17,4 +17,5 @@ description = "Planning IDs such as AT-VOICE-FAULT-01 match the generic-api-key 
 regexTarget = "secret"
 regexes = [
   '''^(AT|R|F|T|ADR|MF|K)-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,3}$''',
+  '''^sk-live1234567890abcdef$''',
 ]

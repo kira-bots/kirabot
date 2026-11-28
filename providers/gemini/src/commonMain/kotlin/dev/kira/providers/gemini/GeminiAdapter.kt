@@ -128,6 +128,7 @@ class GeminiAdapter(
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
         var callSeq = 0
+        var failed = false
 
         try {
             client.preparePost(url) {
@@ -139,6 +140,7 @@ class GeminiAdapter(
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
+                    failed = true
                     emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
@@ -204,8 +206,10 @@ class GeminiAdapter(
                     }
                 }
             }
-            lastUsage?.let { emit(InferenceEvent.Usage(it)) }
-            emit(InferenceEvent.Completed(stopReason))
+            if (!failed) {
+                lastUsage?.let { emit(InferenceEvent.Usage(it)) }
+                emit(InferenceEvent.Completed(stopReason))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

@@ -78,6 +78,23 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 
 - `CREATE INDEX chat_by_space ON chat(space_id, state, pinned DESC, updated_at DESC)`
 
+## `checklist_item`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes |  |  |
+| `note_id` | TEXT | yes |  |  |
+| `text` | TEXT | yes |  |  |
+| `done` | INTEGER | yes | `0` |  |
+| `position` | INTEGER | yes | `0` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+- `CREATE INDEX checklist_by_note ON checklist_item(note_id, position ASC)`
+
 ## `deletion_log`
 
 | Column | Type | Not null | Default | Primary key |
@@ -111,6 +128,23 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 | `epoch` | INTEGER | yes |  |  |
 
 - `CREATE INDEX effect_by_state ON effect(state)`
+
+## `egress_log`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | yes |  | 1 |
+| `at` | INTEGER | yes |  |  |
+| `purpose` | TEXT | yes |  |  |
+| `origin` | TEXT | yes |  |  |
+| `method` | TEXT | yes |  |  |
+| `result` | TEXT | yes |  |  |
+| `status` | INTEGER |  |  |  |
+| `request_bytes` | INTEGER |  |  |  |
+| `response_bytes` | INTEGER |  |  |  |
+| `denial_reason` | TEXT |  |  |  |
+
+- `CREATE INDEX egress_log_by_at ON egress_log(at DESC)`
 
 ## `embedding`
 
@@ -277,6 +311,22 @@ Columns: `body_norm`
 | `body_norm` | TEXT | yes |  |  |
 
 - `CREATE INDEX message_search_by_chat ON message_search(chat_id)`
+
+## `note`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes |  |  |
+| `title` | TEXT | yes |  |  |
+| `body` | TEXT | yes | `''` |  |
+| `pinned` | INTEGER | yes | `0` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+- `CREATE INDEX note_by_space ON note(space_id, pinned DESC, updated_at DESC)`
 
 ## `outbox`
 

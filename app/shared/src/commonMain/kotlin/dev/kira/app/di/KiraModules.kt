@@ -9,8 +9,10 @@ import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressLogEntry
 import dev.kira.core.net.EgressLogSink
 import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.secrets.SecretStore
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
@@ -48,9 +50,8 @@ fun foundationModule(platform: PlatformServices): Module = module {
     single { platform.secrets }
     single { platform.driverFactory }
     single { DestinationPolicy() }
+    single { LogRingBuffer() }
     single { InMemoryEgressLog() }
-    single<EgressLogSink> { get<InMemoryEgressLog>() }
-    single { EgressBroker(policy = get(), log = get(), nowMillis = get<KiraClock>()::nowMillis) }
     single<StoreKeySource> { StoreKeyProvider(get()) }
     single {
         KiraStoreOpener(
@@ -61,6 +62,29 @@ fun foundationModule(platform: PlatformServices): Module = module {
         )
     }
     single { StoreSession(get()) }
+    single<EgressLogSink> {
+        val mem = get<InMemoryEgressLog>()
+        val session = get<StoreSession>()
+        EgressLogSink { entry: EgressLogEntry ->
+            mem.record(entry)
+            (session.state.value as? StoreSession.State.Ready)?.data?.store?.let { store ->
+                runCatching {
+                    store.egressLog.append(
+                        at = entry.atEpochMillis,
+                        purpose = entry.purpose.name,
+                        origin = entry.origin,
+                        method = entry.method,
+                        result = entry.result.name,
+                        status = entry.status,
+                        requestBytes = entry.requestBytes,
+                        responseBytes = entry.responseBytes,
+                        denialReason = entry.denialReason?.name,
+                    )
+                }
+            }
+        }
+    }
+    single { EgressBroker(policy = get(), log = get(), nowMillis = get<KiraClock>()::nowMillis) }
 }
 
 /** Provider core and all four R1 dialect adapters (T-R1-PROV-01..05). */

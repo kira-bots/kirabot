@@ -14,6 +14,7 @@ kotlin {
             implementation(projects.ui.designsystem)
             implementation(projects.core.common)
             implementation(projects.core.database)
+            implementation(projects.core.logging)
             implementation(projects.core.net)
             implementation(projects.core.secrets)
             implementation(projects.domain.providers)

@@ -111,3 +111,26 @@ object EgressRule {
             .toList()
     }
 }
+
+/**
+ * Rejects non-cryptographic `kotlin.random.Random.Default` and `Random.nextBytes(...)` in release sources
+ * of security-sensitive modules (Issue #2).
+ */
+object CryptoRngRule {
+    val guardedModules = setOf(":core:crypto", ":domain:backup", ":domain:providers")
+    private val weakRng = Regex("""(?<![A-Za-z0-9_])Random\.(?:Default\b|next(?:Bytes|Int|Long|Double|Float|Bits)\s*\()""")
+    private val blockComment = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
+    private val lineComment = Regex("""//[^\n]*""")
+    private val stringLiteral = Regex(""""(?:\\.|[^"\\\n])*"""")
+
+    fun findViolations(source: String): List<Int> {
+        val keepNewlines: (MatchResult) -> CharSequence = { m -> m.value.replace(Regex("[^\n]"), " ") }
+        val code = source
+            .replace(blockComment, keepNewlines)
+            .replace(stringLiteral, keepNewlines)
+            .replace(lineComment, keepNewlines)
+        return weakRng.findAll(code)
+            .map { m -> code.substring(0, m.range.first).count { it == '\n' } + 1 }
+            .toList()
+    }
+}

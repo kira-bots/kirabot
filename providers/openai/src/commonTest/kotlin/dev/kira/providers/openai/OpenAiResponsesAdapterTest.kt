@@ -201,4 +201,45 @@ class OpenAiResponsesAdapterTest {
         assertTrue(secret.value.expiresAtEpochSeconds > 0)
         broker.close()
     }
+
+    @Test fun truncatedStreamWithoutCompletedFailsWithNetworkError() = runTest {
+        val truncatedSse = buildString {
+            append("event: response.output_text.delta\n")
+            append("""data: {"type":"response.output_text.delta","delta":"Half "}""" + "\n\n")
+            append("event: response.output_text.delta\n")
+            append("""data: {"type":"response.output_text.delta","delta":"reply"}""" + "\n\n")
+        }
+        val engine = MockEngine {
+            respond(truncatedSse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = OpenAiResponsesAdapter(broker, creds)
+        val events = adapter.stream(
+            InferenceRequest(route, account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        assertTrue(events.filterIsInstance<InferenceEvent.Completed>().isEmpty(), "truncated stream must NOT emit Completed")
+        val failed = events.filterIsInstance<InferenceEvent.Failed>().single()
+        assertIs<KiraError.Network>(failed.error)
+        broker.close()
+    }
+
+    @Test fun reasoningModelOmitsTemperatureAndRequestsSummaryAndEncryptedContent() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = OpenAiResponsesAdapter(broker, creds)
+        val reasoningRoute = route.copy(modelId = "o3-mini")
+        val req = InferenceRequest(
+            route = reasoningRoute,
+            account = account,
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Solve")))),
+            temperature = 0.0,
+            enableWebSearch = true,
+        )
+        val body = adapter.buildResponsesRequestBody(req)
+        assertFalse(body.containsKey("temperature"), "reasoning models reject temperature")
+        assertEquals("auto", body["reasoning"]!!.jsonObject["summary"]!!.jsonPrimitive.content)
+        assertTrue("reasoning.encrypted_content" in body["include"].toString())
+        assertTrue(""""type":"web_search"""" in body["tools"].toString())
+        broker.close()
+    }
 }

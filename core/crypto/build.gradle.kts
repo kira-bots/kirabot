@@ -6,6 +6,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(libs.kotlinx.serialization.json)
+            implementation(projects.core.common)
             implementation(libs.libsodium.bindings)
             implementation(libs.kotlinx.coroutines.core)
         }

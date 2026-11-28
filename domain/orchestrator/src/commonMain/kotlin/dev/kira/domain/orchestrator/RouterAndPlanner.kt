@@ -172,7 +172,7 @@ class ContextPlanner(
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userMessage)))),
             tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
             maxOutputTokens = 300,
-            temperature = 0.0,
+            temperature = if (fastRoute.capabilities.reasoning) null else 0.0,
             responseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
         )
         val out = StringBuilder()
@@ -195,7 +195,7 @@ class ContextPlanner(
             "Decide what personal memory, chat history, T3 machines, MCP servers, web or calendar context " +
                 "is needed to answer the user message. Return JSON matching the schema only."
 
-        private val PLANNER_SCHEMA = buildJsonObject {
+        val PLANNER_SCHEMA = buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)
             put(
@@ -211,11 +211,18 @@ class ContextPlanner(
                     put("enableCalendar", buildJsonObject { put("type", "boolean") })
                 },
             )
+            // OpenAI strict structured outputs require every property in `required` (Issue #19).
             put(
                 "required",
                 buildJsonArray {
                     add(kotlinx.serialization.json.JsonPrimitive("retrieveMemory"))
                     add(kotlinx.serialization.json.JsonPrimitive("retrieveHistory"))
+                    add(kotlinx.serialization.json.JsonPrimitive("memoryQueries"))
+                    add(kotlinx.serialization.json.JsonPrimitive("historyQueries"))
+                    add(kotlinx.serialization.json.JsonPrimitive("t3Machines"))
+                    add(kotlinx.serialization.json.JsonPrimitive("mcpServers"))
+                    add(kotlinx.serialization.json.JsonPrimitive("enableWeb"))
+                    add(kotlinx.serialization.json.JsonPrimitive("enableCalendar"))
                 },
             )
         }

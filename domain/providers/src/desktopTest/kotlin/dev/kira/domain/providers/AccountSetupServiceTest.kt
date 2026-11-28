@@ -49,6 +49,15 @@ class AccountSetupServiceTest {
         )
         val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
 
+        // Missing or blank state rejected (Issue #2)
+        val nullState = OpenRouterAuth.exchangeCode(broker, session, "code-123", returnedState = null)
+        assertIs<Outcome.Failure>(nullState)
+        assertIs<KiraError.Auth>(nullState.error)
+
+        val blankState = OpenRouterAuth.exchangeCode(broker, session, "code-123", returnedState = "   ")
+        assertIs<Outcome.Failure>(blankState)
+        assertIs<KiraError.Auth>(blankState.error)
+
         // State mismatch rejected
         val badState = OpenRouterAuth.exchangeCode(broker, session, "code-123", returnedState = "wrong")
         assertIs<Outcome.Failure>(badState)

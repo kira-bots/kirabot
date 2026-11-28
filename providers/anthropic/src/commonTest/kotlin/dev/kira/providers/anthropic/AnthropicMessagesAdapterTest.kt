@@ -25,6 +25,7 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.engine.mock.MockEngine
@@ -34,14 +35,17 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /** Contract replay tests for Anthropic Messages adapter (T-R1-PROV-03, AT-PROV-01/05, AT-TOK-02). */
 class AnthropicMessagesAdapterTest {
@@ -89,6 +93,8 @@ class AnthropicMessagesAdapterTest {
             append("""data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}""" + "\n\n")
             append("event: content_block_delta\n")
             append("""data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking..."}}""" + "\n\n")
+            append("event: content_block_delta\n")
+            append("""data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc123"}}""" + "\n\n")
             append("event: content_block_stop\n")
             append("""data: {"type":"content_block_stop","index":0}""" + "\n\n")
             append("event: content_block_start\n")
@@ -135,14 +141,85 @@ class AnthropicMessagesAdapterTest {
         val events = adapter.stream(request).toList()
         assertEquals("sk-ant-key", apiKeyHeader)
         assertEquals("Checking...", events.filterIsInstance<InferenceEvent.ReasoningSummaryDelta>().single().text)
+        val thinkingBlock = events.filterIsInstance<InferenceEvent.ThinkingBlock>().single()
+        assertEquals("Checking...", thinkingBlock.thinking)
+        assertEquals("sig_abc123", thinkingBlock.signature)
         assertEquals("Done.", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
         assertEquals("search", events.filterIsInstance<InferenceEvent.ToolCallStart>().single().name)
         val usage = events.filterIsInstance<InferenceEvent.Usage>().single().usage
-        assertEquals(1100L, usage.inputTokens)
+        // inputTokens = uncached (100) + cache_read (800) = 900; cacheWrite (200) stays separate so no double-billing
+        assertEquals(900L, usage.inputTokens)
         assertEquals(800L, usage.cachedInputTokens)
         assertEquals(200L, usage.cacheWriteTokens)
         assertEquals(55L, usage.outputTokens)
         assertEquals(StopReason.TOOL_USE, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+
+        // Verify ThinkingBlock replays unchanged in buildMessagesRequestBody
+        val replayReq = request.copy(
+            messages = listOf(
+                InferenceMessage(
+                    MessageRole.ASSISTANT,
+                    listOf(InferencePart.ThinkingBlock("Checking...", "sig_abc123"), InferencePart.Text("Done.")),
+                ),
+            ),
+        )
+        val replayBlocks = adapter.buildMessagesRequestBody(replayReq)["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray
+        assertEquals("thinking", replayBlocks[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("sig_abc123", replayBlocks[0].jsonObject["signature"]!!.jsonPrimitive.content)
+        broker.close()
+    }
+
+    @Test fun truncatedStreamWithoutMessageStopFailsWithNetworkError() = runTest {
+        val truncatedSse = buildString {
+            append("event: content_block_delta\n")
+            append("""data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial"}}""" + "\n\n")
+        }
+        val engine = MockEngine { respond(truncatedSse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
+        val events = adapter.stream(
+            InferenceRequest(route, account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        assertTrue(events.filterIsInstance<InferenceEvent.Completed>().isEmpty())
+        assertIs<KiraError.Network>(events.filterIsInstance<InferenceEvent.Failed>().single().error)
+        broker.close()
+    }
+
+    @Test fun responseSchemaForcesStructuredToolAndReturnsJsonAsTextDelta() = runTest {
+        val sse = buildString {
+            append("event: content_block_start\n")
+            append("""data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_s1","name":"retrieval_plan"}}""" + "\n\n")
+            append("event: content_block_delta\n")
+            append("""data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"retrieveMemory\":true}"}}""" + "\n\n")
+            append("event: content_block_stop\n")
+            append("""data: {"type":"content_block_stop","index":0}""" + "\n\n")
+            append("event: message_delta\n")
+            append("""data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}""" + "\n\n")
+            append("event: message_stop\n")
+            append("""data: {"type":"message_stop"}""" + "\n\n")
+        }
+        val engine = MockEngine { respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
+        val schema = ResponseSchema(
+            name = "retrieval_plan",
+            schema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject { put("retrieveMemory", buildJsonObject { put("type", "boolean") }) })
+                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("retrieveMemory")) })
+            },
+        )
+        val req = InferenceRequest(
+            route = route,
+            account = account,
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("plan")))),
+            responseSchema = schema,
+        )
+        val body = adapter.buildMessagesRequestBody(req)
+        assertEquals("retrieval_plan", body["tool_choice"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        val events = adapter.stream(req).toList()
+        assertEquals("""{"retrieveMemory":true}""", events.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text })
+        assertEquals(StopReason.END_TURN, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
         broker.close()
     }
 

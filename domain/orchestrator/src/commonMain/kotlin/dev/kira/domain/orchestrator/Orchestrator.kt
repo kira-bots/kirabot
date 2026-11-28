@@ -4,6 +4,7 @@ import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.RunUsage
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.EffectState
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Message
 import dev.kira.core.model.MessageId
@@ -14,7 +15,12 @@ import dev.kira.core.model.RunId
 import dev.kira.core.model.RunState
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ToolCallStatus
+import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TurnExecutor
+import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.memory.MemoryStatus
+import dev.kira.domain.memory.ProfileBlockBuilder
+import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
@@ -96,8 +102,23 @@ class Orchestrator(
 
         val scopes = allowedScopesProvider(spaceId, userMessage.text)
         val toolDefs = registry.definitionsFor(scopes)
-        val conversation = history
-            .filter { it.state == MessageState.COMPLETE || it.id == userMessage.id }
+        val activeHistory = ActiveBranchResolver.resolve(
+            history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
+            userMessage.id,
+        )
+        val activeMemories = store.memories.listVisible(spaceId.value, isolatedSpace = false, status = MemoryStatus.ACTIVE.wire)
+            .map { it.toDomain() }
+        val profileBlock = ProfileBlockBuilder.build(activeMemories)
+        val assembled = ContextAssembler.assemble(
+            spaceInstructions = systemPrompt,
+            profileBlock = profileBlock,
+            rollingSummary = null,
+            recentHistory = activeHistory,
+            retrievedMemories = emptyList(),
+            maxContextTokens = route.capabilities.contextWindow,
+        )
+        val effectiveSystemPrompt = assembled.systemPrompt
+        val conversation = assembled.historyMessages
             .mapNotNull { msg ->
                 val text = msg.text
                 if (text.isBlank()) null
@@ -107,6 +128,8 @@ class Orchestrator(
 
         val callCache = mutableMapOf<String, String>()
         val toolErrors = mutableMapOf<String, Int>()
+        val unknownWriteTools = mutableSetOf<String>()
+        val untrustedWrapper = UntrustedDataWrapper()
         var totalUsage = TokenUsage()
         var step = 0
         var finalStop = StopReason.END_TURN
@@ -124,7 +147,7 @@ class Orchestrator(
                 val request = InferenceRequest(
                     route = route.route,
                     account = route.account,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = effectiveSystemPrompt,
                     messages = conversation.toList(),
                     tools = toolDefs,
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
@@ -132,6 +155,8 @@ class Orchestrator(
                 )
 
                 val stepText = StringBuilder()
+                val thinkingBlocks = mutableListOf<InferencePart.ThinkingBlock>()
+                val opaqueReasoning = mutableListOf<InferencePart.OpaqueReasoning>()
                 val pendingCalls = linkedMapOf<String, MutableToolCall>()
                 var stepFailed: KiraError? = null
 
@@ -142,9 +167,17 @@ class Orchestrator(
                             emit(event)
                         }
                         is InferenceEvent.ReasoningSummaryDelta -> emit(event)
+                        is InferenceEvent.ThinkingBlock -> {
+                            thinkingBlocks += InferencePart.ThinkingBlock(event.thinking, event.signature)
+                            emit(event)
+                        }
+                        is InferenceEvent.OpaqueReasoning -> {
+                            opaqueReasoning += InferencePart.OpaqueReasoning(event.rawJson)
+                            emit(event)
+                        }
                         is InferenceEvent.Citation -> emit(event)
                         is InferenceEvent.ToolCallStart -> {
-                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name)
+                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name, thoughtSignature = event.thoughtSignature)
                             emit(event)
                         }
                         is InferenceEvent.ToolCallArgsDelta -> {
@@ -177,11 +210,18 @@ class Orchestrator(
                     break
                 }
 
-                // Append the assistant's tool-call turn to the working conversation
+                // Append the assistant's tool-call turn (preserving thinking blocks & thought signatures, Issues #9 & #20)
                 val assistantParts = mutableListOf<InferencePart>()
+                assistantParts += thinkingBlocks
+                assistantParts += opaqueReasoning
                 if (stepText.isNotEmpty()) assistantParts += InferencePart.Text(stepText.toString())
                 pendingCalls.values.forEach { tc ->
-                    assistantParts += InferencePart.ToolCall(tc.callId, tc.name, tc.args.toString().ifBlank { "{}" })
+                    assistantParts += InferencePart.ToolCall(
+                        callId = tc.callId,
+                        name = tc.name,
+                        argsJson = tc.args.toString().ifBlank { "{}" },
+                        thoughtSignature = tc.thoughtSignature,
+                    )
                 }
                 conversation += InferenceMessage(MessageRole.ASSISTANT, assistantParts)
 
@@ -189,7 +229,18 @@ class Orchestrator(
                 val callsList = pendingCalls.values.toList()
                 val results = coroutineScope {
                     callsList.map { tc ->
-                        async { executeOneToolCall(spaceId, chatId, runId, tc, callCache, toolErrors) }
+                        async {
+                            executeOneToolCall(
+                                spaceId = spaceId,
+                                chatId = chatId,
+                                runId = runId,
+                                call = tc,
+                                callCache = callCache,
+                                toolErrors = toolErrors,
+                                unknownWriteTools = unknownWriteTools,
+                                untrustedWrapper = untrustedWrapper,
+                            )
+                        }
                     }.awaitAll()
                 }
 
@@ -243,13 +294,15 @@ class Orchestrator(
         call: MutableToolCall,
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
+        unknownWriteTools: MutableSet<String>,
+        untrustedWrapper: UntrustedDataWrapper,
     ): ToolExecResult {
         val rawArgs = call.args.toString().ifBlank { "{}" }
         val tool = registry.get(call.name)
             ?: return ToolExecResult(
                 callId = call.callId,
                 toolName = call.name,
-                wrappedContent = """{"error":"unknown_tool","message":"Tool ${call.name} is not registered"}""",
+                wrappedContent = errorJson("unknown_tool", "Tool ${call.name} is not registered"),
                 isError = true,
             )
 
@@ -265,7 +318,7 @@ class Orchestrator(
             ?: return ToolExecResult(
                 callId = call.callId,
                 toolName = call.name,
-                wrappedContent = """{"error":"invalid_args","message":"Tool arguments must be a JSON object"}""",
+                wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
                 isError = true,
             )
 
@@ -274,12 +327,29 @@ class Orchestrator(
             return ToolExecResult(
                 callId = call.callId,
                 toolName = call.name,
-                wrappedContent = """{"error":"retry_cap","message":"Tool ${call.name} reached max retries for this run"}""",
+                wrappedContent = errorJson("retry_cap", "Tool ${call.name} reached max retries for this run"),
                 isError = true,
             )
         }
 
-        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ || tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3
+        // Never re-invoke an EXTERNAL_WRITE tool while an earlier attempt in this run has outcome_unknown (Issue #4).
+        if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
+            val hasUnknownInStore = store.effects.inState(EffectState.OUTCOME_UNKNOWN.wire).any { it.run_id == runId.value }
+            if (call.name in unknownWriteTools || hasUnknownInStore) {
+                return ToolExecResult(
+                    callId = call.callId,
+                    toolName = call.name,
+                    wrappedContent = errorJson(
+                        "write_outcome_unknown",
+                        "Previous external write in this run has unknown outcome; cannot retry automatically",
+                    ),
+                    isError = true,
+                )
+            }
+        }
+
+        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ ||
+            (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3))
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
         val ctx = ToolContext(spaceId, chatId, runId, isTainted = taintTracker.isTainted(runId))
@@ -287,6 +357,20 @@ class Orchestrator(
         return try {
             when (val outcome = tool.invoke(ctx, parsedArgs)) {
                 is ToolOutcome.Result -> {
+                    // Enforce invariant: EXTERNAL_WRITE tools MUST propose effects, never return Result (Issue #4).
+                    if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
+                        toolErrors[call.name] = priorErrors + 1
+                        store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
+                        return ToolExecResult(
+                            callId = call.callId,
+                            toolName = call.name,
+                            wrappedContent = errorJson(
+                                "external_write_bypass_rejected",
+                                "Tool ${call.name} is EXTERNAL_WRITE and must return ProposedEffect, not Result",
+                            ),
+                            isError = true,
+                        )
+                    }
                     val isTainted = outcome.tainted || inherentlyTainted
                     if (isTainted) {
                         val source = outcome.taintSource ?: when (tool.scope) {
@@ -301,7 +385,7 @@ class Orchestrator(
                     store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, null, duration)
                     val capped = capOutput(outcome.data.toString(), limits.maxToolResultChars)
                     val wrapped = if (isTainted) {
-                        "<untrusted_tool_data tool=\"${call.name}\">\n$capped\n</untrusted_tool_data>"
+                        untrustedWrapper.wrap(call.name, capped)
                     } else {
                         capped
                     }
@@ -317,8 +401,12 @@ class Orchestrator(
                         is Outcome.Failure -> {
                             store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, duration)
                             ToolExecResult(
-                                call.callId, call.name,
-                                """{"error":"proposal_failed","detail":"${proposalOutcome.error.messageKey}"}""",
+                                call.callId,
+                                call.name,
+                                buildJsonObject {
+                                    put("error", "proposal_failed")
+                                    put("detail", proposalOutcome.error.messageKey)
+                                }.toString(),
                                 isError = true,
                             )
                         }
@@ -335,12 +423,19 @@ class Orchestrator(
                             }
                             is Proposal.PreApproved -> {
                                 val exec = preApprovedExecutor(p.effect.kind)
+                                var unknownOutcome = false
                                 val statusJson = if (exec != null) {
                                     when (val dispatched = effectBroker.dispatch(p.effect.id, exec)) {
-                                        is Outcome.Success -> buildJsonObject {
-                                            put("status", dispatched.value.state.wire)
-                                            put("effect_id", dispatched.value.id.value)
-                                        }.toString()
+                                        is Outcome.Success -> {
+                                            if (dispatched.value.state == EffectState.OUTCOME_UNKNOWN) {
+                                                unknownOutcome = true
+                                                unknownWriteTools += call.name
+                                            }
+                                            buildJsonObject {
+                                                put("status", dispatched.value.state.wire)
+                                                put("effect_id", dispatched.value.id.value)
+                                            }.toString()
+                                        }
                                         is Outcome.Failure -> buildJsonObject {
                                             put("status", "dispatch_failed")
                                             put("error", dispatched.error.messageKey)
@@ -353,7 +448,7 @@ class Orchestrator(
                                     }.toString()
                                 }
                                 store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, duration)
-                                ToolExecResult(call.callId, call.name, statusJson, isError = false)
+                                ToolExecResult(call.callId, call.name, statusJson, isError = unknownOutcome)
                             }
                         }
                     }
@@ -375,14 +470,29 @@ class Orchestrator(
         } catch (t: Throwable) {
             toolErrors[call.name] = priorErrors + 1
             store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
-            ToolExecResult(call.callId, call.name, """{"error":"tool_exception","message":"${t::class.simpleName}"}""", isError = true)
+            ToolExecResult(
+                call.callId,
+                call.name,
+                errorJson("tool_exception", t::class.simpleName ?: "Throwable"),
+                isError = true,
+            )
         }
     }
+
+    private fun errorJson(code: String, message: String): String = buildJsonObject {
+        put("error", code)
+        put("message", message)
+    }.toString()
 
     private fun capOutput(text: String, maxChars: Int): String =
         if (text.length <= maxChars) text else text.take(maxChars) + "\n...[truncated ${text.length - maxChars} chars]"
 
-    private class MutableToolCall(val callId: String, val name: String, val args: StringBuilder = StringBuilder())
+    private class MutableToolCall(
+        val callId: String,
+        val name: String,
+        val args: StringBuilder = StringBuilder(),
+        val thoughtSignature: String? = null,
+    )
 
     private data class ToolExecResult(
         val callId: String,

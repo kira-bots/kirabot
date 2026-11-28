@@ -1,5 +1,6 @@
 package dev.kira.providers.openaicompat
 
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
@@ -35,6 +36,8 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Contract replay tests for OpenAI-compatible & OpenRouter adapter (T-R1-PROV-05, AT-PROV-01/03). */
 class OpenAiCompatAdapterTest {
@@ -106,7 +109,7 @@ class OpenAiCompatAdapterTest {
             InferenceRequest(route, openRouterAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("2+2?"))))),
         ).toList()
 
-        assertEquals(OpenAiCompatAdapter.OPENROUTER_REFERER, referer)
+        assertNull(referer, "HTTP-Referer should not send an unconfirmed hard-coded domain by default")
         assertEquals(OpenAiCompatAdapter.OPENROUTER_TITLE, title)
         assertEquals("Step 1", events.filterIsInstance<InferenceEvent.ReasoningSummaryDelta>().single().text)
         assertEquals("Answer", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
@@ -140,6 +143,22 @@ class OpenAiCompatAdapterTest {
         assertIs<Outcome.Success<List<RemoteModel>>>(models)
         assertEquals("qwen2.5-7b-instruct", models.value.single().id)
         assertEquals(true, models.value.single().capabilities?.tools)
+        broker.close()
+    }
+
+    @Test fun truncatedStreamWithoutDoneOrFinishReasonFails() = runTest {
+        val truncatedSse = """data: {"choices":[{"delta":{"content":"Cut off"}}]}""" + "\n\n"
+        val engine = MockEngine { respond(truncatedSse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("http", "127.0.0.1", 8080), setOf(EgressPurpose.PROVIDER), allowCleartext = true, label = "Local")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
+        val adapter = OpenAiCompatAdapter(broker, CredentialResolver(InMemorySecretStore()))
+        val events = adapter.stream(
+            InferenceRequest(route.copy(accountId = localAccount.id), localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        assertTrue(events.filterIsInstance<InferenceEvent.Completed>().isEmpty())
+        assertIs<KiraError.Network>(events.filterIsInstance<InferenceEvent.Failed>().single().error)
         broker.close()
     }
 }

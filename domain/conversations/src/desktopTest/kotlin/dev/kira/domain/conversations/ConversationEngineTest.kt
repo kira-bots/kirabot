@@ -10,6 +10,7 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.ClientMessageId
 import dev.kira.core.model.KiraError
+import dev.kira.core.model.MessageRole
 import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -17,6 +18,7 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.BundledCatalog
+import dev.kira.domain.providers.CapabilityOverrides
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectRegistry
@@ -71,7 +73,7 @@ class ConversationEngineTest {
             val clock = KiraClock { now }
             val accounts = AccountRepository(store, secrets)
             val routes = RouteRepository(store)
-            val catalog = CatalogService(clock = clock)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
             val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
             routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
             val selector = RouteSelector(accounts, routes, catalog)
@@ -195,6 +197,84 @@ class ConversationEngineTest {
             val msgs = store.messages.list(chatId.value)
             assertEquals(2, msgs.size)
             assertEquals(MessageState.COMPLETE.wire, msgs[1].state)
+        }
+    }
+
+    @Test fun retryDeduplicatesRegeneratedRepliesEnforcesBudgetAndTrimsOverContextWindow() = runTest {
+        val captured = mutableListOf<InferenceRequest>()
+        var replyNum = 0
+        withEnv(
+            onStream = { req ->
+                captured += req
+                val n = ++replyNum
+                flow {
+                    emit(InferenceEvent.TextDelta("Reply #$n"))
+                    emit(InferenceEvent.Usage(TokenUsage(inputTokens = 100, outputTokens = 10)))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, usage ->
+            val first = (engine.send(spaceId, chatId, "Question 1") as Outcome.Success).value
+            engine.awaitTurn(chatId)
+            val firstReplyId = first.assistantMessage!!.id
+
+            // Retry Question 1 -> creates a new reply with version_of pointing to firstReplyId
+            val retried = (engine.retry(spaceId, chatId, first.userMessage.id) as Outcome.Success).value
+            engine.awaitTurn(chatId)
+            assertEquals(firstReplyId, retried.versionOf)
+
+            // Next user turn must send ONLY Reply #2 (NOT both Reply #1 and Reply #2, Issue #18)
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Question 2"))
+            engine.awaitTurn(chatId)
+            val assistantTextsSent = captured.last().messages
+                .filter { it.role == MessageRole.ASSISTANT }
+                .flatMap { it.parts }
+                .filterIsInstance<dev.kira.domain.providers.InferencePart.Text>()
+                .map { it.text }
+            assertEquals(listOf("Reply #2"), assistantTextsSent)
+
+            // BudgetGuard must also block retry() (Issue #21)
+            val accountId = store.providers.listAccounts().first().id
+            store.usage.createBudget(accountId = accountId, periodKind = "daily", limitMicros = 1L, warnPercent = 50, blockOnExceed = true)
+            val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))
+            worker.drain()
+            val blockedRetry = engine.retry(spaceId, chatId, first.userMessage.id)
+            assertIs<Outcome.Failure>(blockedRetry)
+            assertIs<KiraError.Policy>(blockedRetry.error)
+        }
+    }
+
+    @Test fun cancelRecordsEstimatedUsageAndImmediateFailureClearsStreamingChats() = runTest {
+        val started = CompletableDeferred<Unit>()
+        withEnv(
+            onStream = {
+                flow {
+                    emit(InferenceEvent.TextDelta("Some partial output tokens"))
+                    started.complete(Unit)
+                    delay(60_000L)
+                }
+            },
+        ) { store, spaceId, chatId, engine, usage ->
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Cancel me"))
+            started.await()
+            assertTrue(engine.cancel(chatId))
+            assertTrue(chatId !in engine.streamingChats.value)
+            val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))
+            assertEquals(1, worker.drain(), "cancelled turn must still record estimated usage (Issue #21)")
+            assertEquals(1, usage.aggregateSince(0L).totalCalls)
+        }
+
+        // Immediate failure on Default dispatcher must never leave chat stuck in streamingChats (Issue #25)
+        withEnv(
+            onStream = {
+                flow { emit(InferenceEvent.Failed(KiraError.Auth("missing key"))) }
+            },
+        ) { _, spaceId, chatId, engine, _ ->
+            repeat(10) { i ->
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Quick fail $i"))
+                engine.awaitTurn(chatId)
+                assertTrue(chatId !in engine.streamingChats.value, "chat must not stay stuck in streamingChats")
+            }
         }
     }
 }

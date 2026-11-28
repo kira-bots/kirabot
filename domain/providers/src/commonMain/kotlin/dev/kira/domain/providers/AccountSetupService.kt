@@ -1,6 +1,7 @@
 package dev.kira.domain.providers
 
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
@@ -51,14 +52,14 @@ object OpenRouterAuth {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun createPkceSession(callbackUrl: String, random: Random = Random.Default): PkceSession {
+    fun createPkceSession(callbackUrl: String, random: Random = SecureRandomSource.random): PkceSession {
         val verifier = randomUrlSafe(64, random)
         val challenge = base64UrlNoPad(Sha256.digest(verifier.encodeToByteArray()))
         val state = randomUrlSafe(32, random)
         return PkceSession(verifier = verifier, challenge = challenge, state = state, callbackUrl = callbackUrl)
     }
 
-    /** Exchanges the authorization [code] and verifies [returnedState] against [session]. */
+    /** Exchanges the authorization [code] and strictly verifies [returnedState] against [session]. */
     suspend fun exchangeCode(
         broker: EgressBroker,
         session: PkceSession,
@@ -66,8 +67,8 @@ object OpenRouterAuth {
         returnedState: String?,
         exchangeUrl: String = DEFAULT_EXCHANGE_URL,
     ): Outcome<String> {
-        if (returnedState != null && returnedState != session.state) {
-            return Outcome.Failure(KiraError.Auth("OAuth state mismatch"))
+        if (returnedState.isNullOrBlank() || returnedState != session.state) {
+            return Outcome.Failure(KiraError.Auth("OAuth state missing or mismatch"))
         }
         if (code.isBlank()) {
             return Outcome.Failure(KiraError.Auth("missing OAuth authorization code"))
@@ -100,7 +101,7 @@ object OpenRouterAuth {
         }
     }
 
-    fun randomUrlSafe(length: Int, random: Random = Random.Default): String =
+    fun randomUrlSafe(length: Int, random: Random = SecureRandomSource.random): String =
         CharArray(length) { URL_SAFE_ALPHABET[random.nextInt(URL_SAFE_ALPHABET.length)] }.concatToString()
 
     fun base64UrlNoPad(bytes: ByteArray): String {

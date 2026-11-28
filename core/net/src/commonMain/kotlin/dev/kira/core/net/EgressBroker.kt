@@ -44,62 +44,80 @@ class EgressBroker(
 ) : AutoCloseable {
     private val allowlistedEngine by lazy { engines.create(guard = null) }
     private val guardedEngine by lazy { engines.create(guard = guard) }
-    private val clients = mutableListOf<HttpClient>()
+    private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
+    private var cachedUrlReaderClient: HttpClient? = null
     private val lock = SimpleLock()
 
-    /** A client for [purpose] that may only reach [destination]. Callers own and may reuse it. */
+    /**
+     * Returns a cached client bound to [purpose] and [destination] (Issue #24: avoids leaking one
+     * `HttpClient` per request). Callers must not close the returned client; [EgressBroker.close] owns it.
+     */
     fun client(purpose: EgressPurpose, destination: Origin): HttpClient {
         require(purpose != EgressPurpose.URL_READ) { "Use urlReader() for untrusted URLs" }
-        val client = HttpClient(allowlistedEngine) {
-            configureCommon()
-            install(
-                egressPlugin(purpose) { origin ->
-                    if (origin != destination && !sameWebSocketOrigin(origin, destination)) {
-                        EgressDecision.Denied(DenialReason.BOUND_ORIGIN_MISMATCH, "$origin != $destination")
-                    } else {
-                        policy.decide(purpose, destination)
-                    }
-                },
-            )
+        val key = purpose to destination
+        return lock.withLock {
+            cachedClients.getOrPut(key) {
+                HttpClient(allowlistedEngine) {
+                    configureCommon(streaming = true)
+                    install(
+                        egressPlugin(purpose) { origin ->
+                            if (origin != destination && !sameWebSocketOrigin(origin, destination)) {
+                                EgressDecision.Denied(DenialReason.BOUND_ORIGIN_MISMATCH, "$origin != $destination")
+                            } else {
+                                policy.decide(purpose, destination)
+                            }
+                        },
+                    )
+                }
+            }
         }
-        synchronizedAdd(client)
-        return client
     }
 
-    /** The SSRF-guarded reader for the `url_read` tool. */
+    /** The SSRF-guarded reader for the `url_read` tool, reusing one shared guarded [HttpClient]. */
     fun urlReader(maxRedirects: Int = 5, maxBodyBytes: Long = 2L * 1024 * 1024): UrlReader {
-        val client = HttpClient(guardedEngine) {
-            configureCommon()
-            install(
-                egressPlugin(EgressPurpose.URL_READ) { origin ->
-                    when (val r = guard.checkBlocking(origin)) {
-                        is GuardResult.Allowed -> EgressDecision.Allowed
-                        is GuardResult.Blocked -> EgressDecision.Denied(r.reason, r.detail)
-                    }
-                },
-            )
+        val client = lock.withLock {
+            cachedUrlReaderClient ?: HttpClient(guardedEngine) {
+                configureCommon(streaming = false)
+                install(
+                    egressPlugin(EgressPurpose.URL_READ) { origin ->
+                        when (val r = guard.checkBlocking(origin)) {
+                            is GuardResult.Allowed -> EgressDecision.Allowed
+                            is GuardResult.Blocked -> EgressDecision.Denied(r.reason, r.detail)
+                        }
+                    },
+                )
+            }.also { cachedUrlReaderClient = it }
         }
-        synchronizedAdd(client)
         return UrlReader(client, maxRedirects, maxBodyBytes)
     }
 
+    internal fun cachedClientCount(): Int = lock.withLock {
+        cachedClients.size + if (cachedUrlReaderClient != null) 1 else 0
+    }
+
     override fun close() {
-        val toClose = lock.withLock { clients.toList().also { clients.clear() } }
+        val toClose = lock.withLock {
+            val all = cachedClients.values.toMutableList()
+            cachedClients.clear()
+            cachedUrlReaderClient?.let { all += it }
+            cachedUrlReaderClient = null
+            all
+        }
         toClose.forEach { it.close() }
     }
 
-    private fun synchronizedAdd(client: HttpClient) {
-        lock.withLock { clients += client }
-    }
-
-    private fun io.ktor.client.HttpClientConfig<*>.configureCommon() {
+    private fun io.ktor.client.HttpClientConfig<*>.configureCommon(streaming: Boolean) {
         followRedirects = false
         expectSuccess = false
         install(HttpTimeout) {
             connectTimeoutMillis = 15_000
-            socketTimeoutMillis = 60_000
+            // Streaming SSE / reasoning models / WebSockets must not be cut off by a 60 s socket timeout (Issue #24).
+            socketTimeoutMillis = if (streaming) Long.MAX_VALUE else 30_000
+            requestTimeoutMillis = if (streaming) Long.MAX_VALUE else 60_000
         }
-        install(WebSockets)
+        install(WebSockets) {
+            pingIntervalMillis = 20_000
+        }
     }
 
     private fun egressPlugin(purpose: EgressPurpose, decide: (Origin) -> EgressDecision) =

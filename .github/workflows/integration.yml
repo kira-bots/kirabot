@@ -6,6 +6,8 @@ name: integration
 
 on:
   merge_group:
+  schedule:
+    - cron: "43 3 * * *"
   workflow_dispatch:
     inputs:
       run_security:

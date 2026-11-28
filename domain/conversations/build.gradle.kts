@@ -10,6 +10,7 @@ kotlin {
             api(projects.core.common)
             api(projects.domain.providers)
             api(projects.domain.usage)
+            api(projects.domain.memory)
             implementation(projects.core.database)
             api(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)

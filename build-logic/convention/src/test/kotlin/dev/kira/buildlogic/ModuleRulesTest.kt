@@ -108,3 +108,24 @@ class EgressRuleTest {
         assertEquals(emptyList(), EgressRule.findConstructions(src))
     }
 }
+
+class CryptoRngRuleTest {
+    @Test fun flagsRandomDefaultAndStaticNextCalls() {
+        val src = """
+            val a = Random.Default
+            val b = Random.nextBytes(16)
+            val c = kotlin.random.Random.nextInt(10)
+        """.trimIndent()
+        assertEquals(listOf(1, 2, 3), CryptoRngRule.findViolations(src))
+    }
+
+    @Test fun allowsSecureRandomSourceAndInjectedRandomParameter() {
+        val src = """
+            val a = SecureRandomSource.random.nextBytes(24)
+            fun make(random: Random = SecureRandomSource.random) = random.nextInt(64)
+            // Random.Default in comment
+            val s = "Random.nextBytes(16)"
+        """.trimIndent()
+        assertEquals(emptyList(), CryptoRngRule.findViolations(src))
+    }
+}

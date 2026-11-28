@@ -14,7 +14,7 @@ import com.ionspin.kotlin.crypto.pwhash.crypto_pwhash_OPSLIMIT_INTERACTIVE
 import com.ionspin.kotlin.crypto.pwhash.crypto_pwhash_OPSLIMIT_MODERATE
 import com.ionspin.kotlin.crypto.pwhash.crypto_pwhash_SALTBYTES
 import com.ionspin.kotlin.crypto.pwhash.crypto_pwhash_argon2id_ALG_ARGON2ID13
-import kotlin.random.Random
+import dev.kira.core.common.SecureRandomSource
 
 /**
  * Authenticated symmetric encryption (XChaCha20-Poly1305-IETF), keyed BLAKE2b subkey derivation,
@@ -41,7 +41,7 @@ object SymmetricCrypto {
         plaintext: ByteArray,
         key: ByteArray,
         associatedData: ByteArray = ByteArray(0),
-        nonce: ByteArray = Random.nextBytes(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES),
+        nonce: ByteArray = SecureRandomSource.random.nextBytes(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES),
     ): ByteArray {
         require(key.size == crypto_aead_xchacha20poly1305_ietf_KEYBYTES) { "key must be $KEY_BYTES bytes" }
         require(nonce.size == crypto_aead_xchacha20poly1305_ietf_NPUBBYTES) { "nonce must be $NONCE_BYTES bytes" }

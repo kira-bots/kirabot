@@ -1,6 +1,7 @@
 package dev.kira.domain.backup
 
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.crypto.Ed25519
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.crypto.Sha256.toHex
@@ -15,7 +16,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlin.random.Random
 
 @Serializable
 data class BackupPayload(
@@ -118,7 +118,7 @@ class BackupService(
         )
         val plainBytes = json.encodeToString(payload).encodeToByteArray()
         val payloadHash = Sha256.digest(plainBytes).toHex()
-        val salt = Random.nextBytes(SymmetricCrypto.SALT_BYTES)
+        val salt = SecureRandomSource.random.nextBytes(SymmetricCrypto.SALT_BYTES)
         val key = SymmetricCrypto.derivePasswordKey(passphrase, salt, profile)
         val aad = "${BackupPayload.SCHEMA_ID}:$payloadHash".encodeToByteArray()
         val sealed = SymmetricCrypto.encrypt(plainBytes, key, associatedData = aad)

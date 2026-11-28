@@ -73,7 +73,7 @@ class UsageServiceTest {
         val now = BundledCatalog.GENERATED_AT_MILLIS + 10_000L
         withStore(now) { store ->
             val clock = KiraClock { now }
-            val catalog = CatalogService(clock = clock)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
             val usageService = UsageService(store, catalog, clock)
             val guard = BudgetGuard(store, clock)
             val worker = OutboxWorker(store, mapOf(usageService.outboxHandler()))

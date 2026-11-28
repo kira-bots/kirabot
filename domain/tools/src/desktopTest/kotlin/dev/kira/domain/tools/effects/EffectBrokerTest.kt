@@ -6,7 +6,6 @@ import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.KiraStoreOpener
-import dev.kira.core.database.SnapshotManager
 import dev.kira.core.database.StoreKey
 import dev.kira.core.database.StoreKeyResult
 import dev.kira.core.database.StoreOpenResult
@@ -43,7 +42,8 @@ import kotlin.test.assertTrue
 
 /** The effect broker on a real encrypted store (T-R1-SEC-04; AT-ORCH-03, AT-ORCH-04, AT-LIVE-04 broker part). */
 class EffectBrokerTest {
-    private val factory = JvmEncryptedDriverFactory(Files.createTempDirectory("kira-effects").toFile().apply { deleteOnExit() })
+    private val directory = Files.createTempDirectory("kira-effects").toFile()
+    private val factory = JvmEncryptedDriverFactory(directory)
     private val keyBytes = Random.nextBytes(StoreKey.SIZE)
     private var now = 1_800_000_000_000L
     private val clock = KiraClock { now }
@@ -73,8 +73,7 @@ class EffectBrokerTest {
 
     @AfterTest fun close() {
         store.close()
-        SnapshotManager(factory.path(NAME)).deleteAllExcept(keep = null)
-        factory.delete(NAME)
+        directory.deleteRecursively()
     }
 
     private fun request(target: String = "laptop/thread-1", runId: RunId? = null, text: String = "run the tests") = EffectRequest(

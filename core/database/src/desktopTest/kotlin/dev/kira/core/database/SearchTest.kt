@@ -192,7 +192,7 @@ class SearchTest {
         val c = chat()
         store.write {
             repeat(size) { i ->
-                now += 1_000
+                this@SearchTest.now += 1_000
                 store.messages.insertUserMessage(c, "b-$i", List(12) { words[random.nextInt(words.size)] }.joinToString(" ") + " #$i")
             }
         }

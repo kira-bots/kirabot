@@ -1,0 +1,67 @@
+package dev.kira.platform.notifications
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.domain.notifications.LocalNotifierPort
+import dev.kira.domain.notifications.NotificationPermissionState
+import dev.kira.domain.notifications.ScheduledOsNotification
+import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.UserNotifications.UNAuthorizationStatusAuthorized
+import platform.UserNotifications.UNAuthorizationStatusDenied
+import platform.UserNotifications.UNAuthorizationStatusProvisional
+import platform.UserNotifications.UNMutableNotificationContent
+import platform.UserNotifications.UNNotificationRequest
+import platform.UserNotifications.UNNotificationSound
+import platform.UserNotifications.UNTimeIntervalNotificationTrigger
+import platform.UserNotifications.UNUserNotificationCenter
+import kotlin.coroutines.resume
+
+/** Real iOS [LocalNotifierPort] backed by [UNUserNotificationCenter] honoring the 64-slot limit (T-R1-NOTIF-01, Issue #10). */
+class IosLocalNotifier(
+    private val clock: KiraClock = KiraClock.System,
+) : LocalNotifierPort {
+    private val center get() = UNUserNotificationCenter.currentNotificationCenter()
+
+    override suspend fun permissionState(): NotificationPermissionState = suspendCancellableCoroutine { cont ->
+        center.getNotificationSettingsWithCompletionHandler { settings ->
+            val state = when (settings?.authorizationStatus) {
+                UNAuthorizationStatusAuthorized, UNAuthorizationStatusProvisional -> NotificationPermissionState.GRANTED
+                UNAuthorizationStatusDenied -> NotificationPermissionState.DENIED
+                else -> NotificationPermissionState.UNAVAILABLE
+            }
+            if (cont.isActive) cont.resume(state)
+        }
+    }
+
+    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
+        center.removeAllPendingNotificationRequests()
+        val capped = items.take(maxPendingSlots)
+        val now = clock.nowMillis()
+        var added = 0
+        for (item in capped) {
+            val delaySeconds = ((item.triggerAtMillis - now).coerceAtLeast(1_000L)) / 1000.0
+            val content = UNMutableNotificationContent().apply {
+                setTitle(item.title)
+                setBody(item.body)
+                setCategoryIdentifier(item.category)
+                if (item.highPriority) setSound(UNNotificationSound.defaultSound())
+                setUserInfo(mapOf("deep_link" to item.deepLink))
+            }
+            val trigger = UNTimeIntervalNotificationTrigger.triggerWithTimeInterval(delaySeconds, repeats = false)
+            val request = UNNotificationRequest.requestWithIdentifier(item.id, content = content, trigger = trigger)
+            val err = suspendCancellableCoroutine<String?> { cont ->
+                center.addNotificationRequest(request) { nsError ->
+                    if (cont.isActive) cont.resume(nsError?.localizedDescription)
+                }
+            }
+            if (err != null) return Outcome.Failure(KiraError.Storage("UNUserNotificationCenter error: $err"))
+            added++
+        }
+        return Outcome.Success(added)
+    }
+
+    override suspend fun cancelAll() {
+        center.removeAllPendingNotificationRequests()
+    }
+}

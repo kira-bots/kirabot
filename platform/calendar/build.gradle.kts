@@ -7,6 +7,7 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             api(projects.domain.notifications)
+            implementation(libs.kotlinx.coroutines.core)
         }
     }
 }

@@ -1,13 +1,5 @@
 package dev.kira.platform.audio
 
-import dev.kira.domain.voice.AudioIOPort
-import dev.kira.domain.voice.AudioRoute
-import dev.kira.domain.voice.PcmFrame
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flow
 import kotlin.math.roundToInt
 
 /**
@@ -91,55 +83,5 @@ object WavCodec {
             ((wavBytes[26].toInt() and 0xFF) shl 16) or
             ((wavBytes[27].toInt() and 0xFF) shl 24)
         return DecodedWav(sampleRate, channels, wavBytes.copyOfRange(44, wavBytes.size))
-    }
-}
-
-/**
- * Deterministic `FileAudioSource` implementing [AudioIOPort] from WAV fixture bytes for `uiTest` and
- * CI voice protocol tests without physical microphones (T-R1-VOICE-02, AT-LIVE-02, AT-VMSG-02).
- */
-class FileAudioSource(
-    private val wavBytes: ByteArray,
-    private val chunkMillis: Int = 20,
-) : AudioIOPort {
-    private val _route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
-    override val route: StateFlow<AudioRoute> = _route.asStateFlow()
-
-    private val _micActive = MutableStateFlow(false)
-    override val micActive: StateFlow<Boolean> = _micActive.asStateFlow()
-
-    val playedFrames = mutableListOf<PcmFrame>()
-    var stopPlaybackCalls: Int = 0
-        private set
-
-    override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
-        val decoded = WavCodec.decodePcm16(wavBytes) ?: return@flow
-        val pcm = PcmResampler.resampleMonoPcm16(decoded.pcm16Le, decoded.sampleRateHz, sampleRateHz)
-        val bytesPerChunk = ((sampleRateHz * 2) * chunkMillis / 1000).coerceAtLeast(2)
-        _micActive.value = true
-        try {
-            var offset = 0
-            var ts = 0L
-            while (offset < pcm.size) {
-                val end = minOf(offset + bytesPerChunk, pcm.size)
-                emit(PcmFrame(sampleRateHz, 1, pcm.copyOfRange(offset, end), ts))
-                offset = end
-                ts += chunkMillis
-            }
-        } finally {
-            _micActive.value = false
-        }
-    }
-
-    override suspend fun playPcm(frame: PcmFrame) {
-        playedFrames += frame
-    }
-
-    override fun stopPlaybackNow() {
-        stopPlaybackCalls++
-    }
-
-    override fun stopCapture() {
-        _micActive.value = false
     }
 }

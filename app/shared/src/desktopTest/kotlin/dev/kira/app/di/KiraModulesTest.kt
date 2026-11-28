@@ -1,25 +1,83 @@
 package dev.kira.app.di
 
+import dev.kira.app.KiraAppController
 import dev.kira.core.common.UlidFactory
+import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.SpaceRepository
 import dev.kira.core.database.StoreSession
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.notifications.BackgroundJobKind
+import dev.kira.domain.notifications.BackgroundSchedulerPort
+import dev.kira.domain.notifications.CalendarEventDto
+import dev.kira.domain.notifications.CalendarPort
+import dev.kira.domain.notifications.LocalNotifierPort
+import dev.kira.domain.notifications.NotificationPermissionState
+import dev.kira.domain.notifications.ScheduledOsNotification
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.voice.AudioIOPort
+import dev.kira.domain.voice.AudioRoute
+import dev.kira.domain.voice.PcmFrame
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
+import org.koin.dsl.module
+import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/** The composition root resolves and opens a real encrypted store (T-R1-CORE-01). */
+/** Composition root, encrypted store lifecycle, and full end-to-end app persistence wiring (T-R1-CORE-01, Issue #7). */
 class KiraModulesTest {
     private val directory = Files.createTempDirectory("kira-graph").toFile().apply { deleteOnExit() }
 
-    private fun platform(secrets: InMemorySecretStore = InMemorySecretStore()) =
-        PlatformServices(JvmEncryptedDriverFactory(directory), secrets, appVersion = "test")
+    private fun platform(secrets: InMemorySecretStore = InMemorySecretStore()) = PlatformServices(
+        driverFactory = JvmEncryptedDriverFactory(directory),
+        secrets = secrets,
+        blobs = FileBlobStorage(File(directory, "blobs")),
+        notifier = object : LocalNotifierPort {
+            override suspend fun permissionState() = NotificationPermissionState.GRANTED
+            override suspend fun replaceScheduled(items: List<ScheduledOsNotification>) = Outcome.Success(items.size)
+            override suspend fun cancelAll() {}
+        },
+        backgroundScheduler = object : BackgroundSchedulerPort {
+            override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
+            override suspend fun cancel(kind: BackgroundJobKind) {}
+        },
+        calendar = object : CalendarPort {
+            override val isSupported = false
+            override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) =
+                Outcome.Failure(KiraError.Policy("unsupported"))
+        },
+        audio = object : AudioIOPort {
+            override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
+            override val micActive = MutableStateFlow(false)
+            override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+            override suspend fun playPcm(frame: PcmFrame) {}
+            override fun stopPlaybackNow() {}
+            override fun stopCapture() {}
+        },
+        appVersion = "test",
+    )
 
     @Test fun graphOpensTheStoreOnce() = runTest {
         val koin = isolatedKira(platform()).koin
@@ -48,7 +106,7 @@ class KiraModulesTest {
         val again = assertIs<StoreSession.State.Ready>(second.open())
         assertEquals(false, again.created)
         assertEquals(2, again.data.spaces().first().size)
-        assertIs<dev.kira.core.model.Outcome.Success<*>>(space)
+        assertIs<Outcome.Success<*>>(space)
         second.close()
     }
 
@@ -61,5 +119,48 @@ class KiraModulesTest {
         val second = isolatedKira(platform(InMemorySecretStore())).koin.get<StoreSession>()
         assertEquals(StoreSession.State.KeyLost, second.open())
         assertTrue(directory.listFiles().orEmpty().any { it.name == "kira.db" })
+    }
+
+    @Test fun endToEndControllerSendsMessagePersistsReplyAndSurvivesRestart() = runTest {
+        val secrets = InMemorySecretStore()
+        val fakeOpenAi = object : InferencePort {
+            override val dialect = Dialect.OPENAI_RESPONSES
+            override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+            override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+            override fun stream(request: InferenceRequest) = flow {
+                emit(InferenceEvent.TextDelta("Hello from wired Kira runtime!"))
+                emit(InferenceEvent.Usage(TokenUsage(inputTokens = 12, outputTokens = 8)))
+                emit(InferenceEvent.Completed(StopReason.END_TURN))
+            }
+        }
+        val fakeDialectModule = module {
+            single { DialectRegistry(listOf(fakeOpenAi)) }
+        }
+
+        // 1. Start app graph, configure provider & route, send message via KiraAppController
+        val app1 = isolatedKira(platform(secrets), extra = listOf(fakeDialectModule))
+        val controller1 = KiraAppController(app1.koin, backgroundScope)
+        val rt1 = assertNotNull(controller1.start())
+        val acc = assertIs<Outcome.Success<ProviderAccount>>(
+            rt1.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
+        ).value
+        assertIs<Outcome.Success<*>>(rt1.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+
+        controller1.sendMessage("Remember my trip to Cairo")
+        val msgs1 = controller1.ui.value.chat.messages
+        assertEquals(2, msgs1.size)
+        assertEquals("Remember my trip to Cairo", msgs1[0].text)
+        assertEquals("Hello from wired Kira runtime!", msgs1[1].text)
+        app1.koin.get<StoreSession>().close()
+
+        // 2. Restart fresh app graph + controller on same encrypted store -> messages survive restart!
+        val app2 = isolatedKira(platform(secrets), extra = listOf(fakeDialectModule))
+        val controller2 = KiraAppController(app2.koin, backgroundScope)
+        assertNotNull(controller2.start())
+        val msgs2 = controller2.ui.value.chat.messages
+        assertEquals(2, msgs2.size)
+        assertEquals("Remember my trip to Cairo", msgs2[0].text)
+        assertEquals("Hello from wired Kira runtime!", msgs2[1].text)
+        app2.koin.get<StoreSession>().close()
     }
 }

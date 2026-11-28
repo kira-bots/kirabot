@@ -2,22 +2,85 @@ package dev.kira.app.di
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.UlidFactory
+import dev.kira.core.database.AttachmentStore
+import dev.kira.core.database.BlobStorage
 import dev.kira.core.database.EncryptedDriverFactory
+import dev.kira.core.database.KiraStore
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreKeyResult
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
+import dev.kira.core.logging.LogRingBuffer
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogEntry
 import dev.kira.core.net.EgressLogSink
+import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.InMemoryEgressLog
-import dev.kira.core.logging.LogRingBuffer
+import dev.kira.core.net.Origin
+import dev.kira.core.net.UrlReader
 import dev.kira.core.secrets.SecretStore
+import dev.kira.domain.backup.BackupService
+import dev.kira.domain.backup.DiagnosticsService
+import dev.kira.domain.conversations.ConversationEngine
+import dev.kira.domain.conversations.DirectProviderTurnExecutor
+import dev.kira.domain.mcp.McpServerService
+import dev.kira.domain.memory.AutomaticMemoryExtractor
+import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryExtractionProcessor
+import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryType
+import dev.kira.domain.memory.VectorIndex
+import dev.kira.domain.notifications.BackgroundSchedulerPort
+import dev.kira.domain.notifications.CalendarPort
+import dev.kira.domain.notifications.LocalNotifierPort
+import dev.kira.domain.notifications.NotificationReconciler
+import dev.kira.domain.notifications.NudgeService
+import dev.kira.domain.notifications.ReminderService
+import dev.kira.domain.notifications.TodayBuilder
+import dev.kira.domain.notifications.registerNotificationTools
+import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.orchestrator.Orchestrator
+import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.registerNativeTools
+import dev.kira.domain.providers.AccountRepository
+import dev.kira.domain.providers.CatalogPersistence
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.RouteRepository
+import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.syncProviderDestinations
+import dev.kira.domain.t3.MachineService
+import dev.kira.domain.t3.T3EffectAdapter
+import dev.kira.domain.t3.T3Monitor
+import dev.kira.domain.t3.T3Projection
+import dev.kira.domain.t3.T3RefreshedToken
+import dev.kira.domain.t3.T3Summarizer
+import dev.kira.domain.t3.T3TokenRefresher
+import dev.kira.domain.t3.registerT3Tools
+import dev.kira.domain.tools.effects.DispatchResult
+import dev.kira.domain.tools.effects.EffectBroker
+import dev.kira.domain.tools.effects.EffectDispatcher
+import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.TaintTracker
+import dev.kira.domain.usage.BudgetGuard
+import dev.kira.domain.usage.UsageService
+import dev.kira.domain.voice.AudioIOPort
+import dev.kira.domain.voice.GeminiLiveTransport
+import dev.kira.domain.voice.OpenAiRealtimeTransport
+import dev.kira.domain.voice.VoiceMessageService
+import dev.kira.domain.voice.VoiceSessionManager
+import dev.kira.domain.voice.VoiceToolBridge
+import dev.kira.integrations.mcp.McpOAuthClient
+import dev.kira.integrations.mcp.StreamableHttpMcpClient
+import dev.kira.integrations.t3code.T3McpTransport
+import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.providers.anthropic.AnthropicMessagesAdapter
 import dev.kira.providers.gemini.GeminiAdapter
 import dev.kira.providers.gemini.GeminiAudioTranscription
@@ -25,31 +88,354 @@ import dev.kira.providers.openai.OpenAiRealtimeSecrets
 import dev.kira.providers.openai.OpenAiResponsesAdapter
 import dev.kira.providers.openai.OpenAiTranscription
 import dev.kira.providers.openaicompat.OpenAiCompatAdapter
+import dev.kira.ui.designsystem.security.BiometricAuthenticator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.koin.core.Koin
 import org.koin.core.KoinApplication
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
- * What each app shell supplies to the composition root (T-R1-CORE-01). Android passes its Context-backed
- * implementations, iOS the Keychain and the app container, desktop the per-OS secret service.
+ * Platform-supplied dependencies injected by each host shell (Android, iOS, Desktop) at launch
+ * (T-R1-CORE-01, Issues #7 & #10). No in-process stand-ins live in release defaults.
  */
 class PlatformServices(
     val driverFactory: EncryptedDriverFactory,
     val secrets: SecretStore,
+    val blobs: BlobStorage,
+    val notifier: LocalNotifierPort,
+    val backgroundScheduler: BackgroundSchedulerPort,
+    val calendar: CalendarPort,
+    val audio: AudioIOPort,
     val appVersion: String,
+    val shareIntake: ShareIntakeBridge = ShareIntakeBridge(),
+    val biometricAuthenticator: BiometricAuthenticator = BiometricAuthenticator { true },
     val clock: KiraClock = KiraClock.System,
     val catalogPublicKey: ByteArray? = null,
 )
 
+/**
+ * Fully wired live R1 runtime bound to the opened encrypted [KiraStore] (Issue #7).
+ * Constructed once [StoreSession.open] reaches [StoreSession.State.Ready].
+ */
+class KiraRuntime(
+    val store: KiraStore,
+    val appVersion: String,
+    val clock: KiraClock,
+    val policy: DestinationPolicy,
+    val broker: EgressBroker,
+    val secrets: SecretStore,
+    val logs: LogRingBuffer,
+    val catalog: CatalogService,
+    val dialects: DialectRegistry,
+    val accounts: AccountRepository,
+    val routes: RouteRepository,
+    val routeSelector: RouteSelector,
+    val usageService: UsageService,
+    val budgetGuard: BudgetGuard,
+    val memoryService: MemoryService,
+    val hybridRetriever: HybridRetriever,
+    val extractionProcessor: MemoryExtractionProcessor,
+    val taintTracker: TaintTracker,
+    val effectBroker: EffectBroker,
+    val effectDispatcher: EffectDispatcher,
+    val toolRegistry: ToolRegistry,
+    val contextPlanner: ContextPlanner,
+    val orchestrator: Orchestrator,
+    val conversationEngine: ConversationEngine,
+    val mcpService: McpServerService,
+    val t3Machines: MachineService,
+    val t3Projection: T3Projection,
+    val t3Summarizer: T3Summarizer,
+    val t3Monitor: T3Monitor,
+    val attachmentStore: AttachmentStore,
+    val voiceMessageService: VoiceMessageService,
+    val voiceToolBridge: VoiceToolBridge,
+    val voiceSessionManager: VoiceSessionManager,
+    val openAiRealtimeTransport: OpenAiRealtimeTransport,
+    val geminiLiveTransport: GeminiLiveTransport,
+    val notificationReconciler: NotificationReconciler,
+    val reminderService: ReminderService,
+    val nudgeService: NudgeService,
+    val todayBuilder: TodayBuilder,
+    val backupService: BackupService,
+    val diagnosticsService: DiagnosticsService,
+    val audio: AudioIOPort,
+    val backgroundScheduler: BackgroundSchedulerPort,
+    val shareIntake: ShareIntakeBridge,
+    val biometricAuthenticator: BiometricAuthenticator,
+) {
+    /** Recomputes egress allowlist across enabled providers, MCP servers, and T3 machines. */
+    fun syncAllDestinations() {
+        syncProviderDestinations(policy, accounts)
+        mcpService.syncDestinations()
+        t3Machines.syncDestinations()
+    }
+
+    /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
+    suspend fun startup() {
+        syncAllDestinations()
+        runCatching { catalog.restorePersisted() }
+        runCatching { effectDispatcher.startupSweep() }
+        runCatching { notificationReconciler.reconcile() }
+    }
+
+    /** Creates an [AutomaticMemoryExtractor] for the given inference dialect. */
+    fun automaticExtractor(port: InferencePort): AutomaticMemoryExtractor =
+        AutomaticMemoryExtractor(port, extractionProcessor, memoryService)
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
+        @OptIn(ExperimentalEncodingApi::class)
+        suspend fun create(koin: Koin, store: KiraStore, scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)): KiraRuntime {
+            val platform = koin.get<PlatformServices>()
+            val clock = koin.get<KiraClock>()
+            val policy = koin.get<DestinationPolicy>()
+            val broker = koin.get<EgressBroker>()
+            val secrets = koin.get<SecretStore>()
+            val logs = koin.get<LogRingBuffer>()
+            val dialects = koin.get<DialectRegistry>()
+
+            val catalogPersistence = object : CatalogPersistence {
+                override fun load(): Pair<ByteArray, ByteArray>? {
+                    val payloadB64 = store.settings.get("catalog.verified.payload") ?: return null
+                    val sigB64 = store.settings.get("catalog.verified.sig") ?: return null
+                    val p = runCatching { Base64.decode(payloadB64) }.getOrNull() ?: return null
+                    val s = runCatching { Base64.decode(sigB64) }.getOrNull() ?: return null
+                    return p to s
+                }
+                override fun save(payloadBytes: ByteArray, signatureBytes: ByteArray) {
+                    store.settings.put("catalog.verified.payload", Base64.encode(payloadBytes))
+                    store.settings.put("catalog.verified.sig", Base64.encode(signatureBytes))
+                }
+            }
+            val catalog = CatalogService(
+                pinnedPublicKey = platform.catalogPublicKey,
+                clock = clock,
+                persistence = catalogPersistence,
+            )
+
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val routeSelector = RouteSelector(accounts, routes, catalog)
+            val usageService = UsageService(store, catalog, clock)
+            val budgetGuard = BudgetGuard(store, clock)
+
+            val memoryService = MemoryService(store)
+            val vectorIndex = VectorIndex(store)
+            val hybridRetriever = HybridRetriever(store, memoryService, vectorIndex)
+            val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
+
+            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP)
+            val mcpService = McpServerService(store, secrets, mcpClient, policy)
+
+            val t3McpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.T3)
+            val t3Transport = T3McpTransport(t3McpClient)
+            val t3OAuth = McpOAuthClient(broker, purpose = EgressPurpose.T3)
+            val t3Refresher = T3TokenRefresher { endpointUrl, oauthClientId, refreshToken ->
+                val origin = Origin.parse(endpointUrl)
+                    ?: return@T3TokenRefresher Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint"))
+                val meta = when (val prm = t3OAuth.discoverProtectedResource(origin)) {
+                    is Outcome.Failure -> return@T3TokenRefresher prm
+                    is Outcome.Success -> prm.value
+                }
+                val issuer = meta.authorizationServers.firstOrNull()
+                    ?: return@T3TokenRefresher Outcome.Failure(KiraError.Auth("T3 server advertises no authorization server"))
+                val authMeta = when (val asMeta = t3OAuth.discoverAuthServer(issuer)) {
+                    is Outcome.Failure -> return@T3TokenRefresher asMeta
+                    is Outcome.Success -> asMeta.value
+                }
+                when (val refreshed = t3OAuth.refreshToken(authMeta.tokenEndpoint, oauthClientId, refreshToken)) {
+                    is Outcome.Failure -> refreshed
+                    is Outcome.Success -> Outcome.Success(
+                        T3RefreshedToken(
+                            accessToken = refreshed.value.accessToken,
+                            refreshToken = refreshed.value.refreshToken,
+                            expiresAtMillis = refreshed.value.expiresInSeconds?.let { clock.nowMillis() + it * 1000L },
+                        ),
+                    )
+                }
+            }
+            val t3Machines = MachineService(store, secrets, t3Transport, policy, tokenRefresher = t3Refresher, clock = clock)
+            val t3Projection = T3Projection(store, t3Machines, t3Transport)
+            val t3Summarizer = T3Summarizer(store, t3Projection)
+            val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport)
+            val t3Monitor = T3Monitor(store, t3Projection, clock)
+
+            val taintTracker = TaintTracker(store)
+            val effectBroker = EffectBroker(store, clock, taintTracker, reconcilers = listOf(t3EffectAdapter))
+            val effectDispatcher = EffectDispatcher(store, effectBroker)
+
+            val notificationReconciler = NotificationReconciler(store, platform.notifier, clock)
+            val reminderService = ReminderService(store, notificationReconciler, clock)
+            val nudgeService = NudgeService(store, memoryService)
+            val todayBuilder = TodayBuilder(store, platform.calendar, clock)
+
+            // Register all effect executors (MCP, T3, and tainted local/web proposals)
+            effectDispatcher.registerExecutor("mcp.call", mcpService.effectExecutor())
+            effectDispatcher.registerExecutor(T3EffectAdapter.KIND_LAUNCH, t3EffectAdapter)
+            effectDispatcher.registerExecutor(T3EffectAdapter.KIND_SEND, t3EffectAdapter)
+            effectDispatcher.registerExecutor(T3EffectAdapter.KIND_INTERRUPT, t3EffectAdapter)
+            effectDispatcher.registerExecutor(T3EffectAdapter.KIND_RESPOND_PENDING, t3EffectAdapter)
+            effectDispatcher.registerExecutor("local.note_create", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val body = args?.get("body")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (title.isBlank()) DispatchResult.Failed("missing title")
+                else DispatchResult.Succeeded(store.notes.createNote(eff.spaceId.value, title, body).id)
+            })
+            effectDispatcher.registerExecutor("local.checklist_add", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val noteId = args?.get("note_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val text = args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (noteId.isBlank() || text.isBlank()) DispatchResult.Failed("missing note_id or text")
+                else DispatchResult.Succeeded(store.notes.addChecklistItem(eff.spaceId.value, noteId, text).id)
+            })
+            effectDispatcher.registerExecutor("local.reminder_create", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val localIso = args?.get("local_iso")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tz = args?.get("timezone")?.jsonPrimitive?.contentOrNull ?: "UTC"
+                val notes = args?.get("notes")?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (val r = reminderService.create(eff.spaceId, title, localIso, tz, notes)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(r.value.id)
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "reminder failed")
+                }
+            })
+            effectDispatcher.registerExecutor("local.memory_save", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val subject = args?.get("subject")?.jsonPrimitive?.contentOrNull ?: "user"
+                val predicate = args?.get("predicate")?.jsonPrimitive?.contentOrNull ?: "fact"
+                val value = args?.get("value")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val type = MemoryType.entries.firstOrNull { it.wire == args?.get("type")?.jsonPrimitive?.contentOrNull } ?: MemoryType.FACT
+                when (val r = memoryService.saveExplicit(eff.spaceId, type, subject, predicate, value)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(r.value.id)
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "memory save failed")
+                }
+            })
+            effectDispatcher.registerExecutor("web.url_read", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val url = args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (val r = UrlReader(broker).fetch(url)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(r.value.body.take(256))
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "url_read failed")
+                }
+            })
+
+            val toolRegistry = ToolRegistry()
+            registerNativeTools(toolRegistry, store, memoryService, hybridRetriever, broker, clock)
+            registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
+            mcpService.registerToolsInto(toolRegistry)
+            registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
+
+            val contextPlanner = ContextPlanner(routeSelector, dialects)
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = dialects,
+                registry = toolRegistry,
+                effectBroker = effectBroker,
+                taintTracker = taintTracker,
+                clock = clock,
+            )
+            val turnExecutor = DirectProviderTurnExecutor(dialects)
+            val conversationEngine = ConversationEngine(
+                store = store,
+                routeSelector = routeSelector,
+                turnExecutor = turnExecutor,
+                usageService = usageService,
+                budgetGuard = budgetGuard,
+                scope = scope,
+            )
+
+            val masterKey = (koin.get<StoreKeySource>().loadOrCreate() as StoreKeyResult.Ready).key
+            val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
+            val voiceMessageService = VoiceMessageService(store, attachmentStore)
+            val voiceToolBridge = VoiceToolBridge(toolRegistry, effectBroker.proposer, taintTracker)
+            val voiceSessionManager = VoiceSessionManager(platform.audio, voiceToolBridge, clock, usageService)
+            val openAiRealtimeTransport = OpenAiRealtimeTransport(broker)
+            val geminiLiveTransport = GeminiLiveTransport(broker)
+
+            val backupService = BackupService(clock)
+            val diagnosticsService = DiagnosticsService(store, logs, platform.appVersion, clock)
+
+            return KiraRuntime(
+                store = store,
+                appVersion = platform.appVersion,
+                clock = clock,
+                policy = policy,
+                broker = broker,
+                secrets = secrets,
+                logs = logs,
+                catalog = catalog,
+                dialects = dialects,
+                accounts = accounts,
+                routes = routes,
+                routeSelector = routeSelector,
+                usageService = usageService,
+                budgetGuard = budgetGuard,
+                memoryService = memoryService,
+                hybridRetriever = hybridRetriever,
+                extractionProcessor = extractionProcessor,
+                taintTracker = taintTracker,
+                effectBroker = effectBroker,
+                effectDispatcher = effectDispatcher,
+                toolRegistry = toolRegistry,
+                contextPlanner = contextPlanner,
+                orchestrator = orchestrator,
+                conversationEngine = conversationEngine,
+                mcpService = mcpService,
+                t3Machines = t3Machines,
+                t3Projection = t3Projection,
+                t3Summarizer = t3Summarizer,
+                t3Monitor = t3Monitor,
+                attachmentStore = attachmentStore,
+                voiceMessageService = voiceMessageService,
+                voiceToolBridge = voiceToolBridge,
+                voiceSessionManager = voiceSessionManager,
+                openAiRealtimeTransport = openAiRealtimeTransport,
+                geminiLiveTransport = geminiLiveTransport,
+                notificationReconciler = notificationReconciler,
+                reminderService = reminderService,
+                nudgeService = nudgeService,
+                todayBuilder = todayBuilder,
+                backupService = backupService,
+                diagnosticsService = diagnosticsService,
+                audio = platform.audio,
+                backgroundScheduler = platform.backgroundScheduler,
+                shareIntake = platform.shareIntake,
+                biometricAuthenticator = platform.biometricAuthenticator,
+            )
+        }
+    }
+}
+
 /** Time, ids, secrets, egress broker and the store (architecture §3: modules per layer, composed here). */
 fun foundationModule(platform: PlatformServices): Module = module {
+    single { platform }
     single { platform.clock }
     single { UlidFactory(nowMillis = get<KiraClock>()::nowMillis) }
     single { platform.secrets }
     single { platform.driverFactory }
+    single { platform.blobs }
+    single { platform.notifier }
+    single { platform.backgroundScheduler }
+    single { platform.calendar }
+    single { platform.audio }
+    single { platform.shareIntake }
+    single { platform.biometricAuthenticator }
     single { DestinationPolicy() }
     single { LogRingBuffer() }
     single { InMemoryEgressLog() }
@@ -102,7 +488,7 @@ fun providersModule(catalogPublicKey: ByteArray? = null): Module = module {
     single { DialectRegistry(getAll<InferencePort>()) }
 }
 
-/** Every module of the app, in dependency order. Later tasks append their layer's module here. */
+/** Every module of the app, in dependency order. */
 fun kiraModules(platform: PlatformServices): List<Module> = listOf(
     foundationModule(platform),
     providersModule(platform.catalogPublicKey),
@@ -111,6 +497,12 @@ fun kiraModules(platform: PlatformServices): List<Module> = listOf(
 /** Starts the process-wide graph. Called once by each shell at launch. */
 fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =
     startKoin { modules(kiraModules(platform) + extra) }
+
+/** Idempotent process-wide starter safe across Android Activity recreations. */
+fun startKiraOnce(platform: PlatformServices, extra: List<Module> = emptyList()): Koin {
+    GlobalContext.getOrNull()?.let { return it }
+    return startKira(platform, extra).koin
+}
 
 /** A graph that is not registered globally, for tests and previews. */
 fun isolatedKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =

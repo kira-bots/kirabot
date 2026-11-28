@@ -13,31 +13,61 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
 import dev.kira.app.KiraApp
+import dev.kira.app.di.PlatformServices
+import dev.kira.app.di.startKiraOnce
+import dev.kira.core.database.FileBlobStorage
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.platform.audio.DesktopAudioIO
+import dev.kira.platform.background.DesktopBackgroundScheduler
+import dev.kira.platform.calendar.DesktopCalendarPort
+import dev.kira.platform.keystore.DesktopSecretStores
+import dev.kira.platform.notifications.DesktopLocalNotifier
+import java.io.File
 
 /**
- * The desktop shell (T-R1-PLAT-02): one window plus a tray or menu-bar entry where the OS has one. Closing
- * the window keeps Kira in the tray so reminders can fire (T-R1-NOTIF-*); Quit exits.
+ * The desktop shell (T-R1-PLAT-02, Issue #7): boots Koin with real OS secret service, encrypted SQLite,
+ * disk blob store, and tray/notification/audio adapters. Closing the window keeps Kira in the tray so
+ * reminders can fire; Quit exits.
  */
-fun main() = application {
-    var visible by remember { mutableStateOf(true) }
-    val tray = isTraySupported
-    if (tray) {
-        Tray(
-            icon = remember { ColorPainter(Color(0xFF3D5AFE)) },
-            tooltip = "Kira",
-            onAction = { visible = true },
-            menu = {
-                Item("Open Kira", onClick = { visible = true })
-                Item("Quit", onClick = ::exitApplication)
-            },
-        )
-    }
-    Window(
-        onCloseRequest = { if (tray) visible = false else exitApplication() },
-        visible = visible,
-        title = "Kira",
-        state = rememberWindowState(width = 1100.dp, height = 760.dp),
-    ) {
-        KiraApp()
+fun main() {
+    val dataDir = DesktopSecretStores.defaultAppDataDir()
+    val dataDirFile = dataDir.toFile().apply { mkdirs() }
+    val showGallery = System.getProperty("kira.debug")?.toBooleanStrictOrNull() == true
+
+    startKiraOnce(
+        PlatformServices(
+            driverFactory = JvmEncryptedDriverFactory(dataDirFile),
+            secrets = DesktopSecretStores.forCurrentOs(dataDir),
+            blobs = FileBlobStorage(File(dataDirFile, "blobs")),
+            notifier = DesktopLocalNotifier(),
+            backgroundScheduler = DesktopBackgroundScheduler(),
+            calendar = DesktopCalendarPort(),
+            audio = DesktopAudioIO(),
+            appVersion = "0.1.0",
+        ),
+    )
+
+    application {
+        var visible by remember { mutableStateOf(true) }
+        val tray = isTraySupported
+        if (tray) {
+            Tray(
+                icon = remember { ColorPainter(Color(0xFF3D5AFE)) },
+                tooltip = "Kira",
+                onAction = { visible = true },
+                menu = {
+                    Item("Open Kira", onClick = { visible = true })
+                    Item("Quit", onClick = ::exitApplication)
+                },
+            )
+        }
+        Window(
+            onCloseRequest = { if (tray) visible = false else exitApplication() },
+            visible = visible,
+            title = "Kira",
+            state = rememberWindowState(width = 1100.dp, height = 760.dp),
+        ) {
+            KiraApp(showGallery = showGallery)
+        }
     }
 }

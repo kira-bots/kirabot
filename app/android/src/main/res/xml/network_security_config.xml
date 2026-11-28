@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Network Security Config (Issue #22).
+  Android's static XML schema cannot express RFC 1918 LAN CIDR ranges (10.0.0.0/8, 172.16.0.0/12,
+  192.168.0.0/16) required for user-declared local OpenAI-compatible servers (Ollama, LM Studio).
+  Kira enforces HTTPS-only for every non-local/non-LAN destination dynamically at its single egress
+  choke point (core/net DestinationPolicy + EgressBroker) and in AccountRepository.isLocalOrPrivateHost,
+  verified structurally by checkEgressChokePoint and unit tests. Only system CA anchors are trusted.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

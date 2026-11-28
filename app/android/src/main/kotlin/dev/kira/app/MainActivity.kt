@@ -1,7 +1,11 @@
 package dev.kira.app
 
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -9,16 +13,63 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import dev.kira.app.di.PlatformServices
+import dev.kira.app.di.startKiraOnce
+import dev.kira.core.database.AndroidEncryptedDriverFactory
+import dev.kira.core.database.FileBlobStorage
+import dev.kira.platform.audio.AndroidAudioIO
+import dev.kira.platform.background.AndroidBackgroundScheduler
+import dev.kira.platform.calendar.AndroidCalendarPort
+import dev.kira.platform.keystore.AndroidKeystoreSecretStore
+import dev.kira.platform.notifications.AndroidLocalNotifier
+import dev.kira.platform.sharein.AndroidShareIntake
+import dev.kira.platform.sharein.ShareIntakeBridge
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
+
+        val appCtx = applicationContext
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val appVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
+        }.getOrDefault("0.1.0")
+
+        val koin = startKiraOnce(
+            PlatformServices(
+                driverFactory = AndroidEncryptedDriverFactory(appCtx),
+                secrets = AndroidKeystoreSecretStore(appCtx),
+                blobs = FileBlobStorage(File(appCtx.noBackupFilesDir, "blobs")),
+                notifier = AndroidLocalNotifier(appCtx),
+                backgroundScheduler = AndroidBackgroundScheduler(appCtx),
+                calendar = AndroidCalendarPort(appCtx),
+                audio = AndroidAudioIO(appCtx),
+                appVersion = appVersion,
+            ),
+        )
+        handleShareIntent(intent, koin.get())
+
         setContent {
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                KiraApp()
+                KiraApp(showGallery = isDebuggable)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val bridge = org.koin.core.context.GlobalContext.getOrNull()?.get<ShareIntakeBridge>() ?: return
+        handleShareIntent(intent, bridge)
+    }
+
+    private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
+        val payloads = AndroidShareIntake.parseIntent(applicationContext, intent)
+        bridge.submitAll(payloads)
     }
 }

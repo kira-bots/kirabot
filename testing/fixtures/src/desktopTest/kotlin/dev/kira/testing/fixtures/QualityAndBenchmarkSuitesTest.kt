@@ -25,7 +25,6 @@ import dev.kira.domain.memory.ProfileBlockBuilder
 import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.orchestrator.DeterministicRouter
 import dev.kira.domain.orchestrator.T0Decision
-import dev.kira.platform.audio.FileAudioSource
 import dev.kira.platform.audio.WavCodec
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest

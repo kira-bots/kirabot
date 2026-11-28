@@ -15,7 +15,11 @@ struct KiraIOSApp: App {
 
 private struct ComposeRoot: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewControllerKt.MainViewController()
+        #if DEBUG || UI_TEST
+        return MainViewControllerKt.MainViewController(showGallery: true)
+        #else
+        return MainViewControllerKt.MainViewController(showGallery: false)
+        #endif
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}

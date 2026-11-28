@@ -1,0 +1,106 @@
+package dev.kira.platform.audio
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.domain.voice.AudioIOPort
+import dev.kira.domain.voice.AudioRoute
+import dev.kira.domain.voice.PcmFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.DataLine
+import javax.sound.sampled.SourceDataLine
+import javax.sound.sampled.TargetDataLine
+
+/**
+ * Real JVM desktop [AudioIOPort] backed by `javax.sound.sampled` [TargetDataLine] / [SourceDataLine]
+ * with immediate flush/stop on barge-in (T-R1-VOICE-02, Issue #10).
+ */
+class DesktopAudioIO : AudioIOPort {
+    private val lock = SimpleLock()
+    private val _route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
+    override val route: StateFlow<AudioRoute> = _route.asStateFlow()
+    private val _micActive = MutableStateFlow(false)
+    override val micActive: StateFlow<Boolean> = _micActive.asStateFlow()
+
+    @Volatile private var capturing = false
+    private var captureLine: TargetDataLine? = null
+    private var playbackLine: SourceDataLine? = null
+    private var playbackRateHz: Int = 0
+
+    override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
+        val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
+        val info = DataLine.Info(TargetDataLine::class.java, format)
+        if (!AudioSystem.isLineSupported(info)) return@flow
+        val line = runCatching { AudioSystem.getLine(info) as TargetDataLine }.getOrNull() ?: return@flow
+        runCatching { line.open(format) }.onFailure { return@flow }
+        lock.withLock {
+            captureLine = line
+            capturing = true
+        }
+        _micActive.value = true
+        val chunkBytes = ((sampleRateHz * 2) * 20 / 1000).coerceAtLeast(320)
+        val buf = ByteArray(chunkBytes)
+        var ts = 0L
+        try {
+            line.start()
+            while (currentCoroutineContext().isActive && capturing) {
+                val read = line.read(buf, 0, buf.size)
+                if (read > 0) {
+                    emit(PcmFrame(sampleRateHz, 1, buf.copyOf(read), ts))
+                    ts += (read.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
+                }
+            }
+        } finally {
+            stopCapture()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    override suspend fun playPcm(frame: PcmFrame) = withContext(Dispatchers.IO) {
+        if (frame.pcm16Le.isEmpty()) return@withContext
+        val line = ensurePlaybackLine(frame.sampleRateHz) ?: return@withContext
+        if (!line.isRunning) line.start()
+        runCatching { line.write(frame.pcm16Le, 0, frame.pcm16Le.size) }
+        Unit
+    }
+
+    override fun stopPlaybackNow() {
+        lock.withLock {
+            playbackLine?.let { line ->
+                runCatching { line.stop() }
+                runCatching { line.flush() }
+            }
+        }
+    }
+
+    override fun stopCapture() {
+        capturing = false
+        _micActive.value = false
+        lock.withLock {
+            runCatching { captureLine?.stop() }
+            runCatching { captureLine?.close() }
+            captureLine = null
+        }
+    }
+
+    private fun ensurePlaybackLine(sampleRateHz: Int): SourceDataLine? = lock.withLock {
+        val existing = playbackLine
+        if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) return@withLock existing
+        runCatching { existing?.close() }
+        val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
+        val info = DataLine.Info(SourceDataLine::class.java, format)
+        if (!AudioSystem.isLineSupported(info)) return@withLock null
+        val created = runCatching { (AudioSystem.getLine(info) as SourceDataLine).apply { open(format); start() } }.getOrNull()
+        playbackLine = created
+        playbackRateHz = sampleRateHz
+        created
+    }
+}

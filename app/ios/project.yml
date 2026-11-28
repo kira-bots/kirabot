@@ -55,7 +55,26 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CADisableMinimumFrameDurationOnPhone: true
-        ITSAppUsesNonExemptEncryption: false
+        # Privacy & platform usage descriptions (Issues #22, #23)
+        NSMicrophoneUsageDescription: "Kira uses the microphone when you record voice messages or start a live voice session."
+        NSCalendarsUsageDescription: "Kira reads upcoming events from your device calendars to show your Today schedule."
+        NSCalendarsFullAccessUsageDescription: "Kira reads upcoming events from your device calendars to show your Today schedule."
+        NSLocalNetworkUsageDescription: "Kira connects to local AI model servers (such as Ollama or LM Studio) and T3 Code machines on your local network."
+        NSFaceIDUsageDescription: "Kira uses Face ID to unlock your encrypted local vault."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+          NSAllowsLocalNetworking: true
+        UIBackgroundModes:
+          - fetch
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.kira.bg.notification_refill
+          - dev.kira.bg.t3_poll
+          - dev.kira.bg.trash_purge
+          - dev.kira.bg.attachment_gc
+        # NOTE (Issue #23): ITSAppUsesNonExemptEncryption is intentionally omitted because Kira ships
+        # custom encryption (SQLCipher AES-256, libsodium XChaCha20-Poly1305, Argon2id, Ed25519).
+        # Complete Apple App Store export-compliance documentation before distribution.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kira.app

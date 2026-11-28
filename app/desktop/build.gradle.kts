@@ -8,6 +8,14 @@ plugins {
 
 dependencies {
     implementation(projects.app.shared)
+    implementation(projects.core.database)
+    implementation(projects.core.secrets)
+    implementation(projects.platform.audio)
+    implementation(projects.platform.background)
+    implementation(projects.platform.calendar)
+    implementation(projects.platform.keystore)
+    implementation(projects.platform.notifications)
+    implementation(projects.platform.shareIn)
     implementation(compose.desktop.currentOs)
 }
 

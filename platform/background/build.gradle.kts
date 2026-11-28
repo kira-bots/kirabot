@@ -8,6 +8,7 @@ kotlin {
             api(projects.core.model)
             implementation(projects.core.common)
             api(projects.domain.notifications)
+            implementation(libs.kotlinx.coroutines.core)
         }
     }
 }

@@ -9,6 +9,8 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /** The behavior every platform [SecretStore] must have. Each run uses its own namespace and cleans up. */
 abstract class SecretStoreContract {
@@ -24,6 +26,23 @@ abstract class SecretStoreContract {
     @AfterTest fun cleanUp() = runTest {
         if (!available) return@runTest
         store.list("$ns/").forEach { store.delete(it) }
+    }
+
+    /**
+     * Store-key unwrap time (T-R1-SEC-01 performance: ≤ 50 ms on the reference devices). Printed for the CI
+     * evidence log; the assertion only catches pathological runs, because shared CI runners and emulators are
+     * not the reference devices.
+     */
+    @Test fun storeKeyUnwrapIsTimed() = runTest {
+        if (!available) return@runTest
+        store.put(ref("store/key-v1"), Random.nextBytes(32))
+        val samples = List(20) {
+            val mark = TimeSource.Monotonic.markNow()
+            assertEquals(32, store.get(ref("store/key-v1"))?.size)
+            mark.elapsedNow().inWholeMicroseconds
+        }.sorted()
+        println("secret store unwrap (${store::class.simpleName}): p50=${samples[10]}us p95=${samples[18]}us max=${samples.last()}us")
+        assertTrue(samples[10] < 2_000_000, "median unwrap above 2 s")
     }
 
     @Test fun putGetReplaceDelete() = runTest {

@@ -12,10 +12,12 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             implementation(projects.core.common)
+            api(projects.core.secrets)
             api(libs.sqldelight.runtime)
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
+            implementation(projects.core.testing)
         }
         androidMain.dependencies {
             implementation(libs.sqldelight.android.driver)

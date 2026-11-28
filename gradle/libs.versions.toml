@@ -21,6 +21,7 @@ sqlcipher-android = "4.20.0"
 sqlite-jdbc-mc = "3.53.4.0"
 androidx-sqlite = "2.7.1"
 androidx-test = "1.7.0"
+jna = "5.19.1"
 
 android-compileSdk = "37"
 android-targetSdk = "36"
@@ -53,6 +54,8 @@ sqlite-jdbc-mc = { module = "io.github.willena:sqlite-jdbc", version.ref = "sqli
 androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "androidx-sqlite" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
 ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "ktor" }

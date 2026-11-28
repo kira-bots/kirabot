@@ -8,8 +8,8 @@ This describes the workflows that exist today. The full pipeline design is in [c
 
 | Workflow | Trigger | Jobs |
 | --- | --- | --- |
-| [`pr.yml`](../../.github/workflows/pr.yml) | `pull_request`, every push, manual | `policy` (workflow policy script and actionlint), `secret-scan` (pinned gitleaks over full history), `jvm` (`./gradlew build checkAll` on ubuntu-24.04: Android, desktop and JVM targets, module rules, egress rule, unit tests), `apple` (iOS simulator tests and the `KiraShared` framework link on macos-15) |
-| [`integration.yml`](../../.github/workflows/integration.yml) | `pull_request`, `merge_group`, pushes to `main`, manual | `security` (egress broker suites: SSRF vectors, DNS rebinding against real OkHttp, allowlist enforcement) and `store-durability` (1,000 SIGKILL iterations against the encrypted JVM store). Further suites join as their tasks land. |
+| [`pr.yml`](../../.github/workflows/pr.yml) | `pull_request`, every push, manual | `policy` (workflow policy script and actionlint), `secret-scan` (pinned gitleaks over full history), `jvm` (`./gradlew build checkAll` on ubuntu-24.04: Android, desktop and JVM targets, module rules, egress rule, unit tests), `apple` (iOS simulator tests, including the Keychain contract inside a booted simulator, and the `KiraShared` framework link on macos-15) |
+| [`integration.yml`](../../.github/workflows/integration.yml) | `pull_request`, `merge_group`, pushes to `main`, manual | `security` (egress broker suites: SSRF vectors, DNS rebinding against real OkHttp, allowlist enforcement) `store-durability` (1,000 SIGKILL iterations against the encrypted JVM store), `android-device` (a headless API 36 emulator started by [`android-emulator.sh`](../../testing/ci/android-emulator.sh), then the SQLCipher store and Android Keystore instrumented tests), and `secret-service` (the `SecretStore` contract against the real OS service on ubuntu-24.04 with gnome-keyring, macos-15 with the login keychain, and windows-2025 with DPAPI). Further suites join as their tasks land. |
 
 ## Policies
 
@@ -30,7 +30,11 @@ Other rules:
 
 ## Required checks for `main` (to configure once the repository is on GitHub)
 
-`pr / Workflow policy and lint`, `pr / Secret scan`, `pr / Build, rules and tests (Android, desktop, JVM)`, `pr / iOS simulator tests and framework`, `integration / Security suites (egress, SSRF, DNS rebinding)`, `integration / Store durability (1,000 SIGKILL iterations)`. Then turn on the merge queue, protect tags, and allow no direct pushes to `main`.
+`pr / Workflow policy and lint`, `pr / Secret scan`, `pr / Build, rules and tests (Android, desktop, JVM)`, `pr / iOS simulator tests and framework`, `integration / Security suites (egress, SSRF, DNS rebinding)`, `integration / Store durability (1,000 SIGKILL iterations)`, `integration / Android emulator device tests (SQLCipher store, Keystore)`, `integration / Desktop secret services (*)`. Then turn on the merge queue, protect tags, and allow no direct pushes to `main`.
+
+## Emulator, simulator and UI tests
+
+Device-level tests run in GitHub Actions, not only on a developer machine. Library tests that need an OS service use plain emulator and simulator jobs. App UI qualification uses ui-test-actions in `ui.yml` (T-R1-CI-02), once the app has screens to drive.
 
 ## Running the same checks locally
 

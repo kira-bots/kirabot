@@ -20,6 +20,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 
 - [Implementation status](production-plan/implementation-status.md): what exists, with evidence, and deviations from the plan.
 - Developer docs: [continuous integration](dev/ci.md), [DATA-01 encrypted store spike](dev/spikes/data-01.md). Build instructions are in the repository [README](../README.md) and [CONTRIBUTING](../CONTRIBUTING.md).
+- [Key hierarchy](dev/key-hierarchy.md): R1 keys, platform secret stores and the store-key lifecycle (T-R1-SEC-01).
 
 The documents below remain the specification of record for their subjects, as amended by those ADRs.
 

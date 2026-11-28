@@ -24,9 +24,16 @@ object LogRedactor {
         Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b""") to "[REDACTED:JWT]",
         // Authorization Bearer / Basic headers
         Regex("""(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
-        // Provider & platform API keys
+        // Provider & platform API keys / OAuth tokens (Issue #31)
         Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b""") to "[REDACTED:API_KEY]",
+        Regex("""\bya29\.[A-Za-z0-9._-]{16,}""") to "[REDACTED:OAUTH_TOKEN]",
+        Regex("""(?:^|(?<=[\s:=,"']))1//[A-Za-z0-9._-]{16,}""") to "[REDACTED:REFRESH_TOKEN]",
+        Regex("""\bgsk_[A-Za-z0-9]{16,}\b""") to "[REDACTED:API_KEY]",
+        Regex("""\bxai-[A-Za-z0-9_-]{16,}\b""") to "[REDACTED:API_KEY]",
+        Regex("""\bhf_[A-Za-z0-9]{16,}\b""") to "[REDACTED:API_KEY]",
+        Regex("""\bxox[abprs]-[A-Za-z0-9-]{10,}\b""") to "[REDACTED:TOKEN]",
+        Regex("""\bAKIA[0-9A-Z]{16}\b""") to "[REDACTED:AWS_KEY]",
         Regex("""\bgh[pousr]_[A-Za-z0-9]{16,}\b""") to "[REDACTED:TOKEN]",
         Regex("""\bek_[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:EPHEMERAL_KEY]",
         // Query-string / key-value secrets
@@ -36,6 +43,9 @@ object LogRedactor {
         Regex("""(?i)\b(pairing[_\s-]?code[ \t]*[:=][ \t]*)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
         // Email addresses
         Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""") to "[REDACTED:EMAIL]",
+        // Phone numbers (international E.164 and formatted national numbers)
+        Regex("""(?<!\w)\+\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}(?!\w)""") to "[REDACTED:PHONE]",
+        Regex("""(?<!\w)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\w)""") to "[REDACTED:PHONE]",
     )
 
     fun redact(input: String): String {

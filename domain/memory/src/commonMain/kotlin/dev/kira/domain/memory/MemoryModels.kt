@@ -244,6 +244,27 @@ class MemoryService(
         )
     }
 
+    /**
+     * Space-scoped forget enforcing strict space ownership (Issue #14): refuses to delete a memory
+     * belonging to another isolated space or inaccessible from [spaceId].
+     */
+    suspend fun forget(spaceId: SpaceId, id: String): Outcome<Boolean> = withContext(io) {
+        val existing = store.memories.get(id) ?: return@withContext Outcome.Success(false)
+        val isolated = isIsolated(spaceId)
+        val allowed = if (isolated) {
+            existing.scope == MemoryScopeKind.SPACE.wire && existing.space_id == spaceId.value
+        } else {
+            existing.space_id == spaceId.value || existing.scope == MemoryScopeKind.PERSONAL.wire
+        }
+        if (!allowed) {
+            return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
+        }
+        runCatching { store.memories.forget(id) }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
     suspend fun forgetBySubject(spaceId: SpaceId, subject: String): Outcome<Int> = withContext(io) {
         runCatching { store.memories.forgetBySubject(spaceId.value, subject) }.fold(
             onSuccess = { Outcome.Success(it) },

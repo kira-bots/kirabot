@@ -32,8 +32,36 @@ class BackupAndDiagnosticsTest {
         try {
             val sp = srcStore.spaces.list().first()
             val chat = srcStore.chats.create(sp.id, "Trip Plan")
-            srcStore.messages.insertUserMessage(chat.id, "m1", "Book flight to Cairo")
-            srcStore.notes.createNote(sp.id, "Checklist", "Passport")
+            val userMsg = srcStore.messages.insertUserMessage(chat.id, "m1", "Book flight to Cairo").message
+            srcStore.messages.transition(userMsg.id, "sending", "complete")
+            val reply = srcStore.messages.startAssistant(chat.id, userMsg.id, "r1", "a1")
+            srcStore.messages.checkpoint(reply.id, 0, "text", "Found 3 direct flights to Cairo.")
+            srcStore.messages.checkpoint(reply.id, 1, "citation", "airline-schedule", ref = "https://example.com/flights")
+            srcStore.messages.transition(reply.id, "streaming", "complete")
+
+            // Archived chat + sensitive pending memory with provenance + checklist + device-bound setting (Issue #13)
+            val archivedChat = srcStore.chats.create(sp.id, "Old Taxes")
+            srcStore.chats.archive(archivedChat.id)
+            val sensMem = srcStore.memories.create(
+                spaceId = sp.id,
+                scope = "personal",
+                type = "fact",
+                subject = "user",
+                predicate = "health",
+                valueText = "mild asthma",
+                displayText = "User has mild asthma",
+                language = "en",
+                confidence = 0.92,
+                sensitivity = "sensitive",
+                status = "pending_confirmation",
+                origin = "auto",
+                sourceMessageId = userMsg.id,
+                quoteText = "Book flight to Cairo",
+            )
+            val note = srcStore.notes.createNote(sp.id, "Checklist", "Passport")
+            srcStore.notes.addChecklistItem(sp.id, note.id, "Renew passport")
+            srcStore.settings.put("theme.mode", "dark")
+            srcStore.settings.put("app_lock.enabled", "true")
             srcStore.mcp.addServer("s1", "Docs", "http", "https://mcp.example.com", "oauth", "mcp/s1")
             srcStore.t3.addMachine("tm1", "Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "supervised", "t3/tm1")
 
@@ -41,28 +69,69 @@ class BackupAndDiagnosticsTest {
             val archive = assertIs<Outcome.Success<ByteArray>>(
                 svc.exportEncrypted(srcStore, "strong-backup-passphrase", SymmetricCrypto.Argon2Profile.INTERACTIVE),
             ).value
-            assertFalse("Book flight to Cairo" in archive.decodeToString())
+            val archiveText = archive.decodeToString()
+            assertFalse("Book flight to Cairo" in archiveText)
+            assertFalse("payloadSha256" in archiveText, "Unencrypted plaintext hash must not appear in envelope")
 
             // Wrong passphrase fails
             assertIs<Outcome.Failure>(svc.restoreEncrypted(dstStore, archive, "wrong-passphrase"))
             // Tampered byte fails
-            val tampered = archive.decodeToString().replace("argon2id13", "argon2id13").toByteArray()
+            val tampered = archive.copyOf()
             val idx = tampered.indexOf('='.code.toByte()).takeIf { it > 10 } ?: (tampered.size - 5)
             tampered[idx - 1] = if (tampered[idx - 1] == 'A'.code.toByte()) 'B'.code.toByte() else 'A'.code.toByte()
             assertIs<Outcome.Failure>(svc.restoreEncrypted(dstStore, tampered, "strong-backup-passphrase"))
 
-            // Valid restore succeeds and QUARANTINES MCP & T3
+            // Valid restore succeeds, preserves assistant replies, archived chats, sensitive memory + provenance, and QUARANTINES MCP & T3
             val report = assertIs<Outcome.Success<RestoreReport>>(
                 svc.restoreEncrypted(dstStore, archive, "strong-backup-passphrase"),
             ).value
-            assertEquals(1, report.chatsRestored)
+            assertEquals(2, report.chatsRestored)
+            assertEquals(2, report.messagesRestored)
+            assertEquals(1, report.memoriesRestored)
             assertEquals(1, report.notesRestored)
             assertEquals(1, report.mcpServersQuarantined)
             assertEquals(1, report.t3MachinesQuarantined)
+
+            // Assistant message and all parts survived!
+            val restoredMsgs = dstStore.messages.list(chat.id)
+            assertEquals(2, restoredMsgs.size)
+            val restoredAssistant = restoredMsgs.first { it.role == "assistant" }
+            assertEquals(2, dstStore.messages.parts(restoredAssistant.id).size)
+            assertTrue(dstStore.messages.parts(restoredAssistant.id).any { it.body.contains("3 direct flights") })
+
+            // Archived chat survived!
+            assertEquals("archived", dstStore.chats.get(archivedChat.id)?.state)
+
+            // Sensitive pending memory kept sensitivity, status, provenance source, and history!
+            val restoredMem = dstStore.memories.get(sensMem.id)!!
+            assertEquals("sensitive", restoredMem.sensitivity)
+            assertEquals("pending_confirmation", restoredMem.status)
+            assertEquals(1, dstStore.memories.sources(sensMem.id).size)
+            assertTrue(dstStore.memories.history(sensMem.id).isNotEmpty())
+
+            // Checklist item survived; portable setting restored; device-bound app_lock NOT copied!
+            assertEquals(1, dstStore.notes.listChecklist(note.id).size)
+            assertEquals("dark", dstStore.settings.get("theme.mode"))
+            assertEquals(null, dstStore.settings.get("app_lock.enabled"))
+
+            // Quarantine enforced
             assertEquals(1L, dstStore.mcp.listServers().single().quarantined)
             assertEquals(0L, dstStore.mcp.listServers().single().enabled)
             assertEquals(1L, dstStore.t3.listMachines().single().quarantined)
             assertEquals("signed_out", dstStore.t3.listMachines().single().status)
+
+            // Restoring the SAME archive a second time is 100% idempotent (zero duplicates!)
+            val report2 = assertIs<Outcome.Success<RestoreReport>>(
+                svc.restoreEncrypted(dstStore, archive, "strong-backup-passphrase"),
+            ).value
+            assertEquals(0, report2.chatsRestored)
+            assertEquals(0, report2.messagesRestored)
+            assertEquals(0, report2.memoriesRestored)
+            assertEquals(0, report2.notesRestored)
+            assertEquals(0, report2.mcpServersQuarantined)
+            assertEquals(0, report2.t3MachinesQuarantined)
+            assertEquals(1, dstStore.mcp.listServers().size)
+            assertEquals(1, dstStore.t3.listMachines().size)
 
             // Diagnostics bundle redaction (AT-DIAG-02)
             val ring = LogRingBuffer(releaseMode = true)

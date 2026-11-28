@@ -24,6 +24,9 @@ SELECT * FROM space WHERE id = :id;
 listSpaces:
 SELECT * FROM space WHERE archived = 0 ORDER BY created_at, id;
 
+listAllSpaces:
+SELECT * FROM space ORDER BY created_at, id;
+
 countSpaces:
 SELECT count(*) FROM space;
 

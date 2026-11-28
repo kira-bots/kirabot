@@ -1,7 +1,9 @@
 package dev.kira.platform.keystore
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -23,6 +25,7 @@ import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 /**
@@ -31,6 +34,8 @@ import javax.crypto.spec.GCMParameterSpec
  * The secret's reference is bound as GCM associated data, so swapping two files is detected.
  *
  * File format: `[1 byte version=1][1 byte iv length][iv][ciphertext+tag]`.
+ * Includes a session-scoped in-memory decrypted cache to avoid per-request StrongBox latency (Issue #31);
+ * callers can zero it on app lock via [clearCache].
  */
 class AndroidKeystoreSecretStore(
     context: Context,
@@ -38,8 +43,9 @@ class AndroidKeystoreSecretStore(
 ) : SecretStore {
     private val directory = File(context.noBackupFilesDir, "kira-secrets")
     private val mutex = Mutex()
+    private val sessionCache = mutableMapOf<SecretRef, ByteArray>()
 
-    /** True when the wrapping key is StrongBox-backed; recorded for diagnostics. */
+    /** True when the wrapping key is StrongBox-backed; populated accurately on generate AND existing-key load. */
     var strongBoxBacked: Boolean = false
         private set
 
@@ -60,9 +66,11 @@ class AndroidKeystoreSecretStore(
             file.failWrite(out)
             throw SecretStoreException(Kind.PLATFORM, "could not write secret", t)
         }
+        sessionCache.put(ref, value.copyOf())?.fill(0)
     }
 
     override suspend fun get(ref: SecretRef): ByteArray? = locked {
+        sessionCache[ref]?.let { return@locked it.copyOf() }
         val file = fileFor(ref)
         if (!file.exists()) return@locked null
         val bytes = AtomicFile(file).readFully()
@@ -73,15 +81,24 @@ class AndroidKeystoreSecretStore(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         initOrThrow { cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(TAG_BYTES * 8, iv)) }
         cipher.updateAAD(ref.value.encodeToByteArray())
-        try {
+        val plain = try {
             cipher.doFinal(bytes, 2 + ivLength, bytes.size - 2 - ivLength)
         } catch (e: AEADBadTagException) {
             throw SecretStoreException(Kind.CORRUPTED, "secret failed authentication", e)
         }
+        sessionCache[ref] = plain.copyOf()
+        plain
     }
 
     override suspend fun delete(ref: SecretRef) = locked {
+        sessionCache.remove(ref)?.fill(0)
         AtomicFile(fileFor(ref)).delete()
+    }
+
+    /** Zeroes and clears all session-cached decrypted secrets (e.g. when app lock engages). */
+    suspend fun clearCache() = locked {
+        sessionCache.values.forEach { it.fill(0) }
+        sessionCache.clear()
     }
 
     override suspend fun list(prefix: String): List<SecretRef> = locked {
@@ -117,13 +134,27 @@ class AndroidKeystoreSecretStore(
 
     private fun wrappingKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { existing ->
+            strongBoxBacked = inspectStrongBox(existing)
+            return existing
+        }
         return try {
             generate(strongBox = true).also { strongBoxBacked = true }
         } catch (_: StrongBoxUnavailableException) {
-            generate(strongBox = false)
+            generate(strongBox = false).also { strongBoxBacked = false }
         }
     }
+
+    private fun inspectStrongBox(key: SecretKey): Boolean = runCatching {
+        val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
+        val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            @Suppress("DEPRECATION")
+            info.isInsideSecurityHardware
+        }
+    }.getOrDefault(false)
 
     private fun generate(strongBox: Boolean): SecretKey {
         val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

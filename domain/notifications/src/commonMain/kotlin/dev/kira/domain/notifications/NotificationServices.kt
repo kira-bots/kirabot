@@ -103,11 +103,35 @@ data class QuietHoursPolicy(
         } else {
             fullTitle
         }
+
+    fun saveTo(store: KiraStore) {
+        store.write {
+            store.settings.put(KEY_QUIET_ENABLED, enabled.toString())
+            store.settings.put(KEY_QUIET_START, startHour.toString())
+            store.settings.put(KEY_QUIET_END, endHour.toString())
+            store.settings.put(KEY_REDACT_LOCK, redactOnLockScreen.toString())
+        }
+    }
+
+    companion object {
+        const val KEY_QUIET_ENABLED = "notif.quiet.enabled"
+        const val KEY_QUIET_START = "notif.quiet.start_hour"
+        const val KEY_QUIET_END = "notif.quiet.end_hour"
+        const val KEY_REDACT_LOCK = "notif.redact_lock_screen"
+
+        fun loadFrom(store: KiraStore): QuietHoursPolicy = QuietHoursPolicy(
+            enabled = store.settings.get(KEY_QUIET_ENABLED)?.toBooleanStrictOrNull() ?: false,
+            startHour = (store.settings.get(KEY_QUIET_START)?.toIntOrNull() ?: 22).coerceIn(0, 23),
+            endHour = (store.settings.get(KEY_QUIET_END)?.toIntOrNull() ?: 7).coerceIn(0, 23),
+            redactOnLockScreen = store.settings.get(KEY_REDACT_LOCK)?.toBooleanStrictOrNull() ?: true,
+        )
+    }
 }
 
 /**
- * Rebuilds the OS notification schedule from authoritative `reminder` rows, respecting quiet hours,
- * lock-screen redaction, and the iOS 64-notification slot cap (T-R1-NOTIF-01, AT-REMIND-02/03).
+ * Rebuilds the OS notification schedule from authoritative `reminder` rows, respecting persisted quiet hours,
+ * lock-screen redaction, DST/tzdb recomputation from `local_iso` + `timezone`, and the iOS 64-notification
+ * slot cap (T-R1-NOTIF-01, AT-REMIND-02/03, Issue #30).
  */
 class NotificationReconciler(
     private val store: KiraStore,
@@ -115,20 +139,31 @@ class NotificationReconciler(
     private val clock: KiraClock = KiraClock.System,
 ) {
     @OptIn(ExperimentalTime::class)
-    suspend fun reconcile(policy: QuietHoursPolicy = QuietHoursPolicy()): Outcome<Int> {
+    suspend fun reconcile(policy: QuietHoursPolicy? = null): Outcome<Int> {
+        val effectivePolicy = policy ?: QuietHoursPolicy.loadFrom(store)
         val now = clock.nowMillis()
-        val upcoming = store.notifications.listScheduled(limit = notifier.maxPendingSlots.toLong() * 2L)
-            .filter { it.due_at > now }
-            .take(notifier.maxPendingSlots)
-        val osItems = upcoming.map { rem ->
+        val rawScheduled = store.notifications.listScheduled(limit = notifier.maxPendingSlots.toLong() * 2L)
+        val recomputed = rawScheduled.map { rem ->
             val tz = runCatching { TimeZone.of(rem.timezone) }.getOrDefault(TimeZone.UTC)
-            val quiet = policy.isQuietAt(rem.due_at, tz)
+            val freshDue = runCatching { LocalDateTime.parse(rem.local_iso).toInstant(tz).toEpochMilliseconds() }
+                .getOrDefault(rem.due_at)
+            if (freshDue != rem.due_at) {
+                store.notifications.updateReminderDueAt(rem.id, freshDue)
+            }
+            Triple(rem, tz, freshDue)
+        }
+        val upcoming = recomputed
+            .filter { (_, _, dueAt) -> dueAt > now }
+            .sortedBy { (_, _, dueAt) -> dueAt }
+            .take(notifier.maxPendingSlots)
+        val osItems = upcoming.map { (rem, tz, dueAt) ->
+            val quiet = effectivePolicy.isQuietAt(dueAt, tz)
             ScheduledOsNotification(
                 id = "reminder:${rem.id}",
                 category = "reminder",
-                triggerAtMillis = rem.due_at,
-                title = policy.publicTitle("reminder", rem.title),
-                body = if (policy.redactOnLockScreen) "Open Kira to view details" else rem.notes,
+                triggerAtMillis = dueAt,
+                title = effectivePolicy.publicTitle("reminder", rem.title),
+                body = if (effectivePolicy.redactOnLockScreen) "Open Kira to view details" else rem.notes,
                 deepLink = "kira://reminders/${rem.id}",
                 highPriority = !quiet,
             )
@@ -139,7 +174,8 @@ class NotificationReconciler(
 
 /**
  * Reminder lifecycle engine with local-ISO + IANA timezone persistence, DST recomputation, snooze,
- * done, and missed-reminder inbox promotion (T-R1-NOTIF-02, AT-REMIND-02/03).
+ * delivered/done states, past-time rejection, and missed-reminder inbox promotion with grace period
+ * (T-R1-NOTIF-02, AT-REMIND-02/03, Issue #30).
  */
 @OptIn(ExperimentalTime::class)
 class ReminderService(
@@ -154,6 +190,7 @@ class ReminderService(
         timezoneId: String,
         notes: String = "",
         sourceMemoryId: String? = null,
+        allowPast: Boolean = false,
     ): Outcome<Reminder> {
         if (title.isBlank()) return Outcome.Failure(KiraError.InvalidRequest("reminder title cannot be blank"))
         val tz = runCatching { TimeZone.of(timezoneId) }.getOrElse {
@@ -163,6 +200,9 @@ class ReminderService(
             return Outcome.Failure(KiraError.InvalidRequest("invalid local ISO datetime: $localIso"))
         }
         val dueAt = ldt.toInstant(tz).toEpochMilliseconds()
+        if (!allowPast && dueAt <= clock.nowMillis()) {
+            return Outcome.Failure(KiraError.InvalidRequest("reminder time is in the past"))
+        }
         val row = store.notifications.createReminder(spaceId.value, title, notes, dueAt, tz.id, localIso, sourceMemoryId)
         reconciler?.reconcile()
         return Outcome.Success(row)
@@ -179,18 +219,28 @@ class ReminderService(
         return Outcome.Success(store.notifications.getReminder(reminderId)!!)
     }
 
+    /** Marks a reminder delivered by the OS notifier so [sweepMissed] never reports it as missed (Issue #30). */
+    suspend fun markDelivered(reminderId: String): Outcome<Unit> {
+        store.notifications.setReminderState(reminderId, "delivered")
+        reconciler?.reconcile()
+        return Outcome.Success(Unit)
+    }
+
     suspend fun markDone(reminderId: String): Outcome<Unit> {
         store.notifications.setReminderState(reminderId, "done")
         reconciler?.reconcile()
         return Outcome.Success(Unit)
     }
 
-    /** Promotes any overdue scheduled/snoozed reminders to `missed` and posts them to the inbox. */
-    fun sweepMissed(): Int {
-        val now = clock.nowMillis()
+    /**
+     * Promotes overdue scheduled/snoozed reminders past [graceMillis] to `missed` and posts them to the inbox.
+     * Delivered or just-fired reminders within the grace window are never marked missed (Issue #30).
+     */
+    fun sweepMissed(graceMillis: Long = MISSED_GRACE_MILLIS): Int {
+        val cutoff = clock.nowMillis() - graceMillis.coerceAtLeast(0L)
         var missed = 0
         for (rem in store.notifications.listScheduled()) {
-            if (rem.due_at <= now) {
+            if (rem.due_at <= cutoff) {
                 store.notifications.setReminderState(rem.id, "missed")
                 store.notifications.postInboxItem(
                     spaceId = rem.space_id,
@@ -205,6 +255,10 @@ class ReminderService(
             }
         }
         return missed
+    }
+
+    companion object {
+        const val MISSED_GRACE_MILLIS: Long = 5L * 60L * 1000L
     }
 }
 

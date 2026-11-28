@@ -2,22 +2,161 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.InferenceRole
+import dev.kira.domain.providers.ResolvedRoute
+import dev.kira.domain.providers.ResponseFormat
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-/** Deterministic blocker preventing credentials/secrets from ever entering personal memory (memory plan §4). */
+/** Deterministic blocker preventing credentials/secrets from ever entering personal memory (memory plan §4, Issue #14). */
 object CredentialFilter {
     private val PATTERNS = listOf(
-        Regex("""\bsk-[A-Za-z0-9_-]{16,}\b"""),
+        Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{16,}\b"""),
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b"""),
-        Regex("""\bgh[pousr]_[A-Za-z0-9]{20,}\b"""),
+        Regex("""\bya29\.[A-Za-z0-9._-]{16,}"""),
+        Regex("""(?:^|(?<=[\s:=,"']))1//[A-Za-z0-9._-]{16,}"""),
+        Regex("""\bgh[pousr]_[A-Za-z0-9]{16,}\b"""),
+        Regex("""\bgsk_[A-Za-z0-9]{16,}\b"""),
+        Regex("""\bxai-[A-Za-z0-9_-]{16,}\b"""),
+        Regex("""\bhf_[A-Za-z0-9]{16,}\b"""),
+        Regex("""\bxox[abprs]-[A-Za-z0-9-]{10,}\b"""),
+        Regex("""\bAKIA[0-9A-Z]{16}\b"""),
+        Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"""),
         Regex("""(?i)\bbearer\s+[A-Za-z0-9._-]{16,}\b"""),
         Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----"""),
-        Regex("""(?i)(?:password|passphrase|secret|api[_\s-]?key)\s*[:=]\s*\S{6,}"""),
+        Regex("""(?i)(?:password|passphrase|secret|api[_\s-]?key|access[_\s-]?token|refresh[_\s-]?token)\s*[:=]\s*\S{6,}"""),
         Regex("""\b(?:\d[ -]*?){13,19}\b"""),
     )
 
     fun containsCredential(text: String): Boolean = PATTERNS.any { it.containsMatchIn(text) }
+}
+
+/**
+ * Independent local sensitivity classifier (EN + AR) that can ONLY escalate sensitivity from NORMAL
+ * to SENSITIVE regardless of what the extraction model self-reported (Issue #14).
+ * Covers health/medical, finance, religion, politics, sexuality, minors, precise address/GPS,
+ * phone numbers, emails, and national IDs/SSNs.
+ */
+object SensitivityClassifier {
+    private val KEYWORDS = listOf(
+        // Health / medical (EN + AR)
+        "asthma", "diabetes", "cancer", "depression", "anxiety", "adhd", "bipolar", "therapy", "therapist",
+        "medication", "prescription", "diagnosis", "diagnosed", "surgery", "hospital", "allergy", "allergic",
+        "blood pressure", "pregnant", "pregnancy", "medical", "chronic", "insomnia",
+        "ربو", "سكري", "سرطان", "اكتياب", "قلق", "علاج", "دواء", "تشخيص", "مرض", "عملية", "مستشفى", "حساسية", "ضغط الدم",
+        // Finance (EN + AR)
+        "salary", "income", "net worth", "bank account", "iban", "routing number", "mortgage", "debt",
+        "credit card", "tax return", "loan", "payroll",
+        "راتب", "دخل", "حساب بنكي", "بنك", "قرض", "دين", "بطاقة ايتمان", "ضرايب",
+        // Religion & politics (EN + AR)
+        "muslim", "christian", "jewish", "hindu", "buddhist", "atheist", "catholic", "orthodox", "mosque", "church",
+        "synagogue", "democrat", "republican", "political party", "voted for", "election",
+        "مسلم", "مسيحي", "يهودي", "ملحد", "مسجد", "كنيسة", "سياسة", "انتخابات", "حزب",
+        // Sexuality & minors (EN + AR)
+        "gay", "lesbian", "bisexual", "transgender", "queer", "sexual orientation",
+        "my child", "my kid", "my son", "my daughter", "my baby", "years old",
+        "طفلي", "ابني", "ابنتي", "بنتي", "ولدي",
+    )
+
+    private val PII_PATTERNS = listOf(
+        // Email
+        Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"""),
+        // Phone numbers (international or formatted)
+        Regex("""(?<!\w)\+\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}(?!\w)"""),
+        Regex("""(?<!\w)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\w)"""),
+        // SSN / National ID (9+ digits or XXX-XX-XXXX)
+        Regex("""\b\d{3}-\d{2}-\d{4}\b"""),
+        Regex("""(?i)\b(?:ssn|national\s*id|passport\s*(?:no|number)?|رقم\s*قومي)\b"""),
+        // Street address (e.g. "123 Main St", "42 Nile Street, Apt 5") or GPS coordinates
+        Regex("""(?i)\b\d{1,5}\s+[a-z0-9.'-]+\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|ln|lane|dr|drive|apt|suite)\b"""),
+        Regex("""\b-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b"""),
+    )
+
+    fun isSensitive(subject: String, predicate: String, value: String, quote: String): Boolean {
+        val raw = "$subject $predicate $value $quote"
+        if (PII_PATTERNS.any { it.containsMatchIn(raw) }) return true
+        val norm = ArabicNormalizer.normalizeText(raw)
+        return KEYWORDS.any { kw ->
+            val nkw = ArabicNormalizer.normalizeText(kw)
+            norm.contains(nkw)
+        }
+    }
+}
+
+/**
+ * Normalizes subjects and predicate aliases so paraphrases ("lives in" vs "home city",
+ * "drink" vs "favorite drink") resolve to one canonical predicate for contradiction detection (Issue #14).
+ */
+object PredicateCanonicalizer {
+    private val USER_ALIASES = setOf("user", "me", "i", "myself", "the user", "انا", "المستخدم")
+
+    private val PREDICATE_GROUPS: Map<String, String> = mapOf(
+        // Location
+        "lives in" to "location",
+        "live in" to "location",
+        "home city" to "location",
+        "city" to "location",
+        "location" to "location",
+        "resides in" to "location",
+        "based in" to "location",
+        "from" to "location",
+        "يسكن في" to "location",
+        "يعيش في" to "location",
+        "المدينة" to "location",
+        // Drink
+        "drink" to "drink",
+        "favorite drink" to "drink",
+        "preferred drink" to "drink",
+        "beverage" to "drink",
+        "coffee" to "drink",
+        "tea" to "drink",
+        "مشروب" to "drink",
+        "المشروب المفضل" to "drink",
+        // Work
+        "works at" to "employer",
+        "work at" to "employer",
+        "employer" to "employer",
+        "company" to "employer",
+        "job" to "occupation",
+        "occupation" to "occupation",
+        "role" to "occupation",
+        "يعمل في" to "employer",
+        "وظيفة" to "occupation",
+        // Name / Language / Diet
+        "name" to "name",
+        "called" to "name",
+        "nickname" to "name",
+        "الاسم" to "name",
+        "language" to "language",
+        "preferred language" to "language",
+        "speaks" to "language",
+        "اللغة" to "language",
+        "diet" to "diet",
+        "food" to "diet",
+        "favorite food" to "diet",
+        "طعام" to "diet",
+    )
+
+    fun canonicalSubject(raw: String): String {
+        val norm = ArabicNormalizer.normalizeText(raw).trim()
+        return if (norm in USER_ALIASES) "user" else norm.ifEmpty { "user" }
+    }
+
+    fun canonicalPredicate(raw: String): String {
+        val norm = ArabicNormalizer.normalizeText(raw).trim().replace('_', ' ').replace(Regex("""\s+"""), " ")
+        return PREDICATE_GROUPS[norm] ?: norm
+    }
 }
 
 /** Deterministic pre-filter skipping trivial chit-chat or pure external trivia before calling the Fast extractor. */
@@ -56,6 +195,11 @@ data class ExtractionCandidate(
     val reason: String? = null,
 )
 
+@Serializable
+private data class ExtractionEnvelope(
+    val candidates: List<ExtractionCandidate> = emptyList(),
+)
+
 data class ExtractionPolicy(
     val autoSaveEnabled: Boolean = true,
     val askBeforeSavingAnything: Boolean = false,
@@ -75,25 +219,43 @@ sealed interface ExtractionOutcome {
 }
 
 /**
- * Deterministic quote verifier + contradiction decider (T-R1-MEM-02, AT-AMEM-01/02/03).
+ * Deterministic quote verifier + independent sensitivity classifier + contradiction decider
+ * (T-R1-MEM-02, AT-AMEM-01/02/03, Issue #14).
  * Enforces:
- *   - Anti-invention: `quote` must appear in a non-tainted USER message (never assistant text).
- *   - Confidence ≥ 0.70.
+ *   - Anti-invention: `quote` (>= 8 normalized chars) must appear in a non-tainted USER message AND
+ *     ground the candidate's `value` tokens (blocks `"I live"` -> `"lives in Paris"` and `"yes"` -> anything).
+ *   - Confidence >= 0.70.
  *   - Credentials pattern-blocked always.
- *   - Sensitive items NEVER auto-saved active (either dropped or `pending_confirmation`).
- *   - Contradictions on `(subject, predicate)` either `SUPERSEDE` (preserving history) or `ASK` (`pending_confirmation`).
+ *   - Sensitivity = max(candidate self-report, local [SensitivityClassifier]); sensitive items NEVER auto-saved active.
+ *   - Contradictions match both exact and canonicalized predicate aliases (`lives in` / `home city`).
  */
 class MemoryExtractionProcessor(
     private val store: KiraStore,
     private val memoryService: MemoryService,
 ) {
-    /** Verifies [quote] occurs inside one of the untainted [userTurns]. Returns the matching turn or null. */
+    /** Verifies [quote] occurs inside one of the untainted [userTurns] with minimum length >= 8. */
     fun verifyQuote(quote: String, userTurns: List<UserTurnSample>): UserTurnSample? {
         val cleanQuote = ArabicNormalizer.normalizeText(quote).trim()
-        if (cleanQuote.length < 3) return null
+        if (cleanQuote.length < MIN_QUOTE_CHARS) return null
         return userTurns.firstOrNull { turn ->
             !turn.tainted && cleanQuote in ArabicNormalizer.normalizeText(turn.text)
         }
+    }
+
+    /**
+     * Verifies [quote] occurs inside an untainted user turn AND grounds [value] so short filler quotes
+     * ("I live", "yes") cannot smuggle invented facts (Issue #14).
+     */
+    fun verifyQuote(quote: String, value: String, userTurns: List<UserTurnSample>): UserTurnSample? {
+        val matched = verifyQuote(quote, userTurns) ?: return null
+        val cleanQuote = ArabicNormalizer.normalizeText(quote).trim()
+        val valueTokens = meaningfulTokens(value)
+        if (valueTokens.isEmpty()) return null
+        val overlap = valueTokens.count { token -> token in cleanQuote }
+        // Require at least half of meaningful value tokens (rounded up) to appear inside the exact quote
+        val required = (valueTokens.size + 1) / 2
+        if (overlap < required) return null
+        return matched
     }
 
     fun processCandidates(
@@ -120,13 +282,15 @@ class MemoryExtractionProcessor(
                 results += ExtractionOutcome.Rejected("credential_blocked", c)
                 continue
             }
-            val matchedTurn = verifyQuote(c.quote, userTurns)
+            val matchedTurn = verifyQuote(c.quote, c.value, userTurns)
             if (matchedTurn == null) {
                 results += ExtractionOutcome.Rejected("unverified_quote", c)
                 continue
             }
             val type = MemoryType.entries.firstOrNull { it.wire == c.type.lowercase() } ?: MemoryType.FACT
-            val sensitivity = if (c.sensitivity.equals("sensitive", ignoreCase = true)) {
+            val selfSensitive = c.sensitivity.equals("sensitive", ignoreCase = true)
+            val localSensitive = SensitivityClassifier.isSensitive(c.subject, c.predicate, c.value, c.quote)
+            val sensitivity = if (selfSensitive || localSensitive) {
                 MemorySensitivity.SENSITIVE
             } else {
                 MemorySensitivity.NORMAL
@@ -136,10 +300,11 @@ class MemoryExtractionProcessor(
                 continue
             }
             val needsConfirmation = sensitivity == MemorySensitivity.SENSITIVE || policy.askBeforeSavingAnything || op == ExtractionOp.ASK
+            val canonSubject = PredicateCanonicalizer.canonicalSubject(c.subject)
+            val canonPred = PredicateCanonicalizer.canonicalPredicate(c.predicate)
             val display = c.displayText?.takeIf { it.isNotBlank() } ?: "${c.subject} ${c.predicate}: ${c.value}"
 
-            val existing = c.targetMemoryId?.let { store.memories.get(it) }
-                ?: store.memories.findActive(spaceId.value, c.subject.trim(), c.predicate.trim()).firstOrNull()
+            val existing = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), c.predicate.trim(), canonSubject, canonPred)
 
             when {
                 needsConfirmation -> {
@@ -147,7 +312,7 @@ class MemoryExtractionProcessor(
                         spaceId = spaceId.value,
                         scope = scope.wire,
                         type = type.wire,
-                        subject = c.subject.trim(),
+                        subject = canonSubject,
                         predicate = c.predicate.trim(),
                         valueText = c.value.trim(),
                         displayText = display.trim(),
@@ -185,15 +350,15 @@ class MemoryExtractionProcessor(
                     store.memories.touchUsed(existing.id)
                     results += ExtractionOutcome.Applied(ExtractionOp.CONFIRM, store.memories.get(existing.id)!!.toDomain())
                 }
-                op == ExtractionOp.UPDATE && existing != null -> {
-                    // Never silently overwrite a high-confidence different value: require confirmation
+                existing != null -> {
+                    // Contradiction on same canonical (subject, predicate): never silently create duplicate or overwrite high-confidence memory
                     if (existing.confidence >= 0.85) {
                         val pending = store.memories.create(
                             spaceId = spaceId.value,
                             scope = scope.wire,
                             type = type.wire,
-                            subject = c.subject.trim(),
-                            predicate = c.predicate.trim(),
+                            subject = canonSubject,
+                            predicate = existing.predicate,
                             valueText = c.value.trim(),
                             displayText = display.trim(),
                             language = c.language,
@@ -217,7 +382,7 @@ class MemoryExtractionProcessor(
                         spaceId = spaceId.value,
                         scope = scope.wire,
                         type = type.wire,
-                        subject = c.subject.trim(),
+                        subject = canonSubject,
                         predicate = c.predicate.trim(),
                         valueText = c.value.trim(),
                         displayText = display.trim(),
@@ -236,5 +401,162 @@ class MemoryExtractionProcessor(
             }
         }
         return results
+    }
+
+    private fun findMatchingActive(
+        spaceId: SpaceId,
+        targetMemoryId: String?,
+        rawSubject: String,
+        rawPredicate: String,
+        canonSubject: String,
+        canonPredicate: String,
+    ) = targetMemoryId?.let { store.memories.get(it) }
+        ?: store.memories.findActive(spaceId.value, rawSubject, rawPredicate).firstOrNull()
+        ?: store.memories.findActive(spaceId.value, canonSubject, rawPredicate).firstOrNull()
+        ?: store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+            .firstOrNull { row ->
+                PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject &&
+                    PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate
+            }
+
+    private fun meaningfulTokens(text: String): List<String> {
+        val norm = ArabicNormalizer.normalizeText(text)
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (ch in norm) {
+            if (ch.isLetterOrDigit()) {
+                cur.append(ch)
+            } else if (cur.isNotEmpty()) {
+                val tok = cur.toString()
+                if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+                cur.clear()
+            }
+        }
+        if (cur.isNotEmpty()) {
+            val tok = cur.toString()
+            if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+        }
+        return out
+    }
+
+    companion object {
+        const val MIN_QUOTE_CHARS: Int = 8
+        private val STOPWORDS = setOf(
+            "the", "and", "for", "with", "that", "this", "from", "have", "has", "was", "were", "are",
+            "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use",
+            "في", "من", "على", "الى", "عن", "انا", "هو", "هي", "كان", "مع",
+        )
+    }
+}
+
+/**
+ * Automatic post-turn memory extractor backed by [InferencePort] on a Fast route with strict JSON schema
+ * output, feeding every produced candidate through [MemoryExtractionProcessor] (T-R1-MEM-02, Issue #14).
+ */
+class AutomaticMemoryExtractor(
+    private val inference: InferencePort,
+    private val processor: MemoryExtractionProcessor,
+    private val memoryService: MemoryService,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun extractAfterTurn(
+        spaceId: SpaceId,
+        route: ResolvedRoute,
+        userTurns: List<UserTurnSample>,
+        chatIncognito: Boolean = false,
+        memoryPaused: Boolean = false,
+        policy: ExtractionPolicy = ExtractionPolicy(),
+    ): Outcome<List<ExtractionOutcome>> {
+        val cleanTurns = userTurns.filter { !it.tainted && it.text.isNotBlank() }
+        if (!CandidateGate.shouldExtract(cleanTurns.map { it.text }, chatIncognito, memoryPaused)) {
+            return Outcome.Success(emptyList())
+        }
+        val existing = memoryService.listActive(spaceId)
+        val existingSummary = if (existing.isEmpty()) "(none)" else existing.joinToString("\n") {
+            "- id=${it.id} | subject=${it.subject} | predicate=${it.predicate} | value=${it.valueText}"
+        }
+        val userTranscript = cleanTurns.joinToString("\n") { "[${it.messageId}] ${it.text}" }
+        val systemPrompt = buildString {
+            appendLine("Extract durable personal facts, preferences, commitments, projects, or instructions explicitly stated by the user.")
+            appendLine("Rules:")
+            appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value.")
+            appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
+            appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
+            appendLine("Existing active memories:")
+            appendLine(existingSummary)
+        }
+        val isReasoning = route.capabilities.reasoning
+        val request = InferenceRequest(
+            route = route.route,
+            account = route.account,
+            systemPrompt = systemPrompt,
+            messages = listOf(InferenceMessage(InferenceRole.USER, listOf(InferencePart.Text(userTranscript)))),
+            responseFormat = ResponseFormat.JsonSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA),
+            temperature = if (isReasoning) null else 0.0,
+            maxOutputTokens = 768,
+            reasoningEffort = null,
+            capabilities = route.capabilities,
+        )
+        val raw = StringBuilder()
+        var streamError: dev.kira.core.model.KiraError? = null
+        inference.stream(request).collect { event ->
+            when (event) {
+                is InferenceEvent.TextDelta -> raw.append(event.text)
+                is InferenceEvent.Failed -> streamError = event.error
+                else -> Unit
+            }
+        }
+        streamError?.let { return Outcome.Failure(it) }
+        val text = raw.toString().trim()
+        if (text.isEmpty()) return Outcome.Success(emptyList())
+        val parsed = runCatching { json.decodeFromString<ExtractionEnvelope>(text) }.getOrNull()
+            ?: return Outcome.Success(emptyList())
+        val applied = processor.processCandidates(
+            spaceId = spaceId,
+            userTurns = cleanTurns,
+            candidates = parsed.candidates,
+            policy = policy,
+            extractedByRoute = route.route.id.value,
+        )
+        return Outcome.Success(applied)
+    }
+
+    companion object {
+        val EXTRACTION_SCHEMA = buildJsonObject {
+            put("type", "object")
+            put("additionalProperties", false)
+            put("properties", buildJsonObject {
+                put("candidates", buildJsonObject {
+                    put("type", "array")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("additionalProperties", false)
+                        put("properties", buildJsonObject {
+                            put("op", buildJsonObject { put("type", "string") })
+                            put("type", buildJsonObject { put("type", "string") })
+                            put("subject", buildJsonObject { put("type", "string") })
+                            put("predicate", buildJsonObject { put("type", "string") })
+                            put("value", buildJsonObject { put("type", "string") })
+                            put("displayText", buildJsonObject { put("type", "string") })
+                            put("quote", buildJsonObject { put("type", "string") })
+                            put("language", buildJsonObject { put("type", "string") })
+                            put("sensitivity", buildJsonObject { put("type", "string") })
+                            put("confidence", buildJsonObject { put("type", "number") })
+                            put("targetMemoryId", buildJsonObject { put("type", "string") })
+                            put("reason", buildJsonObject { put("type", "string") })
+                        })
+                        put(
+                            "required",
+                            JsonArray(
+                                listOf("op", "type", "subject", "predicate", "value", "quote", "sensitivity", "confidence")
+                                    .map(::JsonPrimitive),
+                            ),
+                        )
+                    })
+                })
+            })
+            put("required", JsonArray(listOf(JsonPrimitive("candidates"))))
+        }
     }
 }

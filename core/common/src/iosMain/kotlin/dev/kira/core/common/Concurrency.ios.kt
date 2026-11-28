@@ -3,23 +3,22 @@ package dev.kira.core.common
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import platform.Foundation.NSRecursiveLock
 import platform.Security.SecRandomCopyBytes
 import platform.Security.errSecSuccess
 import platform.Security.kSecRandomDefault
-import kotlin.concurrent.AtomicInt
 import kotlin.random.Random
 
+/** Kernel-backed recursive lock on iOS (replaces busy spin-lock to avoid priority inversion; Issue #31). */
 actual class SimpleLock actual constructor() {
-    private val state = AtomicInt(0)
+    private val lock = NSRecursiveLock()
 
     actual fun <T> withLock(block: () -> T): T {
-        while (!state.compareAndSet(0, 1)) {
-            // Short critical sections only (ID generation); spinning is acceptable here.
-        }
+        lock.lock()
         try {
             return block()
         } finally {
-            state.value = 0
+            lock.unlock()
         }
     }
 }

@@ -10,7 +10,6 @@ import dev.kira.core.database.db.Run
 import dev.kira.core.database.db.Space
 import dev.kira.core.database.db.Standing_rule
 import dev.kira.core.database.db.Tool_call
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -114,10 +113,15 @@ class ChatRepository internal constructor(private val store: KiraStore) {
         event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", state) })
     }
 
-    /** Permanently deletes chats trashed before [cutoff], with their messages, parts and runs. */
+    /** Permanently deletes chats trashed before [cutoff], with their messages, parts, runs, and event log entries (Issue #29). */
     fun purgeTrashed(cutoff: Long): Int = store.write {
         val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList()
         doomed.forEach { chat ->
+            // Purge event_log rows referencing this chat's entities BEFORE deleting the entities themselves.
+            db.eventLogQueries.deleteEventsForToolCallsInChat(chat.id)
+            db.eventLogQueries.deleteEventsForRunsInChat(chat.id)
+            db.eventLogQueries.deleteEventsForMessagesInChat(chat.id)
+            db.eventLogQueries.deleteEventsForEntity("chat", chat.id)
             // Foreign keys are not enforced, so dependent rows are deleted explicitly, children first.
             db.searchQueries.deleteDocsForChat(chat.id)
             db.runQueries.deleteToolCallsForChat(chat.id)
@@ -126,6 +130,10 @@ class ChatRepository internal constructor(private val store: KiraStore) {
             db.messageQueries.deleteMessagesForChat(chat.id)
             db.chatQueries.deleteChat(chat.id)
             event(chat.space_id, "chat", chat.id, "purge")
+        }
+        if (doomed.isNotEmpty()) {
+            // Rebuild FTS5 segments so purged tokens are physically removed from shadow tables too (Issue #29).
+            store.rawDriver().execute(null, "INSERT INTO message_fts(message_fts) VALUES ('rebuild')", 0)
         }
         doomed.size
     }
@@ -165,7 +173,10 @@ class MessageRepository internal constructor(private val store: KiraStore) {
             SearchIndexer.index(this, db.messageQueries.getMessage(id).executeAsOne())
             db.chatQueries.touchChat(now = now, id = chatId)
             event(chat.space_id, "message", id, "create", buildJsonObject {
-                put("chat_id", chatId); put("role", "user"); put("client_msg_id", clientMsgId); put("text", text)
+                put("chat_id", chatId)
+                put("role", "user")
+                put("client_msg_id", clientMsgId)
+                put("text_bytes", text.encodeToByteArray().size)
             })
             UserMessageInsert.Inserted(db.messageQueries.getMessage(id).executeAsOne())
         }
@@ -220,9 +231,13 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         if (db.metaQueries.rowsChanged().executeAsOne() != 1L) return@write false
         val terminal = to in TERMINAL
         if (terminal) SearchIndexer.index(this, db.messageQueries.getMessage(messageId).executeAsOne())
+        val parts = if (terminal) db.messageQueries.partsFor(messageId).executeAsList() else emptyList()
         event(message.space_id, "message", messageId, "state", buildJsonObject {
             put("from", from); put("to", to); put("error_code", errorCode)
-            if (terminal) put("parts", partsJson(messageId))
+            if (terminal) {
+                put("part_count", parts.size)
+                put("body_bytes", parts.sumOf { it.body.encodeToByteArray().size })
+            }
         })
         db.chatQueries.touchChat(now = now, id = message.chat_id)
         true
@@ -262,12 +277,6 @@ class MessageRepository internal constructor(private val store: KiraStore) {
             now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
         )
     }
-
-    private fun WriteScope.partsJson(messageId: String) = JsonArray(
-        db.messageQueries.partsFor(messageId).executeAsList().map { part ->
-            buildJsonObject { put("idx", part.idx); put("kind", part.kind); put("body", part.body); put("ref", part.ref) }
-        },
-    )
 
     companion object {
         val TERMINAL = setOf("complete", "stopped", "interrupted", "failed")
@@ -454,7 +463,16 @@ class EventLogReader internal constructor(private val store: KiraStore) {
         db.metaQueries.rowsChanged().executeAsOne()
     }
 
+    /** Enqueues an idempotent scheduled compaction job on the outbox (Issue #29). */
+    fun scheduleCompaction(): Boolean = store.write {
+        enqueue(COMPACT_JOB_KIND, "$COMPACT_JOB_KIND:${now / 86_400_000L}", "{}")
+    }
+
+    fun compactionHandler(retentionMillis: Long = RETENTION_MILLIS): Pair<String, OutboxHandler> =
+        COMPACT_JOB_KIND to outboxHandler { compact(retentionMillis) }
+
     companion object {
+        const val COMPACT_JOB_KIND: String = "event_log.compact"
         const val RETENTION_MILLIS = 90L * 24 * 60 * 60 * 1000
     }
 }

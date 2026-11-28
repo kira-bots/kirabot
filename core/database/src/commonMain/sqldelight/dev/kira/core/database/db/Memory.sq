@@ -110,6 +110,9 @@ SELECT * FROM memory_item
 WHERE scope = 'space' AND space_id = :space_id AND status = :status
 ORDER BY pinned DESC, use_count DESC, updated_at DESC;
 
+listAllMemories:
+SELECT * FROM memory_item ORDER BY recorded_at ASC, id ASC;
+
 findActiveBySubjectPredicate:
 SELECT * FROM memory_item
 WHERE subject = :subject AND predicate = :predicate AND status = 'active'

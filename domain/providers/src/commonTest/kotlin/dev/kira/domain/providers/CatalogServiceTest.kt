@@ -147,4 +147,43 @@ class CatalogServiceTest {
         assertEquals("2026.12.15-fetched", service.current.version)
         broker.close()
     }
+
+    @Test fun rejectsCatalogRollbackAndPersistsVerifiedCatalogAcrossRestarts() = runTest {
+        val pair = Ed25519.generateKeyPair()
+        var savedBlob: Pair<ByteArray, ByteArray>? = null
+        val persistence = object : CatalogPersistence {
+            override fun load(): Pair<ByteArray, ByteArray>? = savedBlob
+            override fun save(payloadBytes: ByteArray, signatureBytes: ByteArray) {
+                savedBlob = payloadBytes.copyOf() to signatureBytes.copyOf()
+            }
+        }
+        val service1 = CatalogService(pinnedPublicKey = pair.publicKey, persistence = persistence)
+        val newer = BundledCatalog.default.copy(
+            version = "2026.12.20-r1",
+            generatedAtEpochMillis = BundledCatalog.GENERATED_AT_MILLIS + 10_000L,
+        )
+        val newerBytes = json.encodeToString(newer).encodeToByteArray()
+        val newerSig = Ed25519.sign(newerBytes, pair.secretKey)
+        assertIs<Outcome.Success<ModelCatalog>>(service1.verifyAndLoad(newerBytes, newerSig))
+        assertEquals("2026.12.20-r1", service1.current.version)
+
+        // Older validly signed catalog is rejected as a rollback (Issue #31)
+        val older = BundledCatalog.default.copy(
+            version = "2026.01.01-old",
+            generatedAtEpochMillis = BundledCatalog.GENERATED_AT_MILLIS - 10_000L,
+        )
+        val olderBytes = json.encodeToString(older).encodeToByteArray()
+        val olderSig = Ed25519.sign(olderBytes, pair.secretKey)
+        val rollback = service1.verifyAndLoad(olderBytes, olderSig)
+        assertIs<Outcome.Failure>(rollback)
+        assertIs<KiraError.Policy>(rollback.error)
+        assertEquals("2026.12.20-r1", service1.current.version)
+
+        // Fresh service instance restores the persisted verified catalog across restart
+        val service2 = CatalogService(pinnedPublicKey = pair.publicKey, persistence = persistence)
+        val restored = service2.restorePersisted()
+        assertIs<Outcome.Success<ModelCatalog>>(restored)
+        assertEquals("2026.12.20-r1", service2.current.version)
+        assertEquals(CatalogSource.FETCHED, service2.state.value.source)
+    }
 }

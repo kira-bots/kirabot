@@ -88,5 +88,8 @@ VALUES (:id, :space_id, :tool, :target_selector, :expires_at, :now, :now, :linea
 standingRulesFor:
 SELECT * FROM standing_rule WHERE tool = :tool AND (expires_at IS NULL OR expires_at > :now);
 
+listAllStandingRules:
+SELECT * FROM standing_rule ORDER BY created_at ASC, id ASC;
+
 deleteStandingRule:
 DELETE FROM standing_rule WHERE id = :id;

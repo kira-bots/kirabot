@@ -54,6 +54,7 @@ class KiraStore internal constructor(
     val t3 = T3Repository(this)
     val notifications = NotificationRepository(this)
     val settings = SettingsRepository(this)
+    val backups = BackupSnapshotOps(this)
     val events = EventLogReader(this)
     val outbox = OutboxQueue(this)
     val search = SearchService(this)
@@ -99,7 +100,7 @@ class WriteScope internal constructor(private val store: KiraStore, val now: Lon
 
     internal fun newId(): String = store.ids.next()
 
-    /** Appends one `event_log` row. Payloads carry ids, states and sizes; message text only on completion. */
+    /** Appends one `event_log` row. Payloads carry ids, states and sizes only; never user message text (Issue #29). */
     internal fun event(spaceId: String, entity: String, entityId: String, op: String, payload: JsonObject = EMPTY) {
         db.eventLogQueries.appendEvent(
             space_id = spaceId,

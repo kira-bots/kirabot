@@ -42,7 +42,7 @@ class ProviderCoreTest {
             val resolver = CredentialResolver(secrets)
             val policy = DestinationPolicy()
 
-            // Cleartext remote URL rejected unless allowCleartext = true
+            // Cleartext remote URL rejected unless allowCleartext = true AND host is local/LAN (Issue #22)
             val denied = accounts.addAccount(
                 label = "Local",
                 dialect = Dialect.OPENAI_CHAT_COMPAT,
@@ -52,6 +52,50 @@ class ProviderCoreTest {
             )
             assertIs<Outcome.Failure>(denied)
             assertIs<KiraError.Policy>(denied.error)
+
+            // Public remote host rejected even when allowCleartext = true (Issue #22)
+            val publicCleartext = accounts.addAccount(
+                label = "Public HTTP",
+                dialect = Dialect.OPENAI_CHAT_COMPAT,
+                authKind = AuthKind.API_KEY,
+                baseUrl = "http://api.openai.com/v1",
+                apiKey = "sk-test-secret-12345",
+                allowCleartext = true,
+            )
+            assertIs<Outcome.Failure>(publicCleartext)
+            assertIs<KiraError.Policy>(publicCleartext.error)
+
+            // Cloud metadata IP rejected for cleartext too
+            val metadataCleartext = accounts.addAccount(
+                label = "Metadata",
+                dialect = Dialect.OPENAI_CHAT_COMPAT,
+                authKind = AuthKind.LOCAL_NONE,
+                baseUrl = "http://169.254.169.254/v1",
+                allowCleartext = true,
+            )
+            assertIs<Outcome.Failure>(metadataCleartext)
+            assertIs<KiraError.Policy>(metadataCleartext.error)
+
+            // Private LAN and .local mDNS hosts allowed when allowCleartext = true
+            val lanOk = accounts.addAccount(
+                label = "LAN Ollama",
+                dialect = Dialect.OPENAI_CHAT_COMPAT,
+                authKind = AuthKind.LOCAL_NONE,
+                baseUrl = "http://192.168.1.20:11434",
+                allowCleartext = true,
+            )
+            assertIs<Outcome.Success<ProviderAccount>>(lanOk)
+            assertIs<Outcome.Success<Boolean>>(accounts.removeAccount(lanOk.value.id))
+
+            val mdnsOk = accounts.addAccount(
+                label = "mDNS LM Studio",
+                dialect = Dialect.OPENAI_CHAT_COMPAT,
+                authKind = AuthKind.LOCAL_NONE,
+                baseUrl = "http://macmini.local:1234",
+                allowCleartext = true,
+            )
+            assertIs<Outcome.Success<ProviderAccount>>(mdnsOk)
+            assertIs<Outcome.Success<Boolean>>(accounts.removeAccount(mdnsOk.value.id))
 
             val added = accounts.addAccount(
                 label = "OpenAI personal",

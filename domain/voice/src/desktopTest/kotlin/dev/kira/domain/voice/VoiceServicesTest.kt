@@ -198,7 +198,7 @@ class VoiceServicesTest {
             // OpenAI GA Realtime transport URL encoding & GA event parsing (Issue #11)
             val rt = OpenAiRealtimeTransport(dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.EgressLogSink { }))
             val url = rt.buildRealtimeUrl("https://proxy.example.com/openai/v1", "gpt-realtime/mini v1")
-            assertEquals("wss://proxy.example.com:443/openai/v1/realtime?model=gpt-realtime%2Fmini+v1", url)
+            assertEquals("wss://proxy.example.com:443/openai/v1/realtime?model=gpt-realtime%2Fmini%20v1", url)
             assertEquals(VoiceEvent.UserSpeechStarted, rt.parseServerEvent("""{"type":"input_audio_buffer.speech_started"}"""))
             assertIs<VoiceEvent.AssistantTextDelta>(rt.parseServerEvent("""{"type":"response.output_audio_transcript.delta","delta":"Hi","item_id":"i1"}"""))
             assertIs<VoiceEvent.ProviderUsage>(rt.parseServerEvent("""{"type":"response.done","response":{"usage":{"input_tokens":50,"output_tokens":20}}}"""))

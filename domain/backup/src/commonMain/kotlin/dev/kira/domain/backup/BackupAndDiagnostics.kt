@@ -3,10 +3,12 @@ package dev.kira.domain.backup
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.crypto.Ed25519
-import dev.kira.core.crypto.Sha256
-import dev.kira.core.crypto.Sha256.toHex
 import dev.kira.core.crypto.SymmetricCrypto
 import dev.kira.core.database.KiraStore
+import dev.kira.core.database.RestoredChecklistItem
+import dev.kira.core.database.RestoredMemoryHistory
+import dev.kira.core.database.RestoredMemorySource
+import dev.kira.core.database.RestoredMessagePart
 import dev.kira.core.logging.LogRedactor
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
@@ -20,42 +22,257 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 @Serializable
 data class BackupPayload(
     val schema: String = SCHEMA_ID,
+    val payloadVersion: Int = CURRENT_PAYLOAD_VERSION,
     val createdAt: Long,
     val spaces: List<BackupSpace>,
     val chats: List<BackupChat>,
     val messages: List<BackupMessage>,
     val memories: List<BackupMemory>,
     val notes: List<BackupNote>,
+    val attachments: List<BackupAttachment> = emptyList(),
+    val reminders: List<BackupReminder> = emptyList(),
+    val inboxItems: List<BackupInboxItem> = emptyList(),
+    val providerAccounts: List<BackupProviderAccount> = emptyList(),
+    val routes: List<BackupRoute> = emptyList(),
+    val usageRecords: List<BackupUsageRecord> = emptyList(),
+    val budgets: List<BackupBudget> = emptyList(),
+    val standingRules: List<BackupStandingRule> = emptyList(),
     val settings: Map<String, String>,
     val mcpServers: List<BackupMcpServer>,
     val t3Machines: List<BackupT3Machine>,
 ) {
     companion object {
         const val SCHEMA_ID: String = "kira-backup-v1"
+        const val CURRENT_PAYLOAD_VERSION: Int = 2
     }
 }
 
-@Serializable data class BackupSpace(val id: String, val name: String, val memoryScope: String)
-@Serializable data class BackupChat(val id: String, val spaceId: String, val title: String, val state: String)
-@Serializable data class BackupMessage(val id: String, val chatId: String, val role: String, val text: String, val clientMsgId: String)
-@Serializable data class BackupMemory(val id: String, val spaceId: String, val scope: String, val type: String, val subject: String, val predicate: String, val valueText: String, val displayText: String, val status: String)
-@Serializable data class BackupNote(val id: String, val spaceId: String, val title: String, val body: String)
+@Serializable
+data class BackupSpace(
+    val id: String,
+    val name: String,
+    val memoryScope: String,
+    val color: String? = null,
+    val instructions: String? = null,
+    val archived: Boolean = false,
+)
+
+@Serializable
+data class BackupChat(
+    val id: String,
+    val spaceId: String,
+    val title: String,
+    val state: String,
+    val titleSource: String = "user",
+    val pinned: Boolean = false,
+    val t3MachineId: String? = null,
+    val t3ProjectId: String? = null,
+    val incognito: Boolean = false,
+)
+
+@Serializable
+data class BackupMessagePart(val idx: Long, val kind: String, val body: String, val ref: String? = null)
+
+@Serializable
+data class BackupMessage(
+    val id: String,
+    val spaceId: String = "",
+    val chatId: String,
+    val parentId: String? = null,
+    val branchRootId: String? = null,
+    val versionOf: String? = null,
+    val role: String,
+    val state: String = "complete",
+    val routeId: String? = null,
+    val text: String = "",
+    val clientMsgId: String,
+    val errorCode: String? = null,
+    val parts: List<BackupMessagePart> = emptyList(),
+)
+
+@Serializable
+data class BackupMemorySource(
+    val messageId: String,
+    val quoteSpanStart: Long = 0L,
+    val quoteSpanEnd: Long = 0L,
+    val quoteText: String = "",
+    val role: String = "user",
+    val extractedByRoute: String? = null,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class BackupMemoryHistory(
+    val id: String,
+    val change: String,
+    val beforeJson: String? = null,
+    val afterJson: String? = null,
+    val reason: String? = null,
+    val at: Long = 0L,
+    val byActor: String = "auto",
+)
+
+@Serializable
+data class BackupMemory(
+    val id: String,
+    val spaceId: String,
+    val scope: String,
+    val type: String,
+    val subject: String,
+    val predicate: String,
+    val valueText: String,
+    val valueJson: String? = null,
+    val displayText: String,
+    val language: String = "en",
+    val confidence: Double = 1.0,
+    val sensitivity: String = "normal",
+    val status: String,
+    val validFrom: Long? = null,
+    val validTo: Long? = null,
+    val supersededBy: String? = null,
+    val origin: String = "auto",
+    val pinned: Boolean = false,
+    val sources: List<BackupMemorySource> = emptyList(),
+    val history: List<BackupMemoryHistory> = emptyList(),
+)
+
+@Serializable
+data class BackupChecklistItem(val id: String, val text: String, val done: Boolean, val position: Long)
+
+@Serializable
+data class BackupNote(
+    val id: String,
+    val spaceId: String,
+    val title: String,
+    val body: String,
+    val pinned: Boolean = false,
+    val checklistItems: List<BackupChecklistItem> = emptyList(),
+)
+
+@Serializable
+data class BackupAttachment(
+    val spaceId: String,
+    val sha256: String,
+    val mime: String,
+    val bytes: Long,
+    val encPath: String,
+    val width: Long? = null,
+    val height: Long? = null,
+    val pages: Long? = null,
+    val extractedTextRef: String? = null,
+)
+
+@Serializable
+data class BackupReminder(
+    val id: String,
+    val spaceId: String,
+    val title: String,
+    val notes: String = "",
+    val dueAt: Long,
+    val timezone: String,
+    val localIso: String,
+    val state: String,
+    val sourceMemoryId: String? = null,
+)
+
+@Serializable
+data class BackupInboxItem(
+    val id: String,
+    val spaceId: String,
+    val kind: String,
+    val title: String,
+    val body: String = "",
+    val deepLink: String = "kira://inbox",
+    val dedupeKey: String,
+    val priority: String = "normal",
+)
+
+@Serializable
+data class BackupProviderAccount(
+    val id: String,
+    val label: String,
+    val dialect: String,
+    val authKind: String,
+    val baseUrl: String,
+    val allowCleartext: Boolean = false,
+    val extraHeadersJson: String = "{}",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class BackupRoute(
+    val id: String,
+    val accountId: String,
+    val modelId: String,
+    val displayName: String,
+    val role: String? = null,
+    val priority: Long = 0L,
+    val enabled: Boolean = true,
+    val capabilitiesJson: String = "{}",
+    val optionsJson: String = "{}",
+)
+
+@Serializable
+data class BackupUsageRecord(
+    val id: String,
+    val spaceId: String,
+    val chatId: String? = null,
+    val runId: String? = null,
+    val accountId: String,
+    val routeId: String,
+    val modelId: String,
+    val tokensIn: Long = 0L,
+    val tokensCached: Long = 0L,
+    val tokensCacheWrite: Long = 0L,
+    val tokensOut: Long = 0L,
+    val audioInSeconds: Double = 0.0,
+    val audioOutSeconds: Double = 0.0,
+    val costMicros: Long = 0L,
+    val estimated: Boolean = false,
+    val priceVersion: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class BackupBudget(
+    val id: String,
+    val accountId: String? = null,
+    val periodKind: String = "monthly",
+    val limitMicros: Long,
+    val warnPercent: Long = 80L,
+    val blockOnExceed: Boolean = false,
+)
+
+@Serializable
+data class BackupStandingRule(
+    val id: String,
+    val spaceId: String,
+    val tool: String,
+    val targetSelector: String,
+    val expiresAt: Long? = null,
+)
+
 @Serializable data class BackupMcpServer(val id: String, val label: String, val transport: String, val endpoint: String, val authKind: String)
 @Serializable data class BackupT3Machine(val id: String, val label: String, val endpointUrl: String, val environmentId: String, val oauthClientId: String, val modeLimit: String)
 
+/**
+ * Encrypted backup archive envelope (Issue #13).
+ * Does NOT expose an unencrypted plaintext hash (`payloadSha256` removed) — XChaCha20-Poly1305 AEAD
+ * authenticates both ciphertext and header AAD directly.
+ */
 @Serializable
 data class EncryptedBackupEnvelope(
     val format: String = BackupPayload.SCHEMA_ID,
     val kdf: String = "argon2id13",
     val profile: String,
     val saltBase64: String,
-    val payloadSha256: String,
     val ciphertextBase64: String,
 )
 
 data class RestoreReport(
     val spacesRestored: Int,
     val chatsRestored: Int,
+    val messagesRestored: Int = 0,
     val memoriesRestored: Int,
     val notesRestored: Int,
     val mcpServersQuarantined: Int,
@@ -63,9 +280,14 @@ data class RestoreReport(
 )
 
 /**
- * Encrypted backup & restore (`kira-backup-v1`): Argon2id key derivation + XChaCha20-Poly1305 AEAD,
- * SHA-256 payload integrity, zero raw secrets exported, and mandatory quarantine of restored MCP servers
- * and T3 machines until the user re-approves them (T-R1-DATA-04, AT-DATA-03).
+ * Encrypted backup & atomic idempotent restore (`kira-backup-v1`, payload v2; T-R1-DATA-04, AT-DATA-03, Issue #13):
+ * - Argon2id key derivation + XChaCha20-Poly1305 AEAD with CSPRNG salt and header AAD (no plaintext hash leak).
+ * - Exports active & archived chats, user & assistant messages with all parts, active/pending/superseded
+ *   memories with provenance, sensitivity, language & history, notes + checklists, attachment metadata,
+ *   reminders, inbox items, non-secret provider accounts & routes, usage records, budgets, standing rules,
+ *   and non-device-bound settings.
+ * - Restores ATOMICALLY inside one SQLite transaction, idempotently by original ID (re-importing is a no-op
+ *   for existing records), and ALWAYS quarantines restored MCP servers and T3 machines.
  */
 @OptIn(ExperimentalEncodingApi::class)
 class BackupService(
@@ -81,57 +303,143 @@ class BackupService(
         if (passphrase.length < 8) {
             return Outcome.Failure(KiraError.InvalidRequest("backup passphrase must be at least 8 characters"))
         }
-        val spaces = store.spaces.list()
-        val chats = spaces.flatMap { store.chats.list(it.id, state = "active", limit = 10_000) }
-        val messages = chats.flatMap { chat ->
-            store.messages.list(chat.id).map { m ->
-                val text = store.messages.parts(m.id).filter { it.kind == "text" }.joinToString("\n") { it.body }
-                BackupMessage(m.id, m.chat_id, m.role, text, m.client_msg_id)
-            }
-        }
-        val memories = spaces.flatMap { sp ->
-            store.memories.listVisible(sp.id, isolatedSpace = true, status = "active").map {
-                BackupMemory(it.id, it.space_id, it.scope, it.type, it.subject, it.predicate, it.value_text, it.display_text, it.status)
-            }
-        }.distinctBy { it.id }
-        val notes = spaces.flatMap { sp ->
-            store.notes.listNotes(sp.id, limit = 10_000).map { BackupNote(it.id, it.space_id, it.title, it.body) }
-        }
-        val settings = store.settings.listAll().associate { it.key to it.value_ }
-        val mcpServers = store.mcp.listServers().map {
-            BackupMcpServer(it.id, it.label, it.transport, it.endpoint, it.auth_kind)
-        }
-        val t3Machines = store.t3.listMachines().map {
-            BackupT3Machine(it.id, it.label, it.endpoint_url, it.environment_id, it.oauth_client_id, it.mode_limit)
-        }
+        val snap = store.backups.captureSnapshot()
+        val partsByMsg = snap.messageParts.groupBy { it.message_id }
+        val sourcesByMem = snap.memorySources.groupBy { it.memory_id }
+        val historyByMem = snap.memoryHistory.groupBy { it.memory_id }
+        val checklistByNote = snap.checklistItems.groupBy { it.note_id }
+
+        val portableSettings = snap.settings.filterKeys { !isDeviceBoundSetting(it) }
 
         val payload = BackupPayload(
             createdAt = clock.nowMillis(),
-            spaces = spaces.map { BackupSpace(it.id, it.name, it.memory_scope) },
-            chats = chats.map { BackupChat(it.id, it.space_id, it.title.orEmpty(), it.state) },
-            messages = messages,
-            memories = memories,
-            notes = notes,
-            settings = settings,
-            mcpServers = mcpServers,
-            t3Machines = t3Machines,
+            spaces = snap.spaces.map {
+                BackupSpace(it.id, it.name, it.memory_scope, it.color, it.instructions, it.archived != 0L)
+            },
+            chats = snap.chats.map {
+                BackupChat(
+                    id = it.id,
+                    spaceId = it.space_id,
+                    title = it.title.orEmpty(),
+                    state = it.state,
+                    titleSource = it.title_source,
+                    pinned = it.pinned != 0L,
+                    t3MachineId = it.t3_machine_id,
+                    t3ProjectId = it.t3_project_id,
+                    incognito = it.incognito != 0L,
+                )
+            },
+            messages = snap.messages.map { m ->
+                val msgParts = partsByMsg[m.id].orEmpty().map { p ->
+                    BackupMessagePart(p.idx, p.kind, p.body, p.ref)
+                }
+                val text = msgParts.filter { it.kind == "text" }.joinToString("\n") { it.body }
+                BackupMessage(
+                    id = m.id,
+                    spaceId = m.space_id,
+                    chatId = m.chat_id,
+                    parentId = m.parent_id,
+                    branchRootId = m.branch_root_id,
+                    versionOf = m.version_of,
+                    role = m.role,
+                    state = m.state,
+                    routeId = m.route_id,
+                    text = text,
+                    clientMsgId = m.client_msg_id,
+                    errorCode = m.error_code,
+                    parts = msgParts,
+                )
+            },
+            memories = snap.memories.map { mem ->
+                BackupMemory(
+                    id = mem.id,
+                    spaceId = mem.space_id,
+                    scope = mem.scope,
+                    type = mem.type,
+                    subject = mem.subject,
+                    predicate = mem.predicate,
+                    valueText = mem.value_text,
+                    valueJson = mem.value_json,
+                    displayText = mem.display_text,
+                    language = mem.language,
+                    confidence = mem.confidence,
+                    sensitivity = mem.sensitivity,
+                    status = mem.status,
+                    validFrom = mem.valid_from,
+                    validTo = mem.valid_to,
+                    supersededBy = mem.superseded_by,
+                    origin = mem.origin,
+                    pinned = mem.pinned != 0L,
+                    sources = sourcesByMem[mem.id].orEmpty().map { s ->
+                        BackupMemorySource(s.message_id, s.quote_span_start, s.quote_span_end, s.quote_text, s.role, s.extracted_by_route, s.created_at)
+                    },
+                    history = historyByMem[mem.id].orEmpty().map { h ->
+                        BackupMemoryHistory(h.id, h.change, h.before_json, h.after_json, h.reason, h.at, h.by_actor)
+                    },
+                )
+            },
+            notes = snap.notes.map { n ->
+                BackupNote(
+                    id = n.id,
+                    spaceId = n.space_id,
+                    title = n.title,
+                    body = n.body,
+                    pinned = n.pinned != 0L,
+                    checklistItems = checklistByNote[n.id].orEmpty().map { c ->
+                        BackupChecklistItem(c.id, c.text, c.done != 0L, c.position)
+                    },
+                )
+            },
+            attachments = snap.attachments.map { a ->
+                BackupAttachment(a.space_id, a.sha256, a.mime, a.bytes, a.enc_path, a.width, a.height, a.pages, a.extracted_text_ref)
+            },
+            reminders = snap.reminders.map { r ->
+                BackupReminder(r.id, r.space_id, r.title, r.notes, r.due_at, r.timezone, r.local_iso, r.state, r.source_memory_id)
+            },
+            inboxItems = snap.inboxItems.map { i ->
+                BackupInboxItem(i.id, i.space_id, i.kind, i.title, i.body, i.deep_link, i.dedupe_key, i.priority)
+            },
+            providerAccounts = snap.providerAccounts.map { a ->
+                BackupProviderAccount(a.id, a.label, a.dialect, a.auth_kind, a.base_url, a.allow_cleartext != 0L, a.extra_headers_json, a.enabled != 0L)
+            },
+            routes = snap.routes.map { r ->
+                BackupRoute(r.id, r.account_id, r.model_id, r.display_name, r.role, r.priority, r.enabled != 0L, r.capabilities_json, r.options_json)
+            },
+            usageRecords = snap.usageRecords.map { u ->
+                BackupUsageRecord(u.id, u.space_id, u.chat_id, u.run_id, u.account_id, u.route_id, u.model_id, u.tokens_in, u.tokens_cached, u.tokens_cache_write, u.tokens_out, u.audio_in_seconds, u.audio_out_seconds, u.cost_micros, u.estimated != 0L, u.price_version, u.created_at)
+            },
+            budgets = snap.budgets.map { b ->
+                BackupBudget(b.id, b.account_id, b.period_kind, b.limit_micros, b.warn_percent, b.block_on_exceed != 0L)
+            },
+            standingRules = snap.standingRules.map { sr ->
+                BackupStandingRule(sr.id, sr.space_id, sr.tool, sr.target_selector, sr.expires_at)
+            },
+            settings = portableSettings,
+            mcpServers = snap.mcpServers.map {
+                BackupMcpServer(it.id, it.label, it.transport, it.endpoint, it.auth_kind)
+            },
+            t3Machines = snap.t3Machines.map {
+                BackupT3Machine(it.id, it.label, it.endpoint_url, it.environment_id, it.oauth_client_id, it.mode_limit)
+            },
         )
         val plainBytes = json.encodeToString(payload).encodeToByteArray()
-        val payloadHash = Sha256.digest(plainBytes).toHex()
         val salt = SecureRandomSource.random.nextBytes(SymmetricCrypto.SALT_BYTES)
+        val saltB64 = Base64.encode(salt)
         val key = SymmetricCrypto.derivePasswordKey(passphrase, salt, profile)
-        val aad = "${BackupPayload.SCHEMA_ID}:$payloadHash".encodeToByteArray()
+        val aad = headerAad(BackupPayload.SCHEMA_ID, profile.name, saltB64)
         val sealed = SymmetricCrypto.encrypt(plainBytes, key, associatedData = aad)
         val envelope = EncryptedBackupEnvelope(
             profile = profile.name,
-            saltBase64 = Base64.encode(salt),
-            payloadSha256 = payloadHash,
+            saltBase64 = saltB64,
             ciphertextBase64 = Base64.encode(sealed),
         )
         return Outcome.Success(json.encodeToString(envelope).encodeToByteArray())
     }
 
-    /** Decrypts, authenticates, verifies SHA-256, and restores into [targetStore] with MCP & T3 quarantine. */
+    /**
+     * Decrypts, authenticates, and atomically restores into [targetStore] inside a single SQLite
+     * transaction, preserving original IDs (idempotent on repeat restore) and quarantining MCP & T3.
+     */
     suspend fun restoreEncrypted(
         targetStore: KiraStore,
         archiveBytes: ByteArray,
@@ -150,92 +458,173 @@ class BackupService(
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid ciphertext"))
 
         val key = SymmetricCrypto.derivePasswordKey(passphrase, salt, profile)
-        val aad = "${BackupPayload.SCHEMA_ID}:${envelope.payloadSha256}".encodeToByteArray()
+        val aad = headerAad(envelope.format, envelope.profile, envelope.saltBase64)
         val plainBytes = SymmetricCrypto.decrypt(sealed, key, associatedData = aad)
             ?: return Outcome.Failure(KiraError.Auth("wrong passphrase or tampered backup archive"))
-        if (Sha256.digest(plainBytes).toHex() != envelope.payloadSha256) {
-            return Outcome.Failure(KiraError.Storage("backup payload checksum mismatch"))
-        }
         val payload = runCatching { json.decodeFromString<BackupPayload>(plainBytes.decodeToString()) }
             .getOrElse { return Outcome.Failure(KiraError.Storage("invalid decrypted backup JSON")) }
 
-        val spaceIdMap = mutableMapOf<String, String>()
-        val defaultSpace = targetStore.spaces.list().firstOrNull()
-        for (sp in payload.spaces) {
-            val mapped = if (defaultSpace != null && sp.name == defaultSpace.name) {
-                defaultSpace.id
-            } else {
-                targetStore.spaces.create(sp.name, sp.memoryScope).id
-            }
-            spaceIdMap[sp.id] = mapped
-        }
-        val chatIdMap = mutableMapOf<String, String>()
-        for (ch in payload.chats) {
-            val sid = spaceIdMap[ch.spaceId] ?: defaultSpace?.id ?: continue
-            val created = targetStore.chats.create(sid, ch.title)
-            chatIdMap[ch.id] = created.id
-        }
-        for (m in payload.messages) {
-            val cid = chatIdMap[m.chatId] ?: continue
-            if (m.role == "user") {
-                targetStore.messages.insertUserMessage(cid, "restore:${m.clientMsgId}", m.text)
-            }
-        }
-        for (mem in payload.memories) {
-            val sid = spaceIdMap[mem.spaceId] ?: defaultSpace?.id ?: continue
-            targetStore.memories.create(
-                spaceId = sid,
-                scope = mem.scope,
-                type = mem.type,
-                subject = mem.subject,
-                predicate = mem.predicate,
-                valueText = mem.valueText,
-                displayText = mem.displayText,
-                status = mem.status,
-            )
-        }
-        for (note in payload.notes) {
-            val sid = spaceIdMap[note.spaceId] ?: defaultSpace?.id ?: continue
-            targetStore.notes.createNote(sid, note.title, note.body)
-        }
-        payload.settings.forEach { (k, v) -> targetStore.settings.put(k, v) }
+        return try {
+            val report = targetStore.backups.restoreAtomic {
+                val spaceIdMap = mutableMapOf<String, String>()
+                val defaultSpaceId = targetStore.spaces.list().firstOrNull()?.id
+                var spacesRestored = 0
+                for (sp in payload.spaces) {
+                    val mapped = restoreSpace(sp.id, sp.name, sp.memoryScope, sp.color, sp.instructions, sp.archived)
+                    spaceIdMap[sp.id] = mapped
+                    spacesRestored++
+                }
+                fun mapSpace(oldId: String): String? = spaceIdMap[oldId] ?: defaultSpaceId
 
-        // Restored MCP servers and T3 machines are ALWAYS quarantined until the user re-approves them (AT-DATA-03)
-        for (srv in payload.mcpServers) {
-            targetStore.mcp.addServer(
-                id = targetStore.newId(),
-                label = srv.label,
-                transport = srv.transport,
-                endpoint = srv.endpoint,
-                authKind = srv.authKind,
-                secretRef = null,
-                enabled = false,
-                quarantined = true,
-            )
+                var chatsRestored = 0
+                for (ch in payload.chats) {
+                    val sid = mapSpace(ch.spaceId) ?: continue
+                    if (restoreChat(ch.id, sid, ch.title.ifEmpty { null }, ch.titleSource, ch.pinned, ch.state, ch.t3MachineId, ch.t3ProjectId, ch.incognito)) {
+                        chatsRestored++
+                    }
+                }
+
+                var messagesRestored = 0
+                val chatSpaceById = payload.chats.associate { it.id to (mapSpace(it.spaceId) ?: defaultSpaceId) }
+                for (m in payload.messages) {
+                    val sid = m.spaceId.takeIf { it.isNotEmpty() }?.let(::mapSpace) ?: chatSpaceById[m.chatId] ?: continue
+                    val parts = if (m.parts.isNotEmpty()) {
+                        m.parts.map { RestoredMessagePart(it.idx, it.kind, it.body, it.ref) }
+                    } else if (m.text.isNotEmpty()) {
+                        listOf(RestoredMessagePart(0L, "text", m.text, null))
+                    } else {
+                        emptyList()
+                    }
+                    if (restoreMessage(m.id, sid, m.chatId, m.parentId, m.branchRootId, m.versionOf, m.role, m.state, m.routeId, m.clientMsgId, m.errorCode, parts)) {
+                        messagesRestored++
+                    }
+                }
+
+                var memoriesRestored = 0
+                for (mem in payload.memories) {
+                    val sid = mapSpace(mem.spaceId) ?: continue
+                    val inserted = restoreMemory(
+                        id = mem.id,
+                        spaceId = sid,
+                        scopeKind = mem.scope,
+                        type = mem.type,
+                        subject = mem.subject,
+                        predicate = mem.predicate,
+                        valueText = mem.valueText,
+                        valueJson = mem.valueJson,
+                        displayText = mem.displayText,
+                        language = mem.language,
+                        confidence = mem.confidence,
+                        sensitivity = mem.sensitivity,
+                        status = mem.status,
+                        validFrom = mem.validFrom,
+                        validTo = mem.validTo,
+                        supersededBy = mem.supersededBy,
+                        origin = mem.origin,
+                        pinned = mem.pinned,
+                        sources = mem.sources.map { s ->
+                            RestoredMemorySource(s.messageId, s.quoteSpanStart, s.quoteSpanEnd, s.quoteText, s.role, s.extractedByRoute, s.createdAt)
+                        },
+                        history = mem.history.map { h ->
+                            RestoredMemoryHistory(h.id, h.change, h.beforeJson, h.afterJson, h.reason, h.at, h.byActor)
+                        },
+                    )
+                    if (inserted) memoriesRestored++
+                }
+
+                var notesRestored = 0
+                for (note in payload.notes) {
+                    val sid = mapSpace(note.spaceId) ?: continue
+                    val inserted = restoreNote(
+                        id = note.id,
+                        spaceId = sid,
+                        title = note.title,
+                        body = note.body,
+                        pinned = note.pinned,
+                        checklist = note.checklistItems.map { RestoredChecklistItem(it.id, it.text, it.done, it.position) },
+                    )
+                    if (inserted) notesRestored++
+                }
+
+                for (att in payload.attachments) {
+                    val sid = mapSpace(att.spaceId) ?: continue
+                    restoreAttachmentMetadata(sid, att.sha256, att.mime, att.bytes, att.encPath, att.width, att.height, att.pages, att.extractedTextRef)
+                }
+
+                for (rem in payload.reminders) {
+                    val sid = mapSpace(rem.spaceId) ?: continue
+                    restoreReminder(rem.id, sid, rem.title, rem.notes, rem.dueAt, rem.timezone, rem.localIso, rem.state, rem.sourceMemoryId)
+                }
+
+                for (item in payload.inboxItems) {
+                    val sid = mapSpace(item.spaceId) ?: continue
+                    restoreInboxItem(item.id, sid, item.kind, item.title, item.body, item.deepLink, item.dedupeKey, item.priority)
+                }
+
+                for (acc in payload.providerAccounts) {
+                    restoreProviderAccount(acc.id, acc.label, acc.dialect, acc.authKind, acc.baseUrl, acc.allowCleartext, acc.extraHeadersJson, acc.enabled)
+                }
+                for (rt in payload.routes) {
+                    restoreRoute(rt.id, rt.accountId, rt.modelId, rt.displayName, rt.role, rt.priority, rt.enabled, rt.capabilitiesJson, rt.optionsJson)
+                }
+                for (u in payload.usageRecords) {
+                    val sid = mapSpace(u.spaceId) ?: continue
+                    restoreUsageRecord(u.id, sid, u.chatId, u.runId, u.accountId, u.routeId, u.modelId, u.tokensIn, u.tokensCached, u.tokensCacheWrite, u.tokensOut, u.audioInSeconds, u.audioOutSeconds, u.costMicros, u.estimated, u.priceVersion, u.createdAt)
+                }
+                for (b in payload.budgets) {
+                    restoreBudget(b.id, b.accountId, b.periodKind, b.limitMicros, b.warnPercent, b.blockOnExceed)
+                }
+                for (sr in payload.standingRules) {
+                    val sid = mapSpace(sr.spaceId) ?: continue
+                    restoreStandingRule(sr.id, sid, sr.tool, sr.targetSelector, sr.expiresAt)
+                }
+
+                payload.settings.forEach { (k, v) ->
+                    if (!isDeviceBoundSetting(k)) restoreSetting(k, v)
+                }
+
+                // Restored MCP servers and T3 machines are ALWAYS quarantined until re-approved (AT-DATA-03)
+                var mcpQuarantined = 0
+                for (srv in payload.mcpServers) {
+                    if (restoreQuarantinedMcpServer(srv.id, srv.label, srv.transport, srv.endpoint, srv.authKind)) {
+                        mcpQuarantined++
+                    }
+                }
+                var t3Quarantined = 0
+                for (mach in payload.t3Machines) {
+                    if (restoreQuarantinedT3Machine(mach.id, mach.label, mach.endpointUrl, mach.environmentId, mach.oauthClientId, mach.modeLimit)) {
+                        t3Quarantined++
+                    }
+                }
+
+                RestoreReport(
+                    spacesRestored = spacesRestored,
+                    chatsRestored = chatsRestored,
+                    messagesRestored = messagesRestored,
+                    memoriesRestored = memoriesRestored,
+                    notesRestored = notesRestored,
+                    mcpServersQuarantined = mcpQuarantined,
+                    t3MachinesQuarantined = t3Quarantined,
+                )
+            }
+            Outcome.Success(report)
+        } catch (e: Exception) {
+            Outcome.Failure(KiraError.Storage("atomic backup restore failed: ${e::class.simpleName}"))
         }
-        for (mach in payload.t3Machines) {
-            targetStore.t3.addMachine(
-                id = targetStore.newId(),
-                label = mach.label,
-                endpointUrl = mach.endpointUrl,
-                environmentId = mach.environmentId,
-                oauthClientId = mach.oauthClientId,
-                modeLimit = mach.modeLimit,
-                secretRef = "t3/quarantined-${targetStore.newId()}",
-                status = "signed_out",
-                quarantined = true,
-            )
-        }
-        return Outcome.Success(
-            RestoreReport(
-                spacesRestored = payload.spaces.size,
-                chatsRestored = payload.chats.size,
-                memoriesRestored = payload.memories.size,
-                notesRestored = payload.notes.size,
-                mcpServersQuarantined = payload.mcpServers.size,
-                t3MachinesQuarantined = payload.t3Machines.size,
-            ),
+    }
+
+    private fun headerAad(format: String, profile: String, saltB64: String): ByteArray =
+        "$format:$profile:$saltB64".encodeToByteArray()
+
+    companion object {
+        private val DEVICE_BOUND_PREFIXES = listOf(
+            "app_lock", "biometric", "device.", "local.", "pin.", "keystore.",
         )
+
+        fun isDeviceBoundSetting(key: String): Boolean {
+            val lower = key.lowercase()
+            return DEVICE_BOUND_PREFIXES.any { lower.startsWith(it) }
+        }
     }
 }
 

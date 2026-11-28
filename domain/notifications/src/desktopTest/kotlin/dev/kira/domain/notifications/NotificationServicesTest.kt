@@ -58,10 +58,43 @@ class NotificationServicesTest {
             assertTrue(quiet.isQuietAt(1_764_547_200_000L, TimeZone.UTC)) // 00:00 UTC -> quiet
             assertFalse(quiet.isQuietAt(1_764_547_200_000L + 12 * 3_600_000L, TimeZone.UTC)) // 12:00 UTC -> not quiet
 
-            // Advance clock past first reminder -> sweepMissed promotes it to inbox
+            // Advance clock past first reminder + grace window -> sweepMissed promotes it to inbox
             nowMs = 1_764_700_000_000L
             assertTrue(reminders.sweepMissed() >= 1)
             assertTrue(store.notifications.listActiveInbox().any { it.kind == "reminder_missed" })
+
+            // Issue #30: past reminder time is rejected unless allowPast=true
+            val pastResult = reminders.create(spaceId, "Already passed", "2025-11-01T09:00:00", "UTC")
+            assertIs<Outcome.Failure>(pastResult)
+
+            // Issue #30: persisted QuietHoursPolicy is respected on every reconcile (including create/snooze)
+            QuietHoursPolicy(enabled = true, startHour = 22, endHour = 7, redactOnLockScreen = false).saveTo(store)
+            val quietRem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Late night ping", "2025-12-02T23:30:00", "UTC"),
+            ).value
+            val quietScheduled = scheduled.firstOrNull { it.id == "reminder:${quietRem.id}" }
+            assertTrue(quietScheduled != null && !quietScheduled.highPriority, "Persisted quiet hours must lower priority")
+            assertEquals("Late night ping", quietScheduled?.title, "Persisted redactOnLockScreen=false must be honored")
+
+            // Issue #30: delivered reminders and reminders inside the grace window are NEVER marked missed
+            val freshRem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Deliver me", "2025-12-02T20:00:00", "UTC"),
+            ).value
+            val graceRem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Just fired", "2025-12-02T20:00:00", "UTC"),
+            ).value
+            assertIs<Outcome.Success<Unit>>(reminders.markDelivered(freshRem.id))
+            // Advance 1 minute past due_at (inside 5-minute grace window)
+            nowMs = graceRem.due_at + 60_000L
+            reminders.sweepMissed()
+            assertEquals("delivered", store.notifications.getReminder(freshRem.id)?.state)
+            assertEquals("scheduled", store.notifications.getReminder(graceRem.id)?.state)
+
+            // Issue #30: DST/tzdb recomputation updates stale due_at during reconcile
+            store.notifications.updateReminderDueAt(graceRem.id, graceRem.due_at - 3_600_000L)
+            nowMs = graceRem.due_at - 7_200_000L
+            assertIs<Outcome.Success<Int>>(reconciler.reconcile())
+            assertEquals(graceRem.due_at, store.notifications.getReminder(graceRem.id)?.due_at)
 
             // Commitment memory -> NudgeService offers opt-in nudge, never auto-schedules a reminder
             val memService = MemoryService(store)

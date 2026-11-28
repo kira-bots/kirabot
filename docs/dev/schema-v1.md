@@ -35,8 +35,8 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 
 | Column | Type | Not null | Default | Primary key |
 | --- | --- | --- | --- | --- |
-| `sha256` | TEXT | yes |  | 1 |
-| `space_id` | TEXT | yes |  |  |
+| `sha256` | TEXT | yes |  | 2 |
+| `space_id` | TEXT | yes |  | 1 |
 | `mime` | TEXT | yes |  |  |
 | `bytes` | INTEGER | yes |  |  |
 | `enc_path` | TEXT | yes |  |  |

@@ -10,9 +10,12 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.wireValueOf
+import dev.kira.core.net.AddressClass
+import dev.kira.core.net.AddressClassifier
 import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.IpAddress
 import dev.kira.core.net.Origin
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStore
@@ -121,10 +124,17 @@ class AccountRepository(
             val origin = Origin.parse(baseUrl) ?: return@withContext Outcome.Failure(
                 KiraError.InvalidRequest("invalid provider base URL"),
             )
-            if (origin.isCleartext && !allowCleartext) {
-                return@withContext Outcome.Failure(
-                    KiraError.Policy("cleartext HTTP is allowed only for user-declared local servers"),
-                )
+            if (origin.isCleartext) {
+                if (!allowCleartext) {
+                    return@withContext Outcome.Failure(
+                        KiraError.Policy("cleartext HTTP is allowed only for user-declared local servers"),
+                    )
+                }
+                if (!isLocalOrPrivateHost(origin.host)) {
+                    return@withContext Outcome.Failure(
+                        KiraError.Policy("cleartext HTTP is prohibited for public remote hosts; use HTTPS"),
+                    )
+                }
             }
             if (authKind != AuthKind.LOCAL_NONE && apiKey.isNullOrBlank()) {
                 return@withContext Outcome.Failure(KiraError.Auth("API key is required for ${authKind.wire}"))
@@ -347,6 +357,20 @@ class RouteSelector(
             return Outcome.Success(cheapest)
         }
         return Outcome.Success(candidates.minBy { it.route.priority })
+    }
+}
+
+/**
+ * True only for loopback, RFC 1918 private LAN, IPv6 ULA (`fc00::/7`), `localhost`, or `.local` mDNS hosts
+ * (Issue #22). Public remote hosts and cloud metadata link-local addresses (`169.254.169.254`) return false.
+ */
+fun isLocalOrPrivateHost(host: String): Boolean {
+    val clean = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+    if (clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
+    val ip = IpAddress.parse(clean) ?: return false
+    return when (AddressClassifier.classify(ip)) {
+        AddressClass.LOOPBACK, AddressClass.PRIVATE, AddressClass.UNIQUE_LOCAL -> true
+        else -> false
     }
 }
 

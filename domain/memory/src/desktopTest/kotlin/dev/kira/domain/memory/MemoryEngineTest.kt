@@ -4,10 +4,26 @@ import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MemoryScope
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.CapabilitySet
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.ResolvedRoute
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
 import kotlin.test.Test
@@ -110,11 +126,92 @@ class MemoryEngineTest {
             assertFalse(GroundingChecker.hasUngroundedRecallClaim("You told me [m:${mShared.id}] you live in Cairo."))
 
             // Transactional forget removes item, FTS row, embedding, and logs content-free deletion_log
-            assertIs<Outcome.Success<Boolean>>(service.forget(mShared.id))
+            // First verify space-scoped forget rejects cross-space deletion from isolatedSpace (Issue #14)
+            val deniedCrossSpace = service.forget(isolatedSpace, mShared.id)
+            assertIs<Outcome.Failure>(deniedCrossSpace)
+            assertIs<KiraError.Policy>(deniedCrossSpace.error)
+            assertEquals(1, service.listActive(sharedSpace).size)
+
+            assertIs<Outcome.Success<Boolean>>(service.forget(sharedSpace, mShared.id))
             assertTrue(service.listActive(sharedSpace).isEmpty())
             assertTrue(retriever.retrieve(sharedSpace, query = "القاهره", queryEmbedding = "emb-1" to vec).isEmpty())
             assertTrue(store.memories.listEmbeddings("memory", "emb-1").isEmpty())
             assertEquals(1, store.memories.deletionRecords(mShared.id).size)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun automaticExtractorRejectsUngroundedQuotesEscalatesSensitivityAndCanonicalizesPredicates() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-auto-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+
+            // Scripted Fast model emitting EN + Arabic candidates including an ungrounded fabrication,
+            // a mislabelled sensitive medical fact (model claims "normal"), and a paraphrase contradiction
+            val responses = ArrayDeque<String>()
+            responses.addLast(
+                """{"candidates":[
+                  {"op":"ADD","type":"fact","subject":"user","predicate":"lives in","value":"Cairo","quote":"I live in Cairo and love coding","language":"en","sensitivity":"normal","confidence":0.95},
+                  {"op":"ADD","type":"fact","subject":"user","predicate":"lives in","value":"Paris","quote":"I live","language":"en","sensitivity":"normal","confidence":0.99},
+                  {"op":"ADD","type":"fact","subject":"user","predicate":"health","value":"type 2 diabetes","quote":"diagnosed with type 2 diabetes","language":"en","sensitivity":"normal","confidence":0.92},
+                  {"op":"ADD","type":"preference","subject":"user","predicate":"language","value":"العربية","quote":"أفضل التحدث باللغة العربية","language":"ar","sensitivity":"normal","confidence":0.90}
+                ]}""",
+            )
+            responses.addLast(
+                """{"candidates":[
+                  {"op":"SUPERSEDE","type":"fact","subject":"me","predicate":"home city","value":"Alexandria","quote":"I moved to Alexandria this month","language":"en","sensitivity":"normal","confidence":0.94}
+                ]}""",
+            )
+
+            val fakeInference = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override fun stream(request: InferenceRequest) = flow {
+                    emit(InferenceEvent.TextDelta(responses.removeFirst()))
+                    emit(InferenceEvent.Completed(TokenUsage(10, 0, 0, 20), StopReason.END_TURN))
+                }
+            }
+            val route = ResolvedRoute(
+                route = ProviderRoute(RouteId("r-fast"), ProviderAccountId("a1"), "gpt-4.1-mini", "Fast", ModelRole.FAST, 0, true, createdAt = 0L, updatedAt = 0L),
+                account = ProviderAccount(ProviderAccountId("a1"), "OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", false, null, emptyMap(), true, null, 0L, 0L),
+                capabilities = CapabilitySet(),
+                pricing = null,
+            )
+
+            val extractor = AutomaticMemoryExtractor(fakeInference, processor, service)
+            val turn1 = listOf(
+                UserTurnSample("m1", "I live in Cairo and love coding. I was diagnosed with type 2 diabetes."),
+                UserTurnSample("m2", "أفضل التحدث باللغة العربية في العمل"),
+            )
+            val r1 = assertIs<Outcome.Success<List<ExtractionOutcome>>>(extractor.extractAfterTurn(spaceId, route, turn1)).value
+
+            // "I live" -> "Paris" MUST be rejected as unverified_quote
+            val rejected = r1.filterIsInstance<ExtractionOutcome.Rejected>()
+            assertEquals(1, rejected.size)
+            assertEquals("unverified_quote", rejected.single().reason)
+            assertEquals("Paris", rejected.single().candidate.value)
+
+            // Diabetes was labelled "normal" by the model, yet independent SensitivityClassifier MUST force pending_confirmation!
+            val pending = service.listPendingConfirmation(spaceId)
+            assertEquals(1, pending.size)
+            assertEquals("type 2 diabetes", pending.single().valueText)
+            assertEquals(MemorySensitivity.SENSITIVE, pending.single().sensitivity)
+
+            // Active memories: Cairo + العربية
+            val active1 = service.listActive(spaceId)
+            assertEquals(setOf("Cairo", "العربية"), active1.map { it.valueText }.toSet())
+
+            // Turn 2: paraphrase ("home city" / subject="me") MUST supersede ("lives in" / subject="user")!
+            val turn2 = listOf(UserTurnSample("m3", "I moved to Alexandria this month"))
+            assertIs<Outcome.Success<List<ExtractionOutcome>>>(extractor.extractAfterTurn(spaceId, route, turn2))
+            val active2 = service.listActive(spaceId)
+            assertEquals(setOf("Alexandria", "العربية"), active2.map { it.valueText }.toSet())
+            assertTrue(active2.none { it.valueText == "Cairo" })
         } finally {
             store.close()
             dir.deleteRecursively()

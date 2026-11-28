@@ -36,10 +36,17 @@ data class CatalogState(
  * RFC 8032 test vector) and the detached Ed25519 signature verifies. When [pinnedPublicKey] is null,
  * remote verification fails closed and the bundled catalog stays active.
  */
+/** Optional persistence hook so verified remote catalogs survive app restarts (Issue #31). */
+interface CatalogPersistence {
+    fun load(): Pair<ByteArray, ByteArray>?
+    fun save(payloadBytes: ByteArray, signatureBytes: ByteArray)
+}
+
 class CatalogService(
     private val pinnedPublicKey: ByteArray?,
     private val clock: KiraClock = KiraClock.System,
     bundled: ModelCatalog = BundledCatalog.default,
+    private val persistence: CatalogPersistence? = null,
 ) {
     init {
         if (pinnedPublicKey != null) {
@@ -93,8 +100,21 @@ class CatalogService(
         if (parsed.models.isEmpty()) {
             return Outcome.Failure(KiraError.InvalidRequest("catalog contains no models"))
         }
+        val active = _state.value.catalog
+        if (parsed.generatedAtEpochMillis < active.generatedAtEpochMillis) {
+            return Outcome.Failure(
+                KiraError.Policy("catalog rollback rejected: candidate timestamp ${parsed.generatedAtEpochMillis} < active ${active.generatedAtEpochMillis}"),
+            )
+        }
         _state.value = makeState(parsed, CatalogSource.FETCHED)
+        runCatching { persistence?.save(payloadBytes, rawSig) }
         return Outcome.Success(parsed)
+    }
+
+    /** Verifies and loads any previously persisted remote catalog on startup (Issue #31). */
+    suspend fun restorePersisted(): Outcome<ModelCatalog>? {
+        val saved = persistence?.load() ?: return null
+        return verifyAndLoad(saved.first, saved.second)
     }
 
     /**

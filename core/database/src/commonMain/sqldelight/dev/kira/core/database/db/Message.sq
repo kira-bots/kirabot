@@ -33,7 +33,7 @@ CREATE TABLE message_part (
 );
 
 CREATE TABLE attachment (
-    sha256 TEXT NOT NULL PRIMARY KEY,
+    sha256 TEXT NOT NULL,
     space_id TEXT NOT NULL,
     mime TEXT NOT NULL,
     bytes INTEGER NOT NULL,
@@ -45,7 +45,8 @@ CREATE TABLE attachment (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    PRIMARY KEY (space_id, sha256)
 );
 
 insertMessage:
@@ -95,10 +96,13 @@ SELECT coalesce(max(idx), -1) FROM message_part WHERE message_id = :message_id;
 insertAttachment:
 INSERT INTO attachment(sha256, space_id, mime, bytes, enc_path, width, height, pages, extracted_text_ref, created_at, updated_at, lineage_id, epoch)
 VALUES (:sha256, :space_id, :mime, :bytes, :enc_path, :width, :height, :pages, NULL, :now, :now, :lineage_id, :epoch)
-ON CONFLICT(sha256) DO NOTHING;
+ON CONFLICT(space_id, sha256) DO NOTHING;
 
 getAttachment:
-SELECT * FROM attachment WHERE sha256 = :sha256;
+SELECT * FROM attachment WHERE sha256 = :sha256 LIMIT 1;
+
+getAttachmentInSpace:
+SELECT * FROM attachment WHERE space_id = :space_id AND sha256 = :sha256;
 
 listAttachmentsInSpace:
 SELECT * FROM attachment WHERE space_id = :space_id ORDER BY created_at DESC;
@@ -109,8 +113,21 @@ UPDATE attachment SET extracted_text_ref = :extracted_text_ref, pages = :pages, 
 unreferencedAttachments:
 SELECT a.* FROM attachment a
 WHERE NOT EXISTS (
-    SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256
+    SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256 AND p.space_id = a.space_id
 );
+
+unreferencedAttachmentsBefore:
+SELECT a.* FROM attachment a
+WHERE a.created_at <= :cutoff
+  AND NOT EXISTS (
+      SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256 AND p.space_id = a.space_id
+  );
+
+countAttachmentRows:
+SELECT count(*) FROM attachment WHERE sha256 = :sha256;
 
 deleteAttachment:
 DELETE FROM attachment WHERE sha256 = :sha256;
+
+deleteAttachmentInSpace:
+DELETE FROM attachment WHERE space_id = :space_id AND sha256 = :sha256;

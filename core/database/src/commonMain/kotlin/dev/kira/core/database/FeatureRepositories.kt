@@ -247,6 +247,10 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         db.notificationsQueries.updateReminderState(state, now, id)
     }
 
+    fun updateReminderDueAt(id: String, dueAt: Long) = store.write {
+        db.notificationsQueries.updateReminderDueAt(dueAt, now, id)
+    }
+
     fun snoozeReminder(id: String, newDueAt: Long, newLocalIso: String) = store.write {
         db.notificationsQueries.snoozeReminder(newDueAt, newLocalIso, now, id)
     }

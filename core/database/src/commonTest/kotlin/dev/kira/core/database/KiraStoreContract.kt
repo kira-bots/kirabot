@@ -98,10 +98,73 @@ abstract class KiraStoreContract {
             val messageEvents = store.events.forEntity("message", reply.id).map { it.op }
             assertEquals(listOf("create", "checkpoint", "checkpoint", "state"), messageEvents)
             val final = store.events.forEntity("message", reply.id).last().payload_json
-            assertTrue(final.contains("Hi there"), "the completion event carries the final parts")
+            assertFalse(final.contains("Hi there"), "event_log must not store user/assistant message text (Issue #29)")
+            assertTrue(final.contains("part_count"), "completion event records part count metadata")
+            assertTrue(final.contains("body_bytes"), "completion event records byte size metadata")
+            val userCreateEvent = store.events.forEntity("message", user.id).first().payload_json
+            assertFalse(userCreateEvent.contains("hello"), "user create event must not store plaintext message")
             store.events.forEntity("message", reply.id).forEach {
                 assertEquals(store.identity.lineageId, it.lineage_id)
                 assertEquals(space.id, it.space_id)
+            }
+        } finally {
+            store.close()
+            cleanUp()
+        }
+    }
+
+    @Test fun purgedChatLeavesZeroUserContentAcrossAllTables() = runTest {
+        val store = openStore().store
+        try {
+            val sentinel = "SENTINEL_SECRET_PURGE_99482"
+            val space = store.spaces.list().single()
+            val chat = store.chats.create(space.id, title = "Temp $sentinel")
+            val user = store.messages.insertUserMessage(chat.id, "purge-u", "My note $sentinel").message
+            assertTrue(store.messages.transition(user.id, "sending", "complete"))
+            val reply = store.messages.startAssistant(chat.id, user.id, "route-1", "purge-a")
+            store.messages.checkpoint(reply.id, 0, "text", "Reply $sentinel")
+            assertTrue(store.messages.transition(reply.id, "streaming", "complete"))
+
+            store.chats.trash(chat.id)
+            assertEquals(1, store.chats.purgeTrashed(Long.MAX_VALUE))
+
+            // FTS search must return zero hits
+            assertTrue(store.search.search(SearchQuery(spaceId = space.id, text = sentinel)).isEmpty())
+
+            // Scan every non-virtual table in SQLite for the sentinel string (Issue #29)
+            val tables = store.rawDriver().executeQuery(
+                identifier = null,
+                sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'",
+                mapper = { cursor ->
+                    val out = mutableListOf<String>()
+                    while (cursor.next().value) out += cursor.getString(0)!!
+                    QueryResult.Value(out)
+                },
+                parameters = 0,
+            ).value
+            for (table in tables) {
+                val cols = store.rawDriver().executeQuery(
+                    identifier = null,
+                    sql = "PRAGMA table_info('$table')",
+                    mapper = { cursor ->
+                        val out = mutableListOf<String>()
+                        while (cursor.next().value) out += cursor.getString(1)!!
+                        QueryResult.Value(out)
+                    },
+                    parameters = 0,
+                ).value
+                for (col in cols) {
+                    val hits = store.rawDriver().executeQuery(
+                        identifier = null,
+                        sql = "SELECT count(*) FROM \"$table\" WHERE CAST(\"$col\" AS TEXT) LIKE ?",
+                        mapper = { cursor ->
+                            cursor.next()
+                            QueryResult.Value(cursor.getLong(0) ?: 0L)
+                        },
+                        parameters = 1,
+                    ) { bindString(0, "%$sentinel%") }.value
+                    assertEquals(0L, hits, "Purged chat content leaked in table=$table column=$col")
+                }
             }
         } finally {
             store.close()

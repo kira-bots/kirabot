@@ -8,7 +8,7 @@ CREATE TABLE reminder (
     due_at INTEGER NOT NULL,
     timezone TEXT NOT NULL,
     local_iso TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'scheduled' CHECK (state IN ('scheduled', 'snoozed', 'done', 'missed', 'cancelled')),
+    state TEXT NOT NULL DEFAULT 'scheduled' CHECK (state IN ('scheduled', 'snoozed', 'delivered', 'done', 'missed', 'cancelled')),
     snooze_count INTEGER NOT NULL DEFAULT 0,
     source_memory_id TEXT,
     created_at INTEGER NOT NULL,
@@ -58,6 +58,9 @@ SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') ORDER BY due_at A
 
 updateReminderState:
 UPDATE reminder SET state = :state, updated_at = :now WHERE id = :id;
+
+updateReminderDueAt:
+UPDATE reminder SET due_at = :due_at, updated_at = :now WHERE id = :id;
 
 snoozeReminder:
 UPDATE reminder SET due_at = :due_at, local_iso = :local_iso, state = 'snoozed', snooze_count = snooze_count + 1, updated_at = :now WHERE id = :id;

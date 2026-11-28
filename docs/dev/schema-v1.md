@@ -78,6 +78,17 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 
 - `CREATE INDEX chat_by_space ON chat(space_id, state, pinned DESC, updated_at DESC)`
 
+## `deletion_log`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `owner_kind` | TEXT | yes |  |  |
+| `owner_id` | TEXT | yes |  |  |
+| `at` | INTEGER | yes |  |  |
+
+- `CREATE INDEX deletion_log_by_owner ON deletion_log(owner_kind, owner_id)`
+
 ## `effect`
 
 | Column | Type | Not null | Default | Primary key |
@@ -101,6 +112,21 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 
 - `CREATE INDEX effect_by_state ON effect(state)`
 
+## `embedding`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `owner_kind` | TEXT | yes |  | 1 |
+| `owner_id` | TEXT | yes |  | 2 |
+| `model_id` | TEXT | yes |  | 3 |
+| `dims` | INTEGER | yes |  |  |
+| `scale` | REAL | yes |  |  |
+| `vec` | BLOB | yes |  |  |
+| `content_hash` | TEXT | yes | `''` |  |
+| `created_at` | INTEGER | yes |  |  |
+
+- `CREATE INDEX embedding_by_kind_model ON embedding(owner_kind, model_id)`
+
 ## `event_log`
 
 | Column | Type | Not null | Default | Primary key |
@@ -117,6 +143,83 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 
 - `CREATE INDEX event_log_by_entity ON event_log(entity, entity_id)`
 - `CREATE INDEX event_log_by_time ON event_log(created_at)`
+
+## `memory_fts` (virtual, fts5)
+
+Columns: `body_norm`
+
+## `memory_history`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `memory_id` | TEXT | yes |  |  |
+| `change` | TEXT | yes |  |  |
+| `before_json` | TEXT |  |  |  |
+| `after_json` | TEXT |  |  |  |
+| `reason` | TEXT |  |  |  |
+| `at` | INTEGER | yes |  |  |
+| `by_actor` | TEXT | yes |  |  |
+
+- `CREATE INDEX memory_history_by_memory ON memory_history(memory_id, at)`
+
+## `memory_item`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes |  |  |
+| `scope` | TEXT | yes |  |  |
+| `type` | TEXT | yes |  |  |
+| `subject` | TEXT | yes |  |  |
+| `predicate` | TEXT | yes |  |  |
+| `value_text` | TEXT | yes |  |  |
+| `value_json` | TEXT |  |  |  |
+| `display_text` | TEXT | yes |  |  |
+| `language` | TEXT | yes | `'en'` |  |
+| `confidence` | REAL | yes | `1.0` |  |
+| `sensitivity` | TEXT | yes | `'normal'` |  |
+| `status` | TEXT | yes | `'active'` |  |
+| `valid_from` | INTEGER |  |  |  |
+| `valid_to` | INTEGER |  |  |  |
+| `recorded_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `superseded_by` | TEXT |  |  |  |
+| `origin` | TEXT | yes | `'auto'` |  |
+| `pinned` | INTEGER | yes | `0` |  |
+| `last_used_at` | INTEGER |  |  |  |
+| `use_count` | INTEGER | yes | `0` |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+- `CREATE INDEX memory_item_by_space_status ON memory_item(space_id, status)`
+- `CREATE INDEX memory_item_by_subject_pred ON memory_item(subject, predicate, status)`
+
+## `memory_search`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `doc_id` | INTEGER |  |  | 1 |
+| `memory_id` | TEXT | yes |  |  |
+| `space_id` | TEXT | yes |  |  |
+| `scope` | TEXT | yes |  |  |
+| `status` | TEXT | yes |  |  |
+| `body_norm` | TEXT | yes |  |  |
+
+- `CREATE INDEX memory_search_by_space ON memory_search(space_id)`
+
+## `memory_source`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `memory_id` | TEXT | yes |  | 1 |
+| `message_id` | TEXT | yes |  | 2 |
+| `quote_span_start` | INTEGER | yes | `0` |  |
+| `quote_span_end` | INTEGER | yes | `0` |  |
+| `quote_text` | TEXT | yes | `''` |  |
+| `role` | TEXT | yes |  |  |
+| `extracted_by_route` | TEXT |  |  |  |
+| `created_at` | INTEGER | yes |  |  |
 
 ## `message`
 
@@ -345,6 +448,9 @@ Columns: `body_norm`
 
 ## Triggers
 
+- `memory_search_ad` on `memory_search`
+- `memory_search_ai` on `memory_search`
+- `memory_search_au` on `memory_search`
 - `message_search_ad` on `message_search`
 - `message_search_ai` on `message_search`
 - `message_search_au` on `message_search`

@@ -1,0 +1,202 @@
+package dev.kira.domain.memory
+
+import dev.kira.core.common.ArabicNormalizer
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.model.Message
+import dev.kira.core.model.SpaceId
+import kotlin.math.pow
+
+data class RetrievedMemory(
+    val item: MemoryItem,
+    val rrfScore: Double,
+    val vectorScore: Float?,
+    val ftsRank: Int?,
+)
+
+/**
+ * Hybrid RRF (k=60) retriever combining `memory_fts` and int8 cosine [VectorIndex], with priors,
+ * 90-day recency decay for `context`, pinned boost, and relevance thresholding
+ * (T-R1-MEM-03, memory plan §5, AT-AMEM-04).
+ */
+class HybridRetriever(
+    private val store: KiraStore,
+    private val memoryService: MemoryService,
+    private val vectorIndex: VectorIndex,
+    private val clock: KiraClock = KiraClock.System,
+) {
+    fun retrieve(
+        spaceId: SpaceId,
+        query: String,
+        queryEmbedding: Pair<String, FloatArray>? = null,
+        includeSuperseded: Boolean = false,
+        boostTypes: Set<MemoryType> = emptySet(),
+        maxResults: Int = DEFAULT_MAX_RESULTS,
+    ): List<RetrievedMemory> {
+        val isolated = memoryService.isIsolated(spaceId)
+        val ftsHits = store.memories.searchFts(spaceId.value, isolated, query, includeSuperseded, limit = 30)
+        val visibleIds = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
+            .mapTo(mutableSetOf()) { it.id }
+            .apply {
+                if (includeSuperseded) {
+                    store.memories.listVisible(spaceId.value, isolated, MemoryStatus.SUPERSEDED.wire).forEach { add(it.id) }
+                }
+            }
+
+        val vecHits = if (queryEmbedding != null) {
+            vectorIndex.search("memory", queryEmbedding.first, queryEmbedding.second, allowedIds = visibleIds, limit = 30)
+        } else {
+            emptyList()
+        }
+
+        val ftsRankById = ftsHits.mapIndexed { idx, h -> h.memoryId to (idx + 1) }.toMap()
+        val vecRankById = vecHits.mapIndexed { idx, h -> h.ownerId to (idx + 1) }.toMap()
+        val vecScoreById = vecHits.associate { it.ownerId to it.score }
+
+        val candidateIds = (ftsRankById.keys + vecRankById.keys).filter { it in visibleIds }
+        val now = clock.nowMillis()
+
+        val scored = candidateIds.mapNotNull { id ->
+            val item = store.memories.get(id)?.toDomain() ?: return@mapNotNull null
+            val ftsRank = ftsRankById[id]
+            val vecRank = vecRankById[id]
+            val vecScore = vecScoreById[id]
+
+            // Relevance threshold (memory plan §5): vector cosine >= 0.35 OR FTS top 3
+            val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || (ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK)
+            if (!passesThreshold) return@mapNotNull null
+
+            var rrf = 0.0
+            if (ftsRank != null) rrf += 1.0 / (RRF_K + ftsRank)
+            if (vecRank != null) rrf += 1.0 / (RRF_K + vecRank)
+            if (item.type in boostTypes) rrf *= 1.15
+            if (item.pinned) rrf *= 1.25
+            if (item.type == MemoryType.CONTEXT) {
+                val ageDays = maxOf(0.0, (now - item.updatedAt) / 86_400_000.0)
+                rrf *= 0.5.pow(ageDays / CONTEXT_HALF_LIFE_DAYS)
+            }
+            RetrievedMemory(item = item, rrfScore = rrf, vectorScore = vecScore, ftsRank = ftsRank)
+        }.sortedByDescending { it.rrfScore }
+
+        return scored.take(maxResults)
+    }
+
+    companion object {
+        const val RRF_K: Double = 60.0
+        const val DEFAULT_MAX_RESULTS: Int = 8
+        const val MIN_VECTOR_COSINE: Float = 0.35f
+        const val MAX_FTS_FALLBACK_RANK: Int = 3
+        const val CONTEXT_HALF_LIFE_DAYS: Double = 90.0
+    }
+}
+
+/** Builds the stable ≤ 300-token always-on profile block (memory plan §5 & §6). */
+object ProfileBlockBuilder {
+    private val PROFILE_TYPES = setOf(MemoryType.PREFERENCE, MemoryType.INSTRUCTION, MemoryType.FACT)
+    private const val MAX_ITEMS = 12
+    private const val MAX_CHARS = 1_200 // ~300 tokens
+
+    fun build(activeMemories: List<MemoryItem>): String {
+        val selected = activeMemories
+            .filter { it.type in PROFILE_TYPES && (it.pinned || it.useCount > 0 || it.origin == MemoryOrigin.EXPLICIT) }
+            .sortedWith(compareByDescending<MemoryItem> { it.pinned }.thenByDescending { it.useCount }.thenBy { it.id })
+            .take(MAX_ITEMS)
+        if (selected.isEmpty()) return ""
+        return buildString {
+            appendLine("## User Profile")
+            for (item in selected) {
+                val line = "- [m:${item.id}] ${item.displayText}"
+                if (length + line.length + 1 > MAX_CHARS) break
+                appendLine(line)
+            }
+        }.trimEnd()
+    }
+}
+
+data class AssembledContext(
+    val systemPrompt: String,
+    val historyMessages: List<Message>,
+    val retrievedContextBlock: String?,
+    val estimatedTokens: Int,
+)
+
+/**
+ * Cache-friendly 7-layer context assembler (T-R1-MEM-03, memory plan §6, AT-TOK-01/04):
+ * keeps Layers 1–5 prefix-stable (system + profile + rolling summary + append-only history),
+ * placing per-turn retrieved context last (Layer 6) so retrieval never invalidates provider prefix caches.
+ */
+object ContextAssembler {
+    private const val CORE_SYSTEM_PROMPT =
+        "You are Kira, a private personal assistant. Answer accurately in the user's language (English or Arabic). " +
+            "When referring to a remembered user fact, cite its memory ID in brackets like [m:<id>]. " +
+            "Never invent memories you do not have."
+
+    fun assemble(
+        spaceInstructions: String?,
+        profileBlock: String,
+        rollingSummary: String?,
+        recentHistory: List<Message>,
+        retrievedMemories: List<RetrievedMemory>,
+        historySnippets: List<String> = emptyList(),
+    ): AssembledContext {
+        val system = buildString {
+            appendLine(CORE_SYSTEM_PROMPT)
+            if (profileBlock.isNotBlank()) {
+                appendLine()
+                appendLine(profileBlock)
+            }
+            if (!spaceInstructions.isNullOrBlank()) {
+                appendLine()
+                appendLine("## Space Instructions")
+                appendLine(spaceInstructions.trim())
+            }
+            if (!rollingSummary.isNullOrBlank()) {
+                appendLine()
+                appendLine("## Earlier Conversation Summary")
+                appendLine(rollingSummary.trim())
+            }
+        }.trimEnd()
+
+        val retrieved = buildString {
+            if (retrievedMemories.isNotEmpty()) {
+                appendLine("## Retrieved Memories")
+                retrievedMemories.forEach { hit ->
+                    appendLine("- [m:${hit.item.id}] ${hit.item.displayText}")
+                }
+            }
+            if (historySnippets.isNotEmpty()) {
+                if (isNotEmpty()) appendLine()
+                appendLine("## Relevant Past Excerpts")
+                historySnippets.take(5).forEach { snippet ->
+                    appendLine("- ${snippet.take(480)}")
+                }
+            }
+        }.trimEnd().takeIf { it.isNotEmpty() }
+
+        val totalChars = system.length + recentHistory.sumOf { it.text.length } + (retrieved?.length ?: 0)
+        return AssembledContext(
+            systemPrompt = system,
+            historyMessages = recentHistory,
+            retrievedContextBlock = retrieved,
+            estimatedTokens = (totalChars / 4).coerceAtLeast(1),
+        )
+    }
+}
+
+/**
+ * Grounding post-check (memory plan §5, M-06): flags replies that claim "you told me / you said / قلت لي"
+ * without citing any `[m:<id>]` provenance reference.
+ */
+object GroundingChecker {
+    private val RECALL_CLAIM_PATTERNS = listOf(
+        "you told me", "you said", "you mentioned", "earlier you", "you prefer",
+        "قلت لي", "قلتلي", "ذكرت لي", "اخبرتني",
+    )
+    private val CITATION_REGEX = Regex("""\[m:[A-Za-z0-9_-]+\]""")
+
+    fun hasUngroundedRecallClaim(replyText: String): Boolean {
+        if (CITATION_REGEX.containsMatchIn(replyText)) return false
+        val norm = ArabicNormalizer.normalizeText(replyText)
+        return RECALL_CLAIM_PATTERNS.any { it in norm }
+    }
+}

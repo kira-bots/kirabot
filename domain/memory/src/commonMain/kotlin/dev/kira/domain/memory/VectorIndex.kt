@@ -1,0 +1,191 @@
+package dev.kira.domain.memory
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.crypto.Sha256
+import dev.kira.core.database.KiraStore
+import dev.kira.core.model.Outcome
+import dev.kira.domain.providers.CapabilityRequirements
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.RouteSelector
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+data class QuantizedVector(
+    val scale: Double,
+    val bytes: ByteArray,
+)
+
+/**
+ * Per-vector symmetric int8 quantization (`-127..127`) for compact storage and fast brute-force cosine scans
+ * (T-R1-MEM-04, memory plan §2: 50k x 512-dim ≈ 25 MB, target ≤ 40 ms).
+ */
+object Int8Quantizer {
+    fun quantize(vector: FloatArray): QuantizedVector {
+        var maxAbs = 0f
+        for (v in vector) {
+            val a = abs(v)
+            if (a > maxAbs) maxAbs = a
+        }
+        if (maxAbs == 0f) {
+            return QuantizedVector(scale = 1.0, bytes = ByteArray(vector.size))
+        }
+        val scale = maxAbs / 127.0
+        val inv = (127.0 / maxAbs).toFloat()
+        val out = ByteArray(vector.size) { i ->
+            (vector[i] * inv).roundToInt().coerceIn(-127, 127).toByte()
+        }
+        return QuantizedVector(scale = scale, bytes = out)
+    }
+
+    fun dequantize(q: QuantizedVector): FloatArray =
+        FloatArray(q.bytes.size) { i -> (q.bytes[i].toInt() * q.scale).toFloat() }
+
+    /** Exact cosine similarity between a float query vector and a quantized int8 vector (scale cancels out). */
+    fun cosine(query: FloatArray, queryNorm: Float, targetBytes: ByteArray, targetIntNorm: Float): Float {
+        if (queryNorm == 0f || targetIntNorm == 0f || query.size != targetBytes.size) return 0f
+        var dot = 0f
+        for (i in query.indices) {
+            dot += query[i] * targetBytes[i].toInt()
+        }
+        return dot / (queryNorm * targetIntNorm)
+    }
+
+    fun normFloat(v: FloatArray): Float {
+        var sum = 0.0
+        for (x in v) sum += x * x
+        return sqrt(sum).toFloat()
+    }
+
+    fun normInt8(v: ByteArray): Float {
+        var sum = 0L
+        for (b in v) {
+            val i = b.toLong()
+            sum += i * i
+        }
+        return sqrt(sum.toDouble()).toFloat()
+    }
+}
+
+data class VectorHit(
+    val ownerId: String,
+    val score: Float,
+)
+
+/**
+ * Lazy-loaded in-memory int8 vector matrix backed by `embedding` table (T-R1-MEM-04).
+ * Switch criterion to `sqlite-vec`: > 200k vectors or p95 scan > 100 ms.
+ */
+class VectorIndex(private val store: KiraStore) {
+    private data class Entry(val ownerId: String, val vec: ByteArray, val intNorm: Float)
+
+    private val lock = SimpleLock()
+    private var loadedModelId: String? = null
+    private var loadedCommit: Long = -1L
+    private var entries: List<Entry> = emptyList()
+
+    fun search(
+        ownerKind: String,
+        modelId: String,
+        query: FloatArray,
+        allowedIds: Set<String>? = null,
+        limit: Int = 30,
+    ): List<VectorHit> {
+        val matrix = ensureLoaded(ownerKind, modelId)
+        if (matrix.isEmpty() || query.isEmpty()) return emptyList()
+        val qNorm = Int8Quantizer.normFloat(query)
+        if (qNorm == 0f) return emptyList()
+
+        val scored = ArrayList<VectorHit>(minOf(matrix.size, 64))
+        for (entry in matrix) {
+            if (allowedIds != null && entry.ownerId !in allowedIds) continue
+            if (entry.vec.size != query.size) continue
+            val sim = Int8Quantizer.cosine(query, qNorm, entry.vec, entry.intNorm)
+            scored += VectorHit(entry.ownerId, sim)
+        }
+        scored.sortByDescending { it.score }
+        return if (scored.size <= limit) scored else scored.subList(0, limit)
+    }
+
+    private fun ensureLoaded(ownerKind: String, modelId: String): List<Entry> {
+        val currentCommit = store.changes.value
+        val hit = lock.withLock {
+            if (loadedModelId == "$ownerKind:$modelId" && loadedCommit == currentCommit) entries else null
+        }
+        if (hit != null) return hit
+        val fresh = store.memories.listEmbeddings(ownerKind, modelId).map { row ->
+            Entry(row.owner_id, row.vec, Int8Quantizer.normInt8(row.vec))
+        }
+        return lock.withLock {
+            loadedModelId = "$ownerKind:$modelId"
+            loadedCommit = store.changes.value
+            entries = fresh
+            fresh
+        }
+    }
+}
+
+/** Provider-backed embedding service with content-hash caching and 512-dim target (T-R1-MEM-04). */
+class EmbeddingService(
+    private val store: KiraStore,
+    private val routeSelector: RouteSelector,
+    private val dialects: DialectRegistry,
+    private val targetDimensions: Int = DEFAULT_DIMENSIONS,
+) {
+    /** Embeds and persists a batch of `(ownerId, text)` items; skips items whose content hash matches existing row. */
+    suspend fun embedAndStore(ownerKind: String, items: List<Pair<String, String>>): Outcome<String?> {
+        if (items.isEmpty()) return Outcome.Success(null)
+        val resolved = when (
+            val r = routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true))
+        ) {
+            is Outcome.Failure -> return Outcome.Success(null) // Graceful fallback to FTS-only when no embedding route exists
+            is Outcome.Success -> r.value
+        }
+        val port = when (val p = dialects.requirePort(resolved.account.dialect)) {
+            is Outcome.Failure -> return p
+            is Outcome.Success -> p.value
+        }
+        val modelId = resolved.route.modelId
+        val existingByHash = store.memories.listEmbeddings(ownerKind, modelId).associateBy { it.owner_id }
+        val toEmbed = items.map { (id, text) -> Triple(id, text, Sha256.hex(text)) }
+            .filter { (id, _, hash) -> existingByHash[id]?.content_hash != hash }
+        if (toEmbed.isEmpty()) return Outcome.Success(modelId)
+
+        val result = port.embed(
+            EmbedRequest(
+                route = resolved.route,
+                account = resolved.account,
+                texts = toEmbed.map { it.second },
+                dimensions = targetDimensions,
+            ),
+        )
+        return when (result) {
+            is Outcome.Failure -> result
+            is Outcome.Success -> {
+                result.value.vectors.forEachIndexed { idx, vec ->
+                    val (ownerId, _, hash) = toEmbed[idx]
+                    val q = Int8Quantizer.quantize(vec)
+                    store.memories.upsertEmbedding(ownerKind, ownerId, modelId, vec.size, q.scale, q.bytes, hash)
+                }
+                Outcome.Success(modelId)
+            }
+        }
+    }
+
+    /** Embeds one query string; returns null when no embedding route is configured. */
+    suspend fun embedQuery(text: String): Pair<String, FloatArray>? {
+        val resolved = (routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true)) as? Outcome.Success)?.value
+            ?: return null
+        val port = (dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return null
+        val res = (port.embed(EmbedRequest(resolved.route, resolved.account, listOf(text), targetDimensions)) as? Outcome.Success)?.value
+            ?: return null
+        val vec = res.vectors.firstOrNull() ?: return null
+        return resolved.route.modelId to vec
+    }
+
+    companion object {
+        const val DEFAULT_DIMENSIONS: Int = 512
+    }
+}

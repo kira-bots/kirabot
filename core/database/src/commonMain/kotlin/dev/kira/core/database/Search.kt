@@ -31,7 +31,7 @@ object KiraSchema : SqlSchema<QueryResult.Value<Unit>> {
         KiraDatabase.Schema.migrate(driver, oldVersion, newVersion, *callbacks)
 }
 
-/** The FTS5 index over `message_search.body_norm` and the triggers that keep it in step (architecture §5.6). */
+/** The FTS5 indexes over `message_search.body_norm` and `memory_search.body_norm` plus sync triggers (architecture §5.6). */
 internal object SearchSchema {
     val statements = listOf(
         "CREATE VIRTUAL TABLE message_fts USING fts5(body_norm, content='message_search', content_rowid='doc_id', " +
@@ -43,6 +43,15 @@ internal object SearchSchema {
         "CREATE TRIGGER message_search_au AFTER UPDATE ON message_search BEGIN " +
             "INSERT INTO message_fts(message_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); " +
             "INSERT INTO message_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
+        "CREATE VIRTUAL TABLE memory_fts USING fts5(body_norm, content='memory_search', content_rowid='doc_id', " +
+            "tokenize='unicode61 remove_diacritics 2')",
+        "CREATE TRIGGER memory_search_ai AFTER INSERT ON memory_search BEGIN " +
+            "INSERT INTO memory_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
+        "CREATE TRIGGER memory_search_ad AFTER DELETE ON memory_search BEGIN " +
+            "INSERT INTO memory_fts(memory_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); END",
+        "CREATE TRIGGER memory_search_au AFTER UPDATE ON memory_search BEGIN " +
+            "INSERT INTO memory_fts(memory_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); " +
+            "INSERT INTO memory_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
     )
 
     fun create(driver: SqlDriver) {

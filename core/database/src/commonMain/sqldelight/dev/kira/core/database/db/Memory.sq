@@ -1,0 +1,204 @@
+-- Automatic provenance-first personal memory (T-R1-MEM-01, T-R1-MEM-04, memory plan §3).
+-- One encrypted store, one deletion transaction, no separate vector DB.
+
+CREATE TABLE memory_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('personal', 'space')),
+    type TEXT NOT NULL CHECK (type IN ('preference', 'fact', 'person', 'project', 'decision', 'commitment', 'date', 'instruction', 'context')),
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    value_text TEXT NOT NULL,
+    value_json TEXT,
+    display_text TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal', 'sensitive')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'retracted', 'pending_confirmation')),
+    valid_from INTEGER,
+    valid_to INTEGER,
+    recorded_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    superseded_by TEXT,
+    origin TEXT NOT NULL DEFAULT 'auto' CHECK (origin IN ('auto', 'explicit', 'edited')),
+    pinned INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX memory_item_by_space_status ON memory_item(space_id, status);
+CREATE INDEX memory_item_by_subject_pred ON memory_item(subject, predicate, status);
+
+CREATE TABLE memory_source (
+    memory_id TEXT NOT NULL REFERENCES memory_item(id),
+    message_id TEXT NOT NULL,
+    quote_span_start INTEGER NOT NULL DEFAULT 0,
+    quote_span_end INTEGER NOT NULL DEFAULT 0,
+    quote_text TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL CHECK (role IN ('user', 'tool')),
+    extracted_by_route TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (memory_id, message_id)
+);
+
+CREATE TABLE memory_history (
+    id TEXT NOT NULL PRIMARY KEY,
+    memory_id TEXT NOT NULL REFERENCES memory_item(id),
+    change TEXT NOT NULL CHECK (change IN ('created', 'updated', 'superseded', 'confirmed', 'retracted', 'edited')),
+    before_json TEXT,
+    after_json TEXT,
+    reason TEXT,
+    at INTEGER NOT NULL,
+    by_actor TEXT NOT NULL CHECK (by_actor IN ('auto', 'user'))
+);
+CREATE INDEX memory_history_by_memory ON memory_history(memory_id, at);
+
+CREATE TABLE memory_search (
+    doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id TEXT NOT NULL UNIQUE,
+    space_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL,
+    body_norm TEXT NOT NULL
+);
+CREATE INDEX memory_search_by_space ON memory_search(space_id);
+
+CREATE TABLE embedding (
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('memory', 'summary', 'note')),
+    owner_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    dims INTEGER NOT NULL,
+    scale REAL NOT NULL,
+    vec BLOB NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_kind, owner_id, model_id)
+);
+CREATE INDEX embedding_by_kind_model ON embedding(owner_kind, model_id);
+
+CREATE TABLE deletion_log (
+    id TEXT NOT NULL PRIMARY KEY,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX deletion_log_by_owner ON deletion_log(owner_kind, owner_id);
+
+insertMemoryItem:
+INSERT INTO memory_item(
+    id, space_id, scope, type, subject, predicate, value_text, value_json, display_text, language,
+    confidence, sensitivity, status, valid_from, valid_to, recorded_at, updated_at, superseded_by,
+    origin, pinned, last_used_at, use_count, lineage_id, epoch
+)
+VALUES (
+    :id, :space_id, :scope, :type, :subject, :predicate, :value_text, :value_json, :display_text, :language,
+    :confidence, :sensitivity, :status, :valid_from, :valid_to, :now, :now, NULL,
+    :origin, :pinned, NULL, 0, :lineage_id, :epoch
+);
+
+getMemoryItem:
+SELECT * FROM memory_item WHERE id = :id;
+
+listMemoriesVisibleInSharedSpace:
+SELECT * FROM memory_item
+WHERE (scope = 'personal' OR space_id = :space_id) AND status = :status
+ORDER BY pinned DESC, use_count DESC, updated_at DESC;
+
+listMemoriesInIsolatedSpace:
+SELECT * FROM memory_item
+WHERE scope = 'space' AND space_id = :space_id AND status = :status
+ORDER BY pinned DESC, use_count DESC, updated_at DESC;
+
+findActiveBySubjectPredicate:
+SELECT * FROM memory_item
+WHERE subject = :subject AND predicate = :predicate AND status = 'active'
+  AND (scope = 'personal' OR space_id = :space_id)
+ORDER BY updated_at DESC;
+
+findBySubject:
+SELECT * FROM memory_item
+WHERE subject = :subject AND (scope = 'personal' OR space_id = :space_id);
+
+updateMemoryValue:
+UPDATE memory_item
+SET value_text = :value_text, value_json = :value_json, display_text = :display_text,
+    confidence = :confidence, updated_at = :now
+WHERE id = :id;
+
+updateMemoryStatus:
+UPDATE memory_item
+SET status = :status, valid_to = :valid_to, superseded_by = :superseded_by, updated_at = :now
+WHERE id = :id;
+
+setMemoryPinned:
+UPDATE memory_item SET pinned = :pinned, updated_at = :now WHERE id = :id;
+
+touchMemoryUsed:
+UPDATE memory_item SET last_used_at = :now, use_count = use_count + 1, updated_at = :now WHERE id = :id;
+
+deleteMemoryItem:
+DELETE FROM memory_item WHERE id = :id;
+
+insertMemorySource:
+INSERT OR REPLACE INTO memory_source(memory_id, message_id, quote_span_start, quote_span_end, quote_text, role, extracted_by_route, created_at)
+VALUES (:memory_id, :message_id, :quote_span_start, :quote_span_end, :quote_text, :role, :extracted_by_route, :now);
+
+sourcesForMemory:
+SELECT * FROM memory_source WHERE memory_id = :memory_id ORDER BY created_at ASC;
+
+deleteSourcesForMemory:
+DELETE FROM memory_source WHERE memory_id = :memory_id;
+
+insertMemoryHistory:
+INSERT INTO memory_history(id, memory_id, change, before_json, after_json, reason, at, by_actor)
+VALUES (:id, :memory_id, :change, :before_json, :after_json, :reason, :now, :by_actor);
+
+historyForMemory:
+SELECT * FROM memory_history WHERE memory_id = :memory_id ORDER BY at ASC, id ASC;
+
+deleteHistoryForMemory:
+DELETE FROM memory_history WHERE memory_id = :memory_id;
+
+upsertMemorySearch:
+INSERT INTO memory_search(memory_id, space_id, scope, status, body_norm)
+VALUES (:memory_id, :space_id, :scope, :status, :body_norm)
+ON CONFLICT(memory_id) DO UPDATE SET
+    space_id = excluded.space_id,
+    scope = excluded.scope,
+    status = excluded.status,
+    body_norm = excluded.body_norm;
+
+deleteMemorySearch:
+DELETE FROM memory_search WHERE memory_id = :memory_id;
+
+countMemorySearch:
+SELECT count(*) FROM memory_search;
+
+upsertEmbedding:
+INSERT INTO embedding(owner_kind, owner_id, model_id, dims, scale, vec, content_hash, created_at)
+VALUES (:owner_kind, :owner_id, :model_id, :dims, :scale, :vec, :content_hash, :now)
+ON CONFLICT(owner_kind, owner_id, model_id) DO UPDATE SET
+    dims = excluded.dims,
+    scale = excluded.scale,
+    vec = excluded.vec,
+    content_hash = excluded.content_hash,
+    created_at = excluded.created_at;
+
+getEmbedding:
+SELECT * FROM embedding WHERE owner_kind = :owner_kind AND owner_id = :owner_id AND model_id = :model_id;
+
+listEmbeddingsByKindAndModel:
+SELECT * FROM embedding WHERE owner_kind = :owner_kind AND model_id = :model_id;
+
+deleteEmbeddingsForOwner:
+DELETE FROM embedding WHERE owner_kind = :owner_kind AND owner_id = :owner_id;
+
+deleteEmbeddingsForModel:
+DELETE FROM embedding WHERE model_id = :model_id;
+
+insertDeletionLog:
+INSERT INTO deletion_log(id, owner_kind, owner_id, at) VALUES (:id, :owner_kind, :owner_id, :now);
+
+listDeletionsForOwner:
+SELECT * FROM deletion_log WHERE owner_kind = :owner_kind AND owner_id = :owner_id ORDER BY at ASC;

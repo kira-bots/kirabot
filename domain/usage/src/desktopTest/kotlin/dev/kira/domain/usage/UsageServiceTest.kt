@@ -98,7 +98,7 @@ class UsageServiceTest {
             )
             assertIs<Outcome.Success<Boolean>>(enqueued)
             assertTrue(enqueued.value)
-            assertEquals(1, worker.drainOnce())
+            assertEquals(1, worker.drain())
 
             val summary = usageService.aggregateSince(now - 60_000L, accountId)
             assertEquals(1, summary.totalCalls)

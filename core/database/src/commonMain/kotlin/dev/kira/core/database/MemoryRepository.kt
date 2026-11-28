@@ -1,0 +1,338 @@
+package dev.kira.core.database
+
+import app.cash.sqldelight.db.QueryResult
+import dev.kira.core.common.ArabicNormalizer
+import dev.kira.core.database.db.Deletion_log
+import dev.kira.core.database.db.Embedding
+import dev.kira.core.database.db.Memory_history
+import dev.kira.core.database.db.Memory_item
+import dev.kira.core.database.db.Memory_source
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+data class MemoryFtsHit(
+    val memoryId: String,
+    val rank: Double,
+)
+
+/**
+ * Encrypted store repository for memory items, provenance sources, bitemporal history,
+ * `memory_fts` full-text index, int8 embeddings, and content-free `deletion_log` (T-R1-MEM-01, T-R1-MEM-04).
+ */
+class MemoryRepository internal constructor(private val store: KiraStore) {
+    fun create(
+        spaceId: String,
+        scope: String,
+        type: String,
+        subject: String,
+        predicate: String,
+        valueText: String,
+        valueJson: String? = null,
+        displayText: String,
+        language: String = "en",
+        confidence: Double = 1.0,
+        sensitivity: String = "normal",
+        status: String = "active",
+        validFrom: Long? = null,
+        validTo: Long? = null,
+        origin: String = "auto",
+        pinned: Boolean = false,
+        sourceMessageId: String? = null,
+        quoteText: String = "",
+        quoteStart: Long = 0L,
+        quoteEnd: Long = 0L,
+        sourceRole: String = "user",
+        extractedByRoute: String? = null,
+        reason: String? = null,
+    ): Memory_item = store.write {
+        val id = newId()
+        db.memoryQueries.insertMemoryItem(
+            id = id,
+            space_id = spaceId,
+            scope = scope,
+            type = type,
+            subject = subject,
+            predicate = predicate,
+            value_text = valueText,
+            value_json = valueJson,
+            display_text = displayText,
+            language = language,
+            confidence = confidence,
+            sensitivity = sensitivity,
+            status = status,
+            valid_from = validFrom,
+            valid_to = validTo,
+            now = now,
+            origin = origin,
+            pinned = if (pinned) 1L else 0L,
+            lineage_id = identity.lineageId,
+            epoch = identity.epoch,
+        )
+        if (sourceMessageId != null) {
+            db.memoryQueries.insertMemorySource(
+                memory_id = id,
+                message_id = sourceMessageId,
+                quote_span_start = quoteStart,
+                quote_span_end = quoteEnd,
+                quote_text = quoteText,
+                role = sourceRole,
+                extracted_by_route = extractedByRoute,
+                now = now,
+            )
+        }
+        val afterJson = buildJsonObject {
+            put("subject", subject); put("predicate", predicate); put("value", valueText); put("status", status)
+        }.toString()
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = id,
+            change = "created",
+            before_json = null,
+            after_json = afterJson,
+            reason = reason,
+            now = now,
+            by_actor = if (origin == "auto") "auto" else "user",
+        )
+        indexSearch(this, id, spaceId, scope, status, subject, predicate, valueText, displayText)
+        event(spaceId, "memory_item", id, "create", buildJsonObject {
+            put("scope", scope); put("type", type); put("subject", subject); put("predicate", predicate); put("status", status)
+        })
+        db.memoryQueries.getMemoryItem(id).executeAsOne()
+    }
+
+    fun get(id: String): Memory_item? = store.db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()
+
+    fun listVisible(spaceId: String, isolatedSpace: Boolean, status: String = "active"): List<Memory_item> =
+        if (isolatedSpace) {
+            store.db.memoryQueries.listMemoriesInIsolatedSpace(spaceId, status).executeAsList()
+        } else {
+            store.db.memoryQueries.listMemoriesVisibleInSharedSpace(spaceId, status).executeAsList()
+        }
+
+    fun findActive(spaceId: String, subject: String, predicate: String): List<Memory_item> =
+        store.db.memoryQueries.findActiveBySubjectPredicate(subject, predicate, spaceId).executeAsList()
+
+    fun findBySubject(spaceId: String, subject: String): List<Memory_item> =
+        store.db.memoryQueries.findBySubject(subject, spaceId).executeAsList()
+
+    fun updateValue(
+        id: String,
+        valueText: String,
+        displayText: String,
+        confidence: Double,
+        byActor: String = "user",
+        reason: String? = null,
+    ): Memory_item = store.write {
+        val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
+        val beforeJson = buildJsonObject { put("value", old.value_text); put("display", old.display_text) }.toString()
+        db.memoryQueries.updateMemoryValue(valueText, old.value_json, displayText, confidence, now, id)
+        val afterJson = buildJsonObject { put("value", valueText); put("display", displayText) }.toString()
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = id,
+            change = if (byActor == "user") "edited" else "updated",
+            before_json = beforeJson,
+            after_json = afterJson,
+            reason = reason,
+            now = now,
+            by_actor = byActor,
+        )
+        indexSearch(this, id, old.space_id, old.scope, old.status, old.subject, old.predicate, valueText, displayText)
+        event(old.space_id, "memory_item", id, "update", buildJsonObject { put("by", byActor) })
+        db.memoryQueries.getMemoryItem(id).executeAsOne()
+    }
+
+    /** Atomically marks [oldId] superseded (`valid_to = now`) and links it to a newly created active replacement. */
+    fun supersede(
+        oldId: String,
+        newValueText: String,
+        newDisplayText: String,
+        confidence: Double,
+        sourceMessageId: String? = null,
+        quoteText: String = "",
+        extractedByRoute: String? = null,
+        reason: String? = null,
+        byActor: String = "auto",
+    ): Memory_item = store.write {
+        val old = requireNotNull(db.memoryQueries.getMemoryItem(oldId).executeAsOneOrNull()) { "no memory $oldId" }
+        val replacement = create(
+            spaceId = old.space_id,
+            scope = old.scope,
+            type = old.type,
+            subject = old.subject,
+            predicate = old.predicate,
+            valueText = newValueText,
+            displayText = newDisplayText,
+            language = old.language,
+            confidence = confidence,
+            sensitivity = old.sensitivity,
+            status = "active",
+            validFrom = now,
+            origin = if (byActor == "auto") "auto" else "edited",
+            pinned = old.pinned != 0L,
+            sourceMessageId = sourceMessageId,
+            quoteText = quoteText,
+            extractedByRoute = extractedByRoute,
+            reason = reason,
+        )
+        db.memoryQueries.updateMemoryStatus("superseded", valid_to = now, superseded_by = replacement.id, now = now, id = oldId)
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = oldId,
+            change = "superseded",
+            before_json = buildJsonObject { put("value", old.value_text) }.toString(),
+            after_json = buildJsonObject { put("superseded_by", replacement.id) }.toString(),
+            reason = reason,
+            now = now,
+            by_actor = byActor,
+        )
+        indexSearch(this, oldId, old.space_id, old.scope, "superseded", old.subject, old.predicate, old.value_text, old.display_text)
+        event(old.space_id, "memory_item", oldId, "supersede", buildJsonObject { put("superseded_by", replacement.id) })
+        replacement
+    }
+
+    fun confirm(id: String): Memory_item = store.write {
+        val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
+        db.memoryQueries.updateMemoryStatus("active", old.valid_to, old.superseded_by, now, id)
+        db.memoryQueries.insertMemoryHistory(newId(), id, "confirmed", null, """{"status":"active"}""", null, now, "user")
+        indexSearch(this, id, old.space_id, old.scope, "active", old.subject, old.predicate, old.value_text, old.display_text)
+        event(old.space_id, "memory_item", id, "confirm")
+        db.memoryQueries.getMemoryItem(id).executeAsOne()
+    }
+
+    fun setPinned(id: String, pinned: Boolean) = store.write {
+        val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
+        db.memoryQueries.setMemoryPinned(if (pinned) 1L else 0L, now, id)
+        event(old.space_id, "memory_item", id, if (pinned) "pin" else "unpin")
+    }
+
+    fun touchUsed(id: String) = store.write {
+        db.memoryQueries.touchMemoryUsed(now, id)
+    }
+
+    /**
+     * Transactional forget (T-R1-MEM-01, AT-AMEM-05): removes the memory item, its FTS row,
+     * its embedding rows, its sources and history, and writes a content-free `deletion_log` entry.
+     */
+    fun forget(id: String): Boolean = store.write {
+        val existing = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() ?: return@write false
+        db.memoryQueries.deleteMemorySearch(id)
+        db.memoryQueries.deleteEmbeddingsForOwner("memory", id)
+        db.memoryQueries.deleteSourcesForMemory(id)
+        db.memoryQueries.deleteHistoryForMemory(id)
+        db.memoryQueries.deleteMemoryItem(id)
+        db.memoryQueries.insertDeletionLog(newId(), "memory", id, now)
+        event(existing.space_id, "memory_item", id, "forget")
+        true
+    }
+
+    fun forgetBySubject(spaceId: String, subject: String): Int = store.write {
+        val items = db.memoryQueries.findBySubject(subject, spaceId).executeAsList()
+        items.count { forget(it.id) }
+    }
+
+    fun sources(memoryId: String): List<Memory_source> = store.db.memoryQueries.sourcesForMemory(memoryId).executeAsList()
+
+    fun history(memoryId: String): List<Memory_history> = store.db.memoryQueries.historyForMemory(memoryId).executeAsList()
+
+    fun deletionRecords(memoryId: String): List<Deletion_log> = store.db.memoryQueries.listDeletionsForOwner("memory", memoryId).executeAsList()
+
+    fun searchIndexedCount(): Long = store.db.memoryQueries.countMemorySearch().executeAsOne()
+
+    /** Full-text search over `memory_fts` with Arabic normalization and strict space isolation. */
+    fun searchFts(
+        spaceId: String,
+        isolatedSpace: Boolean,
+        query: String,
+        includeSuperseded: Boolean = false,
+        limit: Int = 30,
+    ): List<MemoryFtsHit> {
+        val tokens = SearchService.tokens(query)
+        if (tokens.isEmpty()) return emptyList()
+        val match = tokens.mapIndexed { i, t -> "\"$t\"" + if (i == tokens.lastIndex) "*" else "" }.joinToString(" ")
+        val sql = if (isolatedSpace) SEARCH_ISOLATED_SQL else SEARCH_SHARED_SQL
+        return store.read {
+            store.rawDriver().executeQuery(
+                identifier = null,
+                sql = sql,
+                mapper = { cursor ->
+                    val out = mutableListOf<MemoryFtsHit>()
+                    while (cursor.next().value) {
+                        out += MemoryFtsHit(cursor.getString(0)!!, cursor.getDouble(1)!!)
+                    }
+                    QueryResult.Value(out)
+                },
+                parameters = 4,
+            ) {
+                bindString(0, match)
+                bindString(1, spaceId)
+                bindLong(2, if (includeSuperseded) 1L else 0L)
+                bindLong(3, limit.toLong())
+            }.value
+        }
+    }
+
+    fun upsertEmbedding(
+        ownerKind: String,
+        ownerId: String,
+        modelId: String,
+        dims: Int,
+        scale: Double,
+        vec: ByteArray,
+        contentHash: String = "",
+    ) = store.write {
+        db.memoryQueries.upsertEmbedding(ownerKind, ownerId, modelId, dims.toLong(), scale, vec, contentHash, now)
+    }
+
+    fun listEmbeddings(ownerKind: String, modelId: String): List<Embedding> =
+        store.db.memoryQueries.listEmbeddingsByKindAndModel(ownerKind, modelId).executeAsList()
+
+    fun deleteEmbeddingsForModel(modelId: String) = store.write {
+        db.memoryQueries.deleteEmbeddingsForModel(modelId)
+    }
+
+    private fun indexSearch(
+        scope: WriteScope,
+        memoryId: String,
+        spaceId: String,
+        memScope: String,
+        status: String,
+        subject: String,
+        predicate: String,
+        valueText: String,
+        displayText: String,
+    ) {
+        val combined = "$displayText $subject $predicate $valueText"
+        scope.db.memoryQueries.upsertMemorySearch(
+            memory_id = memoryId,
+            space_id = spaceId,
+            scope = memScope,
+            status = status,
+            body_norm = ArabicNormalizer.normalizeText(combined),
+        )
+    }
+
+    companion object {
+        private val SEARCH_SHARED_SQL = """
+            SELECT s.memory_id, bm25(memory_fts) AS score
+            FROM memory_fts
+            JOIN memory_search s ON s.doc_id = memory_fts.rowid
+            WHERE memory_fts MATCH ?
+              AND (s.scope = 'personal' OR s.space_id = ?)
+              AND (s.status = 'active' OR (? = 1 AND s.status = 'superseded'))
+            ORDER BY score ASC
+            LIMIT ?
+        """.trimIndent()
+
+        private val SEARCH_ISOLATED_SQL = """
+            SELECT s.memory_id, bm25(memory_fts) AS score
+            FROM memory_fts
+            JOIN memory_search s ON s.doc_id = memory_fts.rowid
+            WHERE memory_fts MATCH ?
+              AND s.scope = 'space' AND s.space_id = ?
+              AND (s.status = 'active' OR (? = 1 AND s.status = 'superseded'))
+            ORDER BY score ASC
+            LIMIT ?
+        """.trimIndent()
+    }
+}

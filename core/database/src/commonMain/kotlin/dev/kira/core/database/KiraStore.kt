@@ -47,6 +47,7 @@ class KiraStore internal constructor(
     val effects = EffectRepository(this)
     val providers = ProviderRepository(this)
     val usage = UsageRepository(this)
+    val memories = MemoryRepository(this)
     val events = EventLogReader(this)
     val outbox = OutboxQueue(this)
     val search = SearchService(this)

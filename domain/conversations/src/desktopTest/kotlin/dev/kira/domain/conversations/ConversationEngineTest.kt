@@ -129,7 +129,7 @@ class ConversationEngineTest {
 
             // Usage job enqueued in outbox and drains cleanly
             val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))
-            assertEquals(1, worker.drainOnce())
+            assertEquals(1, worker.drain())
             assertEquals(1, usage.aggregateSince(0L).totalCalls)
         }
     }

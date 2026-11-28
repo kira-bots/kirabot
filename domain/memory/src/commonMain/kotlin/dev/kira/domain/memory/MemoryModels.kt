@@ -1,0 +1,230 @@
+package dev.kira.domain.memory
+
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Memory_item
+import dev.kira.core.database.storeDispatcher
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.MemoryScope
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.core.model.WireValue
+import dev.kira.core.model.wireValueOf
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+enum class MemoryScopeKind(override val wire: String) : WireValue {
+    PERSONAL("personal"),
+    SPACE("space"),
+}
+
+enum class MemoryType(override val wire: String) : WireValue {
+    PREFERENCE("preference"),
+    FACT("fact"),
+    PERSON("person"),
+    PROJECT("project"),
+    DECISION("decision"),
+    COMMITMENT("commitment"),
+    DATE("date"),
+    INSTRUCTION("instruction"),
+    CONTEXT("context"),
+}
+
+enum class MemorySensitivity(override val wire: String) : WireValue {
+    NORMAL("normal"),
+    SENSITIVE("sensitive"),
+}
+
+enum class MemoryStatus(override val wire: String) : WireValue {
+    ACTIVE("active"),
+    SUPERSEDED("superseded"),
+    RETRACTED("retracted"),
+    PENDING_CONFIRMATION("pending_confirmation"),
+}
+
+enum class MemoryOrigin(override val wire: String) : WireValue {
+    AUTO("auto"),
+    EXPLICIT("explicit"),
+    EDITED("edited"),
+}
+
+data class MemoryItem(
+    val id: String,
+    val spaceId: SpaceId,
+    val scope: MemoryScopeKind,
+    val type: MemoryType,
+    val subject: String,
+    val predicate: String,
+    val valueText: String,
+    val displayText: String,
+    val language: String,
+    val confidence: Double,
+    val sensitivity: MemorySensitivity,
+    val status: MemoryStatus,
+    val validFrom: Long?,
+    val validTo: Long?,
+    val recordedAt: Long,
+    val updatedAt: Long,
+    val supersededBy: String?,
+    val origin: MemoryOrigin,
+    val pinned: Boolean,
+    val lastUsedAt: Long?,
+    val useCount: Long,
+)
+
+internal fun Memory_item.toDomain() = MemoryItem(
+    id = id,
+    spaceId = SpaceId(space_id),
+    scope = wireValueOf(scope),
+    type = wireValueOf(type),
+    subject = subject,
+    predicate = predicate,
+    valueText = value_text,
+    displayText = display_text,
+    language = language,
+    confidence = confidence,
+    sensitivity = wireValueOf(sensitivity),
+    status = wireValueOf(status),
+    validFrom = valid_from,
+    validTo = valid_to,
+    recordedAt = recorded_at,
+    updatedAt = updated_at,
+    supersededBy = superseded_by,
+    origin = wireValueOf(origin),
+    pinned = pinned != 0L,
+    lastUsedAt = last_used_at,
+    useCount = use_count,
+)
+
+@Serializable
+data class ExportedMemoryBundle(
+    val schema: String = "kira-memory-export-v1",
+    val items: List<ExportedMemoryRecord>,
+)
+
+@Serializable
+data class ExportedMemoryRecord(
+    val id: String,
+    val scope: String,
+    val type: String,
+    val subject: String,
+    val predicate: String,
+    val valueText: String,
+    val displayText: String,
+    val status: String,
+    val confidence: Double,
+    val recordedAt: Long,
+    val sources: List<String>,
+    val historyCount: Int,
+)
+
+/**
+ * Provenance-first memory service with bitemporal supersession, space isolation, and transactional forget
+ * (T-R1-MEM-01, AT-AMEM-05/06, AT-MEMORY-02/03).
+ */
+class MemoryService(
+    private val store: KiraStore,
+    private val io: CoroutineDispatcher = storeDispatcher,
+) {
+    private val json = Json { prettyPrint = true; encodeDefaults = true }
+
+    fun isIsolated(spaceId: SpaceId): Boolean =
+        store.spaces.get(spaceId.value)?.memory_scope == MemoryScope.ISOLATED.wire
+
+    suspend fun saveExplicit(
+        spaceId: SpaceId,
+        type: MemoryType,
+        subject: String,
+        predicate: String,
+        valueText: String,
+        displayText: String = "$subject $predicate: $valueText",
+        language: String = "en",
+        sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
+        sourceMessageId: String? = null,
+        quoteText: String = "",
+        pinned: Boolean = false,
+    ): Outcome<MemoryItem> = withContext(io) {
+        if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
+            return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
+        }
+        val isolated = isIsolated(spaceId)
+        val scope = if (isolated) MemoryScopeKind.SPACE else MemoryScopeKind.PERSONAL
+        val status = if (sensitivity == MemorySensitivity.SENSITIVE) MemoryStatus.PENDING_CONFIRMATION else MemoryStatus.ACTIVE
+        try {
+            val row = store.memories.create(
+                spaceId = spaceId.value,
+                scope = scope.wire,
+                type = type.wire,
+                subject = subject.trim(),
+                predicate = predicate.trim(),
+                valueText = valueText.trim(),
+                displayText = displayText.trim(),
+                language = language,
+                confidence = 1.0,
+                sensitivity = sensitivity.wire,
+                status = status.wire,
+                origin = MemoryOrigin.EXPLICIT.wire,
+                pinned = pinned,
+                sourceMessageId = sourceMessageId,
+                quoteText = quoteText,
+            )
+            Outcome.Success(row.toDomain())
+        } catch (e: Exception) {
+            Outcome.Failure(KiraError.Storage(e::class.simpleName))
+        }
+    }
+
+    suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
+        store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire).map { it.toDomain() }
+    }
+
+    suspend fun listPendingConfirmation(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
+        store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.PENDING_CONFIRMATION.wire).map { it.toDomain() }
+    }
+
+    suspend fun confirm(id: String): Outcome<MemoryItem> = withContext(io) {
+        runCatching { store.memories.confirm(id).toDomain() }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.InvalidRequest(it.message)) },
+        )
+    }
+
+    suspend fun forget(id: String): Outcome<Boolean> = withContext(io) {
+        runCatching { store.memories.forget(id) }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
+    suspend fun forgetBySubject(spaceId: SpaceId, subject: String): Outcome<Int> = withContext(io) {
+        runCatching { store.memories.forgetBySubject(spaceId.value, subject) }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
+    suspend fun exportJson(spaceId: SpaceId): String = withContext(io) {
+        val isolated = isIsolated(spaceId)
+        val all = listOf(MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED, MemoryStatus.PENDING_CONFIRMATION)
+            .flatMap { store.memories.listVisible(spaceId.value, isolated, it.wire) }
+        val records = all.map { row ->
+            ExportedMemoryRecord(
+                id = row.id,
+                scope = row.scope,
+                type = row.type,
+                subject = row.subject,
+                predicate = row.predicate,
+                valueText = row.value_text,
+                displayText = row.display_text,
+                status = row.status,
+                confidence = row.confidence,
+                recordedAt = row.recorded_at,
+                sources = store.memories.sources(row.id).map { "${it.message_id}:${it.quote_text}" },
+                historyCount = store.memories.history(row.id).size,
+            )
+        }
+        json.encodeToString(ExportedMemoryBundle(items = records))
+    }
+}

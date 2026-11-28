@@ -175,7 +175,8 @@ class MemoryEngineTest {
                 override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
                 override fun stream(request: InferenceRequest) = flow {
                     emit(InferenceEvent.TextDelta(responses.removeFirst()))
-                    emit(InferenceEvent.Completed(TokenUsage(10, 0, 0, 20), StopReason.END_TURN))
+                    emit(InferenceEvent.Usage(TokenUsage(10, 0, 0, 20)))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
                 }
             }
             val route = ResolvedRoute(

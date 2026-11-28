@@ -19,6 +19,9 @@ kotlinx-datetime = "0.8.0"
 ktor = "3.6.2"
 sqldelight = "2.4.1"
 koin = "4.2.2"
+# libsodium (ISC) through the Apache-2.0 KMP bindings: Ed25519 (catalog, release manifest), and Argon2id and
+# XChaCha20-Poly1305 for backups (T-R1-DATA-04). Chosen in T-R1-PROV-01 and shared.
+libsodium-bindings = "0.9.6"
 kermit = "2.2.0"
 mcp-kotlin-sdk = "0.16.0"
 junit = "4.13.2"
@@ -64,6 +67,7 @@ androidx-test-runner = { module = "androidx.test:runner", version.ref = "android
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
+libsodium-bindings = { module = "com.ionspin.kotlin:multiplatform-crypto-libsodium-bindings", version.ref = "libsodium-bindings" }
 koin-core = { module = "io.insert-koin:koin-core", version.ref = "koin" }
 lifecycle-viewmodel = { module = "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle-multiplatform" }
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }

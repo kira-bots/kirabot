@@ -73,7 +73,7 @@ jobs:
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/gallery.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@e22f6c35fe6ca50a83890f54e4a6ec29ef0e2951 # v4.1.0
         with:

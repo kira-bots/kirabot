@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Open Memory tab and verify its screen.",
+      "action": {"selector": {"resource_id": "nav.memory", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "memory.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Memory screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open T3 Machines tab and verify its screen.",
+      "action": {"selector": {"resource_id": "nav.machines", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "machines.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture T3 Machines screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open Live Voice tab and verify its orb.",
+      "action": {"selector": {"resource_id": "nav.voice", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "voice.orb"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Live Voice screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Return to Chat tab and switch to Light mode.",
+      "action": {"selector": {"resource_id": "nav.chat", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Toggle Light theme.",
+      "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
+    },
+    {
+      "summary": "Capture Light theme Chat screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Toggle back to Dark theme.",
+      "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
+    }
+  ]
+}

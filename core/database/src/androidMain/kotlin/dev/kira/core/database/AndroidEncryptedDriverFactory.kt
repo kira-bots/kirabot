@@ -4,6 +4,7 @@ import android.content.Context
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
@@ -16,7 +17,12 @@ class AndroidEncryptedDriverFactory(private val context: Context) : EncryptedDri
         // sqlite3_key treats a 67-byte "x'<hex>'" value as a raw key, so no KDF runs on open.
         val password = key.rawKeyLiteral().encodeToByteArray()
         val factory = SupportOpenHelperFactory(password, null, true)
-        val driver = AndroidSqliteDriver(schema, context, name, factory)
+        val callback = object : AndroidSqliteDriver.Callback(schema) {
+            override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                throw NewerSchemaException(oldVersion.toLong(), newVersion.toLong())
+            }
+        }
+        val driver = AndroidSqliteDriver(schema, context, name, factory, callback)
         try {
             StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
         } catch (t: Throwable) {
@@ -27,6 +33,8 @@ class AndroidEncryptedDriverFactory(private val context: Context) : EncryptedDri
         }
         return driver
     }
+
+    override fun path(name: String): String = context.getDatabasePath(name).absolutePath
 
     override fun delete(name: String) {
         context.deleteDatabase(name)

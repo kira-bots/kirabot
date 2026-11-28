@@ -1,36 +1,46 @@
 #!/usr/bin/env bash
 # Starts a headless Android emulator on a GitHub-hosted Linux runner and waits for boot (T-R1-CI-01/CI-02).
-# Usage: testing/ci/android-emulator.sh [api-level]
+# Follows the ui-test-actions Android example (pinned v4.0.0), with a bounded boot wait.
+# Usage: testing/ci/android-emulator.sh [api-level] [serial-port]
 set -euo pipefail
 api="${1:-36}"
+port="${2:-5554}"
+serial="emulator-$port"
 image="system-images;android-${api};google_apis;x86_64"
 sdk="${ANDROID_HOME:?ANDROID_HOME is not set}"
-bin="$sdk/cmdline-tools/latest/bin"
+tools="$sdk/cmdline-tools/latest/bin"
+log="${RUNNER_TEMP:-/tmp}/emulator.log"
 
-# KVM access for the runner user.
-echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
-sudo udevadm control --reload-rules
-sudo udevadm trigger --name-match=kvm
+sudo chmod a+rw /dev/kvm
+yes | "$tools/sdkmanager" --licenses >/dev/null || true
+"$tools/sdkmanager" emulator platform-tools "$image" >/dev/null
+export PATH="$sdk/platform-tools:$PATH"
+echo "$sdk/platform-tools" >> "${GITHUB_PATH:-/dev/null}"
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_AVD_HOME="${RUNNER_TEMP:-/tmp}/kira-avds"
+echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "${GITHUB_ENV:-/dev/null}"
+mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+adb start-server
+echo no | "$tools/avdmanager" create avd --force --name kira-ci --package "$image" --device pixel_6 \
+  --path "$ANDROID_AVD_HOME/kira-ci.avd" >/dev/null
 
-yes | "$bin/sdkmanager" --licenses >/dev/null || true
-"$bin/sdkmanager" --install "emulator" "platform-tools" "$image" >/dev/null
-echo no | "$bin/avdmanager" create avd --force -n kira-ci -k "$image" -d pixel_6 >/dev/null
+"$sdk/emulator/emulator" -avd kira-ci -port "$port" -no-window -no-audio -no-snapshot -no-boot-anim \
+  -gpu swiftshader_indirect -camera-back none -camera-front none >"$log" 2>&1 &
+emulator_pid=$!
 
-nohup "$sdk/emulator/emulator" -avd kira-ci -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -camera-back none -camera-front none >"${RUNNER_TEMP:-/tmp}/emulator.log" 2>&1 &
+if ! timeout 420 bash -c '
+  until [[ "$(adb -s "$1" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do
+    kill -0 "$2" || exit 1
+    sleep 2
+  done' bash "$serial" "$emulator_pid"; then
+  echo "emulator did not boot" >&2
+  tail -80 "$log" >&2
+  exit 1
+fi
 
-adb="$sdk/platform-tools/adb"
-"$adb" wait-for-device
-for _ in $(seq 1 180); do
-  if [[ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
-    "$adb" shell settings put global window_animation_scale 0
-    "$adb" shell settings put global transition_animation_scale 0
-    "$adb" shell settings put global animator_duration_scale 0
-    "$adb" shell getprop ro.build.version.release
-    exit 0
-  fi
-  sleep 2
+adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
+adb -s "$serial" shell wm dismiss-keyguard || true
+for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+  adb -s "$serial" shell settings put global "$setting" 0
 done
-echo "emulator did not boot" >&2
-tail -50 "${RUNNER_TEMP:-/tmp}/emulator.log" >&2
-exit 1
+echo "booted $serial: Android $(adb -s "$serial" shell getprop ro.build.version.release | tr -d '\r')"

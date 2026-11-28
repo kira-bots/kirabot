@@ -1,0 +1,146 @@
+package dev.kira.core.database
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlSchema
+import dev.kira.core.common.UlidFactory
+import dev.kira.core.database.db.KiraDatabase
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+
+/** Supplies the store key; [StoreKeyProvider] is the production implementation. */
+interface StoreKeySource {
+    suspend fun obtain(storeFileExists: Boolean): StoreKeyResult
+}
+
+/** A [StoreKeySource] from a function, for tests and fixed-key tools. */
+fun storeKeySource(block: suspend (storeFileExists: Boolean) -> StoreKeyResult): StoreKeySource = object : StoreKeySource {
+    override suspend fun obtain(storeFileExists: Boolean): StoreKeyResult = block(storeFileExists)
+}
+
+/** The outcome of opening the store. Only [Opened] lets the app continue. */
+sealed interface StoreOpenResult {
+    class Opened(val store: KiraStore, val recovery: RecoveryReport, val created: Boolean, val migratedFrom: Long?) : StoreOpenResult
+
+    /** The key is gone; offer restore from backup or an explicit reset. */
+    data object KeyLost : StoreOpenResult
+
+    /** Written by a newer app. The user must update; the store is left untouched. */
+    data class NewerSchema(val found: Long, val supported: Long) : StoreOpenResult
+
+    /** The migration failed. When [restored] the pre-migration snapshot is back in place. */
+    data class MigrationFailed(val from: Long, val to: Long, val cause: Throwable, val restored: Boolean) : StoreOpenResult
+}
+
+/**
+ * Opens the Kira store (T-R1-DATA-02, architecture §5.4–5.5):
+ *
+ * 1. Gets the key; a missing key for an existing file is [StoreOpenResult.KeyLost].
+ * 2. For an existing file, opens it with a schema that refuses changes, to learn whether it is current,
+ *    older or newer without writing anything.
+ * 3. Before a migration, snapshots the closed file; if the migration fails, restores it.
+ * 4. Records `schema_meta`, seeds the "Personal" space, runs [StartupRecovery], compacts the event log and
+ *    deletes snapshots from earlier starts (the newest one stays until the next successful start).
+ */
+@OptIn(ExperimentalTime::class)
+class KiraStoreOpener(
+    private val factory: EncryptedDriverFactory,
+    private val keys: StoreKeySource,
+    private val appVersion: String,
+    private val name: String = DEFAULT_NAME,
+    private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    internal val schema: SqlSchema<QueryResult.Value<Unit>> = KiraDatabase.Schema,
+) {
+    private val ids = UlidFactory(nowMillis = clock)
+
+    suspend fun open(): StoreOpenResult {
+        val path = factory.path(name)
+        val exists = StoreFiles.exists(path)
+        val key = when (val k = keys.obtain(exists)) {
+            StoreKeyResult.Lost -> return StoreOpenResult.KeyLost
+            is StoreKeyResult.Ready -> k.key
+        }
+        try {
+            return openWithKey(path, exists, key)
+        } finally {
+            key.destroy()
+        }
+    }
+
+    private fun openWithKey(path: String, exists: Boolean, key: StoreKey): StoreOpenResult {
+        val snapshots = SnapshotManager(path)
+        var driver: SqlDriver? = null
+        var migratedFrom: Long? = null
+        var snapshotLabel: String? = null
+        var created = !exists
+
+        if (exists) {
+            try {
+                driver = factory.open(name, key, ProbeSchema(schema.version))
+            } catch (t: Throwable) {
+                t.findCause<NewerSchemaException>()?.let { return StoreOpenResult.NewerSchema(it.found, it.supported) }
+                val upgrade = t.findCause<UpgradeNeededException>()
+                when {
+                    upgrade != null -> {
+                        migratedFrom = upgrade.from
+                        snapshotLabel = snapshots.take("v${upgrade.from}-${clock()}")
+                    }
+                    t.findCause<SchemaMissingException>() != null -> created = true // empty file: create below
+                    else -> throw t
+                }
+            }
+        }
+
+        if (driver == null) {
+            try {
+                driver = factory.open(name, key, schema)
+            } catch (t: Throwable) {
+                t.findCause<NewerSchemaException>()?.let { return StoreOpenResult.NewerSchema(it.found, it.supported) }
+                val from = migratedFrom ?: throw t
+                val restored = snapshotLabel?.let { label -> runCatching { snapshots.restore(label) }.isSuccess } ?: false
+                return StoreOpenResult.MigrationFailed(from, schema.version, t, restored)
+            }
+        }
+
+        val open = checkNotNull(driver)
+        try {
+            val version = open.queryString("PRAGMA user_version")?.toLongOrNull() ?: 0L
+            if (version > schema.version) {
+                open.close()
+                return StoreOpenResult.NewerSchema(version, schema.version)
+            }
+            val db = KiraDatabase(open)
+            val identity = recordMeta(db, migratedFrom != null || created)
+            val store = KiraStore(open, db, identity, clock, ids, report = null)
+            store.spaces.ensurePersonal()
+            val recovery = StartupRecovery.run(store)
+            store.events.compact()
+            store.write { db.outboxQueries.purgeDoneBefore(now - DONE_JOB_RETENTION_MILLIS) }
+            snapshots.deleteAllExcept(keep = snapshotLabel)
+            return StoreOpenResult.Opened(store, recovery, created, migratedFrom)
+        } catch (t: Throwable) {
+            open.close()
+            throw t
+        }
+    }
+
+    private fun recordMeta(db: KiraDatabase, changed: Boolean): StoreIdentity = db.transactionWithResult {
+        val meta = db.metaQueries.getMeta().executeAsOneOrNull()
+        val identity = meta?.let { StoreIdentity(it.lineage_id, it.epoch) } ?: StoreIdentity(ids.next(), 0)
+        if (meta == null || changed || meta.app_version != appVersion || meta.version != schema.version) {
+            db.metaQueries.putMeta(
+                version = schema.version,
+                app_version = appVersion,
+                migrated_at = if (meta == null || changed || meta.version != schema.version) clock() else meta.migrated_at,
+                lineage_id = identity.lineageId,
+                epoch = identity.epoch,
+            )
+        }
+        identity
+    }
+
+    companion object {
+        const val DEFAULT_NAME = "kira.db"
+        private const val DONE_JOB_RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000
+    }
+}

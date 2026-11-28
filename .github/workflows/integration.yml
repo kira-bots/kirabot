@@ -49,7 +49,7 @@ jobs:
   store-durability:
     name: Store durability (1,000 SIGKILL iterations)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,8 +61,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - name: Kill-loop durability
-        run: ./gradlew :core:database:desktopTest --tests '*DurabilityTest' -Pkira.durability.iterations=1000
+      - name: Kill-loop durability (raw commits)
+        run: ./gradlew :core:database:desktopTest --tests 'dev.kira.core.database.DurabilityTest' -Pkira.durability.iterations=1000
+      - name: Kill-loop durability (streamed replies, AT-CHAT-03 store part)
+        run: ./gradlew :core:database:desktopTest --tests 'dev.kira.core.database.ChatDurabilityTest' -Pkira.chat.durability.iterations=1000
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: durability-reports
+          path: core/database/build/reports/tests/
+          retention-days: 7
 
   android-device:
     name: Android emulator device tests (SQLCipher store, Keystore)
@@ -80,8 +89,10 @@ jobs:
         with:
           cache-read-only: true
       - name: Start emulator (API 36, google_apis x86_64)
+        timeout-minutes: 12
         run: testing/ci/android-emulator.sh 36
       - name: Device tests
+        timeout-minutes: 25
         run: ./gradlew :core:database:connectedAndroidDeviceTest :platform:keystore:connectedAndroidDeviceTest --continue
       - name: Upload reports
         if: always()
@@ -91,6 +102,9 @@ jobs:
           path: |
             core/database/build/reports/
             platform/keystore/build/reports/
+            core/database/build/outputs/androidTest-results/
+            platform/keystore/build/outputs/androidTest-results/
+            ${{ runner.temp }}/emulator.log
           retention-days: 7
 
   secret-service:

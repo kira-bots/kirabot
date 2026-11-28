@@ -1,0 +1,113 @@
+package dev.kira.core.database
+
+import app.cash.sqldelight.db.SqlDriver
+import dev.kira.core.common.UlidFactory
+import dev.kira.core.database.db.KiraDatabase
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.JsonObject
+
+/** The authority identity stamped on every authoritative row. Constant in R1; R2 authority moves change it. */
+data class StoreIdentity(val lineageId: String, val epoch: Long)
+
+/**
+ * The open Kira store: one SQLCipher database per device (ADR-014, architecture §5).
+ *
+ * The repositories are the only access path. Every authoritative write goes through [write], which runs one
+ * transaction and appends `event_log` rows in it, so the log is complete by construction (T-R1-DATA-02).
+ */
+class KiraStore internal constructor(
+    private val driver: SqlDriver,
+    internal val db: KiraDatabase,
+    val identity: StoreIdentity,
+    internal val clock: () -> Long,
+    internal val ids: UlidFactory,
+    /** Diagnostics for the store that was opened. */
+    val report: StoreReport?,
+) : AutoCloseable {
+    /** Signalled after a commit that enqueued outbox jobs, so the worker wakes without polling. */
+    internal val outboxSignal = Channel<Unit>(Channel.CONFLATED)
+
+    val spaces = SpaceRepository(this)
+    val chats = ChatRepository(this)
+    val messages = MessageRepository(this)
+    val runs = RunRepository(this)
+    val effects = EffectRepository(this)
+    val events = EventLogReader(this)
+    val outbox = OutboxQueue(this)
+
+    /** Runs [block] in one transaction. Nested calls join the outer transaction. */
+    fun <T> write(block: WriteScope.() -> T): T = db.transactionWithResult {
+        val scope = WriteScope(this@KiraStore, clock())
+        val result = scope.block()
+        if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
+        result
+    }
+
+    /** Reads in one transaction, so multi-query reads see one snapshot. */
+    fun <T> read(block: () -> T): T = db.transactionWithResult { block() }
+
+    /** `PRAGMA integrity_check`; "ok" when the store is sound. */
+    fun integrityCheck(): String = StoreVerifier.integrityCheck(driver)
+
+    internal fun rawDriver(): SqlDriver = driver
+
+    override fun close() {
+        outboxSignal.close()
+        driver.close()
+    }
+
+    companion object {
+        /** The schema version this build writes. */
+        val SCHEMA_VERSION: Long get() = KiraDatabase.Schema.version
+    }
+}
+
+/** The context of one write transaction: the commit time, the event log and the outbox. */
+class WriteScope internal constructor(private val store: KiraStore, val now: Long) {
+    internal var enqueued = false
+        private set
+
+    internal val db: KiraDatabase get() = store.db
+    internal val identity: StoreIdentity get() = store.identity
+
+    internal fun newId(): String = store.ids.next()
+
+    /** Appends one `event_log` row. Payloads carry ids, states and sizes; message text only on completion. */
+    internal fun event(spaceId: String, entity: String, entityId: String, op: String, payload: JsonObject = EMPTY) {
+        db.eventLogQueries.appendEvent(
+            space_id = spaceId,
+            entity = entity,
+            entity_id = entityId,
+            op = op,
+            payload_json = payload.toString(),
+            now = now,
+            lineage_id = identity.lineageId,
+            epoch = identity.epoch,
+        )
+    }
+
+    /**
+     * Enqueues a job that runs after this transaction commits. [dedupeKey] makes enqueueing idempotent: a
+     * second job with the same key is ignored. Returns false when the key already existed.
+     */
+    fun enqueue(kind: String, dedupeKey: String, payload: String, delayMillis: Long = 0): Boolean {
+        db.outboxQueries.enqueueJob(
+            id = newId(),
+            kind = kind,
+            dedupe_key = dedupeKey,
+            payload = payload,
+            next_attempt_at = now + delayMillis,
+            now = now,
+        )
+        val inserted = db.metaQueries.rowsChanged().executeAsOne() == 1L
+        if (inserted) enqueued = true
+        return inserted
+    }
+
+    internal companion object {
+        val EMPTY = JsonObject(emptyMap())
+    }
+}
+
+/** Raised by repositories for writes that break a state rule, such as consuming an approval twice. */
+class StoreConflictException(message: String) : Exception(message)

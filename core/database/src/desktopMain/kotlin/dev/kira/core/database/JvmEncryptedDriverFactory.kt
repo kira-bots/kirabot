@@ -21,15 +21,20 @@ class JvmEncryptedDriverFactory(private val directory: File) : EncryptedDriverFa
             setProperty("legacy", "4")
             setProperty("key", key.rawKeyLiteral())
         }
-        val driver = JdbcSqliteDriver("jdbc:sqlite:${File(directory, name).absolutePath}", properties, schema)
+        // No schema here: SchemaVersioning creates or migrates inside one transaction with the version bump,
+        // and refuses a newer schema.
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${File(directory, name).absolutePath}", properties)
         try {
             StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
+            SchemaVersioning.apply(driver, schema)
         } catch (t: Throwable) {
             driver.close()
             throw t
         }
         return driver
     }
+
+    override fun path(name: String): String = File(directory, name).absolutePath
 
     override fun delete(name: String) {
         listOf("", "-wal", "-shm", "-journal").forEach { File(directory, name + it).delete() }

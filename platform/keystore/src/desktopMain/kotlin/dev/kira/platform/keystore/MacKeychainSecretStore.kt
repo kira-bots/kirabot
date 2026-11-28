@@ -109,7 +109,15 @@ class MacKeychainSecretStore(
         return m
     }
 
-    private suspend fun <T> locked(block: () -> T): T = withContext(io) { mutex.withLock { block() } }
+    private suspend fun <T> locked(block: () -> T): T = withContext(io) {
+        mutex.withLock {
+            try {
+                block()
+            } catch (e: LinkageError) {
+                throw SecretStoreException(Kind.UNAVAILABLE, "Security.framework is not available", e)
+            }
+        }
+    }
 
     private fun check(status: Int, op: String) {
         if (status != 0) fail(status, op)

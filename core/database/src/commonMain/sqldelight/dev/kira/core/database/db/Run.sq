@@ -1,0 +1,67 @@
+CREATE TABLE run (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+    trigger_message_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('running', 'waiting_approval', 'completed', 'stopped', 'interrupted', 'failed')),
+    steps INTEGER NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_cached INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    audio_seconds REAL NOT NULL DEFAULT 0,
+    cost_micros INTEGER NOT NULL DEFAULT 0,
+    route_ids TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX run_by_chat ON run(chat_id, created_at);
+
+CREATE TABLE tool_call (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    run_id TEXT NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'denied', 'cancelled')),
+    tainted INTEGER NOT NULL DEFAULT 0,
+    result_part_ref TEXT,
+    duration_ms INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+insertRun:
+INSERT INTO run(id, space_id, chat_id, trigger_message_id, state, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :chat_id, :trigger_message_id, 'running', :now, :now, :lineage_id, :epoch);
+
+getRun:
+SELECT * FROM run WHERE id = :id;
+
+setRunStateIf:
+UPDATE run SET state = :state, updated_at = :now WHERE id = :id AND state = :expected;
+
+setRunUsage:
+UPDATE run SET steps = :steps, tokens_in = :tokens_in, tokens_cached = :tokens_cached, tokens_out = :tokens_out,
+    audio_seconds = :audio_seconds, cost_micros = :cost_micros, route_ids = :route_ids, updated_at = :now
+WHERE id = :id;
+
+staleRuns:
+SELECT * FROM run WHERE state = 'running';
+
+insertToolCall:
+INSERT INTO tool_call(id, space_id, run_id, tool, args_json, status, tainted, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :run_id, :tool, :args_json, 'running', :tainted, :now, :now, :lineage_id, :epoch);
+
+finishToolCall:
+UPDATE tool_call SET status = :status, result_part_ref = :result_part_ref, duration_ms = :duration_ms, updated_at = :now
+WHERE id = :id;
+
+toolCallsForRun:
+SELECT * FROM tool_call WHERE run_id = :run_id ORDER BY created_at, id;
+
+staleToolCalls:
+SELECT * FROM tool_call WHERE status IN ('pending', 'running');

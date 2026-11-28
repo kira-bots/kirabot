@@ -118,8 +118,9 @@ class LinuxSecretServiceSecretStore(
         mutex.withLock {
             try {
                 block()
-            } catch (e: UnsatisfiedLinkError) {
-                throw SecretStoreException(Kind.UNAVAILABLE, "libsecret-1 is not installed", e)
+            } catch (e: LinkageError) {
+                // UnsatisfiedLinkError, or ExceptionInInitializerError/NoClassDefFoundError from the JNA bindings.
+                throw SecretStoreException(Kind.UNAVAILABLE, "libsecret-1 is not available", e)
             }
         }
     }

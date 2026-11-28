@@ -21,7 +21,9 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
             name = name,
             version = schema.version.toInt(),
             create = { connection -> wrapConnection(connection) { schema.create(it) } },
+            // SQLiter calls upgrade for any version difference, including a newer file: refuse that.
             upgrade = { connection, old, new ->
+                if (old > new) throw NewerSchemaException(old.toLong(), new.toLong())
                 wrapConnection(connection) { schema.migrate(it, old.toLong(), new.toLong()) }
             },
             extendedConfig = DatabaseConfiguration.Extended(basePath = basePath),
@@ -43,6 +45,8 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
         }
         return driver
     }
+
+    override fun path(name: String): String = co.touchlab.sqliter.DatabaseFileContext.databasePath(name, basePath)
 
     override fun delete(name: String) {
         co.touchlab.sqliter.DatabaseFileContext.deleteDatabase(name, basePath)

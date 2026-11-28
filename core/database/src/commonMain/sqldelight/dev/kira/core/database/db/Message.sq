@@ -1,0 +1,87 @@
+CREATE TABLE message (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+    parent_id TEXT,
+    branch_root_id TEXT,
+    version_of TEXT,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'tool')),
+    state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'streaming', 'complete', 'stopped', 'interrupted', 'failed')),
+    route_id TEXT,
+    client_msg_id TEXT NOT NULL UNIQUE,
+    error_code TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX message_by_chat ON message(chat_id, created_at);
+CREATE INDEX message_by_state ON message(state);
+
+CREATE TABLE message_part (
+    message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    space_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('text', 'reasoning_summary', 'tool_call', 'tool_result', 'attachment', 'audio', 'citation')),
+    body TEXT NOT NULL DEFAULT '',
+    ref TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    PRIMARY KEY (message_id, idx)
+);
+
+CREATE TABLE attachment (
+    sha256 TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    enc_path TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    pages INTEGER,
+    extracted_text_ref TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+insertMessage:
+INSERT INTO message(id, space_id, chat_id, parent_id, branch_root_id, version_of, role, state, route_id, client_msg_id, error_code, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :chat_id, :parent_id, :branch_root_id, :version_of, :role, :state, :route_id, :client_msg_id, NULL, :now, :now, :lineage_id, :epoch);
+
+getMessage:
+SELECT * FROM message WHERE id = :id;
+
+getByClientMsgId:
+SELECT * FROM message WHERE client_msg_id = :client_msg_id;
+
+listMessages:
+SELECT * FROM message WHERE chat_id = :chat_id ORDER BY created_at, id;
+
+setMessageStateIf:
+UPDATE message SET state = :state, error_code = :error_code, updated_at = :now WHERE id = :id AND state = :expected;
+
+staleMessages:
+SELECT * FROM message WHERE state IN ('sending', 'streaming');
+
+upsertPart:
+INSERT INTO message_part(message_id, idx, space_id, kind, body, ref, created_at, updated_at, lineage_id, epoch)
+VALUES (:message_id, :idx, :space_id, :kind, :body, :ref, :now, :now, :lineage_id, :epoch)
+ON CONFLICT(message_id, idx) DO UPDATE SET kind = excluded.kind, body = excluded.body, ref = excluded.ref, updated_at = excluded.updated_at;
+
+partsFor:
+SELECT * FROM message_part WHERE message_id = :message_id ORDER BY idx;
+
+lastPartIdx:
+SELECT coalesce(max(idx), -1) FROM message_part WHERE message_id = :message_id;
+
+insertAttachment:
+INSERT INTO attachment(sha256, space_id, mime, bytes, enc_path, width, height, pages, extracted_text_ref, created_at, updated_at, lineage_id, epoch)
+VALUES (:sha256, :space_id, :mime, :bytes, :enc_path, :width, :height, :pages, NULL, :now, :now, :lineage_id, :epoch)
+ON CONFLICT(sha256) DO NOTHING;
+
+getAttachment:
+SELECT * FROM attachment WHERE sha256 = :sha256;

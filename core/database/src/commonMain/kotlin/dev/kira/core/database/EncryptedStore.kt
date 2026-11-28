@@ -14,13 +14,17 @@ interface EncryptedDriverFactory {
     val engine: String
 
     /**
-     * Opens or creates the store [name], creating the schema when needed, then verifies encryption and
-     * durability settings with [StoreVerifier]. Throws [StoreOpenException] if any check fails.
+     * Opens or creates the store [name], creating or migrating the schema by `PRAGMA user_version`, then
+     * verifies encryption and durability settings with [StoreVerifier]. Throws [StoreOpenException] if any
+     * check fails, and [NewerSchemaException] when the file's schema is newer than [schema] (no downgrade).
      */
     fun open(name: String, key: StoreKey, schema: SqlSchema<QueryResult.Value<Unit>>): SqlDriver
 
     /** Deletes the store file and its WAL and SHM sidecars. */
     fun delete(name: String)
+
+    /** The absolute path of store [name]. */
+    fun path(name: String): String
 }
 
 /** Facts about an open store, shown in diagnostics and asserted by the spike. */

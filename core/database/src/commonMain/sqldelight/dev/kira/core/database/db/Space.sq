@@ -1,0 +1,37 @@
+CREATE TABLE space (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT,
+    instructions TEXT,
+    default_route_id TEXT,
+    memory_scope TEXT NOT NULL DEFAULT 'shared' CHECK (memory_scope IN ('shared', 'isolated')),
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    CHECK (space_id = id)
+);
+
+insertSpace:
+INSERT INTO space(id, space_id, name, color, instructions, default_route_id, memory_scope, archived, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :id, :name, :color, :instructions, NULL, :memory_scope, 0, :now, :now, :lineage_id, :epoch);
+
+getSpace:
+SELECT * FROM space WHERE id = :id;
+
+listSpaces:
+SELECT * FROM space WHERE archived = 0 ORDER BY created_at, id;
+
+countSpaces:
+SELECT count(*) FROM space;
+
+renameSpace:
+UPDATE space SET name = :name, updated_at = :now WHERE id = :id;
+
+setSpaceArchived:
+UPDATE space SET archived = :archived, updated_at = :now WHERE id = :id;
+
+setSpaceInstructions:
+UPDATE space SET instructions = :instructions, updated_at = :now WHERE id = :id;

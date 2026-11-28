@@ -1,0 +1,19 @@
+CREATE TABLE schema_meta (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL,
+    app_version TEXT NOT NULL,
+    migrated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+getMeta:
+SELECT * FROM schema_meta WHERE id = 1;
+
+putMeta:
+INSERT OR REPLACE INTO schema_meta(id, version, app_version, migrated_at, lineage_id, epoch)
+VALUES (1, :version, :app_version, :migrated_at, :lineage_id, :epoch);
+
+-- Rows changed by the last statement on this connection. Call inside the same transaction.
+rowsChanged:
+SELECT changes();

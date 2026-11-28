@@ -1,0 +1,92 @@
+CREATE TABLE effect (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    run_id TEXT,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    ceo_json TEXT NOT NULL,
+    ceo_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'proposed', 'awaiting_approval', 'approved', 'denied', 'expired', 'blocked',
+        'dispatching', 'succeeded', 'failed', 'outcome_unknown', 'reconciling',
+        'reconciled_succeeded', 'reconciled_failed', 'user_resolved'
+    )),
+    client_request_id TEXT NOT NULL UNIQUE,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    supersedes TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX effect_by_state ON effect(state);
+
+CREATE TABLE approval (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    effect_id TEXT NOT NULL REFERENCES effect(id),
+    ceo_hash TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('approved', 'denied')),
+    decided_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    standing_rule_id TEXT,
+    signature BLOB,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX approval_by_effect ON approval(effect_id);
+
+CREATE TABLE standing_rule (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    target_selector TEXT NOT NULL,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+insertEffect:
+INSERT INTO effect(id, space_id, run_id, kind, target, ceo_json, ceo_hash, state, client_request_id, attempt, last_error, supersedes, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :run_id, :kind, :target, :ceo_json, :ceo_hash, 'proposed', :client_request_id, 0, NULL, :supersedes, :now, :now, :lineage_id, :epoch);
+
+getEffect:
+SELECT * FROM effect WHERE id = :id;
+
+effectsInState:
+SELECT * FROM effect WHERE state = :state ORDER BY created_at, id;
+
+setEffectStateIf:
+UPDATE effect SET state = :state, last_error = :last_error, updated_at = :now WHERE id = :id AND state = :expected;
+
+beginEffectAttempt:
+UPDATE effect SET state = 'dispatching', attempt = attempt + 1, updated_at = :now WHERE id = :id AND state = 'approved';
+
+insertApproval:
+INSERT INTO approval(id, space_id, effect_id, ceo_hash, decision, decided_at, consumed_at, standing_rule_id, signature, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :effect_id, :ceo_hash, :decision, :now, NULL, :standing_rule_id, NULL, :now, :now, :lineage_id, :epoch);
+
+getApproval:
+SELECT * FROM approval WHERE id = :id;
+
+consumeApproval:
+UPDATE approval SET consumed_at = :now, updated_at = :now
+WHERE id = :id AND consumed_at IS NULL AND decision = 'approved' AND ceo_hash = :ceo_hash;
+
+approvalsForEffect:
+SELECT * FROM approval WHERE effect_id = :effect_id ORDER BY created_at, id;
+
+insertStandingRule:
+INSERT INTO standing_rule(id, space_id, tool, target_selector, expires_at, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :tool, :target_selector, :expires_at, :now, :now, :lineage_id, :epoch);
+
+standingRulesFor:
+SELECT * FROM standing_rule WHERE tool = :tool AND (expires_at IS NULL OR expires_at > :now);
+
+deleteStandingRule:
+DELETE FROM standing_rule WHERE id = :id;

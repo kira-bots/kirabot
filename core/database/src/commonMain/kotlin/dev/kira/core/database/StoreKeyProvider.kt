@@ -25,8 +25,8 @@ sealed interface StoreKeyResult {
 class StoreKeyProvider(
     private val secrets: SecretStore,
     private val random: Random = SecureRandomSource.random,
-) {
-    suspend fun obtain(storeFileExists: Boolean): StoreKeyResult {
+) : StoreKeySource {
+    override suspend fun obtain(storeFileExists: Boolean): StoreKeyResult {
         val existing = secrets.get(SecretRef.STORE_KEY)
         if (existing != null) {
             try {

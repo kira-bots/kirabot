@@ -18,5 +18,5 @@ regexTarget = "secret"
 regexes = [
   '''^(AT|R|F|T|ADR|MF|K)-[A-Z0-9]+(-[A-Z0-9]+)*-\d{2,3}$''',
   '''^sk-(live1234567890abcdef|test-secret-12345|or-v1-exchanged|ant-key|fixture-key|or-test|long-lived)$''',
-  '''^(AIza-secret|ek_ephemeral_123)$''',
+  '''^(AIza-secret|ek_ephemeral_123|abcdef1234567890xyz)$''',
 ]

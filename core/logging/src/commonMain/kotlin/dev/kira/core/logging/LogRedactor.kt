@@ -23,7 +23,7 @@ object LogRedactor {
         // JWTs
         Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b""") to "[REDACTED:JWT]",
         // Authorization Bearer / Basic headers
-        Regex("""(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
+        Regex("""(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
         // Provider & platform API keys
         Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b""") to "[REDACTED:API_KEY]",
@@ -31,9 +31,9 @@ object LogRedactor {
         Regex("""\bek_[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:EPHEMERAL_KEY]",
         // Query-string / key-value secrets
         Regex("""(?i)([?&](?:api_?key|token|access_token|refresh_token|secret|password|code)=)[^&\s]+""") to "$1[REDACTED]",
-        Regex("""(?i)\b(x-api-key|x-goog-api-key|authorization|password|passphrase|secret_key|client_secret)\s*[:=]\s*["']?[^\s,"';]+["']?""") to "$1=[REDACTED]",
+        Regex("""(?i)\b(x-api-key|x-goog-api-key|authorization|password|passphrase|secret_key|client_secret)[ \t]*[:=][ \t]*["']?[^\s,"';]+["']?""") to "$1=[REDACTED]",
         // Pairing codes (6-12 alphanumeric grouped with hyphen, e.g. ABCD-1234 or 123-456)
-        Regex("""(?i)\b(pairing[_\s-]?code\s*[:=]\s*)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
+        Regex("""(?i)\b(pairing[_\s-]?code[ \t]*[:=][ \t]*)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
         // Email addresses
         Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""") to "[REDACTED:EMAIL]",
     )

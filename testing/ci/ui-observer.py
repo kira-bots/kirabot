@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Same-runner observer for ui-test-actions sessions (T-R1-PLAT-02, T-R1-CI-02).
+"""Same-runner observer for ui-test-actions v4.1.0+ sessions (T-R1-PLAT-02, T-R1-CI-02).
 
 Starts before the blocking ui-test-actions step, waits for the session's connection.json under
 $RUNNER_TEMP/ui-session-*/, then:
 
-1. records capabilities, health and a first screenshot,
+1. records capabilities, health, automatic UI settle, a compact initial snapshot and a first screenshot,
 2. replays each workflow with the harness's workflow.py (semantic selectors, before/expect assertions),
-3. saves a semantic tree snapshot (`tree.snapshot`) at the start and after each workflow, so selector gaps
-   can be investigated from the artifact (T-R1-UI-01 test-tag propagation),
+3. captures a compact structural snapshot diff (`tree.diff`, falling back to compact `tree.snapshot`) after
+   each workflow so selector gaps and state transitions are recorded without bloated full-tree dumps,
 4. takes a final screenshot, closes the session and writes the exit code.
 
 The harness is the ui-test-actions repository checked out at the same pinned commit as the action. The
@@ -36,13 +36,41 @@ def wait_for_connection(runner_temp: Path, timeout_s: int) -> Path:
     raise SystemExit(f"no ui-test-actions connection.json within {timeout_s}s")
 
 
-def save_tree(client, path: Path) -> None:
-    """Best-effort semantic tree dump; a target without a tree records the error instead of failing the run."""
+def best_effort_command(client, command: str, params: dict) -> dict:
     try:
-        result = client.command("tree.snapshot", {})
-    except Exception as error:  # the dump is evidence, not an assertion
-        result = {"ok": False, "error": f"{type(error).__name__}: {error}"}
-    path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        return client.command(command, params)
+    except Exception as error:  # evidence/settle helper; never fails the run by itself
+        return {"ok": False, "command": command, "error": f"{type(error).__name__}: {error}"}
+
+
+def save_json(path: Path, payload: object) -> None:
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def save_compact_tree(client, path: Path) -> str | None:
+    """Captures a v4.1 compact semantic snapshot (token-efficient) and returns its snapshot_id if present."""
+    result = best_effort_command(client, "tree.snapshot", {"format": "compact"})
+    if not result.get("ok", True):
+        # Fall back to default snapshot if driver rejected format param
+        result = best_effort_command(client, "tree.snapshot", {})
+    save_json(path, result)
+    data = result.get("result") if isinstance(result, dict) else None
+    if isinstance(data, dict):
+        return data.get("snapshot_id") or data.get("id")
+    return result.get("snapshot_id") if isinstance(result, dict) else None
+
+
+def save_tree_diff(client, path: Path, from_snapshot_id: str | None) -> str | None:
+    """Captures a v4.1 structural snapshot diff from the previous snapshot, falling back to compact snapshot."""
+    params = {"from_snapshot_id": from_snapshot_id} if from_snapshot_id else {}
+    result = best_effort_command(client, "tree.diff", params)
+    if result.get("ok", True) and "error" not in result:
+        save_json(path, result)
+        data = result.get("result") if isinstance(result, dict) else None
+        if isinstance(data, dict):
+            return data.get("to_snapshot_id") or data.get("snapshot_id")
+        return from_snapshot_id
+    return save_compact_tree(client, path)
 
 
 def main() -> int:
@@ -69,8 +97,9 @@ def main() -> int:
     try:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
-        save_tree(client, args.evidence / "initial.tree.json")
+        last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
         for workflow in args.workflow:
             out = args.evidence / workflow.stem
             command = [
@@ -82,9 +111,10 @@ def main() -> int:
             result = subprocess.run(command, capture_output=True, text=True, timeout=1200)
             (args.evidence / f"{workflow.stem}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
             summary["workflows"].append({"workflow": workflow.name, "exit": result.returncode})
-            save_tree(client, args.evidence / f"{workflow.stem}.tree.json")
+            last_snapshot_id = save_tree_diff(client, args.evidence / f"{workflow.stem}.diff.json", last_snapshot_id)
             if result.returncode != 0:
                 failures += 1
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
         (args.evidence / "final.png").write_bytes(client.fetch("/v1/screenshot"))
     except Exception as error:  # record the failure, then still close the session
         summary["error"] = f"{type(error).__name__}: {error}"
@@ -95,7 +125,7 @@ def main() -> int:
         except Exception as error:
             summary["close_error"] = f"{type(error).__name__}: {error}"
     summary["failures"] = failures
-    (args.evidence / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    save_json(args.evidence / "summary.json", summary)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 1 if failures else 0
 

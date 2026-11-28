@@ -59,7 +59,8 @@ jobs:
           CUSTOM_TASKS: ${{ inputs.tasks }}
         run: |
           if [ -n "$CUSTOM_TASKS" ]; then
-            ./gradlew $CUSTOM_TASKS --continue
+            read -r -a task_args <<< "$CUSTOM_TASKS"
+            ./gradlew "${task_args[@]}" --continue
           else
             ./gradlew compileCheck --continue
           fi

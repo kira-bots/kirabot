@@ -36,7 +36,7 @@ internal class NotInSpaceException(entity: String) : Exception("$entity not foun
  * or change another space's rows (ADR-014 space scoping).
  */
 class KiraData(
-    internal val store: KiraStore,
+    val store: KiraStore,
     internal val dispatcher: CoroutineDispatcher = storeDispatcher,
 ) {
     /** Spaces that are not archived, oldest first. */

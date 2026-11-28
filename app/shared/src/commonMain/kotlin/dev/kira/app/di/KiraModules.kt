@@ -246,9 +246,10 @@ class KiraRuntime(
             val t3Transport = T3McpTransport(t3McpClient)
             val t3OAuth = McpOAuthClient(broker, purpose = EgressPurpose.T3)
             val t3Refresher = T3TokenRefresher { endpointUrl, oauthClientId, refreshToken ->
-                val origin = Origin.parse(endpointUrl)
-                    ?: return@T3TokenRefresher Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint"))
-                val meta = when (val prm = t3OAuth.discoverProtectedResource(origin)) {
+                if (Origin.parse(endpointUrl) == null) {
+                    return@T3TokenRefresher Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint"))
+                }
+                val meta = when (val prm = t3OAuth.discoverProtectedResource(endpointUrl)) {
                     is Outcome.Failure -> return@T3TokenRefresher prm
                     is Outcome.Success -> prm.value
                 }
@@ -329,8 +330,8 @@ class KiraRuntime(
             effectDispatcher.registerExecutor("web.url_read", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val url = args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                when (val r = UrlReader(broker).fetch(url)) {
-                    is Outcome.Success -> DispatchResult.Succeeded(r.value.body.take(256))
+                when (val r = broker.urlReader().read(url)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(r.value.body.decodeToString().take(256))
                     is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "url_read failed")
                 }
             })
@@ -360,7 +361,7 @@ class KiraRuntime(
                 scope = scope,
             )
 
-            val masterKey = (koin.get<StoreKeySource>().loadOrCreate() as StoreKeyResult.Ready).key
+            val masterKey = (koin.get<StoreKeySource>().obtain(storeFileExists = true) as StoreKeyResult.Ready).key
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
             val voiceToolBridge = VoiceToolBridge(toolRegistry, effectBroker.proposer, taintTracker)

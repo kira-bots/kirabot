@@ -13,6 +13,7 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             implementation(projects.core.common)
+            implementation(projects.core.crypto)
             api(projects.core.secrets)
             api(libs.sqldelight.runtime)
             implementation(libs.kotlinx.coroutines.core)

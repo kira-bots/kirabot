@@ -12,6 +12,7 @@ import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogSink
 import dev.kira.core.net.EngineFactory
+import dev.kira.core.net.IpAddress
 import dev.kira.core.net.SsrfGuard
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.HybridRetriever
@@ -51,19 +52,20 @@ class NativeToolsTest {
         val broker = EgressBroker(
             policy = DestinationPolicy(),
             log = EgressLogSink { },
-            guard = SsrfGuard(resolve = { host ->
-                when (host) {
-                    "example.com" -> listOf("93.184.216.34")
-                    "127.0.0.1", "localhost" -> listOf("127.0.0.1")
-                    else -> listOf("169.254.169.254")
+            guard = SsrfGuard(resolver = { host ->
+                val ip = when (host) {
+                    "example.com" -> "93.184.216.34"
+                    "127.0.0.1", "localhost" -> "127.0.0.1"
+                    else -> "169.254.169.254"
                 }
+                listOf(IpAddress.parse(ip)!!)
             }),
             engines = EngineFactory { mockEngine },
         )
         try {
             val space = store.spaces.list().first()
             val chat = store.chats.create(space.id, "Test")
-            store.messages.append(chat.id, "user", "Let's discuss the Riyadh deployment schedule")
+            store.messages.insertUserMessage(chat.id, "msg-1", "Let's discuss the Riyadh deployment schedule")
 
             val memoryService = MemoryService(store)
             val retriever = HybridRetriever(store, memoryService, VectorIndex(store))

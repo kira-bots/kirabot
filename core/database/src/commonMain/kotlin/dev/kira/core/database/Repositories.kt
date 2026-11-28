@@ -189,6 +189,15 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         })
     }
 
+    /** Appends a non-streaming part (such as an `attachment` or `audio` part) onto [messageId]. */
+    fun attachPart(messageId: String, kind: String, body: String, ref: String? = null): Long = store.write {
+        val message = requireNotNull(db.messageQueries.getMessage(messageId).executeAsOneOrNull()) { "no message $messageId" }
+        val idx = db.messageQueries.lastPartIdx(messageId).executeAsOne() + 1
+        putPart(message.space_id, messageId, idx, kind, body, ref)
+        SearchIndexer.index(this, message)
+        idx
+    }
+
     /** Next free part index of [messageId]. */
     fun nextPartIdx(messageId: String): Long = store.db.messageQueries.lastPartIdx(messageId).executeAsOne() + 1
 

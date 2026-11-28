@@ -59,6 +59,21 @@ class KiraData(
         }
     }
 
+    /** Appends one metadata-only egress audit entry to persistent `egress_log` (T-R1-SEC-03). */
+    fun recordEgress(
+        at: Long,
+        purpose: String,
+        origin: String,
+        method: String,
+        result: String,
+        status: Int? = null,
+        requestBytes: Long? = null,
+        responseBytes: Long? = null,
+        denialReason: String? = null,
+    ) {
+        store.egressLog.append(at, purpose, origin, method, result, status, requestBytes, responseBytes, denialReason)
+    }
+
     suspend fun setSpaceInstructions(id: SpaceId, instructions: String?): Outcome<Unit> = call {
         store.write {
             store.spaces.get(id.value) ?: throw NotInSpaceException("space")

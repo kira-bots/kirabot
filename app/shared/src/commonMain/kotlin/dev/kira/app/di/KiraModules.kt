@@ -67,9 +67,9 @@ fun foundationModule(platform: PlatformServices): Module = module {
         val session = get<StoreSession>()
         EgressLogSink { entry: EgressLogEntry ->
             mem.record(entry)
-            (session.state.value as? StoreSession.State.Ready)?.data?.store?.let { store ->
+            (session.state.value as? StoreSession.State.Ready)?.data?.let { data ->
                 runCatching {
-                    store.egressLog.append(
+                    data.recordEgress(
                         at = entry.atEpochMillis,
                         purpose = entry.purpose.name,
                         origin = entry.origin,

@@ -99,3 +99,18 @@ ON CONFLICT(sha256) DO NOTHING;
 
 getAttachment:
 SELECT * FROM attachment WHERE sha256 = :sha256;
+
+listAttachmentsInSpace:
+SELECT * FROM attachment WHERE space_id = :space_id ORDER BY created_at DESC;
+
+setAttachmentExtractedText:
+UPDATE attachment SET extracted_text_ref = :extracted_text_ref, pages = :pages, updated_at = :now WHERE sha256 = :sha256;
+
+unreferencedAttachments:
+SELECT a.* FROM attachment a
+WHERE NOT EXISTS (
+    SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256
+);
+
+deleteAttachment:
+DELETE FROM attachment WHERE sha256 = :sha256;

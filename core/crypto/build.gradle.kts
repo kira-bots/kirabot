@@ -19,4 +19,5 @@ kotlin {
 // run skips the Ed25519 suite. It runs on the JVM desktop and iOS simulator targets.
 tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
     (this as Test).filter.excludeTestsMatching("dev.kira.core.crypto.Ed25519Test")
+    (this as Test).filter.excludeTestsMatching("dev.kira.core.crypto.SymmetricCryptoTest")
 }

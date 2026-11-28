@@ -1,0 +1,416 @@
+package dev.kira.providers.anthropic
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.CacheBreakpoint
+import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.EmbedResult
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderHttp
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolChoice
+import dev.kira.domain.providers.parseSseEvents
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * Anthropic Messages API adapter (T-R1-PROV-03, architecture §7.1, ADR-019).
+ *
+ * - API keys only (`x-api-key`, never consumer OAuth).
+ * - Maps [CacheBreakpoint] markers to `cache_control: {"type": "ephemeral"}` (up to 4 breakpoints).
+ * - Supports native PDF `document` blocks, base64 images, `web_search` server tool, optional extended
+ *   thinking (`options.thinking_budget_tokens`), cache read/write token usage and `529 overloaded_error`.
+ */
+class AnthropicMessagesAdapter(
+    private val broker: EgressBroker,
+    private val credentials: CredentialResolver,
+) : InferencePort {
+    override val dialect: Dialect = Dialect.ANTHROPIC_MESSAGES
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>> {
+        val apiKey = when (val k = credentials.resolveApiKey(account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value ?: return Outcome.Failure(KiraError.Auth("Anthropic requires an API key"))
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        return try {
+            val response = client.get(ProviderHttp.endpoint(account.baseUrl, "/models")) {
+                header("x-api-key", apiKey)
+                header("anthropic-version", ANTHROPIC_VERSION)
+                account.extraHeaders.forEach { (k, v) -> header(k, v) }
+            }
+            val body = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, body, response.headers))
+            }
+            val root = json.parseToJsonElement(body).jsonObject
+            val models = root["data"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                RemoteModel(
+                    id = id,
+                    displayName = obj["display_name"]?.jsonPrimitive?.contentOrNull ?: id,
+                    ownedBy = "anthropic",
+                )
+            }
+            Outcome.Success(models)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(k.error))
+                return@flow
+            }
+            is Outcome.Success -> k.value ?: run {
+                emit(InferenceEvent.Failed(KiraError.Auth("Anthropic requires an API key")))
+                return@flow
+            }
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(c.error))
+                return@flow
+            }
+            is Outcome.Success -> c.value
+        }
+        val payload = buildMessagesRequestBody(request).toString()
+        val toolCallIdsByIndex = mutableMapOf<Int, String>()
+        var inputTokens = 0L
+        var cachedInputTokens = 0L
+        var cacheWriteTokens = 0L
+        var outputTokens = 0L
+        var stopReason = StopReason.END_TURN
+        var terminated = false
+
+        try {
+            client.preparePost(ProviderHttp.endpoint(request.account.baseUrl, "/messages")) {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Accept, "text/event-stream")
+                header("x-api-key", apiKey)
+                header("anthropic-version", ANTHROPIC_VERSION)
+                request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                setBody(payload)
+            }.execute { response ->
+                if (response.status.value !in 200..299) {
+                    val errBody = response.bodyAsText()
+                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    return@execute
+                }
+                response.bodyAsChannel().parseSseEvents().collect { sse ->
+                    val data = sse.data.trim()
+                    if (data.isEmpty()) return@collect
+                    val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
+                    val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: sse.event ?: return@collect
+                    when (type) {
+                        "message_start" -> {
+                            val usage = ((obj["message"] as? JsonObject)?.get("usage") as? JsonObject)
+                            if (usage != null) {
+                                inputTokens = usage["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+                                cachedInputTokens = usage["cache_read_input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+                                cacheWriteTokens = usage["cache_creation_input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+                            }
+                        }
+                        "content_block_start" -> {
+                            val index = obj["index"]?.jsonPrimitive?.intOrNull ?: return@collect
+                            val block = obj["content_block"] as? JsonObject ?: return@collect
+                            when (block["type"]?.jsonPrimitive?.contentOrNull) {
+                                "tool_use" -> {
+                                    val id = block["id"]?.jsonPrimitive?.contentOrNull ?: return@collect
+                                    val name = block["name"]?.jsonPrimitive?.contentOrNull ?: return@collect
+                                    toolCallIdsByIndex[index] = id
+                                    emit(InferenceEvent.ToolCallStart(callId = id, name = name))
+                                }
+                                "text" -> {
+                                    val initial = block["text"]?.jsonPrimitive?.contentOrNull
+                                    if (!initial.isNullOrEmpty()) emit(InferenceEvent.TextDelta(initial))
+                                }
+                            }
+                        }
+                        "content_block_delta" -> {
+                            val index = obj["index"]?.jsonPrimitive?.intOrNull
+                            val delta = obj["delta"] as? JsonObject ?: return@collect
+                            when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                                "text_delta" -> {
+                                    val text = delta["text"]?.jsonPrimitive?.contentOrNull
+                                    if (!text.isNullOrEmpty()) emit(InferenceEvent.TextDelta(text))
+                                }
+                                "thinking_delta" -> {
+                                    val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull
+                                    if (!thinking.isNullOrEmpty()) emit(InferenceEvent.ReasoningSummaryDelta(thinking))
+                                }
+                                "input_json_delta" -> {
+                                    val callId = index?.let(toolCallIdsByIndex::get) ?: return@collect
+                                    val partial = delta["partial_json"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    if (partial.isNotEmpty()) emit(InferenceEvent.ToolCallArgsDelta(callId, partial))
+                                }
+                                "citations_delta" -> {
+                                    val citation = delta["citation"] as? JsonObject ?: return@collect
+                                    val url = citation["url"]?.jsonPrimitive?.contentOrNull ?: return@collect
+                                    emit(
+                                        InferenceEvent.Citation(
+                                            title = citation["title"]?.jsonPrimitive?.contentOrNull,
+                                            url = url,
+                                            snippet = citation["cited_text"]?.jsonPrimitive?.contentOrNull,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        "content_block_stop" -> {
+                            val index = obj["index"]?.jsonPrimitive?.intOrNull ?: return@collect
+                            toolCallIdsByIndex.remove(index)?.let { callId ->
+                                emit(InferenceEvent.ToolCallEnd(callId))
+                            }
+                        }
+                        "message_delta" -> {
+                            val delta = obj["delta"] as? JsonObject
+                            delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { reason ->
+                                stopReason = when (reason) {
+                                    "end_turn" -> StopReason.END_TURN
+                                    "tool_use" -> StopReason.TOOL_USE
+                                    "max_tokens" -> StopReason.MAX_TOKENS
+                                    "stop_sequence" -> StopReason.STOP_SEQUENCE
+                                    "refusal" -> StopReason.CONTENT_FILTER
+                                    else -> StopReason.OTHER
+                                }
+                            }
+                            val usage = obj["usage"] as? JsonObject
+                            usage?.get("output_tokens")?.jsonPrimitive?.longOrNull?.let { outputTokens = it }
+                        }
+                        "message_stop" -> {
+                            emit(
+                                InferenceEvent.Usage(
+                                    TokenUsage(
+                                        inputTokens = inputTokens + cachedInputTokens + cacheWriteTokens,
+                                        cachedInputTokens = cachedInputTokens,
+                                        cacheWriteTokens = cacheWriteTokens,
+                                        outputTokens = outputTokens,
+                                    ),
+                                ),
+                            )
+                            terminated = true
+                            emit(InferenceEvent.Completed(stopReason))
+                        }
+                        "error" -> {
+                            val err = obj["error"] as? JsonObject
+                            val errType = err?.get("type")?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val mapped = when (errType) {
+                                "authentication_error", "permission_error" -> KiraError.Auth(errType)
+                                "rate_limit_error" -> KiraError.RateLimit(detail = errType)
+                                "overloaded_error" -> KiraError.ProviderUnavailable(errType)
+                                "invalid_request_error" -> KiraError.InvalidRequest(errType)
+                                else -> KiraError.ProviderUnavailable(errType.ifEmpty { "anthropic_error" })
+                            }
+                            terminated = true
+                            emit(InferenceEvent.Failed(mapped))
+                        }
+                    }
+                }
+            }
+            if (!terminated) {
+                emit(InferenceEvent.Completed(stopReason))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            emit(InferenceEvent.Failed(t.toKiraError()))
+        }
+    }
+
+    override suspend fun embed(request: EmbedRequest): Outcome<EmbedResult> =
+        Outcome.Failure(KiraError.Policy("Anthropic Messages API does not provide embeddings"))
+
+    internal fun buildMessagesRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
+        var remainingBreakpoints = MAX_CACHE_BREAKPOINTS
+        put("model", request.route.modelId)
+        put("stream", true)
+        put("max_tokens", request.maxOutputTokens ?: DEFAULT_MAX_TOKENS)
+        request.temperature?.let { put("temperature", it) }
+
+        val thinkingBudget = request.options["thinking_budget_tokens"]?.jsonPrimitive?.intOrNull
+        if (thinkingBudget != null && thinkingBudget >= 1024) {
+            put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", thinkingBudget) })
+        }
+
+        request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
+            val cacheSys = CacheBreakpoint.SYSTEM in request.cachePlan && remainingBreakpoints > 0
+            if (cacheSys) remainingBreakpoints--
+            put(
+                "system",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "text")
+                            put("text", sys)
+                            if (cacheSys) put("cache_control", EPHEMERAL_CACHE)
+                        },
+                    )
+                },
+            )
+        }
+
+        val toolsArray = buildJsonArray {
+            val cacheTools = CacheBreakpoint.TOOLS in request.cachePlan && remainingBreakpoints > 0 && request.tools.isNotEmpty()
+            if (cacheTools) remainingBreakpoints--
+            request.tools.forEachIndexed { idx, tool ->
+                add(
+                    buildJsonObject {
+                        put("name", tool.name)
+                        put("description", tool.description)
+                        put("input_schema", tool.inputSchema)
+                        if (cacheTools && idx == request.tools.lastIndex) put("cache_control", EPHEMERAL_CACHE)
+                    },
+                )
+            }
+            if (request.enableWebSearch) {
+                add(buildJsonObject { put("type", "web_search_20250305"); put("name", "web_search") })
+            }
+        }
+        if (toolsArray.isNotEmpty()) {
+            put("tools", toolsArray)
+            when (val choice = request.toolChoice) {
+                ToolChoice.Auto -> put("tool_choice", buildJsonObject { put("type", "auto") })
+                ToolChoice.None -> put("tool_choice", buildJsonObject { put("type", "none") })
+                ToolChoice.Required -> put("tool_choice", buildJsonObject { put("type", "any") })
+                is ToolChoice.Specific -> put(
+                    "tool_choice",
+                    buildJsonObject { put("type", "tool"); put("name", choice.name) },
+                )
+            }
+        }
+
+        // Apply up to remainingBreakpoints cache_control markers on history messages marked cacheBreakpoint
+        val breakpointIndices = if (CacheBreakpoint.HISTORY_PREFIX in request.cachePlan && remainingBreakpoints > 0) {
+            request.messages.mapIndexedNotNull { idx, m -> if (m.cacheBreakpoint) idx else null }
+                .takeLast(remainingBreakpoints)
+                .toSet()
+        } else {
+            emptySet()
+        }
+
+        put(
+            "messages",
+            buildJsonArray {
+                request.messages.forEachIndexed { idx, msg ->
+                    val role = when (msg.role) {
+                        MessageRole.ASSISTANT -> "assistant"
+                        MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
+                    }
+                    val blocks = buildContentBlocks(msg.parts, applyCacheControl = idx in breakpointIndices)
+                    if (blocks.isNotEmpty()) {
+                        add(buildJsonObject { put("role", role); put("content", JsonArray(blocks)) })
+                    }
+                }
+            },
+        )
+    }
+
+    private fun buildContentBlocks(parts: List<InferencePart>, applyCacheControl: Boolean): List<JsonObject> {
+        val raw = mutableListOf<JsonObject>()
+        parts.forEach { part ->
+            when (part) {
+                is InferencePart.Text -> raw += buildJsonObject { put("type", "text"); put("text", part.text) }
+                is InferencePart.ToolCall -> {
+                    val inputObj = runCatching { json.parseToJsonElement(part.argsJson).jsonObject }
+                        .getOrDefault(JsonObject(emptyMap()))
+                    raw += buildJsonObject {
+                        put("type", "tool_use")
+                        put("id", part.callId)
+                        put("name", part.name)
+                        put("input", inputObj)
+                    }
+                }
+                is InferencePart.ToolResult -> raw += buildJsonObject {
+                    put("type", "tool_result")
+                    put("tool_use_id", part.callId)
+                    put("content", part.content)
+                    if (part.isError) put("is_error", true)
+                }
+                is InferencePart.Attachment -> when {
+                    part.base64Data != null && part.mime.startsWith("image/") -> raw += buildJsonObject {
+                        put("type", "image")
+                        put(
+                            "source",
+                            buildJsonObject {
+                                put("type", "base64")
+                                put("media_type", part.mime)
+                                put("data", part.base64Data)
+                            },
+                        )
+                    }
+                    part.base64Data != null && part.mime == "application/pdf" -> raw += buildJsonObject {
+                        put("type", "document")
+                        put(
+                            "source",
+                            buildJsonObject {
+                                put("type", "base64")
+                                put("media_type", "application/pdf")
+                                put("data", part.base64Data)
+                            },
+                        )
+                    }
+                    part.extractedText != null -> raw += buildJsonObject { put("type", "text"); put("text", part.extractedText) }
+                }
+                is InferencePart.ReasoningSummary -> Unit
+            }
+        }
+        if (applyCacheControl && raw.isNotEmpty()) {
+            val last = raw.removeAt(raw.lastIndex)
+            val withCache = JsonObject(last + ("cache_control" to EPHEMERAL_CACHE))
+            raw.add(withCache)
+        }
+        return raw
+    }
+
+    companion object {
+        const val ANTHROPIC_VERSION: String = "2023-06-01"
+        private const val DEFAULT_MAX_TOKENS: Int = 4_096
+        private const val MAX_CACHE_BREAKPOINTS: Int = 4
+        private val EPHEMERAL_CACHE: JsonElement = buildJsonObject { put("type", "ephemeral") }
+    }
+}

@@ -14,7 +14,14 @@ kotlin {
             implementation(projects.ui.designsystem)
             implementation(projects.core.common)
             implementation(projects.core.database)
+            implementation(projects.core.net)
             implementation(projects.core.secrets)
+            implementation(projects.domain.providers)
+            implementation(projects.domain.usage)
+            implementation(projects.providers.openai)
+            implementation(projects.providers.anthropic)
+            implementation(projects.providers.gemini)
+            implementation(projects.providers.openaiCompatible)
             implementation(libs.koin.core)
         }
         commonTest.dependencies {

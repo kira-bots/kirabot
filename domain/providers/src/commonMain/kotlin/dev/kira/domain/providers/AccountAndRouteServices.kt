@@ -1,0 +1,374 @@
+package dev.kira.domain.providers
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Provider_account
+import dev.kira.core.database.db.Route
+import dev.kira.core.database.storeDispatcher
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
+import dev.kira.core.model.wireValueOf
+import dev.kira.core.net.AllowedDestination
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.core.secrets.SecretRef
+import dev.kira.core.secrets.SecretStore
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.coroutines.cancellation.CancellationException
+
+private val providerJson = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+
+internal fun Provider_account.toDomain(): ProviderAccount {
+    val headers = runCatching {
+        providerJson.parseToJsonElement(extra_headers_json).jsonObject.mapValues { it.value.jsonPrimitive.content }
+    }.getOrDefault(emptyMap())
+    return ProviderAccount(
+        id = ProviderAccountId(id),
+        label = label,
+        dialect = wireValueOf(dialect),
+        authKind = wireValueOf(auth_kind),
+        baseUrl = base_url,
+        allowCleartext = allow_cleartext != 0L,
+        secretRef = secret_ref?.let(::SecretRef),
+        extraHeaders = headers,
+        enabled = enabled != 0L,
+        validatedAt = validated_at,
+        createdAt = created_at,
+        updatedAt = updated_at,
+    )
+}
+
+internal fun Route.toDomain(): ProviderRoute {
+    val overrides = runCatching {
+        providerJson.decodeFromString<CapabilityOverrides>(capabilities_json)
+    }.getOrDefault(CapabilityOverrides())
+    val opts = runCatching {
+        providerJson.parseToJsonElement(options_json).jsonObject
+    }.getOrDefault(JsonObject(emptyMap()))
+    return ProviderRoute(
+        id = RouteId(id),
+        accountId = ProviderAccountId(account_id),
+        modelId = model_id,
+        displayName = display_name,
+        role = role?.let { wireValueOf<ModelRole>(it) },
+        priority = priority.toInt(),
+        enabled = enabled != 0L,
+        capabilityOverrides = overrides,
+        options = opts,
+        createdAt = created_at,
+        updatedAt = updated_at,
+    )
+}
+
+/**
+ * Cached provider account repository with keystore custody and live [DestinationPolicy] allowlist sync
+ * (T-R1-PROV-01). Reads hit an in-memory snapshot invalidated on store commits (≤ 1 ms lookup target).
+ */
+class AccountRepository(
+    private val store: KiraStore,
+    private val secrets: SecretStore,
+    private val dispatcher: CoroutineDispatcher = storeDispatcher,
+) {
+    private val cacheLock = SimpleLock()
+    private var cachedCommit: Long = -1L
+    private var cachedAccounts: List<ProviderAccount> = emptyList()
+
+    fun observeAll(): Flow<List<ProviderAccount>> =
+        store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
+
+    fun listCached(): List<ProviderAccount> {
+        val currentCommit = store.changes.value
+        cacheLock.withLock {
+            if (cachedCommit == currentCommit) return cachedAccounts
+        }
+        val fresh = store.read { store.providers.listAccounts().map { it.toDomain() } }
+        return cacheLock.withLock {
+            cachedCommit = store.changes.value
+            cachedAccounts = fresh
+            fresh
+        }
+    }
+
+    fun getCached(id: ProviderAccountId): ProviderAccount? = listCached().firstOrNull { it.id == id }
+
+    /**
+     * Stores [apiKey] in [SecretStore] under `provider/<accountId>` (when non-null) and creates the account row.
+     * Never writes the secret to SQLite.
+     */
+    suspend fun addAccount(
+        label: String,
+        dialect: Dialect,
+        authKind: AuthKind,
+        baseUrl: String,
+        apiKey: String? = null,
+        allowCleartext: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+        validatedAt: Long? = null,
+    ): Outcome<ProviderAccount> = withContext(dispatcher) {
+        try {
+            require(label.isNotBlank()) { "account label is blank" }
+            val origin = Origin.parse(baseUrl) ?: return@withContext Outcome.Failure(
+                KiraError.InvalidRequest("invalid provider base URL"),
+            )
+            if (origin.isCleartext && !allowCleartext) {
+                return@withContext Outcome.Failure(
+                    KiraError.Policy("cleartext HTTP is allowed only for user-declared local servers"),
+                )
+            }
+            if (authKind != AuthKind.LOCAL_NONE && apiKey.isNullOrBlank()) {
+                return@withContext Outcome.Failure(KiraError.Auth("API key is required for ${authKind.wire}"))
+            }
+            val accountId = store.newId()
+            val secretRef = if (!apiKey.isNullOrBlank()) {
+                val ref = SecretRef.provider(accountId)
+                val bytes = apiKey.trim().encodeToByteArray()
+                try {
+                    secrets.put(ref, bytes)
+                } finally {
+                    bytes.fill(0)
+                }
+                ref
+            } else {
+                null
+            }
+            val headersJson = JsonObject(extraHeaders.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString()
+            val row = try {
+                store.providers.createAccount(
+                    id = accountId,
+                    label = label.trim(),
+                    dialect = dialect.wire,
+                    authKind = authKind.wire,
+                    baseUrl = baseUrl.trim().trimEnd('/'),
+                    allowCleartext = allowCleartext,
+                    secretRef = secretRef?.value,
+                    extraHeadersJson = headersJson,
+                    enabled = true,
+                    validatedAt = validatedAt,
+                )
+            } catch (e: Exception) {
+                if (secretRef != null) runCatching { secrets.delete(secretRef) }
+                throw e
+            }
+            Outcome.Success(row.toDomain())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            Outcome.Failure(KiraError.InvalidRequest(e.message))
+        } catch (e: Exception) {
+            Outcome.Failure(KiraError.Storage(e::class.simpleName))
+        }
+    }
+
+    suspend fun renameAccount(id: ProviderAccountId, label: String): Outcome<Unit> = withContext(dispatcher) {
+        runCatchingOutcome {
+            require(label.isNotBlank()) { "account label is blank" }
+            store.providers.renameAccount(id.value, label.trim())
+        }
+    }
+
+    suspend fun setEnabled(id: ProviderAccountId, enabled: Boolean): Outcome<Unit> = withContext(dispatcher) {
+        runCatchingOutcome { store.providers.setAccountEnabled(id.value, enabled) }
+    }
+
+    suspend fun markValidated(id: ProviderAccountId, validatedAt: Long): Outcome<Unit> = withContext(dispatcher) {
+        runCatchingOutcome { store.providers.markAccountValidated(id.value, validatedAt) }
+    }
+
+    /** Deletes the account, its routes, and its keystore secret. */
+    suspend fun removeAccount(id: ProviderAccountId): Outcome<Boolean> = withContext(dispatcher) {
+        runCatchingOutcome {
+            val existing = store.providers.getAccount(id.value) ?: return@runCatchingOutcome false
+            val deleted = store.providers.deleteAccount(id.value)
+            existing.secret_ref?.let { runCatching { secrets.delete(SecretRef(it)) } }
+            deleted
+        }
+    }
+
+    /** Builds the [AllowedDestination] entries for all enabled accounts so [DestinationPolicy] stays in sync. */
+    fun allowedDestinations(): List<AllowedDestination> = listCached()
+        .filter { it.enabled }
+        .mapNotNull { account ->
+            val origin = Origin.parse(account.baseUrl) ?: return@mapNotNull null
+            val purposes = when (account.dialect) {
+                Dialect.OPENAI_RESPONSES, Dialect.GEMINI -> setOf(EgressPurpose.PROVIDER, EgressPurpose.VOICE)
+                Dialect.ANTHROPIC_MESSAGES, Dialect.OPENAI_CHAT_COMPAT -> setOf(EgressPurpose.PROVIDER)
+            }
+            AllowedDestination(
+                origin = origin,
+                purposes = purposes,
+                allowCleartext = account.allowCleartext,
+                label = account.label,
+            )
+        }
+}
+
+/** Cached route repository (T-R1-PROV-01). */
+class RouteRepository(
+    private val store: KiraStore,
+    private val dispatcher: CoroutineDispatcher = storeDispatcher,
+) {
+    private val cacheLock = SimpleLock()
+    private var cachedCommit: Long = -1L
+    private var cachedRoutes: List<ProviderRoute> = emptyList()
+
+    fun observeAll(): Flow<List<ProviderRoute>> =
+        store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
+
+    fun listCached(): List<ProviderRoute> {
+        val currentCommit = store.changes.value
+        cacheLock.withLock {
+            if (cachedCommit == currentCommit) return cachedRoutes
+        }
+        val fresh = store.read { store.providers.listRoutes().map { it.toDomain() } }
+        return cacheLock.withLock {
+            cachedCommit = store.changes.value
+            cachedRoutes = fresh
+            fresh
+        }
+    }
+
+    fun getCached(id: RouteId): ProviderRoute? = listCached().firstOrNull { it.id == id }
+
+    fun routesForAccount(accountId: ProviderAccountId): List<ProviderRoute> =
+        listCached().filter { it.accountId == accountId }
+
+    suspend fun addRoute(
+        accountId: ProviderAccountId,
+        modelId: String,
+        displayName: String = modelId,
+        role: ModelRole? = null,
+        priority: Int = 0,
+        capabilityOverrides: CapabilityOverrides = CapabilityOverrides(),
+        options: JsonObject = JsonObject(emptyMap()),
+    ): Outcome<ProviderRoute> = withContext(dispatcher) {
+        runCatchingOutcome {
+            require(modelId.isNotBlank()) { "model id is blank" }
+            val capJson = providerJson.encodeToString(CapabilityOverrides.serializer(), capabilityOverrides)
+            store.providers.createRoute(
+                accountId = accountId.value,
+                modelId = modelId.trim(),
+                displayName = displayName.trim().ifEmpty { modelId.trim() },
+                role = role?.wire,
+                priority = priority.toLong(),
+                enabled = true,
+                capabilitiesJson = capJson,
+                optionsJson = options.toString(),
+            ).toDomain()
+        }
+    }
+
+    suspend fun setRoleAndPriority(id: RouteId, role: ModelRole?, priority: Int): Outcome<Unit> = withContext(dispatcher) {
+        runCatchingOutcome { store.providers.setRouteRoleAndPriority(id.value, role?.wire, priority.toLong()) }
+    }
+
+    suspend fun setEnabled(id: RouteId, enabled: Boolean): Outcome<Unit> = withContext(dispatcher) {
+        runCatchingOutcome { store.providers.setRouteEnabled(id.value, enabled) }
+    }
+
+    suspend fun removeRoute(id: RouteId): Outcome<Boolean> = withContext(dispatcher) {
+        runCatchingOutcome { store.providers.deleteRoute(id.value) }
+    }
+}
+
+/** Resolved route paired with its owning account, effective capabilities and optional catalog pricing. */
+data class ResolvedRoute(
+    val route: ProviderRoute,
+    val account: ProviderAccount,
+    val capabilities: CapabilitySet,
+    val pricing: ModelPricing?,
+)
+
+/**
+ * Capability-based route selector (architecture §7.4, AT-ROUTE-01 core):
+ * filters enabled routes whose owning account is enabled and whose effective capabilities satisfy [requirements],
+ * then ranks by:
+ *   1. explicit user choice,
+ *   2. space default route,
+ *   3. role default (ordered by priority),
+ *   4. cheapest matching route (when [autoCheapest] is enabled).
+ */
+class RouteSelector(
+    private val accounts: AccountRepository,
+    private val routes: RouteRepository,
+    private val catalog: CatalogService,
+) {
+    fun resolveAll(): List<ResolvedRoute> {
+        val enabledAccounts = accounts.listCached().filter { it.enabled }.associateBy { it.id }
+        return routes.listCached()
+            .filter { it.enabled }
+            .mapNotNull { route ->
+                val account = enabledAccounts[route.accountId] ?: return@mapNotNull null
+                val entry = catalog.lookup(account.dialect, route.modelId)
+                val baseCaps = entry?.capabilities ?: CapabilitySet()
+                ResolvedRoute(
+                    route = route,
+                    account = account,
+                    capabilities = baseCaps.withOverrides(route.capabilityOverrides),
+                    pricing = entry?.pricing,
+                )
+            }
+    }
+
+    fun select(
+        role: ModelRole,
+        requirements: CapabilityRequirements = CapabilityRequirements(),
+        explicitRouteId: RouteId? = null,
+        spaceDefaultRouteId: RouteId? = null,
+        autoCheapest: Boolean = false,
+    ): Outcome<ResolvedRoute> {
+        val candidates = resolveAll().filter { it.capabilities.satisfies(requirements) }
+        if (candidates.isEmpty()) {
+            return Outcome.Failure(KiraError.Policy("no configured route satisfies required capabilities"))
+        }
+        explicitRouteId?.let { id ->
+            candidates.firstOrNull { it.route.id == id }?.let { return Outcome.Success(it) }
+        }
+        spaceDefaultRouteId?.let { id ->
+            candidates.firstOrNull { it.route.id == id }?.let { return Outcome.Success(it) }
+        }
+        candidates.filter { it.route.role == role }
+            .minByOrNull { it.route.priority }
+            ?.let { return Outcome.Success(it) }
+        if (autoCheapest) {
+            val cheapest = candidates.minWith(
+                compareBy<ResolvedRoute> { it.pricing?.rankingScore ?: Long.MAX_VALUE }
+                    .thenBy { it.route.priority },
+            )
+            return Outcome.Success(cheapest)
+        }
+        return Outcome.Success(candidates.minBy { it.route.priority })
+    }
+}
+
+/** Recomputes [DestinationPolicy] entries whenever provider accounts (plus static/extra destinations) change. */
+fun syncProviderDestinations(
+    policy: DestinationPolicy,
+    accounts: AccountRepository,
+    extra: Collection<AllowedDestination> = emptyList(),
+) {
+    policy.replaceAll(accounts.allowedDestinations() + extra)
+}
+
+private inline fun <T> runCatchingOutcome(block: () -> T): Outcome<T> = try {
+    Outcome.Success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: IllegalArgumentException) {
+    Outcome.Failure(KiraError.InvalidRequest(e.message))
+} catch (e: IllegalStateException) {
+    Outcome.Failure(KiraError.InvalidRequest(e.message))
+} catch (e: Exception) {
+    Outcome.Failure(KiraError.Storage(e::class.simpleName))
+}

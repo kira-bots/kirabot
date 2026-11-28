@@ -1,0 +1,98 @@
+-- Provider accounts and routes (T-R1-PROV-01, architecture §5.3 and §7).
+-- Credentials live in the platform keystore only; `secret_ref` is an opaque key reference.
+-- Provider accounts and routes are device-global (`space_id = '*'`), carrying authority columns for R2.
+
+CREATE TABLE provider_account (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL DEFAULT '*',
+    label TEXT NOT NULL,
+    dialect TEXT NOT NULL CHECK (dialect IN ('openai_responses', 'openai_chat_compat', 'anthropic_messages', 'gemini')),
+    auth_kind TEXT NOT NULL CHECK (auth_kind IN ('api_key', 'openrouter_pkce', 'siwc', 'local_none', 'local_key')),
+    base_url TEXT NOT NULL,
+    allow_cleartext INTEGER NOT NULL DEFAULT 0,
+    secret_ref TEXT,
+    extra_headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    validated_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+CREATE TABLE route (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL DEFAULT '*',
+    account_id TEXT NOT NULL REFERENCES provider_account(id),
+    model_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    role TEXT CHECK (role IN ('main', 'fast', 'voice_live', 'transcription', 'embeddings')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX route_by_account ON route(account_id);
+
+insertAccount:
+INSERT INTO provider_account(
+    id, space_id, label, dialect, auth_kind, base_url, allow_cleartext, secret_ref,
+    extra_headers_json, enabled, validated_at, created_at, updated_at, lineage_id, epoch
+)
+VALUES (
+    :id, '*', :label, :dialect, :auth_kind, :base_url, :allow_cleartext, :secret_ref,
+    :extra_headers_json, :enabled, :validated_at, :now, :now, :lineage_id, :epoch
+);
+
+getAccount:
+SELECT * FROM provider_account WHERE id = :id;
+
+listAccounts:
+SELECT * FROM provider_account ORDER BY created_at, id;
+
+updateAccountLabel:
+UPDATE provider_account SET label = :label, updated_at = :now WHERE id = :id;
+
+updateAccountEnabled:
+UPDATE provider_account SET enabled = :enabled, updated_at = :now WHERE id = :id;
+
+markAccountValidated:
+UPDATE provider_account SET validated_at = :validated_at, updated_at = :now WHERE id = :id;
+
+deleteAccount:
+DELETE FROM provider_account WHERE id = :id;
+
+insertRoute:
+INSERT INTO route(
+    id, space_id, account_id, model_id, display_name, role, priority, enabled,
+    capabilities_json, options_json, created_at, updated_at, lineage_id, epoch
+)
+VALUES (
+    :id, '*', :account_id, :model_id, :display_name, :role, :priority, :enabled,
+    :capabilities_json, :options_json, :now, :now, :lineage_id, :epoch
+);
+
+getRoute:
+SELECT * FROM route WHERE id = :id;
+
+listRoutes:
+SELECT * FROM route ORDER BY priority ASC, created_at ASC, id ASC;
+
+routesForAccount:
+SELECT * FROM route WHERE account_id = :account_id ORDER BY priority ASC, created_at ASC, id ASC;
+
+updateRouteRoleAndPriority:
+UPDATE route SET role = :role, priority = :priority, updated_at = :now WHERE id = :id;
+
+updateRouteEnabled:
+UPDATE route SET enabled = :enabled, updated_at = :now WHERE id = :id;
+
+deleteRoutesForAccount:
+DELETE FROM route WHERE account_id = :account_id;
+
+deleteRoute:
+DELETE FROM route WHERE id = :id;

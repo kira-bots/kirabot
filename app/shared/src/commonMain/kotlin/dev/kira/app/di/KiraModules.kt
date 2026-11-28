@@ -7,10 +7,26 @@ import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressLogSink
+import dev.kira.core.net.InMemoryEgressLog
 import dev.kira.core.secrets.SecretStore
+import dev.kira.domain.providers.CatalogService
+import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.InferencePort
+import dev.kira.providers.anthropic.AnthropicMessagesAdapter
+import dev.kira.providers.gemini.GeminiAdapter
+import dev.kira.providers.gemini.GeminiAudioTranscription
+import dev.kira.providers.openai.OpenAiRealtimeSecrets
+import dev.kira.providers.openai.OpenAiResponsesAdapter
+import dev.kira.providers.openai.OpenAiTranscription
+import dev.kira.providers.openaicompat.OpenAiCompatAdapter
 import org.koin.core.KoinApplication
 import org.koin.core.context.startKoin
 import org.koin.core.module.Module
+import org.koin.dsl.bind
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 
@@ -25,12 +41,16 @@ class PlatformServices(
     val clock: KiraClock = KiraClock.System,
 )
 
-/** Time, ids, secrets and the store (architecture §3: modules per layer, composed here). */
+/** Time, ids, secrets, egress broker and the store (architecture §3: modules per layer, composed here). */
 fun foundationModule(platform: PlatformServices): Module = module {
     single { platform.clock }
     single { UlidFactory(nowMillis = get<KiraClock>()::nowMillis) }
     single { platform.secrets }
     single { platform.driverFactory }
+    single { DestinationPolicy() }
+    single { InMemoryEgressLog() }
+    single<EgressLogSink> { get<InMemoryEgressLog>() }
+    single { EgressBroker(policy = get(), log = get(), nowMillis = get<KiraClock>()::nowMillis) }
     single<StoreKeySource> { StoreKeyProvider(get()) }
     single {
         KiraStoreOpener(
@@ -43,8 +63,25 @@ fun foundationModule(platform: PlatformServices): Module = module {
     single { StoreSession(get()) }
 }
 
+/** Provider core and all four R1 dialect adapters (T-R1-PROV-01..05). */
+fun providersModule(): Module = module {
+    single { CatalogService(clock = get()) }
+    single { CredentialResolver(secrets = get()) }
+    single { OpenAiResponsesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
+    single { AnthropicMessagesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
+    single { GeminiAdapter(broker = get(), credentials = get()) } bind InferencePort::class
+    single { OpenAiCompatAdapter(broker = get(), credentials = get()) } bind InferencePort::class
+    single { OpenAiTranscription(broker = get(), credentials = get()) }
+    single { OpenAiRealtimeSecrets(broker = get(), credentials = get()) }
+    single { GeminiAudioTranscription(broker = get(), credentials = get()) }
+    single { DialectRegistry(getAll<InferencePort>()) }
+}
+
 /** Every module of the app, in dependency order. Later tasks append their layer's module here. */
-fun kiraModules(platform: PlatformServices): List<Module> = listOf(foundationModule(platform))
+fun kiraModules(platform: PlatformServices): List<Module> = listOf(
+    foundationModule(platform),
+    providersModule(),
+)
 
 /** Starts the process-wide graph. Called once by each shell at launch. */
 fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =

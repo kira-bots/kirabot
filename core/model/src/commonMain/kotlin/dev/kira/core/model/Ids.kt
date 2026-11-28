@@ -51,3 +51,13 @@ value class ApprovalId(val value: String) {
 value class AttachmentId(val value: String) {
     override fun toString(): String = value
 }
+
+@JvmInline
+value class ProviderAccountId(val value: String) {
+    override fun toString(): String = value
+}
+
+@JvmInline
+value class RouteId(val value: String) {
+    override fun toString(): String = value
+}

@@ -1,0 +1,145 @@
+package dev.kira.providers.openaicompat
+
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
+import dev.kira.core.net.AllowedDestination
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.EngineFactory
+import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.core.net.Origin
+import dev.kira.core.secrets.SecretRef
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.StopReason
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+/** Contract replay tests for OpenAI-compatible & OpenRouter adapter (T-R1-PROV-05, AT-PROV-01/03). */
+class OpenAiCompatAdapterTest {
+    private val openRouterAccount = ProviderAccount(
+        id = ProviderAccountId("acc-or"),
+        label = "OpenRouter",
+        dialect = Dialect.OPENAI_CHAT_COMPAT,
+        authKind = AuthKind.OPENROUTER_PKCE,
+        baseUrl = "https://openrouter.ai/api/v1",
+        allowCleartext = false,
+        secretRef = SecretRef.provider("acc-or"),
+        extraHeaders = emptyMap(),
+        enabled = true,
+        validatedAt = null,
+        createdAt = 1L,
+        updatedAt = 1L,
+    )
+
+    private val localAccount = ProviderAccount(
+        id = ProviderAccountId("acc-local"),
+        label = "llama.cpp",
+        dialect = Dialect.OPENAI_CHAT_COMPAT,
+        authKind = AuthKind.LOCAL_NONE,
+        baseUrl = "http://127.0.0.1:8080/v1",
+        allowCleartext = true,
+        secretRef = null,
+        extraHeaders = emptyMap(),
+        enabled = true,
+        validatedAt = null,
+        createdAt = 1L,
+        updatedAt = 1L,
+    )
+
+    private val route = ProviderRoute(
+        id = RouteId("route-or"),
+        accountId = openRouterAccount.id,
+        modelId = "openai/gpt-4.1-mini",
+        displayName = "GPT-4.1 mini",
+        role = ModelRole.FAST,
+        priority = 0,
+        enabled = true,
+        createdAt = 1L,
+        updatedAt = 1L,
+    )
+
+    @Test fun openRouterSendsAttributionHeadersStreamsReasoningToolsAndUsage() = runTest {
+        var referer: String? = null
+        var title: String? = null
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"reasoning_content":"Step 1","content":"Answer"}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_9","type":"function","function":{"name":"calc","arguments":"{\"expr\":"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"2+2\"}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("""data: {"choices":[],"usage":{"prompt_tokens":300,"prompt_tokens_details":{"cached_tokens":100},"completion_tokens":20}}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val engine = MockEngine { req ->
+            referer = req.headers["HTTP-Referer"]
+            title = req.headers["X-Title"]
+            respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val secrets = InMemorySecretStore().apply { put(SecretRef.provider("acc-or"), "sk-or-test".encodeToByteArray()) }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "openrouter.ai", 443), setOf(EgressPurpose.PROVIDER), label = "OpenRouter")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
+        val adapter = OpenAiCompatAdapter(broker, CredentialResolver(secrets))
+
+        val events = adapter.stream(
+            InferenceRequest(route, openRouterAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("2+2?"))))),
+        ).toList()
+
+        assertEquals(OpenAiCompatAdapter.OPENROUTER_REFERER, referer)
+        assertEquals(OpenAiCompatAdapter.OPENROUTER_TITLE, title)
+        assertEquals("Step 1", events.filterIsInstance<InferenceEvent.ReasoningSummaryDelta>().single().text)
+        assertEquals("Answer", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
+        assertEquals("calc", events.filterIsInstance<InferenceEvent.ToolCallStart>().single().name)
+        assertEquals("""{"expr":"2+2"}""", events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().joinToString("") { it.argsDelta })
+        assertEquals(1, events.filterIsInstance<InferenceEvent.ToolCallEnd>().size)
+        val usage = events.filterIsInstance<InferenceEvent.Usage>().single().usage
+        assertEquals(300L, usage.inputTokens)
+        assertEquals(100L, usage.cachedInputTokens)
+        assertEquals(20L, usage.outputTokens)
+        assertEquals(StopReason.TOOL_USE, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+        broker.close()
+    }
+
+    @Test fun localServerWorksWithoutKeyAndListsModels() = runTest {
+        val engine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/models" -> respond(
+                    """{"data":[{"id":"qwen2.5-7b-instruct","context_length":32768,"supported_parameters":["tools","response_format"]}]}""",
+                    HttpStatusCode.OK,
+                )
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("http", "127.0.0.1", 8080), setOf(EgressPurpose.PROVIDER), allowCleartext = true, label = "Local")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
+        val adapter = OpenAiCompatAdapter(broker, CredentialResolver(InMemorySecretStore()))
+        val models = adapter.listModels(localAccount)
+        assertIs<Outcome.Success<List<RemoteModel>>>(models)
+        assertEquals("qwen2.5-7b-instruct", models.value.single().id)
+        assertEquals(true, models.value.single().capabilities?.tools)
+        broker.close()
+    }
+}

@@ -1,0 +1,126 @@
+package dev.kira.domain.providers
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.crypto.Ed25519
+import dev.kira.core.crypto.Sha256.toHex
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.AllowedDestination
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.EngineFactory
+import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.core.net.Origin
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/** Signed catalog verification, tamper rejection, staleness and egress refresh tests (T-R1-PROV-01). */
+class CatalogServiceTest {
+    private val json = Json { encodeDefaults = true }
+
+    @Test fun verifiesValidRawAndHexSignatures() = runTest {
+        val pair = Ed25519.generateKeyPair()
+        val now = BundledCatalog.GENERATED_AT_MILLIS + 1_000
+        val service = CatalogService(pinnedPublicKey = pair.publicKey, clock = KiraClock { now })
+
+        val updated = BundledCatalog.default.copy(version = "2026.12.01-r1", generatedAtEpochMillis = now)
+        val payload = json.encodeToString(updated).encodeToByteArray()
+        val sig = Ed25519.sign(payload, pair.secretKey)
+
+        val result = service.verifyAndLoad(payload, sig)
+        assertIs<Outcome.Success<ModelCatalog>>(result)
+        assertEquals("2026.12.01-r1", service.current.version)
+        assertEquals(CatalogSource.FETCHED, service.state.value.source)
+        assertFalse(service.state.value.isPriceStale)
+
+        // Hex-encoded signature is accepted too.
+        val updated2 = updated.copy(version = "2026.12.02-r1")
+        val payload2 = json.encodeToString(updated2).encodeToByteArray()
+        val hexSig = (Ed25519.sign(payload2, pair.secretKey).toHex() + "\n").encodeToByteArray()
+        assertIs<Outcome.Success<ModelCatalog>>(service.verifyAndLoad(payload2, hexSig))
+        assertEquals("2026.12.02-r1", service.current.version)
+    }
+
+    @Test fun tamperedPayloadOrWrongKeyIsRejectedAndKeepsBundled() = runTest {
+        val trusted = Ed25519.generateKeyPair()
+        val attacker = Ed25519.generateKeyPair()
+        val service = CatalogService(pinnedPublicKey = trusted.publicKey)
+
+        val updated = BundledCatalog.default.copy(version = "tampered")
+        val payload = json.encodeToString(updated).encodeToByteArray()
+        val goodSig = Ed25519.sign(payload, trusted.secretKey)
+
+        // Mutate one byte of the payload
+        val tampered = payload.copyOf().also { it[2] = (it[2].toInt() xor 1).toByte() }
+        val r1 = service.verifyAndLoad(tampered, goodSig)
+        assertIs<Outcome.Failure>(r1)
+        assertIs<KiraError.Policy>(r1.error)
+        assertEquals(BundledCatalog.default.version, service.current.version)
+        assertEquals(CatalogSource.BUNDLED, service.state.value.source)
+
+        // Signed by an untrusted key
+        val wrongSig = Ed25519.sign(payload, attacker.secretKey)
+        val r2 = service.verifyAndLoad(payload, wrongSig)
+        assertIs<Outcome.Failure>(r2)
+        assertIs<KiraError.Policy>(r2.error)
+        assertEquals(CatalogSource.BUNDLED, service.state.value.source)
+
+        // Unsupported schema version even with valid signature
+        val future = BundledCatalog.default.copy(schemaVersion = 99)
+        val futureBytes = json.encodeToString(future).encodeToByteArray()
+        val futureSig = Ed25519.sign(futureBytes, trusted.secretKey)
+        val r3 = service.verifyAndLoad(futureBytes, futureSig)
+        assertIs<Outcome.Failure>(r3)
+        assertIs<KiraError.InvalidRequest>(r3.error)
+    }
+
+    @Test fun stalePricesFlagAfter45Days() {
+        val freshClock = KiraClock { BundledCatalog.GENERATED_AT_MILLIS + 10L * 86_400_000 }
+        val staleClock = KiraClock { BundledCatalog.GENERATED_AT_MILLIS + 46L * 86_400_000 }
+        assertFalse(CatalogService(clock = freshClock).state.value.isPriceStale)
+        assertTrue(CatalogService(clock = staleClock).state.value.isPriceStale)
+    }
+
+    @Test fun refreshFetchesThroughEgressBrokerAndFallsBackOnFailure() = runTest {
+        val pair = Ed25519.generateKeyPair()
+        val updated = BundledCatalog.default.copy(version = "2026.12.15-fetched")
+        val payload = json.encodeToString(updated).encodeToByteArray()
+        val sig = Ed25519.sign(payload, pair.secretKey)
+        val origin = Origin("https", "static.kira.example", 443)
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(origin, setOf(EgressPurpose.KIRA_DOMAIN), label = "Kira static")),
+        )
+        val log = InMemoryEgressLog()
+        val mockEngine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/catalog.json" -> respond(payload, HttpStatusCode.OK)
+                "/catalog.json.sig" -> respond(sig, HttpStatusCode.OK)
+                "/broken.json" -> respond("oops", HttpStatusCode.InternalServerError)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(policy, log, engines = EngineFactory { mockEngine })
+        val service = CatalogService(pinnedPublicKey = pair.publicKey)
+
+        val ok = service.refresh(broker, "https://static.kira.example/catalog.json")
+        assertIs<Outcome.Success<ModelCatalog>>(ok)
+        assertEquals("2026.12.15-fetched", service.current.version)
+        assertEquals(2, log.entries.value.size)
+
+        // Failure keeps the previously verified catalog
+        val failed = service.refresh(broker, "https://static.kira.example/broken.json")
+        assertIs<Outcome.Failure>(failed)
+        assertEquals("2026.12.15-fetched", service.current.version)
+        broker.close()
+    }
+}

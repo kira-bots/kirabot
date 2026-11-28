@@ -1,0 +1,413 @@
+package dev.kira.providers.openaicompat
+
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.CapabilitySet
+import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.EmbedResult
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderHttp
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolChoice
+import dev.kira.domain.providers.parseSseEvents
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * OpenAI-compatible Chat Completions adapter for OpenRouter, Ollama, LM Studio, `llama.cpp` server,
+ * vLLM and custom endpoints (T-R1-PROV-05, architecture §7.1, ADR-012, ADR-019).
+ *
+ * - Tolerant SSE parser handling server variations (`reasoning_content` / `reasoning`, chunked tool calls,
+ *   trailing usage chunks, optional `[DONE]`).
+ * - Automatically attaches OpenRouter attribution headers when targeting `openrouter.ai` unless overridden.
+ * - Cleartext LAN/localhost servers are governed by [ProviderAccount.allowCleartext] + [EgressBroker].
+ */
+class OpenAiCompatAdapter(
+    private val broker: EgressBroker,
+    private val credentials: CredentialResolver,
+) : InferencePort {
+    override val dialect: Dialect = Dialect.OPENAI_CHAT_COMPAT
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>> {
+        val apiKey = when (val k = credentials.resolveApiKey(account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        return try {
+            val response = client.get(ProviderHttp.endpoint(account.baseUrl, "/models")) {
+                applyHeaders(account, apiKey)
+            }
+            val body = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, body, response.headers))
+            }
+            val parsed = json.parseToJsonElement(body)
+            val list = when (parsed) {
+                is JsonObject -> parsed["data"]?.jsonArray ?: parsed["models"]?.jsonArray.orEmpty()
+                is JsonArray -> parsed
+                else -> emptyList()
+            }
+            val models = list.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: return@mapNotNull null
+                val ctx = obj["context_length"]?.jsonPrimitive?.intOrNull
+                    ?: obj["context_window"]?.jsonPrimitive?.intOrNull
+                val supported = obj["supported_parameters"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?.toSet()
+                val caps = if (ctx != null || supported != null) {
+                    CapabilitySet(
+                        tools = supported?.contains("tools") ?: false,
+                        jsonSchema = supported?.contains("response_format") ?: false,
+                        contextWindow = ctx ?: 32_768,
+                    )
+                } else {
+                    null
+                }
+                RemoteModel(
+                    id = id,
+                    displayName = obj["name"]?.jsonPrimitive?.contentOrNull ?: id,
+                    ownedBy = obj["owned_by"]?.jsonPrimitive?.contentOrNull,
+                    contextWindow = ctx,
+                    capabilities = caps,
+                )
+            }
+            Outcome.Success(models)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(k.error))
+                return@flow
+            }
+            is Outcome.Success -> k.value
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(c.error))
+                return@flow
+            }
+            is Outcome.Success -> c.value
+        }
+        val payload = buildChatCompletionsRequestBody(request).toString()
+        val activeCallsByIndex = mutableMapOf<Int, String>()
+        var lastUsage: TokenUsage? = null
+        var stopReason = StopReason.END_TURN
+        var sawToolCall = false
+
+        try {
+            client.preparePost(ProviderHttp.endpoint(request.account.baseUrl, "/chat/completions")) {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Accept, "text/event-stream")
+                applyHeaders(request.account, apiKey)
+                setBody(payload)
+            }.execute { response ->
+                if (response.status.value !in 200..299) {
+                    val errBody = response.bodyAsText()
+                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    return@execute
+                }
+                response.bodyAsChannel().parseSseEvents().collect { sse ->
+                    val data = sse.data.trim()
+                    if (data.isEmpty() || data == "[DONE]") return@collect
+                    val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
+
+                    (chunk["usage"] as? JsonObject)?.let { u ->
+                        val promptDetails = u["prompt_tokens_details"] as? JsonObject
+                        lastUsage = TokenUsage(
+                            inputTokens = u["prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            cachedInputTokens = promptDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
+                            outputTokens = u["completion_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        )
+                    }
+
+                    val choice = chunk["choices"]?.jsonArray?.firstOrNull() as? JsonObject ?: return@collect
+                    val delta = choice["delta"] as? JsonObject
+                    if (delta != null) {
+                        val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                            ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                        if (!reasoning.isNullOrEmpty()) emit(InferenceEvent.ReasoningSummaryDelta(reasoning))
+
+                        val content = delta["content"]?.jsonPrimitive?.contentOrNull
+                        if (!content.isNullOrEmpty()) emit(InferenceEvent.TextDelta(content))
+
+                        delta["tool_calls"]?.jsonArray.orEmpty().forEach { tcEl ->
+                            val tc = tcEl as? JsonObject ?: return@forEach
+                            val index = tc["index"]?.jsonPrimitive?.intOrNull ?: 0
+                            val fn = tc["function"] as? JsonObject
+                            val id = tc["id"]?.jsonPrimitive?.contentOrNull
+                            val name = fn?.get("name")?.jsonPrimitive?.contentOrNull
+                            if (id != null && !activeCallsByIndex.containsKey(index)) {
+                                activeCallsByIndex[index] = id
+                                sawToolCall = true
+                                emit(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty()))
+                            }
+                            val callId = activeCallsByIndex[index] ?: id ?: "compat_call_$index".also {
+                                activeCallsByIndex[index] = it
+                                sawToolCall = true
+                                emit(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty()))
+                            }
+                            val argDelta = fn?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (argDelta.isNotEmpty()) emit(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
+                        }
+                    }
+
+                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        stopReason = when (reason) {
+                            "stop" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
+                            "tool_calls", "function_call" -> StopReason.TOOL_USE
+                            "length" -> StopReason.MAX_TOKENS
+                            "content_filter" -> StopReason.CONTENT_FILTER
+                            else -> StopReason.OTHER
+                        }
+                    }
+                }
+            }
+            activeCallsByIndex.values.forEach { emit(InferenceEvent.ToolCallEnd(it)) }
+            lastUsage?.let { emit(InferenceEvent.Usage(it)) }
+            emit(InferenceEvent.Completed(stopReason))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            emit(InferenceEvent.Failed(t.toKiraError()))
+        }
+    }
+
+    override suspend fun embed(request: EmbedRequest): Outcome<EmbedResult> {
+        if (request.texts.isEmpty()) {
+            return Outcome.Success(EmbedResult(emptyList(), request.route.modelId))
+        }
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        val body = buildJsonObject {
+            put("model", request.route.modelId)
+            put("input", buildJsonArray { request.texts.forEach { add(JsonPrimitive(it)) } })
+            request.dimensions?.let { put("dimensions", it) }
+        }
+        return try {
+            val response = client.post(ProviderHttp.endpoint(request.account.baseUrl, "/embeddings")) {
+                contentType(ContentType.Application.Json)
+                applyHeaders(request.account, apiKey)
+                setBody(body.toString())
+            }
+            val text = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, text, response.headers))
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            val vectors = root["data"]?.jsonArray.orEmpty()
+                .sortedBy { (it as? JsonObject)?.get("index")?.jsonPrimitive?.longOrNull ?: 0L }
+                .map { item ->
+                    val arr = (item as JsonObject)["embedding"]!!.jsonArray
+                    FloatArray(arr.size) { i -> arr[i].jsonPrimitive.float }
+                }
+            val usage = (root["usage"] as? JsonObject)?.let { u ->
+                TokenUsage(inputTokens = u["prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L)
+            } ?: TokenUsage()
+            Outcome.Success(EmbedResult(vectors = vectors, modelId = request.route.modelId, usage = usage))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    internal fun buildChatCompletionsRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
+        put("model", request.route.modelId)
+        put("stream", true)
+        put("stream_options", buildJsonObject { put("include_usage", true) })
+        request.maxOutputTokens?.let { put("max_tokens", it) }
+        request.temperature?.let { put("temperature", it) }
+        put(
+            "messages",
+            buildJsonArray {
+                request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
+                    add(buildJsonObject { put("role", "system"); put("content", sys) })
+                }
+                request.messages.forEach { msg ->
+                    val toolCalls = msg.parts.filterIsInstance<InferencePart.ToolCall>()
+                    val toolResults = msg.parts.filterIsInstance<InferencePart.ToolResult>()
+                    val attachments = msg.parts.filterIsInstance<InferencePart.Attachment>()
+                    val textParts = msg.parts.filterIsInstance<InferencePart.Text>()
+
+                    if (toolResults.isNotEmpty()) {
+                        toolResults.forEach { tr ->
+                            add(
+                                buildJsonObject {
+                                    put("role", "tool")
+                                    put("tool_call_id", tr.callId)
+                                    put("content", tr.content)
+                                },
+                            )
+                        }
+                    } else if (attachments.any { it.base64Data != null && it.mime.startsWith("image/") }) {
+                        val contentArray = buildJsonArray {
+                            textParts.forEach { add(buildJsonObject { put("type", "text"); put("text", it.text) }) }
+                            attachments.forEach { att ->
+                                if (att.base64Data != null && att.mime.startsWith("image/")) {
+                                    add(
+                                        buildJsonObject {
+                                            put("type", "image_url")
+                                            put("image_url", buildJsonObject { put("url", "data:${att.mime};base64,${att.base64Data}") })
+                                        },
+                                    )
+                                } else if (att.extractedText != null) {
+                                    add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
+                                }
+                            }
+                        }
+                        add(buildJsonObject { put("role", msg.role.wire); put("content", contentArray) })
+                    } else {
+                        val combinedText = buildString {
+                            textParts.forEach { append(it.text) }
+                            attachments.mapNotNull { it.extractedText }.forEach {
+                                if (isNotEmpty()) append("\n\n")
+                                append(it)
+                            }
+                        }
+                        add(
+                            buildJsonObject {
+                                put("role", msg.role.wire)
+                                put("content", if (combinedText.isEmpty() && toolCalls.isNotEmpty()) JsonPrimitive("") else JsonPrimitive(combinedText))
+                                if (toolCalls.isNotEmpty()) {
+                                    put(
+                                        "tool_calls",
+                                        buildJsonArray {
+                                            toolCalls.forEach { tc ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("id", tc.callId)
+                                                        put("type", "function")
+                                                        put("function", buildJsonObject { put("name", tc.name); put("arguments", tc.argsJson) })
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
+        if (request.tools.isNotEmpty()) {
+            put(
+                "tools",
+                buildJsonArray {
+                    request.tools.forEach { tool ->
+                        add(
+                            buildJsonObject {
+                                put("type", "function")
+                                put(
+                                    "function",
+                                    buildJsonObject {
+                                        put("name", tool.name)
+                                        put("description", tool.description)
+                                        put("parameters", tool.inputSchema)
+                                    },
+                                )
+                            },
+                        )
+                    }
+                },
+            )
+            val choiceEl: JsonElement = when (val c = request.toolChoice) {
+                ToolChoice.Auto -> JsonPrimitive("auto")
+                ToolChoice.None -> JsonPrimitive("none")
+                ToolChoice.Required -> JsonPrimitive("required")
+                is ToolChoice.Specific -> buildJsonObject {
+                    put("type", "function")
+                    put("function", buildJsonObject { put("name", c.name) })
+                }
+            }
+            put("tool_choice", choiceEl)
+        }
+        request.responseSchema?.let { schema ->
+            put(
+                "response_format",
+                buildJsonObject {
+                    put("type", "json_schema")
+                    put(
+                        "json_schema",
+                        buildJsonObject {
+                            put("name", schema.name)
+                            put("schema", schema.schema)
+                            put("strict", schema.strict)
+                        },
+                    )
+                },
+            )
+        }
+    }
+
+    private fun io.ktor.client.request.HttpRequestBuilder.applyHeaders(account: ProviderAccount, apiKey: String?) {
+        if (apiKey != null) header(HttpHeaders.Authorization, "Bearer $apiKey")
+        if ("openrouter.ai" in account.baseUrl.lowercase()) {
+            if (!account.extraHeaders.containsKey("HTTP-Referer")) header("HTTP-Referer", OPENROUTER_REFERER)
+            if (!account.extraHeaders.containsKey("X-Title")) header("X-Title", OPENROUTER_TITLE)
+        }
+        account.extraHeaders.forEach { (k, v) -> header(k, v) }
+    }
+
+    companion object {
+        const val OPENROUTER_REFERER: String = "https://kira.app"
+        const val OPENROUTER_TITLE: String = "Kira Assistant"
+    }
+}

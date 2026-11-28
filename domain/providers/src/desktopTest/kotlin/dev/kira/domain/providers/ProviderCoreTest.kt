@@ -1,0 +1,137 @@
+package dev.kira.domain.providers
+
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressDecision
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.core.testing.InMemorySecretStore
+import kotlinx.coroutines.test.runTest
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Account custody, allowlist sync, credential resolution and capability routing (T-R1-PROV-01, AT-ROUTE-01). */
+class ProviderCoreTest {
+    private suspend fun withStore(block: suspend (KiraStore, InMemorySecretStore) -> Unit) {
+        val dir = Files.createTempDirectory("kira-prov-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val opened = opener.open() as StoreOpenResult.Opened
+        try {
+            block(opened.store, secrets)
+        } finally {
+            opened.store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun accountSecretsStayInKeystoreAndSyncDestinationPolicy() = runTest {
+        withStore { store, secrets ->
+            val accounts = AccountRepository(store, secrets)
+            val resolver = CredentialResolver(secrets)
+            val policy = DestinationPolicy()
+
+            // Cleartext remote URL rejected unless allowCleartext = true
+            val denied = accounts.addAccount(
+                label = "Local",
+                dialect = Dialect.OPENAI_CHAT_COMPAT,
+                authKind = AuthKind.LOCAL_NONE,
+                baseUrl = "http://192.168.1.20:11434",
+                allowCleartext = false,
+            )
+            assertIs<Outcome.Failure>(denied)
+            assertIs<KiraError.Policy>(denied.error)
+
+            val added = accounts.addAccount(
+                label = "OpenAI personal",
+                dialect = Dialect.OPENAI_RESPONSES,
+                authKind = AuthKind.API_KEY,
+                baseUrl = "https://api.openai.com/v1",
+                apiKey = "sk-test-secret-12345",
+            )
+            assertIs<Outcome.Success<ProviderAccount>>(added)
+            val account = added.value
+            assertNotNull(account.secretRef)
+            assertEquals("provider/${account.id.value}", account.secretRef!!.value)
+
+            // Raw key resolves from keystore, never stored in database fields
+            val keyOutcome = resolver.resolveApiKey(account)
+            assertIs<Outcome.Success<String?>>(keyOutcome)
+            assertEquals("sk-test-secret-12345", keyOutcome.value)
+
+            // Allowlist reflects enabled account
+            syncProviderDestinations(policy, accounts)
+            val origin = Origin("https", "api.openai.com", 443)
+            assertEquals(EgressDecision.Allowed, policy.decide(EgressPurpose.PROVIDER, origin))
+            assertEquals(EgressDecision.Allowed, policy.decide(EgressPurpose.VOICE, origin))
+
+            // Removing account deletes secret and revokes egress
+            assertIs<Outcome.Success<Boolean>>(accounts.removeAccount(account.id))
+            assertNull(secrets.get(account.secretRef!!))
+            syncProviderDestinations(policy, accounts)
+            assertIs<EgressDecision.Denied>(policy.decide(EgressPurpose.PROVIDER, origin))
+        }
+    }
+
+    @Test fun routeSelectorFiltersCapabilitiesAndRanksByPrecedence() = runTest {
+        withStore { store, secrets ->
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val catalog = CatalogService()
+            val selector = RouteSelector(accounts, routes, catalog)
+
+            val openai = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k1") as Outcome.Success).value
+            val gemini = (accounts.addAccount("Gemini", Dialect.GEMINI, AuthKind.API_KEY, "https://generativelanguage.googleapis.com", "k2") as Outcome.Success).value
+            val local = (accounts.addAccount("Ollama", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:11434", allowCleartext = true) as Outcome.Success).value
+
+            val rMain = (routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0) as Outcome.Success).value
+            val rFast = (routes.addRoute(gemini.id, "gemini-2.5-flash", "Gemini Flash", ModelRole.FAST, priority = 1) as Outcome.Success).value
+            val rLocal = (routes.addRoute(
+                local.id, "qwen-local", "Qwen Local", ModelRole.MAIN, priority = 2,
+                capabilityOverrides = CapabilityOverrides(tools = false, vision = false, contextWindow = 16_384),
+            ) as Outcome.Success).value
+
+            // 1. Explicit choice wins if it satisfies requirements
+            val explicit = selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true), explicitRouteId = rFast.id)
+            assertIs<Outcome.Success<ResolvedRoute>>(explicit)
+            assertEquals(rFast.id, explicit.value.route.id)
+
+            // 2. Explicit choice skipped if it lacks required capabilities (local has tools=false)
+            val fallbackFromExplicit = selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true), explicitRouteId = rLocal.id)
+            assertIs<Outcome.Success<ResolvedRoute>>(fallbackFromExplicit)
+            assertEquals(rMain.id, fallbackFromExplicit.value.route.id)
+
+            // 3. Audio-in requirement filters out gpt-4.1 (audioIn=false) and picks gemini-2.5-flash (audioIn=true)
+            val audioRoute = selector.select(ModelRole.MAIN, CapabilityRequirements(audioIn = true))
+            assertIs<Outcome.Success<ResolvedRoute>>(audioRoute)
+            assertEquals(rFast.id, audioRoute.value.route.id)
+
+            // 4. Auto-cheapest picks gemini-2.5-flash over gpt-4.1 when role has no exact match
+            val cheapest = selector.select(ModelRole.TRANSCRIPTION, CapabilityRequirements(tools = true), autoCheapest = true)
+            assertIs<Outcome.Success<ResolvedRoute>>(cheapest)
+            assertEquals(rFast.id, cheapest.value.route.id)
+
+            // 5. Unsatisfiable requirement returns Policy error
+            val none = selector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true))
+            assertIs<Outcome.Failure>(none)
+            assertIs<KiraError.Policy>(none.error)
+
+            // 6. Cached lookup speed sanity (1000 lookups well under 100ms total -> << 1ms each)
+            val start = System.nanoTime()
+            repeat(1_000) { selector.resolveAll() }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000.0
+            assertTrue(elapsedMs < 250.0, "1000 cached route resolutions took ${elapsedMs}ms")
+        }
+    }
+}

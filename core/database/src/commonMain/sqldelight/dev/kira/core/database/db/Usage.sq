@@ -1,0 +1,78 @@
+-- Usage accounting and budgets (T-R1-PROV-07, architecture §5.3 and §7.5).
+
+CREATE TABLE usage_record (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    chat_id TEXT,
+    run_id TEXT,
+    account_id TEXT NOT NULL,
+    route_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_cached INTEGER NOT NULL DEFAULT 0,
+    tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    audio_in_seconds REAL NOT NULL DEFAULT 0,
+    audio_out_seconds REAL NOT NULL DEFAULT 0,
+    cost_micros INTEGER NOT NULL DEFAULT 0,
+    estimated INTEGER NOT NULL DEFAULT 0,
+    price_version TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX usage_record_by_account_time ON usage_record(account_id, created_at);
+
+CREATE TABLE budget (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL DEFAULT '*',
+    account_id TEXT,
+    period_kind TEXT NOT NULL DEFAULT 'monthly' CHECK (period_kind IN ('monthly', 'daily')),
+    limit_micros INTEGER NOT NULL,
+    warn_percent INTEGER NOT NULL DEFAULT 80,
+    block_on_exceed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+insertUsage:
+INSERT INTO usage_record(
+    id, space_id, chat_id, run_id, account_id, route_id, model_id,
+    tokens_in, tokens_cached, tokens_cache_write, tokens_out,
+    audio_in_seconds, audio_out_seconds, cost_micros, estimated, price_version,
+    created_at, updated_at, lineage_id, epoch
+)
+VALUES (
+    :id, :space_id, :chat_id, :run_id, :account_id, :route_id, :model_id,
+    :tokens_in, :tokens_cached, :tokens_cache_write, :tokens_out,
+    :audio_in_seconds, :audio_out_seconds, :cost_micros, :estimated, :price_version,
+    :now, :now, :lineage_id, :epoch
+);
+
+listUsageSince:
+SELECT * FROM usage_record WHERE created_at >= :since ORDER BY created_at DESC, id DESC;
+
+sumCostSinceForAccount:
+SELECT COALESCE(SUM(cost_micros), 0) FROM usage_record WHERE account_id = :account_id AND created_at >= :since;
+
+sumCostSinceGlobal:
+SELECT COALESCE(SUM(cost_micros), 0) FROM usage_record WHERE created_at >= :since;
+
+insertBudget:
+INSERT INTO budget(
+    id, space_id, account_id, period_kind, limit_micros, warn_percent, block_on_exceed,
+    created_at, updated_at, lineage_id, epoch
+)
+VALUES (
+    :id, '*', :account_id, :period_kind, :limit_micros, :warn_percent, :block_on_exceed,
+    :now, :now, :lineage_id, :epoch
+);
+
+listBudgets:
+SELECT * FROM budget ORDER BY created_at ASC, id ASC;
+
+deleteBudget:
+DELETE FROM budget WHERE id = :id;

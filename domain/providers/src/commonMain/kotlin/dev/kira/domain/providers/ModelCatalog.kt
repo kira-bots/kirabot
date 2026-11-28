@@ -1,0 +1,211 @@
+package dev.kira.domain.providers
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Signed model catalog schema v1 (T-R1-PROV-01, architecture §7.3, ADR-006).
+ * Every model entry carries capabilities, pricing in integer micro-dollars per million tokens
+ * (or per minute of audio), optional deprecation date, voice languages and an evidence date.
+ */
+@Serializable
+data class ModelCatalog(
+    val schemaVersion: Int,
+    val version: String,
+    val generatedAtEpochMillis: Long,
+    val priceEvidenceDate: String,
+    val models: List<CatalogModel>,
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION: Int = 1
+
+        /** Prices older than 45 days are labeled as estimates in the UI (architecture §7.3). */
+        const val STALE_AFTER_MILLIS: Long = 45L * 24 * 60 * 60 * 1000
+    }
+}
+
+@Serializable
+data class CatalogModel(
+    val id: String,
+    val dialect: String,
+    val displayName: String,
+    val capabilities: CapabilitySet,
+    val pricing: ModelPricing,
+    val voiceLanguages: List<String> = emptyList(),
+    val deprecatedAt: String? = null,
+    val evidenceDate: String,
+)
+
+/**
+ * Prices in integer micro-dollars (1 USD = 1_000_000 micros) per 1,000,000 tokens or per audio minute.
+ * Integer arithmetic keeps cost accounting exact across platforms (architecture §7.5).
+ */
+@Serializable
+data class ModelPricing(
+    val inputMicrosPerMillion: Long,
+    val cachedInputMicrosPerMillion: Long = 0,
+    val cacheWriteMicrosPerMillion: Long = 0,
+    val outputMicrosPerMillion: Long,
+    val audioInputMicrosPerMinute: Long = 0,
+    val audioOutputMicrosPerMinute: Long = 0,
+    val currency: String = "USD",
+) {
+    /** Approximate blended cost per million tokens (3:1 input:output) for auto-cheapest route ranking. */
+    val rankingScore: Long get() = (inputMicrosPerMillion * 3 + outputMicrosPerMillion) / 4
+}
+
+/** Bundled fallback catalog shipped in the app binary (always available offline and if remote verification fails). */
+object BundledCatalog {
+    /** Epoch millis for 2026-11-28T00:00:00Z. */
+    const val GENERATED_AT_MILLIS: Long = 1_795_824_000_000L
+    const val EVIDENCE_DATE: String = "2026-11-28"
+
+    val default: ModelCatalog = ModelCatalog(
+        schemaVersion = ModelCatalog.CURRENT_SCHEMA_VERSION,
+        version = "2026.11.28-r1",
+        generatedAtEpochMillis = GENERATED_AT_MILLIS,
+        priceEvidenceDate = EVIDENCE_DATE,
+        models = listOf(
+            CatalogModel(
+                id = "gpt-4.1",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-4.1",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, contextWindow = 1_047_576, maxOutputTokens = 32_768,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 2_000_000,
+                    cachedInputMicrosPerMillion = 500_000,
+                    outputMicrosPerMillion = 8_000_000,
+                ),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gpt-4.1-mini",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-4.1 mini",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, contextWindow = 1_047_576, maxOutputTokens = 32_768,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 400_000,
+                    cachedInputMicrosPerMillion = 100_000,
+                    outputMicrosPerMillion = 1_600_000,
+                ),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gpt-4o-mini-transcribe",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-4o mini Transcribe",
+                capabilities = CapabilitySet(audioIn = true, contextWindow = 16_000, maxOutputTokens = 2_000),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 1_250_000,
+                    outputMicrosPerMillion = 5_000_000,
+                    audioInputMicrosPerMinute = 3_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gpt-realtime-mini",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT Realtime mini",
+                capabilities = CapabilitySet(
+                    tools = true, audioIn = true, audioOut = true, contextWindow = 32_000, maxOutputTokens = 4_096,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 600_000,
+                    outputMicrosPerMillion = 2_400_000,
+                    audioInputMicrosPerMinute = 10_000,
+                    audioOutputMicrosPerMinute = 20_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "text-embedding-3-small",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "text-embedding-3-small",
+                capabilities = CapabilitySet(embeddings = true, contextWindow = 8_191, maxOutputTokens = 0),
+                pricing = ModelPricing(inputMicrosPerMillion = 20_000, outputMicrosPerMillion = 0),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "claude-sonnet-4-5",
+                dialect = Dialect.ANTHROPIC_MESSAGES.wire,
+                displayName = "Claude Sonnet 4.5",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, reasoning = true, contextWindow = 200_000, maxOutputTokens = 64_000,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 3_000_000,
+                    cachedInputMicrosPerMillion = 300_000,
+                    cacheWriteMicrosPerMillion = 3_750_000,
+                    outputMicrosPerMillion = 15_000_000,
+                ),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "claude-haiku-4-5",
+                dialect = Dialect.ANTHROPIC_MESSAGES.wire,
+                displayName = "Claude Haiku 4.5",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, contextWindow = 200_000, maxOutputTokens = 64_000,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 800_000,
+                    cachedInputMicrosPerMillion = 80_000,
+                    cacheWriteMicrosPerMillion = 1_000_000,
+                    outputMicrosPerMillion = 4_000_000,
+                ),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-2.5-pro",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 2.5 Pro",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, audioIn = true, jsonSchema = true,
+                    webSearch = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 1_250_000,
+                    cachedInputMicrosPerMillion = 312_500,
+                    outputMicrosPerMillion = 10_000_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-2.5-flash",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 2.5 Flash",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, audioIn = true, audioOut = true,
+                    jsonSchema = true, webSearch = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 150_000,
+                    cachedInputMicrosPerMillion = 37_500,
+                    outputMicrosPerMillion = 600_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-embedding-001",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini Embedding 001",
+                capabilities = CapabilitySet(embeddings = true, contextWindow = 2_048, maxOutputTokens = 0),
+                pricing = ModelPricing(inputMicrosPerMillion = 150_000, outputMicrosPerMillion = 0),
+                evidenceDate = EVIDENCE_DATE,
+            ),
+        ),
+    )
+}

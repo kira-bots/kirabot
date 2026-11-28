@@ -1,0 +1,468 @@
+package dev.kira.providers.gemini
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.EmbedResult
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderHttp
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolChoice
+import dev.kira.domain.providers.parseSseEvents
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * Google Gemini API adapter (T-R1-PROV-04, architecture §7.1, ADR-019).
+ *
+ * - Always authenticates via the `x-goog-api-key` header, NEVER in URL query parameters.
+ * - Streams `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`.
+ * - Supports inline images/PDF/audio, function calling, Google Search grounding citations,
+ *   structured JSON schema responses, cached token usage, safety block mapping (`StopReason.CONTENT_FILTER`),
+ *   and batch embeddings with `outputDimensionality`.
+ */
+class GeminiAdapter(
+    private val broker: EgressBroker,
+    private val credentials: CredentialResolver,
+) : InferencePort {
+    override val dialect: Dialect = Dialect.GEMINI
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>> {
+        val apiKey = when (val k = credentials.resolveApiKey(account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value ?: return Outcome.Failure(KiraError.Auth("Gemini requires an API key"))
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        return try {
+            val response = client.get(ProviderHttp.endpoint(account.baseUrl, "/v1beta/models")) {
+                header("x-goog-api-key", apiKey)
+                account.extraHeaders.forEach { (k, v) -> header(k, v) }
+            }
+            val body = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, body, response.headers))
+            }
+            val root = json.parseToJsonElement(body).jsonObject
+            val models = root["models"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val id = rawName.removePrefix("models/")
+                RemoteModel(
+                    id = id,
+                    displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
+                    ownedBy = "google",
+                    contextWindow = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull,
+                )
+            }
+            Outcome.Success(models)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(k.error))
+                return@flow
+            }
+            is Outcome.Success -> k.value ?: run {
+                emit(InferenceEvent.Failed(KiraError.Auth("Gemini requires an API key")))
+                return@flow
+            }
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(c.error))
+                return@flow
+            }
+            is Outcome.Success -> c.value
+        }
+        val modelPath = normalizeModelPath(request.route.modelId)
+        val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:streamGenerateContent?alt=sse")
+        val payload = buildGenerateRequestBody(request).toString()
+        var lastUsage: TokenUsage? = null
+        var stopReason = StopReason.END_TURN
+        var sawToolCall = false
+        var callSeq = 0
+
+        try {
+            client.preparePost(url) {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Accept, "text/event-stream")
+                header("x-goog-api-key", apiKey)
+                request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                setBody(payload)
+            }.execute { response ->
+                if (response.status.value !in 200..299) {
+                    val errBody = response.bodyAsText()
+                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    return@execute
+                }
+                response.bodyAsChannel().parseSseEvents().collect { sse ->
+                    val data = sse.data.trim()
+                    if (data.isEmpty() || data == "[DONE]") return@collect
+                    val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
+
+                    val blockReason = (chunk["promptFeedback"] as? JsonObject)
+                        ?.get("blockReason")?.jsonPrimitive?.contentOrNull
+                    if (!blockReason.isNullOrBlank()) {
+                        stopReason = StopReason.CONTENT_FILTER
+                    }
+
+                    (chunk["usageMetadata"] as? JsonObject)?.let { u ->
+                        lastUsage = TokenUsage(
+                            inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            cachedInputTokens = u["cachedContentTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            outputTokens = u["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        )
+                    }
+
+                    val candidate = chunk["candidates"]?.jsonArray?.firstOrNull() as? JsonObject
+                    val content = candidate?.get("content") as? JsonObject
+                    content?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
+                        val part = partEl as? JsonObject ?: return@forEach
+                        val text = part["text"]?.jsonPrimitive?.contentOrNull
+                        val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
+                        if (!text.isNullOrEmpty()) {
+                            if (isThought) emit(InferenceEvent.ReasoningSummaryDelta(text))
+                            else emit(InferenceEvent.TextDelta(text))
+                        }
+                        (part["functionCall"] as? JsonObject)?.let { fc ->
+                            val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
+                            val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
+                            val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
+                            sawToolCall = true
+                            emit(InferenceEvent.ToolCallStart(callId, name))
+                            emit(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
+                            emit(InferenceEvent.ToolCallEnd(callId))
+                        }
+                    }
+
+                    val grounding = candidate?.get("groundingMetadata") as? JsonObject
+                    grounding?.get("groundingChunks")?.jsonArray.orEmpty().forEach { gcEl ->
+                        val web = (gcEl as? JsonObject)?.get("web") as? JsonObject ?: return@forEach
+                        val webUrl = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                        emit(
+                            InferenceEvent.Citation(
+                                title = web["title"]?.jsonPrimitive?.contentOrNull,
+                                url = webUrl,
+                            ),
+                        )
+                    }
+
+                    candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        stopReason = when (reason) {
+                            "STOP" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
+                            "MAX_TOKENS" -> StopReason.MAX_TOKENS
+                            "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" -> StopReason.CONTENT_FILTER
+                            else -> if (sawToolCall) StopReason.TOOL_USE else StopReason.OTHER
+                        }
+                    }
+                }
+            }
+            lastUsage?.let { emit(InferenceEvent.Usage(it)) }
+            emit(InferenceEvent.Completed(stopReason))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            emit(InferenceEvent.Failed(t.toKiraError()))
+        }
+    }
+
+    override suspend fun embed(request: EmbedRequest): Outcome<EmbedResult> {
+        if (request.texts.isEmpty()) {
+            return Outcome.Success(EmbedResult(emptyList(), request.route.modelId))
+        }
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value ?: return Outcome.Failure(KiraError.Auth("Gemini requires an API key"))
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        val modelPath = normalizeModelPath(request.route.modelId)
+        val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:batchEmbedContents")
+        val body = buildJsonObject {
+            put(
+                "requests",
+                buildJsonArray {
+                    request.texts.forEach { text ->
+                        add(
+                            buildJsonObject {
+                                put("model", modelPath)
+                                put(
+                                    "content",
+                                    buildJsonObject {
+                                        put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }) })
+                                    },
+                                )
+                                request.dimensions?.let { put("outputDimensionality", it) }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return try {
+            val response = client.post(url) {
+                contentType(ContentType.Application.Json)
+                header("x-goog-api-key", apiKey)
+                request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                setBody(body.toString())
+            }
+            val text = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, text, response.headers))
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            val vectors = root["embeddings"]?.jsonArray.orEmpty().map { el ->
+                val values = (el as JsonObject)["values"]!!.jsonArray
+                FloatArray(values.size) { i -> values[i].jsonPrimitive.float }
+            }
+            Outcome.Success(EmbedResult(vectors = vectors, modelId = request.route.modelId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    internal fun buildGenerateRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
+        request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
+            put(
+                "systemInstruction",
+                buildJsonObject {
+                    put("parts", buildJsonArray { add(buildJsonObject { put("text", sys) }) })
+                },
+            )
+        }
+        put(
+            "contents",
+            buildJsonArray {
+                request.messages.forEach { msg ->
+                    val role = when (msg.role) {
+                        MessageRole.ASSISTANT -> "model"
+                        MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
+                    }
+                    val parts = buildJsonArray {
+                        msg.parts.forEach { part ->
+                            when (part) {
+                                is InferencePart.Text -> add(buildJsonObject { put("text", part.text) })
+                                is InferencePart.ToolCall -> {
+                                    val argsObj = runCatching { json.parseToJsonElement(part.argsJson).jsonObject }
+                                        .getOrDefault(JsonObject(emptyMap()))
+                                    add(
+                                        buildJsonObject {
+                                            put(
+                                                "functionCall",
+                                                buildJsonObject { put("name", part.name); put("args", argsObj) },
+                                            )
+                                        },
+                                    )
+                                }
+                                is InferencePart.ToolResult -> add(
+                                    buildJsonObject {
+                                        put(
+                                            "functionResponse",
+                                            buildJsonObject {
+                                                put("name", part.name)
+                                                put("response", buildJsonObject { put("content", part.content) })
+                                            },
+                                        )
+                                    },
+                                )
+                                is InferencePart.Attachment -> when {
+                                    part.base64Data != null -> add(
+                                        buildJsonObject {
+                                            put(
+                                                "inlineData",
+                                                buildJsonObject { put("mimeType", part.mime); put("data", part.base64Data) },
+                                            )
+                                        },
+                                    )
+                                    part.extractedText != null -> add(buildJsonObject { put("text", part.extractedText) })
+                                }
+                                is InferencePart.ReasoningSummary -> Unit
+                            }
+                        }
+                    }
+                    if (parts.isNotEmpty()) {
+                        add(buildJsonObject { put("role", role); put("parts", parts) })
+                    }
+                }
+            },
+        )
+        val toolsArray = buildJsonArray {
+            if (request.tools.isNotEmpty()) {
+                add(
+                    buildJsonObject {
+                        put(
+                            "functionDeclarations",
+                            buildJsonArray {
+                                request.tools.forEach { tool ->
+                                    add(
+                                        buildJsonObject {
+                                            put("name", tool.name)
+                                            put("description", tool.description)
+                                            put("parameters", tool.inputSchema)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+            if (request.enableWebSearch) {
+                add(buildJsonObject { put("googleSearch", JsonObject(emptyMap())) })
+            }
+        }
+        if (toolsArray.isNotEmpty()) {
+            put("tools", toolsArray)
+            val mode = when (val choice = request.toolChoice) {
+                ToolChoice.Auto -> buildJsonObject { put("mode", "AUTO") }
+                ToolChoice.None -> buildJsonObject { put("mode", "NONE") }
+                ToolChoice.Required -> buildJsonObject { put("mode", "ANY") }
+                is ToolChoice.Specific -> buildJsonObject {
+                    put("mode", "ANY")
+                    put("allowedFunctionNames", buildJsonArray { add(JsonPrimitive(choice.name)) })
+                }
+            }
+            put("toolConfig", buildJsonObject { put("functionCallingConfig", mode) })
+        }
+        val genConfig = buildJsonObject {
+            request.maxOutputTokens?.let { put("maxOutputTokens", it) }
+            request.temperature?.let { put("temperature", it) }
+            request.responseSchema?.let { schema ->
+                put("responseMimeType", "application/json")
+                put("responseSchema", schema.schema)
+            }
+        }
+        if (genConfig.isNotEmpty()) put("generationConfig", genConfig)
+    }
+
+    private fun normalizeModelPath(modelId: String): String =
+        if (modelId.startsWith("models/")) modelId else "models/$modelId"
+}
+
+/** Gemini audio transcription via `generateContent` with inline audio (T-R1-PROV-04 / T-R1-VOICE-03). */
+class GeminiAudioTranscription(
+    private val broker: EgressBroker,
+    private val credentials: CredentialResolver,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun transcribe(
+        account: ProviderAccount,
+        modelId: String,
+        audioBase64: String,
+        mimeType: String,
+        languageHint: String? = null,
+        vocabularyPrompt: String? = null,
+    ): Outcome<String> {
+        val apiKey = when (val k = credentials.resolveApiKey(account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value ?: return Outcome.Failure(KiraError.Auth("Gemini requires an API key"))
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        val modelPath = if (modelId.startsWith("models/")) modelId else "models/$modelId"
+        val url = ProviderHttp.endpoint(account.baseUrl, "/v1beta/$modelPath:generateContent")
+        val prompt = buildString {
+            append("Transcribe this audio verbatim. Output only the transcript text.")
+            if (!languageHint.isNullOrBlank()) append(" Language hint: $languageHint.")
+            if (!vocabularyPrompt.isNullOrBlank()) append(" Domain terms: $vocabularyPrompt.")
+        }
+        val body = buildJsonObject {
+            put(
+                "contents",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put(
+                                "parts",
+                                buildJsonArray {
+                                    add(buildJsonObject { put("text", prompt) })
+                                    add(
+                                        buildJsonObject {
+                                            put("inlineData", buildJsonObject { put("mimeType", mimeType); put("data", audioBase64) })
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        }
+        return try {
+            val response = client.post(url) {
+                contentType(ContentType.Application.Json)
+                header("x-goog-api-key", apiKey)
+                setBody(body.toString())
+            }
+            val text = response.bodyAsText()
+            if (response.status.value !in 200..299) {
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, text, response.headers))
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            val candidate = root["candidates"]?.jsonArray?.firstOrNull() as? JsonObject
+            val parts = (candidate?.get("content") as? JsonObject)?.get("parts")?.jsonArray.orEmpty()
+            val transcript = parts.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+                .joinToString("").trim()
+            Outcome.Success(transcript)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+}

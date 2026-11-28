@@ -45,6 +45,8 @@ class KiraStore internal constructor(
     val messages = MessageRepository(this)
     val runs = RunRepository(this)
     val effects = EffectRepository(this)
+    val providers = ProviderRepository(this)
+    val usage = UsageRepository(this)
     val events = EventLogReader(this)
     val outbox = OutboxQueue(this)
     val search = SearchService(this)
@@ -60,6 +62,9 @@ class KiraStore internal constructor(
 
     /** Reads in one transaction, so multi-query reads see one snapshot. */
     fun <T> read(block: () -> T): T = db.transactionWithResult { block() }
+
+    /** Generates a monotonic ULID using the store's clock. */
+    fun newId(): String = ids.next()
 
     /** `PRAGMA integrity_check`; "ok" when the store is sound. */
     fun integrityCheck(): String = StoreVerifier.integrityCheck(driver)

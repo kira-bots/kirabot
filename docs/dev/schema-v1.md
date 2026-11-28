@@ -41,6 +41,22 @@ The design and the rules behind it are in [architecture §5.3](../production-pla
 | `lineage_id` | TEXT | yes |  |  |
 | `epoch` | INTEGER | yes |  |  |
 
+## `budget`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes | `'*'` |  |
+| `account_id` | TEXT |  |  |  |
+| `period_kind` | TEXT | yes | `'monthly'` |  |
+| `limit_micros` | INTEGER | yes |  |  |
+| `warn_percent` | INTEGER | yes | `80` |  |
+| `block_on_exceed` | INTEGER | yes | `0` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
 ## `chat`
 
 | Column | Type | Not null | Default | Primary key |
@@ -176,6 +192,47 @@ Columns: `body_norm`
 
 - `CREATE INDEX outbox_due ON outbox(state, next_attempt_at)`
 
+## `provider_account`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes | `'*'` |  |
+| `label` | TEXT | yes |  |  |
+| `dialect` | TEXT | yes |  |  |
+| `auth_kind` | TEXT | yes |  |  |
+| `base_url` | TEXT | yes |  |  |
+| `allow_cleartext` | INTEGER | yes | `0` |  |
+| `secret_ref` | TEXT |  |  |  |
+| `extra_headers_json` | TEXT | yes | `'{}'` |  |
+| `enabled` | INTEGER | yes | `1` |  |
+| `validated_at` | INTEGER |  |  |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+## `route`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes | `'*'` |  |
+| `account_id` | TEXT | yes |  |  |
+| `model_id` | TEXT | yes |  |  |
+| `display_name` | TEXT | yes |  |  |
+| `role` | TEXT |  |  |  |
+| `priority` | INTEGER | yes | `0` |  |
+| `enabled` | INTEGER | yes | `1` |  |
+| `capabilities_json` | TEXT | yes | `'{}'` |  |
+| `options_json` | TEXT | yes | `'{}'` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+- `CREATE INDEX route_by_account ON route(account_id)`
+
 ## `run`
 
 | Column | Type | Not null | Default | Primary key |
@@ -258,6 +315,33 @@ Columns: `body_norm`
 | `updated_at` | INTEGER | yes |  |  |
 | `lineage_id` | TEXT | yes |  |  |
 | `epoch` | INTEGER | yes |  |  |
+
+## `usage_record`
+
+| Column | Type | Not null | Default | Primary key |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | yes |  | 1 |
+| `space_id` | TEXT | yes |  |  |
+| `chat_id` | TEXT |  |  |  |
+| `run_id` | TEXT |  |  |  |
+| `account_id` | TEXT | yes |  |  |
+| `route_id` | TEXT | yes |  |  |
+| `model_id` | TEXT | yes |  |  |
+| `tokens_in` | INTEGER | yes | `0` |  |
+| `tokens_cached` | INTEGER | yes | `0` |  |
+| `tokens_cache_write` | INTEGER | yes | `0` |  |
+| `tokens_out` | INTEGER | yes | `0` |  |
+| `audio_in_seconds` | REAL | yes | `0` |  |
+| `audio_out_seconds` | REAL | yes | `0` |  |
+| `cost_micros` | INTEGER | yes | `0` |  |
+| `estimated` | INTEGER | yes | `0` |  |
+| `price_version` | TEXT | yes | `''` |  |
+| `created_at` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | yes |  |  |
+| `lineage_id` | TEXT | yes |  |  |
+| `epoch` | INTEGER | yes |  |  |
+
+- `CREATE INDEX usage_record_by_account_time ON usage_record(account_id, created_at)`
 
 ## Triggers
 

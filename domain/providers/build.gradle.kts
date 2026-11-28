@@ -1,3 +1,31 @@
 plugins {
     id("kira.kmp.library")
+    alias(libs.plugins.kotlin.serialization)
+}
+
+kotlin {
+    sourceSets {
+        commonMain.dependencies {
+            api(projects.core.model)
+            api(projects.core.common)
+            api(projects.core.secrets)
+            api(projects.core.net)
+            implementation(projects.core.database)
+            implementation(projects.core.crypto)
+            api(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.serialization.json)
+            implementation(libs.ktor.client.core)
+        }
+        commonTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
+            implementation(projects.core.testing)
+        }
+    }
+}
+
+// libsodium's Android artifact ships Android .so files, which a desktop JVM cannot load, so the Android host
+// test run skips tests that verify Ed25519 signatures. They run on desktop JVM and the iOS simulator.
+tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
+    (this as Test).filter.excludeTestsMatching("dev.kira.domain.providers.CatalogServiceTest")
 }

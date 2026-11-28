@@ -171,6 +171,8 @@ class MemoryEngineTest {
 
             val fakeInference = object : InferencePort {
                 override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
                 override fun stream(request: InferenceRequest) = flow {
                     emit(InferenceEvent.TextDelta(responses.removeFirst()))
                     emit(InferenceEvent.Completed(TokenUsage(10, 0, 0, 20), StopReason.END_TURN))

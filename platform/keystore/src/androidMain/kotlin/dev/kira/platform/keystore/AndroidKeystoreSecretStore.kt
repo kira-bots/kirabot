@@ -67,6 +67,7 @@ class AndroidKeystoreSecretStore(
             throw SecretStoreException(Kind.PLATFORM, "could not write secret", t)
         }
         sessionCache.put(ref, value.copyOf())?.fill(0)
+        Unit
     }
 
     override suspend fun get(ref: SecretRef): ByteArray? = locked {
@@ -152,7 +153,7 @@ class AndroidKeystoreSecretStore(
             info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
         } else {
             @Suppress("DEPRECATION")
-            info.isInsideSecurityHardware
+            info.isInsideSecureHardware
         }
     }.getOrDefault(false)
 

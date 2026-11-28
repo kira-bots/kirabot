@@ -2,6 +2,7 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.providers.InferenceEvent
@@ -9,9 +10,8 @@ import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
-import dev.kira.domain.providers.InferenceRole
 import dev.kira.domain.providers.ResolvedRoute
-import dev.kira.domain.providers.ResponseFormat
+import dev.kira.domain.providers.ResponseSchema
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -491,12 +491,10 @@ class AutomaticMemoryExtractor(
             route = route.route,
             account = route.account,
             systemPrompt = systemPrompt,
-            messages = listOf(InferenceMessage(InferenceRole.USER, listOf(InferencePart.Text(userTranscript)))),
-            responseFormat = ResponseFormat.JsonSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA),
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
+            responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true),
             temperature = if (isReasoning) null else 0.0,
             maxOutputTokens = 768,
-            reasoningEffort = null,
-            capabilities = route.capabilities,
         )
         val raw = StringBuilder()
         var streamError: dev.kira.core.model.KiraError? = null

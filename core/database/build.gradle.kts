@@ -43,6 +43,12 @@ configurations.matching { it.name.startsWith("desktop") }.configureEach {
     exclude(group = "org.xerial", module = "sqlite-jdbc")
 }
 
+// commonTest holds only the abstract contract; the Android host run has no concrete subclass (the real
+// Android run is androidDeviceTest on an emulator), so an empty host run is expected here.
+tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
+    (this as Test).failOnNoDiscoveredTests.set(false)
+}
+
 // The kill-loop durability test spawns child JVMs; iterations default to a quick run and CI raises them.
 tasks.named<Test>("desktopTest") {
     systemProperty("kira.durability.iterations", providers.gradleProperty("kira.durability.iterations").getOrElse("25"))

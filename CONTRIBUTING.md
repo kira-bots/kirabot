@@ -27,7 +27,7 @@ Test-only modules (`core/testing`, `testing/*`) are allowed only in test configu
 
 ## Dependencies
 
-- Versions live in `gradle/libs.versions.toml`. Change them only in a reviewed PR; Dependabot PRs are never auto-merged.
+- Versions live in `gradle/libs.versions.toml`. Change them only in a reviewed PR. Automated update bots (Dependabot, Renovate) are off, so they don't queue CI runs; updates are done by hand.
 - After any dependency change, regenerate the checksums and commit them with the change:
 
 ```bash

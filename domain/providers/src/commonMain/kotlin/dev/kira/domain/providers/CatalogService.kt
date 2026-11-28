@@ -2,6 +2,7 @@ package dev.kira.domain.providers
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.crypto.Ed25519
+import dev.kira.core.crypto.Sha256.toHex
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker
@@ -31,15 +32,26 @@ data class CatalogState(
  * Signed model catalog manager (T-R1-PROV-01, architecture §7.3, ADR-006).
  *
  * Always starts from [BundledCatalog.default]. Remote updates are fetched through [EgressBroker] under
- * [EgressPurpose.KIRA_DOMAIN] and accepted only when their detached Ed25519 signature verifies against
- * [pinnedPublicKey]. Any invalid signature, malformed JSON, unsupported schema version, or network failure
- * leaves the previously active catalog untouched.
+ * [EgressPurpose.KIRA_DOMAIN] and accepted only when [pinnedPublicKey] is configured (never a published
+ * RFC 8032 test vector) and the detached Ed25519 signature verifies. When [pinnedPublicKey] is null,
+ * remote verification fails closed and the bundled catalog stays active.
  */
 class CatalogService(
-    private val pinnedPublicKey: ByteArray = DEFAULT_PINNED_PUBLIC_KEY,
+    private val pinnedPublicKey: ByteArray?,
     private val clock: KiraClock = KiraClock.System,
     bundled: ModelCatalog = BundledCatalog.default,
 ) {
+    init {
+        if (pinnedPublicKey != null) {
+            require(pinnedPublicKey.size == Ed25519.PUBLIC_KEY_BYTES) {
+                "catalog pinned public key must be ${Ed25519.PUBLIC_KEY_BYTES} bytes"
+            }
+            require(!isForbiddenTestVectorKey(pinnedPublicKey)) {
+                "RFC 8032 test-vector public key is forbidden for catalog verification"
+            }
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val _state = MutableStateFlow(makeState(bundled, CatalogSource.BUNDLED))
     val state: StateFlow<CatalogState> = _state.asStateFlow()
@@ -59,9 +71,14 @@ class CatalogService(
      * [pinnedPublicKey]. On success, parses and activates the catalog. On failure, keeps the active catalog.
      */
     suspend fun verifyAndLoad(payloadBytes: ByteArray, signature: ByteArray): Outcome<ModelCatalog> {
+        val key = pinnedPublicKey
+            ?: return Outcome.Failure(KiraError.Policy("catalog verification key is not configured"))
+        if (isForbiddenTestVectorKey(key)) {
+            return Outcome.Failure(KiraError.Policy("catalog verification key is a forbidden test vector"))
+        }
         val rawSig = decodeSignature(signature)
             ?: return Outcome.Failure(KiraError.Policy("malformed catalog signature"))
-        val valid = Ed25519.verify(rawSig, payloadBytes, pinnedPublicKey)
+        val valid = Ed25519.verify(rawSig, payloadBytes, key)
         if (!valid) {
             return Outcome.Failure(KiraError.Policy("catalog Ed25519 signature verification failed"))
         }
@@ -149,13 +166,17 @@ class CatalogService(
         private const val MAX_CATALOG_BYTES: Long = 2L * 1024 * 1024
         private const val MAX_SIG_BYTES: Long = 512L
 
-        /**
-         * Placeholder 32-byte Ed25519 public key until the `catalog` release signing keypair is provisioned
-         * in T-R1-CI-04. Matches RFC 8032 test vector 1 public key so tests cannot accidentally verify arbitrary blobs.
-         */
-        val DEFAULT_PINNED_PUBLIC_KEY: ByteArray = hexToBytes(
+        /** Published RFC 8032 §7.1 Ed25519 test vector public keys whose private seeds are public. */
+        private val FORBIDDEN_TEST_VECTOR_PUBLIC_KEYS: Set<String> = setOf(
             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        )!!
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+            "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+        )
+
+        fun isForbiddenTestVectorKey(publicKey: ByteArray): Boolean =
+            publicKey.toHex().lowercase() in FORBIDDEN_TEST_VECTOR_PUBLIC_KEYS
 
         internal fun decodeSignature(input: ByteArray): ByteArray? {
             if (input.size == Ed25519.SIGNATURE_BYTES) return input

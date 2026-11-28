@@ -71,7 +71,7 @@ class ConversationEngineTest {
             val clock = KiraClock { now }
             val accounts = AccountRepository(store, secrets)
             val routes = RouteRepository(store)
-            val catalog = CatalogService(clock = clock)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
             val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
             routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
             val selector = RouteSelector(accounts, routes, catalog)

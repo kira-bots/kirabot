@@ -1,12 +1,9 @@
-# Fast compilation and policy gate. Runs first on every push to main, PR, merge_group, or manual dispatch.
-# Expensive workflows (pr, integration, ui) wait for this gate or are dispatched manually after it passes.
+# Fast compilation and policy check for ad-hoc manual runs.
+# On push/pull_request/merge_group, `pr.yml` runs these exact policy + compile jobs first and gates
+# expensive jobs with `needs: [policy, compile]` (Issue #3).
 name: compile-check
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
   workflow_dispatch:
     inputs:
       tasks:

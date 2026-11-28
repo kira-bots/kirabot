@@ -88,7 +88,7 @@ class ProviderCoreTest {
         withStore { store, secrets ->
             val accounts = AccountRepository(store, secrets)
             val routes = RouteRepository(store)
-            val catalog = CatalogService()
+            val catalog = CatalogService(pinnedPublicKey = null)
             val selector = RouteSelector(accounts, routes, catalog)
 
             val openai = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k1") as Outcome.Success).value

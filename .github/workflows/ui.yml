@@ -32,7 +32,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: e22f6c35fe6ca50a83890f54e4a6ec29ef0e2951 # ui-test-actions v4.1.0
+  UI_HARNESS_REF: 371119186671e0a714e77f295b170df9cb5f51c3 # ui-test-actions v4.1.1
 
 jobs:
   android:
@@ -75,7 +75,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@e22f6c35fe6ca50a83890f54e4a6ec29ef0e2951 # v4.1.0
+        uses: ui-test-actions/ui-test-actions@371119186671e0a714e77f295b170df9cb5f51c3 # v4.1.1
         with:
           target: android
           device: emulator-5554
@@ -162,7 +162,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@e22f6c35fe6ca50a83890f54e4a6ec29ef0e2951 # v4.1.0
+        uses: ui-test-actions/ui-test-actions@371119186671e0a714e77f295b170df9cb5f51c3 # v4.1.1
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -239,7 +239,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe "testing/ui-workflows/${{ matrix.target }}/smoke.yaml"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@e22f6c35fe6ca50a83890f54e4a6ec29ef0e2951 # v4.1.0
+        uses: ui-test-actions/ui-test-actions@371119186671e0a714e77f295b170df9cb5f51c3 # v4.1.1
         with:
           target: ${{ matrix.target }}
           transport: local

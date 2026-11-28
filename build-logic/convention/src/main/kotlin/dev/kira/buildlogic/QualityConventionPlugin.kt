@@ -64,7 +64,15 @@ class QualityConventionPlugin : Plugin<Project> {
             report.set(layout.buildDirectory.file("reports/kira/egress-choke-point.txt"))
         }
 
-        tasks.named("check") { dependsOn(moduleRules, egress) }
+        val cryptoRng = tasks.register<CheckCryptoRngTask>("checkCryptoRng") {
+            group = "verification"
+            description = "Fails when non-cryptographic Random.Default or Random.next* is used in security modules."
+            projectPath.set(modulePath)
+            sources.from(fileTree("src") { include("*Main/**/*.kt") })
+            report.set(layout.buildDirectory.file("reports/kira/crypto-rng.txt"))
+        }
+
+        tasks.named("check") { dependsOn(moduleRules, egress, cryptoRng) }
     }
 }
 
@@ -119,6 +127,35 @@ abstract class CheckEgressChokePointTask : DefaultTask() {
         if (violations.isNotEmpty()) {
             throw GradleException(
                 "HttpClient may be constructed only in ${ModuleRules.NET} (the egress broker). Found:\n" +
+                    violations.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+}
+
+@CacheableTask
+abstract class CheckCryptoRngTask : DefaultTask() {
+    @get:Input abstract val projectPath: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun run() {
+        val violations = if (projectPath.get() !in CryptoRngRule.guardedModules) {
+            emptyList()
+        } else {
+            sources.files.sorted().flatMap { file ->
+                CryptoRngRule.findViolations(file.readText()).map { line -> "${file.path}:$line" }
+            }
+        }
+        report.get().asFile.writeText(violations.joinToString("\n"))
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Non-cryptographic Random usage is forbidden in ${projectPath.get()}. Use SecureRandomSource.random instead:\n" +
                     violations.joinToString("\n") { "  - $it" },
             )
         }

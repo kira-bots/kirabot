@@ -1,48 +1,47 @@
 # Full PR and push verification (T-R1-CI-01, docs/production-plan/ci-and-testing.md §2).
-# Gated on compile-check succeeding so broken commits never burn macOS or full-build minutes.
-# No secrets are used here; fork PRs run unchanged.
+# Runs fast policy + compile jobs first and gates expensive jobs via `needs:` inside the same workflow
+# (never `workflow_run` checking out untrusted PR heads, Issue #3).
+# No secrets are used here; caches are strictly read-only outside pushes to main.
 name: pr
 
 on:
-  workflow_run:
-    workflows: ["compile-check"]
-    types: [completed]
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.workflow_run.head_branch || github.ref }}
+  group: pr-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
 
 jobs:
-  secret-scan:
-    name: Secret scan
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch') }}
+  policy:
+    name: Workflow policy and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: gitleaks
-        run: testing/ci/gitleaks.sh
+      - name: Workflow policy
+        run: python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
+      - name: actionlint
+        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
-  jvm:
-    name: Build, rules and tests (Android, desktop, JVM)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch') }}
+  compile:
+    name: Fast compile and rules (Android, desktop, JVM)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -50,7 +49,39 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_run' && (github.event.workflow_run.head_branch != 'main' || github.event.workflow_run.head_repository.full_name != github.repository)) }}
+          cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      - name: Compile and check structural rules
+        run: ./gradlew compileCheck --continue
+
+  secret-scan:
+    name: Secret scan
+    needs: [policy, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        run: testing/ci/gitleaks.sh
+
+  jvm:
+    name: Build, rules and tests (Android, desktop, JVM)
+    needs: [policy, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - name: Build and check
         run: ./gradlew build checkAll --continue
       - name: Upload reports
@@ -70,13 +101,12 @@ jobs:
 
   apple:
     name: iOS simulator tests and framework
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch') }}
+    needs: [policy, compile]
     runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - name: Select the newest Xcode
         run: testing/ci/select-xcode.sh
@@ -86,12 +116,28 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_run' && (github.event.workflow_run.head_branch != 'main' || github.event.workflow_run.head_repository.full_name != github.repository)) }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      - name: Cache Kotlin/Native (main push only)
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Kotlin/Native (read-only)
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+      - name: Cache sqlite3mc (main push only)
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: core/database/build/sqlite3mc
+          key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}
+      - name: Restore sqlite3mc (read-only)
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: core/database/build/sqlite3mc
           key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}

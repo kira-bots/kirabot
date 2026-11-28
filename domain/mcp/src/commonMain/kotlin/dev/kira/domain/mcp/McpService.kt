@@ -149,6 +149,9 @@ class McpServerService(
     suspend fun removeServer(serverId: String) {
         val existing = store.mcp.getServer(serverId)
         existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
+        for (tool in store.mcp.listTools(serverId)) {
+            revokeStandingRulesForTool(serverId, tool.tool_name)
+        }
         store.mcp.removeServer(serverId)
         syncDestinations()
     }
@@ -188,7 +191,11 @@ class McpServerService(
                     val prev = store.mcp.getTool(serverId, spec.name)
                     val pinned = prev?.pinned_digest_sha256 ?: digest
                     val isChanged = prev != null && pinned != digest
-                    if (isChanged) changed += spec.name
+                    if (isChanged) {
+                        changed += spec.name
+                        // Revoke any EffectBroker standing rules for the changed tool (AT-MCP-04, Issue #4).
+                        revokeStandingRulesForTool(serverId, spec.name)
+                    }
                     store.mcp.upsertTool(
                         serverId = serverId,
                         toolName = spec.name,
@@ -226,6 +233,28 @@ class McpServerService(
 
     fun setToolPolicy(spaceId: SpaceId, serverId: String, toolName: String, policy: McpToolPolicyKind) {
         store.mcp.setPolicy(spaceId.value, serverId, toolName, policy.wire)
+        val tool = store.mcp.getTool(serverId, toolName)
+        val registeredName = kiraToolName(serverId, toolName)
+        val target = "$serverId/$toolName"
+        // Always replace any prior standing rule for this MCP tool in this space.
+        store.effects.standingRules(spaceId.value, registeredName, now = 0L)
+            .filter { it.target_selector == target }
+            .forEach { store.effects.deleteStandingRule(it.id, spaceId.value) }
+        // For write-like MCP tools, ALLOW becomes an EffectBroker standing rule so every write still
+        // goes through EffectBroker (CEO hash, single-use dispatch, outcome_unknown, taint escalation).
+        if (policy == McpToolPolicyKind.ALLOW && tool != null && tool.write_like != 0L && tool.digest_changed == 0L) {
+            store.effects.addStandingRule(spaceId.value, registeredName, target, expiresAt = null)
+        }
+    }
+
+    private fun revokeStandingRulesForTool(serverId: String, toolName: String) {
+        val registeredName = kiraToolName(serverId, toolName)
+        val target = "$serverId/$toolName"
+        for (space in store.spaces.list()) {
+            store.effects.standingRules(space.id, registeredName, now = 0L)
+                .filter { it.target_selector == target }
+                .forEach { store.effects.deleteStandingRule(it.id, space.id) }
+        }
     }
 
     fun effectivePolicy(spaceId: SpaceId, tool: Mcp_tool): McpToolPolicyKind {
@@ -266,8 +295,11 @@ class McpServerService(
             is Outcome.Failure -> {
                 store.mcp.recordFailure(serverId, res.error.detail ?: "call failed", AUTO_DISABLE_THRESHOLD)
                 when (res.error) {
-                    is KiraError.Network -> DispatchResult.Unknown(res.error.detail ?: "network failure")
-                    else -> DispatchResult.Failed(res.error.detail ?: "MCP call failed")
+                    is KiraError.InvalidRequest,
+                    is KiraError.Policy,
+                    is KiraError.Auth,
+                    -> DispatchResult.Failed(res.error.detail ?: "MCP call rejected before execution")
+                    else -> DispatchResult.Unknown(res.error.detail ?: "MCP call outcome unknown after send")
                 }
             }
         }
@@ -277,9 +309,7 @@ class McpServerService(
         private val server: Mcp_server,
         private val toolRow: Mcp_tool,
     ) : KiraTool {
-        private val sanitizedServer = server.id.lowercase().replace(Regex("[^a-z0-9]"), "").take(12)
-        private val sanitizedTool = toolRow.tool_name.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").take(40)
-        override val name: String = "mcp_${sanitizedServer}_$sanitizedTool"
+        override val name: String = kiraToolName(server.id, toolRow.tool_name)
         override val description: String = "[MCP:${server.label}] ${toolRow.description.take(240)}"
         override val inputSchema: JsonObject = runCatching {
             json.parseToJsonElement(toolRow.input_schema_json).jsonObject
@@ -299,9 +329,12 @@ class McpServerService(
             if (policy == McpToolPolicyKind.DENY) {
                 return ToolOutcome.Error("policy_denied", "Tool ${toolRow.tool_name} is denied in this space")
             }
-            val mustApprove = policy == McpToolPolicyKind.ASK || latestTool.digest_changed != 0L ||
-                (latestTool.write_like != 0L && ctx.isTainted)
-            if (mustApprove) {
+            // Invariant (Issue #4): ALL write-like MCP tools MUST go through EffectBroker via ProposedEffect,
+            // even under ALLOW (which registers a standing rule). Never call client.callTool directly for writes.
+            val mustProposeEffect = latestTool.write_like != 0L ||
+                policy == McpToolPolicyKind.ASK ||
+                latestTool.digest_changed != 0L
+            if (mustProposeEffect) {
                 return ToolOutcome.ProposedEffect(
                     request = EffectRequest(
                         spaceId = ctx.spaceId,
@@ -357,5 +390,11 @@ class McpServerService(
         const val MAX_OUTPUT_CHARS: Int = 32_000
         const val AUTO_DISABLE_THRESHOLD: Long = 5L
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+
+        fun kiraToolName(serverId: String, toolName: String): String {
+            val sanitizedServer = serverId.lowercase().replace(Regex("[^a-z0-9]"), "").take(12)
+            val sanitizedTool = toolName.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").take(40)
+            return "mcp_${sanitizedServer}_$sanitizedTool"
+        }
     }
 }

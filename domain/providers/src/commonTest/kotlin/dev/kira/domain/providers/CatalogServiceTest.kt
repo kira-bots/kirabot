@@ -20,6 +20,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -87,8 +88,31 @@ class CatalogServiceTest {
     @Test fun stalePricesFlagAfter45Days() {
         val freshClock = KiraClock { BundledCatalog.GENERATED_AT_MILLIS + 10L * 86_400_000 }
         val staleClock = KiraClock { BundledCatalog.GENERATED_AT_MILLIS + 46L * 86_400_000 }
-        assertFalse(CatalogService(clock = freshClock).state.value.isPriceStale)
-        assertTrue(CatalogService(clock = staleClock).state.value.isPriceStale)
+        assertFalse(CatalogService(pinnedPublicKey = null, clock = freshClock).state.value.isPriceStale)
+        assertTrue(CatalogService(pinnedPublicKey = null, clock = staleClock).state.value.isPriceStale)
+    }
+
+    @Test fun rfc8032TestVectorKeyIsRejectedInProductionAndConstructor() = runTest {
+        val rfcSeed = CatalogService.hexToBytes(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        )!!
+        val rfcPair = Ed25519.keyPairFromSeed(rfcSeed)
+
+        // Constructor refuses any published RFC 8032 test-vector public key
+        assertFailsWith<IllegalArgumentException> {
+            CatalogService(pinnedPublicKey = rfcPair.publicKey)
+        }
+
+        // Production default (unprovisioned key = null) fails closed and rejects RFC 8032 signatures
+        val prodService = CatalogService(pinnedPublicKey = null)
+        val forged = BundledCatalog.default.copy(version = "forged-rfc8032")
+        val payload = json.encodeToString(forged).encodeToByteArray()
+        val forgedSig = Ed25519.sign(payload, rfcPair.secretKey)
+        val res = prodService.verifyAndLoad(payload, forgedSig)
+        assertIs<Outcome.Failure>(res)
+        assertIs<KiraError.Policy>(res.error)
+        assertEquals(BundledCatalog.default.version, prodService.current.version)
+        assertEquals(CatalogSource.BUNDLED, prodService.state.value.source)
     }
 
     @Test fun refreshFetchesThroughEgressBrokerAndFallsBackOnFailure() = runTest {

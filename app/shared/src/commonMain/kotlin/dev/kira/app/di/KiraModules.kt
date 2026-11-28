@@ -41,6 +41,7 @@ class PlatformServices(
     val secrets: SecretStore,
     val appVersion: String,
     val clock: KiraClock = KiraClock.System,
+    val catalogPublicKey: ByteArray? = null,
 )
 
 /** Time, ids, secrets, egress broker and the store (architecture §3: modules per layer, composed here). */
@@ -88,8 +89,8 @@ fun foundationModule(platform: PlatformServices): Module = module {
 }
 
 /** Provider core and all four R1 dialect adapters (T-R1-PROV-01..05). */
-fun providersModule(): Module = module {
-    single { CatalogService(clock = get()) }
+fun providersModule(catalogPublicKey: ByteArray? = null): Module = module {
+    single { CatalogService(pinnedPublicKey = catalogPublicKey, clock = get()) }
     single { CredentialResolver(secrets = get()) }
     single { OpenAiResponsesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
     single { AnthropicMessagesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
@@ -104,7 +105,7 @@ fun providersModule(): Module = module {
 /** Every module of the app, in dependency order. Later tasks append their layer's module here. */
 fun kiraModules(platform: PlatformServices): List<Module> = listOf(
     foundationModule(platform),
-    providersModule(),
+    providersModule(platform.catalogPublicKey),
 )
 
 /** Starts the process-wide graph. Called once by each shell at launch. */

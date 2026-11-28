@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Builds SQLite3MultipleCiphers as static libraries for the iOS targets (T-R1-DATA-01, architecture §5.1).
+# Usage: build-sqlite3mc.sh <output-dir>
+# Output: <output-dir>/{iosArm64,iosSimulatorArm64}/libsqlite3mc.a
+#
+# The source archive is pinned by the SHA-256 digest GitHub publishes for the release asset.
+set -euo pipefail
+
+version="2.7.1"
+sqlite="3.54.1"
+asset="sqlite3mc-${version}-sqlite-${sqlite}-amalgamation.zip"
+sha256="d6bc59678e015c5ac6d3ec5d7b657c351230b36c8052b185e446c9d52ba01af0"
+out="$1"
+stamp="$out/.built-${version}"
+[[ -f "$stamp" ]] && exit 0
+
+work="$out/src"
+mkdir -p "$work"
+if [[ ! -f "$work/$asset" ]]; then
+  curl -fsSL -o "$work/$asset.part" "https://github.com/utelle/SQLite3MultipleCiphers/releases/download/v${version}/${asset}"
+  mv "$work/$asset.part" "$work/$asset"
+fi
+echo "${sha256}  $work/$asset" | shasum -a 256 -c - >/dev/null
+rm -rf "$work/unpacked" && mkdir -p "$work/unpacked"
+unzip -q -o "$work/$asset" -d "$work/unpacked"
+source_file="$(find "$work/unpacked" -name sqlite3mc_amalgamation.c | head -1)"
+[[ -n "$source_file" ]] || { echo "sqlite3mc_amalgamation.c not found" >&2; exit 1; }
+
+# Security- and feature-relevant options:
+# - SQLCipher scheme by default, matching the JVM driver (cipher=sqlcipher, legacy=4 set per connection too)
+# - FTS5 for search; temp storage in memory so no plaintext temp files reach disk
+# - secure delete overwrites freed pages; no extension loading; double-quoted strings disabled
+flags=(
+  -O2 -fembed-bitcode-marker -fvisibility=default
+  -DCODEC_TYPE=CODEC_TYPE_SQLCIPHER
+  -DSQLITE_ENABLE_FTS5
+  -DSQLITE_THREADSAFE=1
+  -DSQLITE_TEMP_STORE=3
+  -DSQLITE_SECURE_DELETE=1
+  -DSQLITE_OMIT_LOAD_EXTENSION=1
+  -DSQLITE_DQS=0
+  -DSQLITE_DEFAULT_FOREIGN_KEYS=1
+  -DSQLITE_ENABLE_SNAPSHOT=1
+)
+
+build() {
+  local name="$1" sdk="$2" target="$3"
+  local dir="$out/$name"
+  mkdir -p "$dir"
+  xcrun --sdk "$sdk" clang -c "$source_file" -o "$dir/sqlite3mc.o" \
+    -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" "${flags[@]}"
+  rm -f "$dir/libsqlite3mc.a"
+  xcrun --sdk "$sdk" ar rcs "$dir/libsqlite3mc.a" "$dir/sqlite3mc.o"
+  rm -f "$dir/sqlite3mc.o"
+}
+
+build iosSimulatorArm64 iphonesimulator arm64-apple-ios15.0-simulator
+build iosArm64 iphoneos arm64-apple-ios15.0
+touch "$stamp"
+echo "SQLite3MultipleCiphers ${version} (SQLite ${sqlite}) built in $out"

@@ -6,14 +6,15 @@ import app.cash.sqldelight.db.SqlSchema
 import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import app.cash.sqldelight.driver.native.wrapConnection
 import co.touchlab.sqliter.DatabaseConfiguration
+import co.touchlab.sqliter.stringForQuery
 
 /**
- * SQLDelight's native driver over SQLiter. Encryption needs SQLCipher (or SQLite3MC) linked in place of
- * the system SQLite. Until that link exists the cipher check fails and the store refuses to open, which
- * is the intended fail-closed behavior (T-R1-DATA-01 spike, architecture §5.1).
+ * SQLDelight's native driver over SQLiter, linked against SQLite3MultipleCiphers (embedded by the
+ * `sqlite3mc` cinterop) in SQLCipher 4 mode, the same configuration as the JVM driver. If the cipher were
+ * ever missing from the link, `sqlite3mc_version()` would fail and the store would refuse to open.
  */
 class NativeEncryptedDriverFactory(private val basePath: String? = null) : EncryptedDriverFactory {
-    override val engine: String = "SQLiter"
+    override val engine: String = "SQLiter + SQLite3MultipleCiphers (sqlcipher legacy=4)"
 
     override fun open(name: String, key: StoreKey, schema: SqlSchema<QueryResult.Value<Unit>>): SqlDriver {
         val configuration = DatabaseConfiguration(
@@ -25,10 +26,17 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
             },
             extendedConfig = DatabaseConfiguration.Extended(basePath = basePath),
             encryptionConfig = DatabaseConfiguration.Encryption(key = key.rawKeyLiteral()),
+            // Runs before SQLiter sends the key, so the cipher scheme is fixed first on every connection.
+            lifecycleConfig = DatabaseConfiguration.Lifecycle(
+                onCreateConnection = { connection ->
+                    connection.stringForQuery("PRAGMA cipher = 'sqlcipher'")
+                    connection.stringForQuery("PRAGMA legacy = 4")
+                },
+            ),
         )
         val driver = NativeSqliteDriver(configuration)
         try {
-            StoreVerifier.configureAndVerify(driver, "PRAGMA cipher_version")
+            StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
         } catch (t: Throwable) {
             driver.close()
             throw t
@@ -38,5 +46,9 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
 
     override fun delete(name: String) {
         co.touchlab.sqliter.DatabaseFileContext.deleteDatabase(name, basePath)
+    }
+
+    private companion object {
+        const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
     }
 }

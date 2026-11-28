@@ -125,7 +125,7 @@ Covers areas 5 and 22. The decision is [ADR-014](../decisions/production-phasing
 | iOS | SQLDelight `NativeSqliteDriver` (SQLiter 1.4.0) linked against SQLCipher 4.20.0 instead of the system SQLite. The SQLCipher amalgamation is built in CI with `SQLITE_ENABLE_FTS5` and `SQLCIPHER_CRYPTO_CC` (CommonCrypto). | SQLCipher 4 |
 | Desktop JVM | SQLDelight `JdbcSqliteDriver` over `io.github.willena:sqlite-jdbc` with SQLite3MultipleCiphers 2.7.1, configured with `cipher=sqlcipher&legacy=4` | SQLCipher-4-compatible |
 
-> **Amendment (2026-11-28, from the [DATA-01 spike](../dev/spikes/data-01.md)).** The resolved versions are SQLite3MC 2.4.0 (bundled in `io.github.willena:sqlite-jdbc` 3.53.4.0) and SQLiter 1.3.3 (pulled in by SQLDelight 2.4.1), not 2.7.1 and 1.4.0. `unicode61` does not fold Arabic harakat, so Kira normalizes indexed text and queries itself (`SearchText.normalize`).
+> **Amendment (2026-11-28, from the [DATA-01 spike](../dev/spikes/data-01.md)).** The resolved versions are SQLite3MC 2.4.0 (bundled in `io.github.willena:sqlite-jdbc` 3.53.4.0) and SQLiter 1.3.3 (pulled in by SQLDelight 2.4.1), not 2.7.1 and 1.4.0. `unicode61` does not fold Arabic harakat, so Kira normalizes indexed text and queries itself (`SearchText.normalize`). **iOS uses SQLite3MultipleCiphers 2.7.1 in SQLCipher-4 mode**, not a SQLCipher amalgamation. It is built from a pinned source archive and embedded through cinterop, matching the JVM engine.
 
 Spike T-R1-DATA-01 must prove the following on all three platforms:
 

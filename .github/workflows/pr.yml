@@ -89,6 +89,10 @@ jobs:
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: core/database/build/sqlite3mc
+          key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}
       - name: iOS simulator tests and framework link
         run: ./gradlew iosSimulatorArm64Test :app:shared:linkDebugFrameworkIosSimulatorArm64 --continue
       - name: Upload reports

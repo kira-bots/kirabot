@@ -1,0 +1,5 @@
+# Embeds the SQLite3MultipleCiphers static library in the core:database klib, so every iOS binary that
+# depends on it (tests, the KiraShared framework) links the cipher instead of the system SQLite.
+package = dev.kira.core.database.sqlite3mc
+headers = kira_sqlite3mc.h
+staticLibraries = libsqlite3mc.a

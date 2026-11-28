@@ -53,7 +53,14 @@ class StreamableHttpMcpClient(
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val lock = SimpleLock()
     private val sessions = mutableMapOf<String, String>()
+    private val clients = mutableMapOf<Origin, io.ktor.client.HttpClient>()
     private var nextId = 1L
+
+    private fun clientFor(origin: Origin): io.ktor.client.HttpClient {
+        lock.withLock { clients[origin] }?.let { return it }
+        val created = broker.client(purpose, origin)
+        return lock.withLock { clients.getOrPut(origin) { created } }
+    }
 
     override suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject> {
         if (server.transport == McpTransportKind.STDIO) {
@@ -147,7 +154,7 @@ class StreamableHttpMcpClient(
             put("params", params)
         }.toString()
 
-        val client = broker.client(purpose, origin)
+        val client = clientFor(origin)
         return try {
             val response = client.post(server.endpoint) {
                 contentType(ContentType.Application.Json)

@@ -31,7 +31,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -100,21 +100,21 @@ class AnthropicMessagesAdapter(
         }
     }
 
-    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = channelFlow {
         val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(k.error))
-                return@flow
+                send(InferenceEvent.Failed(k.error))
+                return@channelFlow
             }
             is Outcome.Success -> k.value ?: run {
-                emit(InferenceEvent.Failed(KiraError.Auth("Anthropic requires an API key")))
-                return@flow
+                send(InferenceEvent.Failed(KiraError.Auth("Anthropic requires an API key")))
+                return@channelFlow
             }
         }
         val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(c.error))
-                return@flow
+                send(InferenceEvent.Failed(c.error))
+                return@channelFlow
             }
             is Outcome.Success -> c.value
         }
@@ -139,7 +139,7 @@ class AnthropicMessagesAdapter(
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
                     terminated = true
-                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
@@ -164,11 +164,11 @@ class AnthropicMessagesAdapter(
                                     val id = block["id"]?.jsonPrimitive?.contentOrNull ?: return@collect
                                     val name = block["name"]?.jsonPrimitive?.contentOrNull ?: return@collect
                                     toolCallIdsByIndex[index] = id
-                                    emit(InferenceEvent.ToolCallStart(callId = id, name = name))
+                                    send(InferenceEvent.ToolCallStart(callId = id, name = name))
                                 }
                                 "text" -> {
                                     val initial = block["text"]?.jsonPrimitive?.contentOrNull
-                                    if (!initial.isNullOrEmpty()) emit(InferenceEvent.TextDelta(initial))
+                                    if (!initial.isNullOrEmpty()) send(InferenceEvent.TextDelta(initial))
                                 }
                             }
                         }
@@ -178,21 +178,21 @@ class AnthropicMessagesAdapter(
                             when (delta["type"]?.jsonPrimitive?.contentOrNull) {
                                 "text_delta" -> {
                                     val text = delta["text"]?.jsonPrimitive?.contentOrNull
-                                    if (!text.isNullOrEmpty()) emit(InferenceEvent.TextDelta(text))
+                                    if (!text.isNullOrEmpty()) send(InferenceEvent.TextDelta(text))
                                 }
                                 "thinking_delta" -> {
                                     val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull
-                                    if (!thinking.isNullOrEmpty()) emit(InferenceEvent.ReasoningSummaryDelta(thinking))
+                                    if (!thinking.isNullOrEmpty()) send(InferenceEvent.ReasoningSummaryDelta(thinking))
                                 }
                                 "input_json_delta" -> {
                                     val callId = index?.let(toolCallIdsByIndex::get) ?: return@collect
                                     val partial = delta["partial_json"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                    if (partial.isNotEmpty()) emit(InferenceEvent.ToolCallArgsDelta(callId, partial))
+                                    if (partial.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, partial))
                                 }
                                 "citations_delta" -> {
                                     val citation = delta["citation"] as? JsonObject ?: return@collect
                                     val url = citation["url"]?.jsonPrimitive?.contentOrNull ?: return@collect
-                                    emit(
+                                    send(
                                         InferenceEvent.Citation(
                                             title = citation["title"]?.jsonPrimitive?.contentOrNull,
                                             url = url,
@@ -205,7 +205,7 @@ class AnthropicMessagesAdapter(
                         "content_block_stop" -> {
                             val index = obj["index"]?.jsonPrimitive?.intOrNull ?: return@collect
                             toolCallIdsByIndex.remove(index)?.let { callId ->
-                                emit(InferenceEvent.ToolCallEnd(callId))
+                                send(InferenceEvent.ToolCallEnd(callId))
                             }
                         }
                         "message_delta" -> {
@@ -224,7 +224,7 @@ class AnthropicMessagesAdapter(
                             usage?.get("output_tokens")?.jsonPrimitive?.longOrNull?.let { outputTokens = it }
                         }
                         "message_stop" -> {
-                            emit(
+                            send(
                                 InferenceEvent.Usage(
                                     TokenUsage(
                                         inputTokens = inputTokens + cachedInputTokens + cacheWriteTokens,
@@ -235,7 +235,7 @@ class AnthropicMessagesAdapter(
                                 ),
                             )
                             terminated = true
-                            emit(InferenceEvent.Completed(stopReason))
+                            send(InferenceEvent.Completed(stopReason))
                         }
                         "error" -> {
                             val err = obj["error"] as? JsonObject
@@ -248,18 +248,18 @@ class AnthropicMessagesAdapter(
                                 else -> KiraError.ProviderUnavailable(errType.ifEmpty { "anthropic_error" })
                             }
                             terminated = true
-                            emit(InferenceEvent.Failed(mapped))
+                            send(InferenceEvent.Failed(mapped))
                         }
                     }
                 }
             }
             if (!terminated) {
-                emit(InferenceEvent.Completed(stopReason))
+                send(InferenceEvent.Completed(stopReason))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            emit(InferenceEvent.Failed(t.toKiraError()))
+            send(InferenceEvent.Failed(t.toKiraError()))
         }
     }
 

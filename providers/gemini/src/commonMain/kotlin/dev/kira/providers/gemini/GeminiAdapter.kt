@@ -31,7 +31,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -103,21 +103,21 @@ class GeminiAdapter(
         }
     }
 
-    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = channelFlow {
         val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(k.error))
-                return@flow
+                send(InferenceEvent.Failed(k.error))
+                return@channelFlow
             }
             is Outcome.Success -> k.value ?: run {
-                emit(InferenceEvent.Failed(KiraError.Auth("Gemini requires an API key")))
-                return@flow
+                send(InferenceEvent.Failed(KiraError.Auth("Gemini requires an API key")))
+                return@channelFlow
             }
         }
         val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(c.error))
-                return@flow
+                send(InferenceEvent.Failed(c.error))
+                return@channelFlow
             }
             is Outcome.Success -> c.value
         }
@@ -141,7 +141,7 @@ class GeminiAdapter(
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
                     failed = true
-                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
@@ -170,17 +170,17 @@ class GeminiAdapter(
                         val text = part["text"]?.jsonPrimitive?.contentOrNull
                         val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
                         if (!text.isNullOrEmpty()) {
-                            if (isThought) emit(InferenceEvent.ReasoningSummaryDelta(text))
-                            else emit(InferenceEvent.TextDelta(text))
+                            if (isThought) send(InferenceEvent.ReasoningSummaryDelta(text))
+                            else send(InferenceEvent.TextDelta(text))
                         }
                         (part["functionCall"] as? JsonObject)?.let { fc ->
                             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
                             val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
                             val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
                             sawToolCall = true
-                            emit(InferenceEvent.ToolCallStart(callId, name))
-                            emit(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
-                            emit(InferenceEvent.ToolCallEnd(callId))
+                            send(InferenceEvent.ToolCallStart(callId, name))
+                            send(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
+                            send(InferenceEvent.ToolCallEnd(callId))
                         }
                     }
 
@@ -188,7 +188,7 @@ class GeminiAdapter(
                     grounding?.get("groundingChunks")?.jsonArray.orEmpty().forEach { gcEl ->
                         val web = (gcEl as? JsonObject)?.get("web") as? JsonObject ?: return@forEach
                         val webUrl = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                        emit(
+                        send(
                             InferenceEvent.Citation(
                                 title = web["title"]?.jsonPrimitive?.contentOrNull,
                                 url = webUrl,
@@ -207,13 +207,13 @@ class GeminiAdapter(
                 }
             }
             if (!failed) {
-                lastUsage?.let { emit(InferenceEvent.Usage(it)) }
-                emit(InferenceEvent.Completed(stopReason))
+                lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                send(InferenceEvent.Completed(stopReason))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            emit(InferenceEvent.Failed(t.toKiraError()))
+            send(InferenceEvent.Failed(t.toKiraError()))
         }
     }
 

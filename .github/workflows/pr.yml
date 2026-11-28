@@ -96,7 +96,9 @@ jobs:
           path: core/database/build/sqlite3mc
           key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}
       - name: iOS simulator tests and framework link
-        run: ./gradlew iosSimulatorArm64Test :app:shared:linkDebugFrameworkIosSimulatorArm64 --continue
+        run: |
+          ./gradlew iosSimulatorArm64Test :app:shared:linkDebugFrameworkIosSimulatorArm64 -x :platform:keystore:iosSimulatorArm64Test --continue
+          ./gradlew :platform:keystore:iosSimulatorArm64Test
       - name: Upload reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

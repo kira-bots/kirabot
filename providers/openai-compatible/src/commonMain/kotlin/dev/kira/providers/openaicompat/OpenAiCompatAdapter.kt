@@ -31,7 +31,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -124,18 +124,18 @@ class OpenAiCompatAdapter(
         }
     }
 
-    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = channelFlow {
         val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(k.error))
-                return@flow
+                send(InferenceEvent.Failed(k.error))
+                return@channelFlow
             }
             is Outcome.Success -> k.value
         }
         val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(c.error))
-                return@flow
+                send(InferenceEvent.Failed(c.error))
+                return@channelFlow
             }
             is Outcome.Success -> c.value
         }
@@ -156,7 +156,7 @@ class OpenAiCompatAdapter(
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
                     failed = true
-                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
@@ -178,10 +178,10 @@ class OpenAiCompatAdapter(
                     if (delta != null) {
                         val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
                             ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
-                        if (!reasoning.isNullOrEmpty()) emit(InferenceEvent.ReasoningSummaryDelta(reasoning))
+                        if (!reasoning.isNullOrEmpty()) send(InferenceEvent.ReasoningSummaryDelta(reasoning))
 
                         val content = delta["content"]?.jsonPrimitive?.contentOrNull
-                        if (!content.isNullOrEmpty()) emit(InferenceEvent.TextDelta(content))
+                        if (!content.isNullOrEmpty()) send(InferenceEvent.TextDelta(content))
 
                         delta["tool_calls"]?.jsonArray.orEmpty().forEach { tcEl ->
                             val tc = tcEl as? JsonObject ?: return@forEach
@@ -192,15 +192,15 @@ class OpenAiCompatAdapter(
                             if (id != null && !activeCallsByIndex.containsKey(index)) {
                                 activeCallsByIndex[index] = id
                                 sawToolCall = true
-                                emit(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty()))
                             }
                             val callId = activeCallsByIndex[index] ?: id ?: "compat_call_$index".also {
                                 activeCallsByIndex[index] = it
                                 sawToolCall = true
-                                emit(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty()))
                             }
                             val argDelta = fn?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (argDelta.isNotEmpty()) emit(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
+                            if (argDelta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
                         }
                     }
 
@@ -216,14 +216,14 @@ class OpenAiCompatAdapter(
                 }
             }
             if (!failed) {
-                activeCallsByIndex.values.forEach { emit(InferenceEvent.ToolCallEnd(it)) }
-                lastUsage?.let { emit(InferenceEvent.Usage(it)) }
-                emit(InferenceEvent.Completed(stopReason))
+                activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it)) }
+                lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                send(InferenceEvent.Completed(stopReason))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            emit(InferenceEvent.Failed(t.toKiraError()))
+            send(InferenceEvent.Failed(t.toKiraError()))
         }
     }
 

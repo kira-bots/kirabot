@@ -34,7 +34,7 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -103,18 +103,18 @@ class OpenAiResponsesAdapter(
         }
     }
 
-    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+    override fun stream(request: InferenceRequest): Flow<InferenceEvent> = channelFlow {
         val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(k.error))
-                return@flow
+                send(InferenceEvent.Failed(k.error))
+                return@channelFlow
             }
             is Outcome.Success -> k.value
         }
         val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
             is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(c.error))
-                return@flow
+                send(InferenceEvent.Failed(c.error))
+                return@channelFlow
             }
             is Outcome.Success -> c.value
         }
@@ -134,7 +134,7 @@ class OpenAiResponsesAdapter(
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
                     completedEmitted = true
-                    emit(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
@@ -145,11 +145,11 @@ class OpenAiResponsesAdapter(
                     when (type) {
                         "response.output_text.delta" -> {
                             val delta = obj["delta"]?.jsonPrimitive?.contentOrNull
-                            if (!delta.isNullOrEmpty()) emit(InferenceEvent.TextDelta(delta))
+                            if (!delta.isNullOrEmpty()) send(InferenceEvent.TextDelta(delta))
                         }
                         "response.reasoning_summary_text.delta" -> {
                             val delta = obj["delta"]?.jsonPrimitive?.contentOrNull
-                            if (!delta.isNullOrEmpty()) emit(InferenceEvent.ReasoningSummaryDelta(delta))
+                            if (!delta.isNullOrEmpty()) send(InferenceEvent.ReasoningSummaryDelta(delta))
                         }
                         "response.output_item.added" -> {
                             val item = obj["item"] as? JsonObject ?: return@collect
@@ -159,25 +159,25 @@ class OpenAiResponsesAdapter(
                                 val name = item["name"]?.jsonPrimitive?.contentOrNull ?: return@collect
                                 if (itemId != null) callIdByItemId[itemId] = callId
                                 sawToolCall = true
-                                emit(InferenceEvent.ToolCallStart(callId = callId, name = name))
+                                send(InferenceEvent.ToolCallStart(callId = callId, name = name))
                             }
                         }
                         "response.function_call_arguments.delta" -> {
                             val itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull
                             val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: itemId?.let(callIdByItemId::get) ?: return@collect
                             val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (delta.isNotEmpty()) emit(InferenceEvent.ToolCallArgsDelta(callId, delta))
+                            if (delta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, delta))
                         }
                         "response.function_call_arguments.done" -> {
                             val itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull
                             val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: itemId?.let(callIdByItemId::get) ?: return@collect
-                            emit(InferenceEvent.ToolCallEnd(callId))
+                            send(InferenceEvent.ToolCallEnd(callId))
                         }
                         "response.output_text.annotation.added" -> {
                             val ann = obj["annotation"] as? JsonObject ?: return@collect
                             if (ann["type"]?.jsonPrimitive?.contentOrNull == "url_citation") {
                                 val url = ann["url"]?.jsonPrimitive?.contentOrNull ?: return@collect
-                                emit(
+                                send(
                                     InferenceEvent.Citation(
                                         title = ann["title"]?.jsonPrimitive?.contentOrNull,
                                         url = url,
@@ -187,7 +187,7 @@ class OpenAiResponsesAdapter(
                         }
                         "response.completed", "response.incomplete" -> {
                             val resp = obj["response"] as? JsonObject
-                            parseUsage(resp?.get("usage") as? JsonObject)?.let { emit(InferenceEvent.Usage(it)) }
+                            parseUsage(resp?.get("usage") as? JsonObject)?.let { send(InferenceEvent.Usage(it)) }
                             val stopReason = when {
                                 type == "response.incomplete" -> {
                                     val reason = (resp?.get("incomplete_details") as? JsonObject)
@@ -202,7 +202,7 @@ class OpenAiResponsesAdapter(
                                 else -> StopReason.END_TURN
                             }
                             completedEmitted = true
-                            emit(InferenceEvent.Completed(stopReason))
+                            send(InferenceEvent.Completed(stopReason))
                         }
                         "response.failed", "error" -> {
                             val errObj = (obj["error"] as? JsonObject)
@@ -215,18 +215,18 @@ class OpenAiResponsesAdapter(
                                 else -> KiraError.ProviderUnavailable(code.ifEmpty { type })
                             }
                             completedEmitted = true
-                            emit(InferenceEvent.Failed(mapped))
+                            send(InferenceEvent.Failed(mapped))
                         }
                     }
                 }
             }
             if (!completedEmitted) {
-                emit(InferenceEvent.Completed(if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN))
+                send(InferenceEvent.Completed(if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            emit(InferenceEvent.Failed(t.toKiraError()))
+            send(InferenceEvent.Failed(t.toKiraError()))
         }
     }
 

@@ -1,14 +1,29 @@
-# Integration suites (T-R1-CI-01). Runs without secrets on PRs and in the merge queue.
+# Integration suites (T-R1-CI-01). Runs without secrets in the merge queue or via manual dispatch
+# after compile-check passes, so expensive emulator/SIGKILL/3-OS jobs never run on broken commits.
 # Suites are added here as their tasks land: provider fixtures, llama.cpp server, real T3 with the fake ACP
 # agent, MCP fixture servers, store durability (docs/production-plan/ci-and-testing.md §3).
 name: integration
 
 on:
-  pull_request:
   merge_group:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      run_security:
+        description: "Run egress/SSRF security suites"
+        type: boolean
+        default: true
+      run_durability:
+        description: "Run 1,000-iteration SIGKILL store durability suites"
+        type: boolean
+        default: true
+      run_android:
+        description: "Run Android emulator device tests"
+        type: boolean
+        default: true
+      run_secret_service:
+        description: "Run 3-OS desktop secret service tests"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -23,6 +38,7 @@ env:
 jobs:
   security:
     name: Security suites (egress, SSRF, DNS rebinding)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_security }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -48,6 +64,7 @@ jobs:
 
   store-durability:
     name: Store durability (1,000 SIGKILL iterations)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_durability }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -75,6 +92,7 @@ jobs:
 
   android-device:
     name: Android emulator device tests (SQLCipher store, Keystore)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -109,6 +127,7 @@ jobs:
 
   secret-service:
     name: Desktop secret services (${{ matrix.os }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_secret_service }}
     strategy:
       fail-fast: false
       matrix:

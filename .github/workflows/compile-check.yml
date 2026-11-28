@@ -1,0 +1,65 @@
+# Fast compilation and policy gate. Runs first on every push to main, PR, merge_group, or manual dispatch.
+# Expensive workflows (pr, integration, ui) wait for this gate or are dispatched manually after it passes.
+name: compile-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Optional Gradle tasks (defaults to compileCheck)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  policy:
+    name: Workflow policy and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Workflow policy
+        run: python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
+      - name: actionlint
+        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+
+  compile:
+    name: Fast compile and rules (Android, desktop, JVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Compile and check structural rules
+        env:
+          CUSTOM_TASKS: ${{ inputs.tasks }}
+        run: |
+          if [ -n "$CUSTOM_TASKS" ]; then
+            ./gradlew $CUSTOM_TASKS --continue
+          else
+            ./gradlew compileCheck --continue
+          fi

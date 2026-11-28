@@ -1,16 +1,27 @@
 # Real-app UI runs with ui-test-actions (ADR-021, docs/production-plan/ci-and-testing.md §4).
 # Each job builds the test-flavored app, starts a same-runner observer, then holds a ui-test-actions session
 # on loopback (`transport: local`): no tunnel, no public URL, a one-time bearer generated in the job.
-# T-R1-PLAT-02 adds the smoke launch on all five targets; T-R1-CI-02 grows the workflow catalog.
+# Runs on merge_group, nightly schedule, or manual dispatch after compile-check passes.
 name: ui
 
 on:
-  push:
-    branches: [main]
   merge_group:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
+    inputs:
+      run_android:
+        description: "Run Android emulator UI workflows"
+        type: boolean
+        default: true
+      run_ios:
+        description: "Run iOS simulator UI workflows"
+        type: boolean
+        default: true
+      run_desktop:
+        description: "Run Desktop (macOS/Linux/Windows) UI workflows"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -26,6 +37,7 @@ env:
 jobs:
   android:
     name: Android app (emulator, ui-test-actions)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -94,6 +106,7 @@ jobs:
 
   ios:
     name: iOS app (simulator, ui-test-actions)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_ios }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -179,6 +192,7 @@ jobs:
 
   desktop:
     name: Desktop app (${{ matrix.target }}, ui-test-actions)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_desktop }}
     strategy:
       fail-fast: false
       matrix:

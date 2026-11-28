@@ -10,6 +10,28 @@ plugins {
     alias(libs.plugins.sqldelight) apply false
 }
 
+val fastCompileTaskNames = setOf(
+    "compileKotlinDesktop",
+    "compileTestKotlinDesktop",
+    "compileAndroidMain",
+    "compileAndroidHostTest",
+    "compileDebugKotlin",
+    "compileUiTestKotlin",
+    "compileKotlin",
+    "compileTestKotlin",
+    "checkModuleRules",
+    "checkEgressChokePoint",
+)
+
+tasks.register("compileCheck") {
+    group = "verification"
+    description = "Fast compilation and structural rule check for JVM/Desktop and Android targets."
+    dependsOn(gradle.includedBuild("build-logic").task(":convention:test"))
+    subprojects.filter { it.buildFile.exists() }.forEach { sub ->
+        dependsOn(sub.tasks.matching { it.name in fastCompileTaskNames })
+    }
+}
+
 tasks.register("checkAll") {
     group = "verification"
     description = "Runs the build-logic unit tests and every module's check task."

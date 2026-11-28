@@ -6,8 +6,8 @@ This page records what exists in the repository, with the evidence for each clai
 
 - **Not started**
 - **In progress**
-- **Done locally**: built and tested on this Mac only. The CI workflows have not run on GitHub yet.
-- **Done**: CI evidence on GitHub.
+- **Done locally**: built and tested on this Mac only.
+- **Done**: CI evidence on GitHub ([kira-bots/kirabot Actions](https://github.com/kira-bots/kirabot/actions)).
 
 Nothing on this page has been checked on a physical device.
 
@@ -25,9 +25,9 @@ Nothing on this page has been checked on a physical device.
 
 | Task | Status | Evidence and notes |
 | --- | --- | --- |
-| T-R1-PLAT-01 Repository and module skeleton | Done locally | `./gradlew build checkAll` passes on macOS for all targets (Android, iOS device and simulator, JVM desktop), with tests running on the JVM, Android host and iOS simulator. The rule checkers have unit tests, and they caught a real bug in their own wiring during setup. Remaining: run on `ubuntu-24.04` and `macos-15` CI; generate `gradle/verification-metadata.xml` once the dependency set settles; ktlint and detekt are not yet wired in (see deviations). |
+| T-R1-PLAT-01 Repository and module skeleton | Done locally | `./gradlew build checkAll` passes on macOS for all targets (Android, iOS device and simulator, JVM desktop), with tests running on the JVM, Android host and iOS simulator. The rule checkers have unit tests, and they caught a real bug in their own wiring during setup. CI: [pr run 46148198049](https://github.com/kira-bots/kirabot/actions/runs/46148198049) is green on ubuntu-24.04 and macos-15. Remaining: generate `gradle/verification-metadata.xml` once the dependency set settles; ktlint and detekt are not yet wired in (see deviations). |
 | T-R1-SEC-03 Egress broker | In progress | 21 tests pass on the JVM; the same common suites (all except the real-OkHttp DNS tests) pass on the iOS simulator. `core/net`: destination policy, SSRF guard, IP classifier, egress log, URL reader with per-hop checks, and OkHttp DNS pinning. Tests cover SSRF vectors, DNS rebinding against real OkHttp, allowlist and purpose enforcement, revocation, redirects and log contents. Remaining: the persistent `egress_log` sink (needs T-R1-DATA-02), and certificate pinning for the static domain (needs the domain). |
-| T-R1-CI-01 PR and integration CI | In progress | [`pr.yml`, `integration.yml`](../dev/ci.md). Checked locally with actionlint, the policy self-test and gitleaks. Not yet run on GitHub. Branch protection waits for the GitHub repository. |
+| T-R1-CI-01 PR and integration CI | In progress | [`pr.yml`, `integration.yml`](../dev/ci.md) run green on GitHub: [pr](https://github.com/kira-bots/kirabot/actions/runs/46148198049), [integration](https://github.com/kira-bots/kirabot/actions/runs/46148197991) (including 1,000 SIGKILL iterations on ubuntu-24.04). Remaining: branch protection with required checks and the merge queue (repository settings; awaiting the owner's go-ahead), and wall-time measurement against the 25-minute target. |
 | T-R1-PLAT-02 Application shells | In progress | Android debug build installs and launches on the Android 16 emulator (cold start about 1.0 s by `am start -W`, emulator only). The placeholder renders unthemed black text on the dark system background, which UI-01 fixes. The desktop window and the iOS `KiraShared` framework entry point compile. Not yet done: the Xcode host project, flavors, launch checks and the floors document. |
 | T-R1-DATA-01 Encrypted store spike | In progress | [Spike report](../dev/spikes/data-01.md). JVM (SQLite3MC) and Android 16 emulator (SQLCipher 4.20.0) pass the full contract. iOS fails closed until a cipher library is linked; that is the remaining work. Finding: Arabic search needs Kira-side normalization. |
 | T-R1-SEC-01 Secret storage | Not started | |

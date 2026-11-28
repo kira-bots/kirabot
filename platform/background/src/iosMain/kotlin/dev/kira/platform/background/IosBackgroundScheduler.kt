@@ -4,6 +4,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -17,7 +18,7 @@ import platform.Foundation.NSError
 import platform.Foundation.dateWithTimeIntervalSinceNow
 
 /** Real iOS [BackgroundSchedulerPort] backed by [BGTaskScheduler] (T-R1-NOTIF-03, Issue #10). */
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class IosBackgroundScheduler : BackgroundSchedulerPort {
     override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long): Outcome<Unit> {
         val identifier = taskIdentifier(kind)

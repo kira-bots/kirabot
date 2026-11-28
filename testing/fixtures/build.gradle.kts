@@ -32,6 +32,9 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
             implementation(projects.core.testing)
+            implementation(projects.providers.openai)
+            implementation(projects.providers.gemini)
+            implementation(libs.ktor.client.mock)
         }
     }
 }

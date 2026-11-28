@@ -35,8 +35,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Run full verification and assemble release artifacts
-        run: ./gradlew check :app:android:assembleDebug :app:desktop:packageDistributionForCurrentOS --continue
+      - name: Run full verification and assemble release artifacts (R8 release APK + desktop package)
+        run: ./gradlew check :app:android:assembleRelease :app:desktop:packageDistributionForCurrentOS --continue
       - name: Generate artifact SHA-256 manifest
         env:
           RELEASE_VERSION: ${{ inputs.version }}

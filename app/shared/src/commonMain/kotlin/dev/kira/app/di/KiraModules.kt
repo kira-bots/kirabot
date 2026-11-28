@@ -351,11 +351,10 @@ class KiraRuntime(
                 taintTracker = taintTracker,
                 clock = clock,
             )
-            val turnExecutor = DirectProviderTurnExecutor(dialects)
             val conversationEngine = ConversationEngine(
                 store = store,
                 routeSelector = routeSelector,
-                turnExecutor = turnExecutor,
+                turnExecutor = orchestrator,
                 usageService = usageService,
                 budgetGuard = budgetGuard,
                 scope = scope,

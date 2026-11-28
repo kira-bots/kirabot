@@ -100,8 +100,8 @@ class McpClientTest {
         }
         val policy = DestinationPolicy(
             listOf(
-                AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP)),
-                AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP)),
+                AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test"),
+                AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP), label = "Auth Test"),
             ),
         )
         val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })

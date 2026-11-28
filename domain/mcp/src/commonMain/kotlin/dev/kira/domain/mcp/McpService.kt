@@ -159,8 +159,11 @@ class McpServerService(
         val other = egressPolicy.destinations.value.filter { EgressPurpose.MCP !in it.purposes }
         val mcpEntries = store.mcp.listServers()
             .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
-            .mapNotNull { Origin.parse(it.endpoint) }
-            .map { AllowedDestination(it, setOf(EgressPurpose.MCP), allowCleartext = it.isCleartext) }
+            .mapNotNull { srv ->
+                Origin.parse(srv.endpoint)?.let { origin ->
+                    AllowedDestination(origin, setOf(EgressPurpose.MCP), label = srv.label, allowCleartext = origin.isCleartext)
+                }
+            }
         egressPolicy.replaceAll(other + mcpEntries)
     }
 

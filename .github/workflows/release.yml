@@ -1,0 +1,58 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0-rc.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and qualify artifacts without publishing to external stores'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  qualify-and-package:
+    name: Qualify, build and package release candidates (dry-run safe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Run full verification and assemble release artifacts
+        run: ./gradlew check :app:android:assembleDebug :app:desktop:packageDistributionForCurrentOS --continue
+      - name: Generate artifact SHA-256 manifest
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          mkdir -p build/release
+          {
+            echo "version=$RELEASE_VERSION"
+            echo "dry_run=$DRY_RUN"
+            echo "commit=$GITHUB_SHA"
+          } > build/release/manifest-meta.txt
+          find app/android/build/outputs app/desktop/build/compose/binaries -type f 2>/dev/null | sort | while read -r f; do
+            shasum -a 256 "$f" >> build/release/checksums.sha256
+          done || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-${{ inputs.version }}
+          path: build/release/
+          retention-days: 14

@@ -248,8 +248,11 @@ class MachineService(
         val other = egressPolicy.destinations.value.filter { EgressPurpose.T3 !in it.purposes }
         val t3Entries = store.t3.listMachines()
             .filter { it.quarantined == 0L && it.status != T3ConnectionStatus.IDENTITY_MISMATCH.wire }
-            .mapNotNull { Origin.parse(it.endpoint_url) }
-            .map { AllowedDestination(it, setOf(EgressPurpose.T3), allowCleartext = it.isCleartext) }
+            .mapNotNull { m ->
+                Origin.parse(m.endpoint_url)?.let { origin ->
+                    AllowedDestination(origin, setOf(EgressPurpose.T3), label = m.label, allowCleartext = origin.isCleartext)
+                }
+            }
         egressPolicy.replaceAll(other + t3Entries)
     }
 

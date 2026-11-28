@@ -86,15 +86,17 @@ object ActiveBranchResolver {
     private fun deduplicateSiblings(messages: List<Message>): List<Message> {
         val latestAssistantByParent = mutableMapOf<MessageId, MessageId>()
         for (m in messages) {
-            if (m.role == MessageRole.ASSISTANT && m.parentId != null) {
-                latestAssistantByParent[m.parentId] = m.id
+            val pid = m.parentId
+            if (m.role == MessageRole.ASSISTANT && pid != null) {
+                latestAssistantByParent[pid] = m.id
             }
         }
         val replacedIds = messages.mapNotNull { it.versionOf }.toSet()
         return messages.filter { m ->
             if (m.id in replacedIds) return@filter false
-            if (m.role == MessageRole.ASSISTANT && m.parentId != null) {
-                latestAssistantByParent[m.parentId] == m.id
+            val pid = m.parentId
+            if (m.role == MessageRole.ASSISTANT && pid != null) {
+                latestAssistantByParent[pid] == m.id
             } else {
                 true
             }

@@ -74,7 +74,7 @@ data class MemoryItem(
     val useCount: Long,
 )
 
-internal fun Memory_item.toDomain() = MemoryItem(
+fun Memory_item.toDomain() = MemoryItem(
     id = id,
     spaceId = SpaceId(space_id),
     scope = wireValueOf(scope),

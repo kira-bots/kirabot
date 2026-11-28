@@ -1,5 +1,6 @@
 package dev.kira.providers.openaicompat
 
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker

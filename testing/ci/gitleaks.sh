@@ -14,7 +14,7 @@ echo "${sum}  $work/$asset" | shasum -a 256 -c -
 tar -xzf "$work/$asset" -C "$work" gitleaks
 # --redact keeps any finding's value out of the CI log. Before the first commit, scan the working tree.
 if git rev-parse --verify -q HEAD >/dev/null; then
-  "$work/gitleaks" git --redact --no-banner --config .gitleaks.toml .
+  "$work/gitleaks" git -v --redact --no-banner --config .gitleaks.toml .
 else
-  "$work/gitleaks" dir --redact --no-banner --config .gitleaks.toml .
+  "$work/gitleaks" dir -v --redact --no-banner --config .gitleaks.toml .
 fi

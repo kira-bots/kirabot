@@ -47,7 +47,12 @@ object LogRedactor {
     }
 
     /** Returns true when [text] still matches any secret/PII pattern (used as a pre-export gate in diagnostics). */
-    fun containsSensitivePattern(text: String): Boolean = RULES.any { (pattern, _) -> pattern.containsMatchIn(text) }
+    fun containsSensitivePattern(text: String): Boolean {
+        val withoutMarkers = REDACTED_MARKER.replace(text, "")
+        return RULES.any { (pattern, _) -> pattern.containsMatchIn(withoutMarkers) }
+    }
+
+    private val REDACTED_MARKER = Regex("""\[REDACTED(?::[A-Z_]+)?]""")
 }
 
 /**

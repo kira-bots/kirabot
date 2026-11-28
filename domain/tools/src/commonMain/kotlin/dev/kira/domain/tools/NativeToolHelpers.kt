@@ -115,7 +115,7 @@ object SafeCalculator {
  * normalizes whitespace, and caps output at [maxChars] (default 200 KB).
  */
 object HtmlReadability {
-    private val TITLE_REGEX = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val TITLE_REGEX = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
     private val STRIP_BLOCKS = listOf(
         Regex("""<!--[\s\S]*?-->"""),
         Regex("""<(script|style|noscript|svg|head)[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE),

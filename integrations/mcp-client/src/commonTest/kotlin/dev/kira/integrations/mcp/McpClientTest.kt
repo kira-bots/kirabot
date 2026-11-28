@@ -1,6 +1,7 @@
 package dev.kira.integrations.mcp
 
 import dev.kira.core.model.Outcome
+import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogSink
@@ -97,12 +98,12 @@ class McpClientTest {
                 else -> respond("not found", HttpStatusCode.NotFound)
             }
         }
-        val policy = DestinationPolicy().apply {
-            allow(
-                EgressPurpose.MCP,
-                setOf(Origin("https", "mcp.example.com", 443), Origin("https", "auth.example.com", 443)),
-            )
-        }
+        val policy = DestinationPolicy(
+            listOf(
+                AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP)),
+                AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP)),
+            ),
+        )
         val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
         val secrets = InMemorySecretStore().apply { put(SecretRef("mcp/s1"), "bearer-tok".encodeToByteArray()) }
         val client = StreamableHttpMcpClient(broker, secrets)

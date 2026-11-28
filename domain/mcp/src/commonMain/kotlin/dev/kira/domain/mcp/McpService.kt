@@ -8,6 +8,7 @@ import dev.kira.core.database.db.Mcp_tool
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
@@ -111,7 +112,7 @@ class McpServerService(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun addServer(
+    suspend fun addServer(
         label: String,
         transport: McpTransportKind,
         endpoint: String,
@@ -145,7 +146,7 @@ class McpServerService(
         return Outcome.Success(row)
     }
 
-    fun removeServer(serverId: String) {
+    suspend fun removeServer(serverId: String) {
         val existing = store.mcp.getServer(serverId)
         existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
         store.mcp.removeServer(serverId)
@@ -155,11 +156,12 @@ class McpServerService(
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
 
     fun syncDestinations() {
-        val origins = store.mcp.listServers()
+        val other = egressPolicy.destinations.value.filter { EgressPurpose.MCP !in it.purposes }
+        val mcpEntries = store.mcp.listServers()
             .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
             .mapNotNull { Origin.parse(it.endpoint) }
-            .toSet()
-        egressPolicy.allow(EgressPurpose.MCP, origins)
+            .map { AllowedDestination(it, setOf(EgressPurpose.MCP), allowCleartext = it.isCleartext) }
+        egressPolicy.replaceAll(other + mcpEntries)
     }
 
     /** Discovers tools, computes canonical SHA-256 digests, and flags/resets any changed tool to `ask` (AT-MCP-04). */
@@ -261,7 +263,7 @@ class McpServerService(
             is Outcome.Failure -> {
                 store.mcp.recordFailure(serverId, res.error.detail ?: "call failed", AUTO_DISABLE_THRESHOLD)
                 when (res.error) {
-                    is KiraError.Network, is KiraError.Timeout -> DispatchResult.Unknown(res.error.detail ?: "network failure")
+                    is KiraError.Network -> DispatchResult.Unknown(res.error.detail ?: "network failure")
                     else -> DispatchResult.Failed(res.error.detail ?: "MCP call failed")
                 }
             }

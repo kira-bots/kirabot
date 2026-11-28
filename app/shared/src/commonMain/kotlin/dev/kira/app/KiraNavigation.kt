@@ -1,0 +1,61 @@
+package dev.kira.app
+
+/** Typed navigation destinations for the Kira R1 app shell (T-R1-UI-03, UI plan §4). */
+sealed interface KiraRoute {
+    data class Chat(val chatId: String? = null) : KiraRoute
+    data class Search(val initialQuery: String = "") : KiraRoute
+    data object Memory : KiraRoute
+    data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute
+    data object Voice : KiraRoute
+    data object Mcp : KiraRoute
+    data class Inbox(val reminderId: String? = null) : KiraRoute
+    data object Settings : KiraRoute
+    data object Onboarding : KiraRoute
+    data object Gallery : KiraRoute
+}
+
+enum class KiraTopTab(val route: KiraRoute, val tag: String) {
+    CHAT(KiraRoute.Chat(), "nav.chat"),
+    SEARCH(KiraRoute.Search(), "nav.search"),
+    MEMORY(KiraRoute.Memory, "nav.memory"),
+    MACHINES(KiraRoute.Machines(), "nav.machines"),
+    VOICE(KiraRoute.Voice, "nav.voice"),
+    INBOX(KiraRoute.Inbox(), "nav.inbox"),
+    SETTINGS(KiraRoute.Settings, "nav.settings"),
+}
+
+/**
+ * Parses `kira://` and `https://links.*` deep links into typed [KiraRoute] values (T-R1-UI-03, AT-UI-03, AT-NOTIFY-02).
+ * Unknown paths safely fall back to [KiraRoute.Chat] with a user-visible notice.
+ */
+object DeepLinkRouter {
+    data class ResolvedLink(val route: KiraRoute, val notice: String? = null)
+
+    fun resolve(uri: String): ResolvedLink {
+        val trimmed = uri.trim()
+        val path = when {
+            trimmed.startsWith("kira://") -> trimmed.removePrefix("kira://")
+            trimmed.startsWith("https://") -> trimmed.substringAfter("://").substringAfter("/", "")
+            else -> return ResolvedLink(KiraRoute.Chat(), "Unrecognized link; opened Home.")
+        }
+        val segments = path.substringBefore("?").split("/").filter { it.isNotBlank() }
+        return when (segments.firstOrNull()?.lowercase()) {
+            null, "", "home", "chat", "chats" -> ResolvedLink(KiraRoute.Chat(segments.getOrNull(1)))
+            "search" -> ResolvedLink(KiraRoute.Search())
+            "memory" -> ResolvedLink(KiraRoute.Memory)
+            "machines" -> {
+                val mid = segments.getOrNull(1)
+                val tid = if (segments.getOrNull(2) == "threads") segments.getOrNull(3) else null
+                ResolvedLink(KiraRoute.Machines(mid, tid))
+            }
+            "voice" -> ResolvedLink(KiraRoute.Voice)
+            "mcp" -> ResolvedLink(KiraRoute.Mcp)
+            "inbox" -> ResolvedLink(KiraRoute.Inbox())
+            "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1)))
+            "settings" -> ResolvedLink(KiraRoute.Settings)
+            "onboarding" -> ResolvedLink(KiraRoute.Onboarding)
+            "gallery" -> ResolvedLink(KiraRoute.Gallery)
+            else -> ResolvedLink(KiraRoute.Chat(), "Unknown destination '${segments.first()}'; opened Home.")
+        }
+    }
+}

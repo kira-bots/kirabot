@@ -90,14 +90,14 @@ class BackupService(
             }
         }
         val memories = spaces.flatMap { sp ->
-            store.memories.listVisible(sp.id, isolated = true, status = "active").map {
+            store.memories.listVisible(sp.id, isolatedSpace = true, status = "active").map {
                 BackupMemory(it.id, it.space_id, it.scope, it.type, it.subject, it.predicate, it.value_text, it.display_text, it.status)
             }
         }.distinctBy { it.id }
         val notes = spaces.flatMap { sp ->
             store.notes.listNotes(sp.id, limit = 10_000).map { BackupNote(it.id, it.space_id, it.title, it.body) }
         }
-        val settings = store.settings.listAll().associate { it.key to it.value }
+        val settings = store.settings.listAll().associate { it.key to it.value_ }
         val mcpServers = store.mcp.listServers().map {
             BackupMcpServer(it.id, it.label, it.transport, it.endpoint, it.auth_kind)
         }
@@ -108,7 +108,7 @@ class BackupService(
         val payload = BackupPayload(
             createdAt = clock.nowMillis(),
             spaces = spaces.map { BackupSpace(it.id, it.name, it.memory_scope) },
-            chats = chats.map { BackupChat(it.id, it.space_id, it.title, it.state) },
+            chats = chats.map { BackupChat(it.id, it.space_id, it.title.orEmpty(), it.state) },
             messages = messages,
             memories = memories,
             notes = notes,

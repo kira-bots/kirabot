@@ -7,6 +7,7 @@ import dev.kira.core.model.Effect
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
@@ -158,7 +159,7 @@ class MachineService(
     private val transport: T3TransportPort,
     private val egressPolicy: DestinationPolicy,
 ) {
-    fun pairMachine(
+    suspend fun pairMachine(
         label: String,
         endpointUrl: String,
         environmentId: String,
@@ -232,7 +233,7 @@ class MachineService(
     }
 
     /** Removes machine, deletes its token from `SecretStore`, revokes egress, and wipes all cached data (AT-T3-07). */
-    fun removeMachine(machineId: String) {
+    suspend fun removeMachine(machineId: String) {
         val m = store.t3.getMachine(machineId)
         m?.let { secrets.delete(SecretRef(it.secret_ref)) }
         store.t3.removeMachine(machineId)
@@ -244,11 +245,12 @@ class MachineService(
     fun targetFor(machineId: String): T3MachineTarget? = store.t3.getMachine(machineId)?.toTarget()
 
     fun syncDestinations() {
-        val origins = store.t3.listMachines()
+        val other = egressPolicy.destinations.value.filter { EgressPurpose.T3 !in it.purposes }
+        val t3Entries = store.t3.listMachines()
             .filter { it.quarantined == 0L && it.status != T3ConnectionStatus.IDENTITY_MISMATCH.wire }
             .mapNotNull { Origin.parse(it.endpoint_url) }
-            .toSet()
-        egressPolicy.allow(EgressPurpose.T3, origins)
+            .map { AllowedDestination(it, setOf(EgressPurpose.T3), allowCleartext = it.isCleartext) }
+        egressPolicy.replaceAll(other + t3Entries)
     }
 
     internal fun T3_machine.toTarget() = T3MachineTarget(
@@ -546,7 +548,7 @@ class T3EffectAdapter(
     }
 
     private fun mapFailure(error: KiraError): DispatchResult = when (error) {
-        is KiraError.Network, is KiraError.Timeout -> DispatchResult.Unknown(error.detail ?: "transport error")
+        is KiraError.Network -> DispatchResult.Unknown(error.detail ?: "transport error")
         else -> DispatchResult.Failed(error.detail ?: "rejected")
     }
 

@@ -12,6 +12,15 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.ui.designsystem)
+            implementation(projects.ui.featureChat)
+            implementation(projects.ui.featureSearch)
+            implementation(projects.ui.featureMemory)
+            implementation(projects.ui.featureMachines)
+            implementation(projects.ui.featureVoice)
+            implementation(projects.ui.featureMcp)
+            implementation(projects.ui.featureInbox)
+            implementation(projects.ui.featureOnboarding)
+            implementation(projects.ui.featureSettings)
             implementation(projects.core.common)
             implementation(projects.core.database)
             implementation(projects.core.logging)

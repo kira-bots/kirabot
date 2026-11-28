@@ -1,5 +1,6 @@
 package dev.kira.domain.providers
 
+import dev.kira.core.model.AttachmentId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import kotlin.io.encoding.Base64
@@ -77,18 +78,20 @@ object AttachmentMapper {
                     }
                     modes[att.fileName] = DeliveryMode.NATIVE_IMAGE
                     parts += InferencePart.Attachment(
-                        mimeType = att.mimeType,
-                        fileName = att.fileName,
+                        attachmentId = AttachmentId(att.sha256),
+                        mime = att.mimeType,
+                        filename = att.fileName,
                         base64Data = Base64.encode(att.bytes),
                     )
                 }
 
                 mime == "application/pdf" -> {
-                    if (caps.pdfInput && att.bytes.size.toLong() <= maxPdfBytes) {
+                    if (caps.pdf && att.bytes.size.toLong() <= maxPdfBytes) {
                         modes[att.fileName] = DeliveryMode.NATIVE_PDF
                         parts += InferencePart.Attachment(
-                            mimeType = att.mimeType,
-                            fileName = att.fileName,
+                            attachmentId = AttachmentId(att.sha256),
+                            mime = att.mimeType,
+                            filename = att.fileName,
                             base64Data = Base64.encode(att.bytes),
                         )
                     } else if (!att.extractedText.isNullOrBlank()) {
@@ -115,8 +118,9 @@ object AttachmentMapper {
                     }
                     modes[att.fileName] = DeliveryMode.NATIVE_AUDIO
                     parts += InferencePart.Attachment(
-                        mimeType = att.mimeType,
-                        fileName = att.fileName,
+                        attachmentId = AttachmentId(att.sha256),
+                        mime = att.mimeType,
+                        filename = att.fileName,
                         base64Data = Base64.encode(att.bytes),
                     )
                 }

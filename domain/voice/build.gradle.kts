@@ -1,3 +1,26 @@
 plugins {
     id("kira.kmp.library")
+    alias(libs.plugins.kotlin.serialization)
+}
+
+kotlin {
+    sourceSets {
+        commonMain.dependencies {
+            api(projects.core.model)
+            api(projects.core.common)
+            api(projects.core.net)
+            api(projects.domain.providers)
+            api(projects.domain.tools)
+            api(projects.domain.orchestrator)
+            api(projects.domain.usage)
+            implementation(projects.core.database)
+            implementation(libs.ktor.client.core)
+            api(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.serialization.json)
+        }
+        commonTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(projects.core.testing)
+        }
+    }
 }

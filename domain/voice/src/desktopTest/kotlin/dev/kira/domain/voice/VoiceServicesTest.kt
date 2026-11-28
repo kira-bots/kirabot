@@ -1,0 +1,186 @@
+package dev.kira.domain.voice
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.AttachmentStore
+import dev.kira.core.database.InMemoryBlobStorage
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKey
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
+import dev.kira.core.model.RunId
+import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.orchestrator.EffectClass
+import dev.kira.domain.orchestrator.KiraTool
+import dev.kira.domain.orchestrator.ToolContext
+import dev.kira.domain.orchestrator.ToolOutcome
+import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.tools.effects.EffectBroker
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Voice messages persist-before-transcribe, barge-in truncation, voice-cannot-approve, ephemeral secrets, cost cap (T-R1-VOICE-03/04). */
+class VoiceServicesTest {
+    @Test fun voiceMessagePersistsAudioBeforeTranscriptionAndSupportsRetry() = runTest {
+        val dir = Files.createTempDirectory("kira-vmsg-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val attStore = AttachmentStore(store, StoreKey(Random.nextBytes(StoreKey.SIZE)), InMemoryBlobStorage())
+            val svc = VoiceMessageService(store, attStore)
+
+            val failingTx = object : TranscriptionPort {
+                override val sourceId = "openai"
+                override suspend fun transcribe(request: TranscriptionRequest) = Outcome.Failure(KiraError.Network("offline"))
+            }
+            val succeedingTx = object : TranscriptionPort {
+                override val sourceId = "gemini"
+                override suspend fun transcribe(request: TranscriptionRequest) =
+                    Outcome.Success(TranscriptionResult("مرحبا كيرا", "ar", "gemini"))
+            }
+
+            // Failure still preserves encrypted audio
+            val draft1 = assertIs<Outcome.Success<VoiceMessageService.RecordedVoiceDraft>>(
+                svc.persistAndTranscribe(spaceId, byteArrayOf(1, 2, 3, 4), "audio/wav", 2000L, failingTx, "ar"),
+            ).value
+            assertNull(draft1.transcript)
+            assertNotNull(draft1.transcriptionError)
+            assertNotNull(attStore.getMetadata(draft1.attachmentSha256))
+
+            // Retry with another route succeeds using preserved blob
+            val draft2 = assertIs<Outcome.Success<VoiceMessageService.RecordedVoiceDraft>>(
+                svc.retryTranscription(draft1.attachmentSha256, "audio/wav", 2000L, succeedingTx, "ar"),
+            ).value
+            assertEquals("مرحبا كيرا", draft2.transcript)
+            assertEquals("ar", draft2.detectedLanguage)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun liveVoiceEnforcesEphemeralSecretBargeInCostCapAndNoVoiceApproval() = runTest {
+        val dir = Files.createTempDirectory("kira-live-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
+            val registry = ToolRegistry(
+                listOf(
+                    object : KiraTool {
+                        override val name = "t3_send"
+                        override val description = "Send to T3"
+                        override val inputSchema = JsonObject(emptyMap())
+                        override val effectClass = EffectClass.EXTERNAL_WRITE
+                        override val scope = ToolScope.T3
+                        override suspend fun invoke(ctx: ToolContext, args: JsonObject) = ToolOutcome.ProposedEffect(
+                            EffectRequest(ctx.spaceId, ctx.runId, "t3.send", name, "m1/t1", args),
+                            "Send to T3",
+                        )
+                    },
+                ),
+            )
+            // VoiceToolBridge only receives broker.proposer, NEVER approvalSheet (AT-LIVE-04)
+            val bridge = VoiceToolBridge(registry, broker.proposer)
+            var stopped = 0
+            val fakeAudio = object : AudioIOPort {
+                override val route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
+                override val micActive = MutableStateFlow(true)
+                override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+                override suspend fun playPcm(frame: PcmFrame) {}
+                override fun stopPlaybackNow() { stopped++ }
+                override fun stopCapture() {}
+            }
+            var truncatedItem: String? = null
+            var truncatedMs = -1L
+            val sentToolOutputs = mutableListOf<String>()
+            var closed = false
+            val fakeTransport = object : VoiceTransport {
+                override val dialectName = "openai_realtime"
+                override fun connect(config: VoiceSessionConfig) = emptyFlow<VoiceEvent>()
+                override suspend fun sendAudio(frame: PcmFrame) {}
+                override suspend fun sendToolResult(callId: String, outputJson: String) { sentToolOutputs += outputJson }
+                override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
+                    truncatedItem = itemId; truncatedMs = playedMillis
+                }
+                override suspend fun updateInstructions(instructions: String) {}
+                override suspend fun close() { closed = true }
+            }
+
+            val mgr = VoiceSessionManager(fakeAudio, bridge)
+            // Reject long-lived sk- key for OpenAI Realtime
+            assertIs<Outcome.Failure>(mgr.validateEphemeralSecret("openai_realtime", "sk-long-lived"))
+            assertIs<Outcome.Success<Unit>>(mgr.validateEphemeralSecret("openai_realtime", "ek_ephemeral_123"))
+
+            val cfg = VoiceSessionConfig(
+                spaceId = spaceId,
+                chatId = ChatId("c1"),
+                route = ProviderRoute(RouteId("r1"), ProviderAccountId("a1"), "gpt-realtime-mini", "Realtime", ModelRole.VOICE_LIVE, 0, true, createdAt = 0L, updatedAt = 0L),
+                account = ProviderAccount(ProviderAccountId("a1"), "OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", false, null, emptyMap(), true, null, 0L, 0L),
+                ephemeralSecret = "ek_ephemeral_123",
+                instructions = "Be concise",
+            )
+            val meter = VoiceCostMeter(outputMicrosPerMinute = 600_000L, softCapMicros = 50_000L, hardCapMicros = 100_000L)
+
+            // Tool call creates pending approval card, NEVER auto-approves!
+            mgr.onTransportEvent(
+                VoiceEvent.ToolCallRequested("call-1", "t3_send", buildJsonObject { put("message", "deploy") }),
+                cfg, RunId("run-1"), fakeTransport, meter,
+            )
+            assertTrue("awaiting_user_approval" in sentToolOutputs.single())
+            assertEquals(1, broker.approvalSheet.pending(spaceId).first().size)
+
+            // Assistant plays 1s of audio -> barge-in truncates immediately
+            mgr.onTransportEvent(
+                VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, ByteArray(48_000)), itemId = "item-7"),
+                cfg, RunId("run-1"), fakeTransport, meter,
+            )
+            val barge = mgr.handleBargeIn(fakeTransport)
+            assertEquals(1, stopped)
+            assertEquals("item-7", truncatedItem)
+            assertEquals(1000L, truncatedMs)
+            assertEquals(1L, barge.generation)
+
+            // Hard cost cap ends session automatically
+            val keepGoing = mgr.onTransportEvent(
+                VoiceEvent.AssistantAudioChunk(PcmFrame(24_000, 1, ByteArray(48_000 * 15)), itemId = "item-8"),
+                cfg, RunId("run-1"), fakeTransport, meter,
+            )
+            assertEquals(false, keepGoing)
+            assertTrue(closed)
+            assertTrue(meter.snapshot.value.hardCapReached)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+}

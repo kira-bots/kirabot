@@ -1,0 +1,360 @@
+package dev.kira.domain.notifications
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Inbox_item
+import dev.kira.core.database.db.Reminder
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryType
+import dev.kira.domain.orchestrator.EffectClass
+import dev.kira.domain.orchestrator.KiraTool
+import dev.kira.domain.orchestrator.ToolContext
+import dev.kira.domain.orchestrator.ToolOutcome
+import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolScope
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
+
+/** Read-only calendar event DTO (T-R1-TOOL-03, product spec N-07). */
+data class CalendarEventDto(
+    val id: String,
+    val title: String,
+    val startEpochMillis: Long,
+    val endEpochMillis: Long,
+    val location: String? = null,
+    val calendarName: String = "Default",
+    val allDay: Boolean = false,
+)
+
+/** Platform read-only calendar SPI implemented by `platform/calendar` (T-R1-TOOL-03). */
+interface CalendarPort {
+    val isSupported: Boolean
+    suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long): Outcome<List<CalendarEventDto>>
+}
+
+data class ScheduledOsNotification(
+    val id: String,
+    val category: String,
+    val triggerAtMillis: Long,
+    val title: String,
+    val body: String,
+    val deepLink: String,
+    val highPriority: Boolean = false,
+)
+
+enum class NotificationPermissionState { GRANTED, DENIED, EXACT_ALARM_DENIED, UNAVAILABLE }
+
+/** Platform local notification SPI implemented by `platform/notifications` (T-R1-NOTIF-01). */
+interface LocalNotifierPort {
+    val maxPendingSlots: Int get() = 64 // iOS UNUserNotificationCenter hard limit
+    suspend fun permissionState(): NotificationPermissionState
+    suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int>
+    suspend fun cancelAll()
+}
+
+enum class BackgroundJobKind { NOTIFICATION_REFILL, T3_POLL, TRASH_PURGE, ATTACHMENT_GC }
+
+/** Platform background scheduler SPI implemented by `platform/background` (T-R1-NOTIF-03). */
+interface BackgroundSchedulerPort {
+    suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long): Outcome<Unit>
+    suspend fun cancel(kind: BackgroundJobKind)
+}
+
+/** Quiet hours and lock-screen redaction policy (T-R1-NOTIF-01, AT-NOTIFY-02). */
+data class QuietHoursPolicy(
+    val enabled: Boolean = false,
+    val startHour: Int = 22,
+    val endHour: Int = 7,
+    val redactOnLockScreen: Boolean = true,
+) {
+    @OptIn(ExperimentalTime::class)
+    fun isQuietAt(epochMillis: Long, tz: TimeZone): Boolean {
+        if (!enabled) return false
+        val hour = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(tz).hour
+        return if (startHour <= endHour) hour in startHour until endHour
+        else hour >= startHour || hour < endHour
+    }
+
+    fun publicTitle(category: String, fullTitle: String): String =
+        if (redactOnLockScreen) {
+            when (category) {
+                "reminder" -> "Kira reminder"
+                "t3_milestone" -> "Kira agent update"
+                else -> "Kira notification"
+            }
+        } else {
+            fullTitle
+        }
+}
+
+/**
+ * Rebuilds the OS notification schedule from authoritative `reminder` rows, respecting quiet hours,
+ * lock-screen redaction, and the iOS 64-notification slot cap (T-R1-NOTIF-01, AT-REMIND-02/03).
+ */
+class NotificationReconciler(
+    private val store: KiraStore,
+    private val notifier: LocalNotifierPort,
+    private val clock: KiraClock = KiraClock.System,
+) {
+    @OptIn(ExperimentalTime::class)
+    suspend fun reconcile(policy: QuietHoursPolicy = QuietHoursPolicy()): Outcome<Int> {
+        val now = clock.nowMillis()
+        val upcoming = store.notifications.listScheduled(limit = notifier.maxPendingSlots.toLong() * 2L)
+            .filter { it.due_at > now }
+            .take(notifier.maxPendingSlots)
+        val osItems = upcoming.map { rem ->
+            val tz = runCatching { TimeZone.of(rem.timezone) }.getOrDefault(TimeZone.UTC)
+            val quiet = policy.isQuietAt(rem.due_at, tz)
+            ScheduledOsNotification(
+                id = "reminder:${rem.id}",
+                category = "reminder",
+                triggerAtMillis = rem.due_at,
+                title = policy.publicTitle("reminder", rem.title),
+                body = if (policy.redactOnLockScreen) "Open Kira to view details" else rem.notes,
+                deepLink = "kira://reminders/${rem.id}",
+                highPriority = !quiet,
+            )
+        }
+        return notifier.replaceScheduled(osItems)
+    }
+}
+
+/**
+ * Reminder lifecycle engine with local-ISO + IANA timezone persistence, DST recomputation, snooze,
+ * done, and missed-reminder inbox promotion (T-R1-NOTIF-02, AT-REMIND-02/03).
+ */
+@OptIn(ExperimentalTime::class)
+class ReminderService(
+    private val store: KiraStore,
+    private val reconciler: NotificationReconciler? = null,
+    private val clock: KiraClock = KiraClock.System,
+) {
+    suspend fun create(
+        spaceId: SpaceId,
+        title: String,
+        localIso: String,
+        timezoneId: String,
+        notes: String = "",
+        sourceMemoryId: String? = null,
+    ): Outcome<Reminder> {
+        if (title.isBlank()) return Outcome.Failure(KiraError.InvalidRequest("reminder title cannot be blank"))
+        val tz = runCatching { TimeZone.of(timezoneId) }.getOrElse {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid timezone: $timezoneId"))
+        }
+        val ldt = runCatching { LocalDateTime.parse(localIso) }.getOrElse {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid local ISO datetime: $localIso"))
+        }
+        val dueAt = ldt.toInstant(tz).toEpochMilliseconds()
+        val row = store.notifications.createReminder(spaceId.value, title, notes, dueAt, tz.id, localIso, sourceMemoryId)
+        reconciler?.reconcile()
+        return Outcome.Success(row)
+    }
+
+    suspend fun snooze(reminderId: String, minutes: Long = 15L): Outcome<Reminder> {
+        val row = store.notifications.getReminder(reminderId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown reminder $reminderId"))
+        val tz = runCatching { TimeZone.of(row.timezone) }.getOrDefault(TimeZone.UTC)
+        val newDue = maxOf(clock.nowMillis(), row.due_at) + minutes * 60_000L
+        val newLocalIso = Instant.fromEpochMilliseconds(newDue).toLocalDateTime(tz).toString()
+        store.notifications.snoozeReminder(reminderId, newDue, newLocalIso)
+        reconciler?.reconcile()
+        return Outcome.Success(store.notifications.getReminder(reminderId)!!)
+    }
+
+    suspend fun markDone(reminderId: String): Outcome<Unit> {
+        store.notifications.setReminderState(reminderId, "done")
+        reconciler?.reconcile()
+        return Outcome.Success(Unit)
+    }
+
+    /** Promotes any overdue scheduled/snoozed reminders to `missed` and posts them to the inbox. */
+    fun sweepMissed(): Int {
+        val now = clock.nowMillis()
+        var missed = 0
+        for (rem in store.notifications.listScheduled()) {
+            if (rem.due_at <= now) {
+                store.notifications.setReminderState(rem.id, "missed")
+                store.notifications.postInboxItem(
+                    spaceId = rem.space_id,
+                    kind = "reminder_missed",
+                    title = "Missed reminder: ${rem.title}",
+                    body = rem.notes,
+                    deepLink = "kira://reminders/${rem.id}",
+                    dedupeKey = "missed:${rem.id}:${rem.due_at}",
+                    priority = "normal",
+                )
+                missed++
+            }
+        }
+        return missed
+    }
+}
+
+/**
+ * Scans `commitment` memory items and offers opt-in nudge cards in the inbox — NEVER schedules OS
+ * reminders automatically without user consent (T-R1-NOTIF-02, product spec N-04).
+ */
+class NudgeService(
+    private val store: KiraStore,
+    private val memoryService: MemoryService,
+) {
+    suspend fun offerCommitmentNudges(spaceId: SpaceId): Int {
+        val commitments = memoryService.listActive(spaceId).filter { it.type == MemoryType.COMMITMENT }
+        var offered = 0
+        for (item in commitments) {
+            val inserted = store.notifications.postInboxItem(
+                spaceId = spaceId.value,
+                kind = "nudge",
+                title = "Want a reminder for this commitment?",
+                body = item.displayText,
+                deepLink = "kira://reminders/new?memoryId=${item.id}",
+                dedupeKey = "nudge:mem:${item.id}",
+                priority = "low",
+            )
+            if (inserted) offered++
+        }
+        return offered
+    }
+}
+
+data class TodayCard(
+    val generatedAt: Long,
+    val upcomingReminders: List<Reminder>,
+    val calendarEvents: List<CalendarEventDto>,
+    val inboxItems: List<Inbox_item>,
+    val calendarAvailable: Boolean,
+)
+
+/** Builds the Today card combining reminders, read-only device calendar events, and active inbox items (AT-REMIND-04). */
+class TodayBuilder(
+    private val store: KiraStore,
+    private val calendar: CalendarPort,
+    private val clock: KiraClock = KiraClock.System,
+) {
+    suspend fun build(spaceId: SpaceId, horizonMillis: Long = 24L * 60 * 60 * 1000): TodayCard {
+        val now = clock.nowMillis()
+        val end = now + horizonMillis
+        val reminders = store.notifications.listReminders(spaceId.value)
+            .filter { it.state in setOf("scheduled", "snoozed") && it.due_at in now..end }
+        val calRes = if (calendar.isSupported) calendar.readEvents(now, end) else Outcome.Failure(KiraError.Policy("unavailable"))
+        val events = (calRes as? Outcome.Success)?.value.orEmpty()
+        val inbox = store.notifications.listActiveInbox(limit = 20)
+        return TodayCard(
+            generatedAt = now,
+            upcomingReminders = reminders,
+            calendarEvents = events,
+            inboxItems = inbox,
+            calendarAvailable = calRes is Outcome.Success,
+        )
+    }
+}
+
+/** Read-only device calendar tool (T-R1-TOOL-03, product spec N-07). Never auto-saves results to memory. */
+class CalendarReadTool(
+    private val calendar: CalendarPort,
+    private val clock: KiraClock = KiraClock.System,
+) : KiraTool {
+    override val name = "calendar_read"
+    override val description = "Read upcoming events from the user's device calendars (read-only)."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.CALENDAR
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("days_ahead", buildJsonObject { put("type", "integer"); put("description", "Days ahead to query (default 7, max 30)") })
+        })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!calendar.isSupported) {
+            return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
+        }
+        val days = (args["days_ahead"]?.jsonPrimitive?.longOrNull ?: 7L).coerceIn(1L, 30L)
+        val from = clock.nowMillis()
+        val to = from + days * 86_400_000L
+        return when (val res = calendar.readEvents(from, to)) {
+            is Outcome.Failure -> ToolOutcome.Error("calendar_denied", res.error.detail ?: "Calendar access denied")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("count", res.value.size)
+                    put("events", buildJsonArray {
+                        res.value.forEach { ev ->
+                            add(buildJsonObject {
+                                put("id", ev.id)
+                                put("title", ev.title)
+                                put("start_ms", ev.startEpochMillis)
+                                put("end_ms", ev.endEpochMillis)
+                                ev.location?.let { put("location", it) }
+                                put("calendar", ev.calendarName)
+                            })
+                        }
+                    })
+                },
+                displayText = if (res.value.isEmpty()) "No events in the next $days days."
+                else res.value.joinToString("\n") { "- ${it.title} (${it.calendarName})" },
+            )
+        }
+    }
+}
+
+/** Local reminder creation tool wired to [ReminderService] (T-R1-TOOL-01 & T-R1-NOTIF-02). */
+class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
+    override val name = "reminder_create"
+    override val description = "Create a local reminder at a specific local date/time and IANA timezone."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("title", buildJsonObject { put("type", "string") })
+            put("local_iso", buildJsonObject { put("type", "string"); put("description", "ISO local datetime e.g. 2026-12-01T09:00:00") })
+            put("timezone", buildJsonObject { put("type", "string"); put("description", "IANA timezone e.g. Africa/Cairo") })
+            put("notes", buildJsonObject { put("type", "string") })
+        })
+        put("required", JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive("local_iso"), JsonPrimitive("timezone"))))
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val title = args["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val localIso = args["local_iso"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tz = args["timezone"]?.jsonPrimitive?.contentOrNull ?: "UTC"
+        val notes = args["notes"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return when (val created = reminders.create(ctx.spaceId, title, localIso, tz, notes)) {
+            is Outcome.Failure -> ToolOutcome.Error("reminder_error", created.error.detail ?: "failed to create reminder")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("id", created.value.id)
+                    put("due_at", created.value.due_at)
+                    put("timezone", created.value.timezone)
+                },
+                displayText = "Reminder \"${created.value.title}\" set for ${created.value.local_iso} (${created.value.timezone})",
+            )
+        }
+    }
+}
+
+fun registerNotificationTools(
+    registry: ToolRegistry,
+    reminders: ReminderService,
+    calendar: CalendarPort,
+    clock: KiraClock = KiraClock.System,
+) {
+    registry.register(ReminderCreateTool(reminders))
+    registry.register(CalendarReadTool(calendar, clock))
+}

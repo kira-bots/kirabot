@@ -11,8 +11,31 @@ import kotlin.test.assertTrue
 
 class AttachmentMapperTest {
     private fun resolved(dialect: Dialect, baseUrl: String, caps: CapabilitySet): ResolvedRoute {
-        val acc = ProviderAccount(ProviderAccountId("a1"), "Test", dialect, AuthKind.API_KEY, baseUrl, null)
-        val route = ModelRoute(RouteId("r1"), acc.id, "m1", "Test Model", ModelRole.MAIN)
+        val acc = ProviderAccount(
+            id = ProviderAccountId("a1"),
+            label = "Test",
+            dialect = dialect,
+            authKind = AuthKind.API_KEY,
+            baseUrl = baseUrl,
+            allowCleartext = baseUrl.startsWith("http://"),
+            secretRef = null,
+            extraHeaders = emptyMap(),
+            enabled = true,
+            validatedAt = null,
+            createdAt = 0L,
+            updatedAt = 0L,
+        )
+        val route = ProviderRoute(
+            id = RouteId("r1"),
+            accountId = acc.id,
+            modelId = "m1",
+            displayName = "Test Model",
+            role = ModelRole.MAIN,
+            priority = 0,
+            enabled = true,
+            createdAt = 0L,
+            updatedAt = 0L,
+        )
         return ResolvedRoute(route, acc, caps, null)
     }
 
@@ -20,7 +43,7 @@ class AttachmentMapperTest {
         val route = resolved(
             Dialect.ANTHROPIC_MESSAGES,
             "https://api.anthropic.com/v1",
-            CapabilitySet(vision = true, pdfInput = true),
+            CapabilitySet(vision = true, pdf = true),
         )
         val res = AttachmentMapper.mapForRoute(
             route,
@@ -40,7 +63,7 @@ class AttachmentMapperTest {
         val route = resolved(
             Dialect.OPENAI_CHAT_COMPAT,
             "http://127.0.0.1:11434/v1",
-            CapabilitySet(vision = false, pdfInput = false),
+            CapabilitySet(vision = false, pdf = false),
         )
         val res = AttachmentMapper.mapForRoute(
             route,

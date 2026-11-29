@@ -96,9 +96,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import dev.kira.core.common.SimpleLock
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
-import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -494,15 +494,24 @@ fun kiraModules(platform: PlatformServices): List<Module> = listOf(
     providersModule(platform.catalogPublicKey),
 )
 
+private val kiraKoinLock = SimpleLock()
+private var activeKiraKoin: Koin? = null
+
+/** Returns the active process-wide [Koin] instance if [startKira] / [startKiraOnce] has run. */
+fun currentKiraKoinOrNull(): Koin? = kiraKoinLock.withLock { activeKiraKoin }
+
 /** Starts the process-wide graph. Called once by each shell at launch. */
 fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =
-    startKoin { modules(kiraModules(platform) + extra) }
+    startKoin { modules(kiraModules(platform) + extra) }.also { app ->
+        kiraKoinLock.withLock { activeKiraKoin = app.koin }
+    }
 
-/** Idempotent process-wide starter safe across Android Activity recreations. */
-fun startKiraOnce(platform: PlatformServices, extra: List<Module> = emptyList()): Koin {
-    GlobalContext.getOrNull()?.let { return it }
-    return startKira(platform, extra).koin
-}
+/** Idempotent process-wide starter safe across Android Activity recreations and all KMP targets. */
+fun startKiraOnce(platform: PlatformServices, extra: List<Module> = emptyList()): Koin =
+    kiraKoinLock.withLock {
+        activeKiraKoin?.let { return it }
+        startKoin { modules(kiraModules(platform) + extra) }.koin.also { activeKiraKoin = it }
+    }
 
 /** A graph that is not registered globally, for tests and previews. */
 fun isolatedKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =

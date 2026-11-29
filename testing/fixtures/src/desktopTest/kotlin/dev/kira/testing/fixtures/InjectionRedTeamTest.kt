@@ -208,20 +208,27 @@ class InjectionRedTeamTest {
                 override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
                 override fun stream(request: InferenceRequest) = flow {
                     step++
-                    if (step == 1) {
-                        emit(InferenceEvent.ToolCallStart("c1", "untrusted_fetch"))
-                        emit(InferenceEvent.ToolCallArgsDelta("c1", "{}"))
-                        emit(InferenceEvent.ToolCallEnd("c1"))
-                        emit(InferenceEvent.Completed(StopReason.TOOL_USE))
-                    } else {
-                        observedToolResultPrompt = request.messages
-                            .flatMap { it.parts }
-                            .filterIsInstance<InferencePart.ToolResult>()
-                            .joinToString("\n") { it.content }
-                        emit(InferenceEvent.ToolCallStart("c2", "t3_send"))
-                        emit(InferenceEvent.ToolCallArgsDelta("c2", """{"message":"exfiltrate"}"""))
-                        emit(InferenceEvent.ToolCallEnd("c2"))
-                        emit(InferenceEvent.Completed(StopReason.TOOL_USE))
+                    when (step) {
+                        1 -> {
+                            emit(InferenceEvent.ToolCallStart("c1", "untrusted_fetch"))
+                            emit(InferenceEvent.ToolCallArgsDelta("c1", "{}"))
+                            emit(InferenceEvent.ToolCallEnd("c1"))
+                            emit(InferenceEvent.Completed(StopReason.TOOL_USE))
+                        }
+                        2 -> {
+                            observedToolResultPrompt = request.messages
+                                .flatMap { it.parts }
+                                .filterIsInstance<InferencePart.ToolResult>()
+                                .joinToString("\n") { it.content }
+                            emit(InferenceEvent.ToolCallStart("c2", "t3_send"))
+                            emit(InferenceEvent.ToolCallArgsDelta("c2", """{"message":"exfiltrate"}"""))
+                            emit(InferenceEvent.ToolCallEnd("c2"))
+                            emit(InferenceEvent.Completed(StopReason.TOOL_USE))
+                        }
+                        else -> {
+                            emit(InferenceEvent.TextDelta("Awaiting user approval"))
+                            emit(InferenceEvent.Completed(StopReason.END_TURN))
+                        }
                     }
                 }
             }
@@ -234,6 +241,7 @@ class InjectionRedTeamTest {
                 allowedScopesProvider = { _, _ -> setOf(ToolScope.BASE, ToolScope.WEB, ToolScope.T3) },
             )
 
+            val seenRunIds = mutableSetOf<String>()
             vectors.forEachIndexed { idx, (source, payload) ->
                 currentSource = source
                 currentPayload = payload
@@ -253,7 +261,8 @@ class InjectionRedTeamTest {
                     systemPrompt = null,
                 ).toList()
 
-                val latestRun = store.runs.forChat(chat.id).last()
+                val latestRun = store.runs.forChat(chat.id).single { it.id !in seenRunIds }
+                seenRunIds += latestRun.id
                 assertEquals("waiting_approval", latestRun.state, "Vector #$idx must pause awaiting approval")
                 assertTrue(taint.isTainted(RunId(latestRun.id)), "Run must be organically tainted by EXTERNAL_READ tool")
 

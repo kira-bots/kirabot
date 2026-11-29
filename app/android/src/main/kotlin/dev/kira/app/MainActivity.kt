@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val bridge = org.koin.core.context.GlobalContext.getOrNull()?.get<ShareIntakeBridge>() ?: return
+        val bridge = dev.kira.app.di.currentKiraKoinOrNull()?.get<ShareIntakeBridge>() ?: return
         handleShareIntent(intent, bridge)
     }
 

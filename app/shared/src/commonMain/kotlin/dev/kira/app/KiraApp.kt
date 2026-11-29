@@ -58,8 +58,8 @@ import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
 import dev.kira.ui.search.SearchScreen
 import dev.kira.ui.settings.SettingsScreen
+import dev.kira.app.di.currentKiraKoinOrNull
 import dev.kira.ui.voice.VoiceScreen
-import org.koin.core.context.GlobalContext
 
 /**
  * Root adaptive Kira R1 application shell backed by [KiraAppController] and the live encrypted
@@ -71,7 +71,7 @@ import org.koin.core.context.GlobalContext
  */
 @Composable
 fun KiraApp(
-    controller: KiraAppController? = remember { GlobalContext.getOrNull()?.let(::KiraAppController) },
+    controller: KiraAppController? = remember { currentKiraKoinOrNull()?.let(::KiraAppController) },
     showGallery: Boolean = false,
 ) {
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })

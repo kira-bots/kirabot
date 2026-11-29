@@ -12,7 +12,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {

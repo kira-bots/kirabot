@@ -43,15 +43,27 @@ def best_effort_command(client, command: str, params: dict) -> dict:
         return {"ok": False, "command": command, "error": f"{type(error).__name__}: {error}"}
 
 
-def dismiss_macos_runner_prompt(client, target: str) -> None:
+def dismiss_macos_runner_prompt(client, target: str, harness: Path) -> None:
     if sys.platform != "darwin" or target not in {"macos", "ios"}:
         return
-    # The host prompt can appear after the action's startup check, when this observer connects.
-    from desktop_driver import dismiss_macos_host_network_prompt
-
-    if dismiss_macos_host_network_prompt():
-        print("Dismissed the runner's Python local-network prompt.", flush=True)
-        return
+    # The host prompt can appear after the action's startup check. Isolate the native accessibility
+    # probe so a crash inside it cannot end the observer or leave the driver session open.
+    command = [
+        sys.executable, "-X", "faulthandler", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from desktop_driver import dismiss_macos_host_network_prompt; "
+        "print('dismissed' if dismiss_macos_host_network_prompt() else 'no prompt')",
+        str(harness.resolve()),
+    ]
+    try:
+        probe = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        if probe.returncode == 0 and probe.stdout.strip() == "dismissed":
+            print("Dismissed the runner's Python local-network prompt.", flush=True)
+            return
+        if probe.returncode != 0:
+            print(f"macOS network prompt probe exited {probe.returncode}: {probe.stderr}", flush=True)
+    except subprocess.TimeoutExpired:
+        print("macOS network prompt probe timed out.", flush=True)
     if target == "macos":
         result = best_effort_command(client, "alert.present", {}).get("result", {})
         prompt = " ".join(str(result.get(key) or "") for key in ("title", "message", "text")).lower()
@@ -141,7 +153,7 @@ def main() -> int:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
         best_effort_command(client, "ui.settle", {"mode": "fast"})
-        dismiss_macos_runner_prompt(client, summary["target"])
+        dismiss_macos_runner_prompt(client, summary["target"], args.harness)
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
         last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
         if summary["target"] in {"macos", "linux", "windows"}:

@@ -63,4 +63,6 @@ jobs:
         env:
           REPORT: ${{ runner.temp }}/live-openai-report.md
         run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." >> "$GITHUB_STEP_SUMMARY"; fi
+          # The report holds model output and token counts only (never the key). Print it to the log too,
+          # because run summaries are not readable through the API.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi

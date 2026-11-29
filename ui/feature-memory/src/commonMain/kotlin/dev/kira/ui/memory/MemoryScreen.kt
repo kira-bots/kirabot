@@ -11,21 +11,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
-import dev.kira.ui.designsystem.components.KiraAuraOrb
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraDivider
+import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSectionHeader
@@ -61,7 +68,12 @@ data class MemoryScreenState(
     val pendingApprovals: List<PendingApprovalUi> = emptyList(),
 )
 
-/** Glassmorphic Memory vault, sensitive confirmation cards, and EffectBroker approval sheet (T-R1-UI-06). */
+/**
+ * Clean personal Memory & Approvals hub (T-R1-UI-06):
+ * - Plain human language (no database/vector jargon).
+ * - Category filter chips for saved memories.
+ * - Borderless rows with subtle hairlines instead of heavy repeated cards.
+ */
 @Composable
 fun MemoryScreen(
     state: MemoryScreenState,
@@ -73,6 +85,17 @@ fun MemoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    var categoryFilter by rememberSaveable { mutableStateOf("all") }
+
+    val filteredMemories = state.activeMemories.filter { mem ->
+        when (categoryFilter) {
+            "preference" -> mem.type.contains("pref", ignoreCase = true)
+            "fact" -> mem.type.contains("fact", ignoreCase = true) || mem.type.contains("profile", ignoreCase = true)
+            "commitment" -> mem.type.contains("commit", ignoreCase = true) || mem.type.contains("task", ignoreCase = true)
+            else -> true
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize().testTag("memory.root"),
         contentAlignment = Alignment.TopCenter,
@@ -80,35 +103,43 @@ fun MemoryScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 820.dp)
+                .widthIn(max = 760.dp)
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     KiraSectionHeader(
-                        strings.memoryTitle,
-                        subtitle = "Bitemporal hybrid FTS5 + int8 vector vault with content-free forget",
-                        icon = KiraIconKind.MEMORY,
+                        title = strings.memoryTitle,
+                        subtitle = "What Kira remembers for you — stored locally and removable anytime",
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        KiraStatusPill(
-                            text = "${state.activeMemories.size} saved",
-                            tone = KiraPillTone.ACCENT,
-                            showDot = state.activeMemories.isNotEmpty(),
-                        )
-                        if (state.pendingConfirmations.isNotEmpty()) {
-                            KiraStatusPill(
-                                text = "${state.pendingConfirmations.size} to review",
-                                tone = KiraPillTone.WARNING,
-                                showDot = true,
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            KiraChip(
+                                label = "All (${state.activeMemories.size})",
+                                selected = categoryFilter == "all",
+                                onClick = { categoryFilter = "all" },
                             )
                         }
-                        if (state.pendingApprovals.isNotEmpty()) {
-                            KiraStatusPill(
-                                text = "${state.pendingApprovals.size} approvals",
-                                tone = KiraPillTone.DANGER,
-                                showDot = true,
+                        item {
+                            KiraChip(
+                                label = "Preferences",
+                                selected = categoryFilter == "preference",
+                                onClick = { categoryFilter = "preference" },
+                            )
+                        }
+                        item {
+                            KiraChip(
+                                label = "Facts",
+                                selected = categoryFilter == "fact",
+                                onClick = { categoryFilter = "fact" },
+                            )
+                        }
+                        item {
+                            KiraChip(
+                                label = "Commitments",
+                                selected = categoryFilter == "commitment",
+                                onClick = { categoryFilter = "commitment" },
                             )
                         }
                     }
@@ -118,9 +149,8 @@ fun MemoryScreen(
             if (state.pendingApprovals.isNotEmpty()) {
                 item {
                     KiraSectionHeader(
-                        "Pending approvals",
-                        subtitle = "Consequential external writes require your explicit sign-off",
-                        icon = KiraIconKind.SHIELD,
+                        title = "Pending approvals",
+                        subtitle = "External actions waiting for your explicit sign-off",
                     )
                 }
                 items(state.pendingApprovals, key = { "appr:${it.effectId}" }) { appr ->
@@ -139,69 +169,84 @@ fun MemoryScreen(
             }
 
             if (state.pendingConfirmations.isNotEmpty()) {
-                item { KiraSectionHeader(strings.memoryPendingTitle, subtitle = "Review extracted facts before saving") }
+                item {
+                    KiraSectionHeader(
+                        title = strings.memoryPendingTitle,
+                        subtitle = "Confirm details Kira noticed before saving them",
+                    )
+                }
                 items(state.pendingConfirmations, key = { "pend:${it.id}" }) { mem ->
                     KiraCard(
                         modifier = Modifier.testTag("memory.pending.${mem.id}"),
                         borderColor = Kira.colors.warning.copy(alpha = 0.35f),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KiraStatusPill(mem.type, tone = KiraPillTone.WARNING, showDot = true)
                             if (mem.sensitive) KiraStatusPill("Sensitive", tone = KiraPillTone.DANGER)
                         }
                         Text(mem.displayText, style = Kira.typography.body, color = Kira.colors.onSurface)
-                        Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                            KiraButton(strings.confirm, onClick = { onConfirmMemory(mem.id) }, modifier = Modifier.testTag("memory.confirm.${mem.id}"))
-                            KiraButton(strings.forget, onClick = { onForgetMemory(mem.id) }, style = KiraButtonStyle.Destructive)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KiraButton(
+                                text = strings.confirm,
+                                onClick = { onConfirmMemory(mem.id) },
+                                modifier = Modifier.testTag("memory.confirm.${mem.id}"),
+                            )
+                            KiraButton(
+                                text = strings.forget,
+                                onClick = { onForgetMemory(mem.id) },
+                                style = KiraButtonStyle.Destructive,
+                            )
                         }
                     }
                 }
             }
 
-            if (state.activeMemories.isEmpty()) {
+            if (filteredMemories.isEmpty()) {
                 item {
-                    KiraCard {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            KiraAuraOrb(size = 56.dp, active = false)
-                            Text(
-                                text = "Your memory vault is clear",
-                                style = Kira.typography.title.copy(fontWeight = FontWeight.Bold),
-                                color = Kira.colors.onSurface,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "Preferences, verified facts, and commitments extracted from conversations appear here — isolated per space and editable anytime.",
-                                style = Kira.typography.body,
-                                color = Kira.colors.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    KiraEmptyState(
+                        title = if (state.activeMemories.isEmpty()) "Nothing saved yet" else "No matches in this category",
+                        subtitle = if (state.activeMemories.isEmpty()) {
+                            "Preferences, facts, and commitments from your conversations will appear here — organized per space."
+                        } else {
+                            "Switch back to All to see everything Kira remembers."
+                        },
+                        icon = KiraIconKind.MEMORY,
+                    )
                 }
             } else {
-                items(state.activeMemories, key = { it.id }) { mem ->
-                    KiraCard(modifier = Modifier.testTag("memory.item.${mem.id}")) {
+                itemsIndexed(filteredMemories, key = { _, mem -> mem.id }) { idx, mem ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("memory.item.${mem.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KiraStatusPill(mem.type, tone = KiraPillTone.ACCENT)
-                                KiraStatusPill(mem.scope)
+                                KiraStatusPill(mem.scope, tone = KiraPillTone.NEUTRAL)
                             }
                             KiraButton(
-                                strings.forget,
+                                text = strings.forget,
                                 onClick = { onForgetMemory(mem.id) },
                                 style = KiraButtonStyle.Secondary,
                                 modifier = Modifier.testTag("memory.forget.${mem.id}"),
                             )
                         }
-                        Text(mem.displayText, style = Kira.typography.body, color = Kira.colors.onSurface)
+                        Text(
+                            text = mem.displayText,
+                            style = Kira.typography.body,
+                            color = Kira.colors.onSurface,
+                        )
+                        if (idx < filteredMemories.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
                     }
                 }
             }

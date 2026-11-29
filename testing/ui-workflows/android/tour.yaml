@@ -4,16 +4,21 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Open Search tab and verify its screen.",
-      "action": {"selector": {"resource_id": "nav.search", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "search.root"}, "state": "present"}, "timeout_ms": 8000}
+      "summary": "Launch Live Voice directly from the compact chat composer and verify the visualizer.",
+      "action": {"selector": {"resource_id": "chat.composer.voice", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "voice.orb"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
-      "summary": "Capture Dark Search screen.",
+      "summary": "Capture Dark Live Voice screen (honest idle state).",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Open Memory tab and verify its screen.",
+      "summary": "Close Live Voice and return to Chat Home.",
+      "action": {"selector": {"resource_id": "voice.close", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open Memory tab from the 4-destination bottom bar.",
       "action": {"selector": {"resource_id": "nav.memory", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "memory.root"}, "state": "present"}, "timeout_ms": 8000}
     },
@@ -22,42 +27,115 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Open T3 Machines tab and verify its screen.",
+      "summary": "Open Agents tab (Workspaces) from the 4-destination bottom bar.",
       "action": {"selector": {"resource_id": "nav.machines", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "machines.root"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
-      "summary": "Capture Dark T3 Machines screen.",
+      "summary": "Capture Dark Agents Workspaces screen.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Open Live Voice tab and verify its orb.",
-      "action": {"selector": {"resource_id": "nav.voice", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "voice.orb"}, "state": "present"}, "timeout_ms": 8000}
+      "summary": "Switch Agents sub-tab to Connected Tools (MCP).",
+      "action": {"selector": {"resource_id": "agents.tab.1", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "mcp.root"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
-      "summary": "Capture Dark Live Voice screen.",
+      "summary": "Capture Dark Agents Tools screen.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Toggle Light theme while on Voice screen.",
+      "summary": "Open Inbox tab from the 4-destination bottom bar.",
+      "action": {"selector": {"resource_id": "nav.inbox", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "inbox.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Dark Inbox screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open Search from the slim top bar.",
+      "action": {"selector": {"resource_id": "nav.search", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "search.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Dark Search screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Return from Search to Chat Home.",
+      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open Settings from the slim top bar.",
+      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Dark Settings screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Switch language to Arabic (RTL).",
+      "action": {"selector": {"resource_id": "settings.lang.1", "visible": true}}
+    },
+    {
+      "summary": "Return to Chat Home in Arabic RTL.",
+      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Dark Arabic RTL Chat Home screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Reopen Settings to restore English.",
+      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Switch language back to English.",
+      "action": {"selector": {"resource_id": "settings.lang.0", "visible": true}}
+    },
+    {
+      "summary": "Return to Chat Home in English.",
+      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Toggle Light theme.",
       "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
+    },
+    {
+      "summary": "Capture Light Chat Home screen (Warm Alabaster + dark status bar icons).",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 600, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open Live Voice in Light mode.",
+      "action": {"selector": {"resource_id": "chat.composer.voice", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "voice.orb"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Capture Light Live Voice screen.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Return to Chat tab in Light mode.",
-      "action": {"selector": {"resource_id": "nav.chat", "visible": true}},
+      "summary": "Close Light Live Voice back to Chat Home.",
+      "action": {"selector": {"resource_id": "voice.close", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
-      "summary": "Capture Light Chat Home screen.",
+      "summary": "Tap first prompt shortcut chip and verify the compact composer switches to Send.",
+      "action": {"selector": {"resource_id": "chat.shortcut.0", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.send"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Light Chat Home with active Send composer state.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Toggle back to Dark theme.",
+      "summary": "Toggle back to Dark theme before Gallery workflow.",
       "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
     }
   ]

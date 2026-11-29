@@ -6,23 +6,19 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,353 +41,187 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * Full-bleed atmospheric backdrop with subtle dual-source aurora radial glow on top of [Kira.colors.surface].
- * - Dark mode: deep obsidian carbon-night with subtle luminous emerald-mint & indigo-violet top aura.
- * - Light mode: airy porcelain mist with soft pastel lavender & sky-blue iridescent top wash.
- */
+/** Ultra-subtle 1.dp hairline divider replacing repeated boxed card outlines. */
 @Composable
-fun KiraAtmosphericCanvas(
-    modifier: Modifier = Modifier,
-    topGlowAlpha: Float = 1f,
-    centerGlow: Boolean = false,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    val colors = Kira.colors
-    Box(modifier = modifier.fillMaxSize().background(colors.surface)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val baseAlpha = (if (colors.isDark) 0.22f else 0.18f) * topGlowAlpha
-            val secondaryAlpha = (if (colors.isDark) 0.16f else 0.15f) * topGlowAlpha
-
-            if (centerGlow) {
-                // Centered halo for Voice & Hero screens
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(colors.glowPrimary.copy(alpha = baseAlpha * 1.25f), Color.Transparent),
-                        center = Offset(w * 0.50f, h * 0.36f),
-                        radius = w.coerceAtLeast(h) * 0.62f,
-                    ),
-                    radius = w.coerceAtLeast(h) * 0.62f,
-                    center = Offset(w * 0.50f, h * 0.36f),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(colors.glowSecondary.copy(alpha = secondaryAlpha), Color.Transparent),
-                        center = Offset(w * 0.62f, h * 0.44f),
-                        radius = w.coerceAtLeast(h) * 0.45f,
-                    ),
-                    radius = w.coerceAtLeast(h) * 0.45f,
-                    center = Offset(w * 0.62f, h * 0.44f),
-                )
-            } else {
-                // Soft top-left & top-right aurora wash
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(colors.glowSecondary.copy(alpha = baseAlpha), Color.Transparent),
-                        center = Offset(w * 0.18f, h * 0.04f),
-                        radius = w * 0.85f,
-                    ),
-                    radius = w * 0.85f,
-                    center = Offset(w * 0.18f, h * 0.04f),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(colors.glowPrimary.copy(alpha = secondaryAlpha), Color.Transparent),
-                        center = Offset(w * 0.86f, h * 0.08f),
-                        radius = w * 0.78f,
-                    ),
-                    radius = w * 0.78f,
-                    center = Offset(w * 0.86f, h * 0.08f),
-                )
-                if (!colors.isDark) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(colors.glowTertiary.copy(alpha = secondaryAlpha * 0.85f), Color.Transparent),
-                            center = Offset(w * 0.50f, h * 0.0f),
-                            radius = w * 0.65f,
-                        ),
-                        radius = w * 0.65f,
-                        center = Offset(w * 0.50f, h * 0.0f),
-                    )
-                }
-            }
-        }
-        content()
-    }
+fun KiraDivider(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
 }
 
 /**
- * Signature 3D luminous iridescent Kira AI Orb:
- * multi-layer radial glow, glossy specular highlight, optional concentric sonar rings + orbiting micro-dots,
- * and optional crisp centered equalizer waveform bars for Live Voice.
+ * Refined warm-amber Voice Visualizer used selectively for Live Voice (never repeated on empty states).
+ * - Idle: calm, understated matte sphere with subtle amber rim.
+ * - Active (Connecting / Listening / Thinking / Speaking): warm luminous core, restrained concentric
+ *   pulse rings, and crisp animated equalizer bars.
  */
 @Composable
-fun KiraAuraOrb(
-    size: Dp = 88.dp,
-    active: Boolean = false,
-    showWaveform: Boolean = false,
-    showRings: Boolean = false,
+fun KiraVoiceVisualizer(
+    active: Boolean,
+    speaking: Boolean = false,
+    size: Dp = 104.dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    val infinite = rememberInfiniteTransition(label = "kira-orb")
+    val infinite = rememberInfiniteTransition(label = "kira-voice")
     val pulse by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (active) 1400 else 3200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (active) 1300 else 3600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "orb-pulse",
+        label = "voice-pulse",
     )
     val wavePhase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (active) 900 else 2800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (speaking) 750 else 1400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "orb-wave",
+        label = "voice-wave",
     )
 
-    val outerSize = if (showRings) size * 1.85f else size * 1.25f
-
+    val outerSize = size * 1.55f
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
             val center = Offset(cx, cy)
-            val coreR = (size.toPx() / 2f) * (1f + pulse * (if (active) 0.045f else 0.02f))
+            val baseR = size.toPx() / 2f
+            val coreR = baseR * (1f + if (active) pulse * 0.05f else 0f)
 
-            // Ambient soft halo around the sphere
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        colors.glowPrimary.copy(alpha = if (active) 0.42f else 0.28f),
-                        colors.glowSecondary.copy(alpha = if (active) 0.22f else 0.12f),
-                        Color.Transparent,
-                    ),
-                    center = center,
-                    radius = coreR * (if (showRings) 1.72f else 1.32f),
-                ),
-                radius = coreR * (if (showRings) 1.72f else 1.32f),
-                center = center,
-            )
-
-            // Concentric sonar rings & orbiting accent dots (Voice mode)
-            if (showRings) {
-                val ringColor = if (colors.isDark) colors.primary else colors.glowPrimary
-                listOf(1.24f, 1.48f, 1.72f).forEachIndexed { idx, scale ->
-                    val r = coreR * scale
-                    val alpha = (if (active) 0.28f else 0.16f) * (1f - idx * 0.25f)
-                    drawCircle(
-                        color = ringColor.copy(alpha = alpha),
-                        radius = r,
+            if (active) {
+                // Restrained warm ambient halo & two subtle acoustic rings
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.primary.copy(alpha = 0.28f), Color.Transparent),
                         center = center,
-                        style = Stroke(width = 1.2.dp.toPx()),
-                    )
-                }
-                // Three subtle orbiting light beads on outer rings
-                listOf(
-                    Triple(1.48f, -0.75f, colors.glowSecondary),
-                    Triple(1.72f, 0.55f, colors.glowPrimary),
-                    Triple(1.48f, 2.55f, colors.glowTertiary),
-                ).forEach { (ringScale, angleOffset, dotColor) ->
-                    val angle = angleOffset + wavePhase * (if (active) 0.35f else 0.08f)
-                    val dx = cx + cos(angle) * coreR * ringScale
-                    val dy = cy + sin(angle) * coreR * ringScale
+                        radius = coreR * 1.55f,
+                    ),
+                    radius = coreR * 1.55f,
+                    center = center,
+                )
+                listOf(1.22f, 1.44f).forEachIndexed { idx, scale ->
                     drawCircle(
-                        color = dotColor.copy(alpha = 0.72f),
-                        radius = 3.dp.toPx(),
-                        center = Offset(dx, dy),
+                        color = colors.primary.copy(alpha = 0.22f - idx * 0.08f),
+                        radius = coreR * scale,
+                        center = center,
+                        style = Stroke(width = 1.dp.toPx()),
                     )
                 }
-            }
-
-            // Main 3D iridescent gradient sphere
-            val sphereColors = if (colors.isDark) {
-                listOf(
-                    Color(0xFFE0ECFF),
-                    colors.glowTertiary,
-                    colors.glowPrimary,
-                    Color(0xFF3E299E),
+                // Warm luminous core inspired by Reference Image 3's amber orb
+                val coreColors = if (colors.isDark) {
+                    listOf(Color(0xFFFFD8A8), colors.primary, Color(0xFFB35216))
+                } else {
+                    listOf(Color(0xFFFFCF91), Color(0xFFE88635), colors.primary)
+                }
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = coreColors,
+                        center = Offset(cx - coreR * 0.22f, cy - coreR * 0.22f),
+                        radius = coreR * 1.35f,
+                    ),
+                    radius = coreR,
+                    center = center,
                 )
             } else {
-                listOf(
-                    Color(0xFFFFFFFF),
-                    colors.glowTertiary,
-                    colors.glowPrimary,
-                    colors.glowSecondary,
+                // Calm resting ring when idle — communicates "not started yet" honestly
+                drawCircle(
+                    color = colors.surfaceVariant,
+                    radius = coreR,
+                    center = center,
+                )
+                drawCircle(
+                    color = colors.borderSubtle,
+                    radius = coreR * 1.18f,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = colors.primary.copy(alpha = 0.45f),
+                    radius = coreR,
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx()),
                 )
             }
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = sphereColors,
-                    center = Offset(cx - coreR * 0.28f, cy - coreR * 0.28f),
-                    radius = coreR * 1.45f,
-                ),
-                radius = coreR,
-                center = center,
-            )
 
-            // Secondary emerald/cyan inner luminescence at bottom-right
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        colors.glowSecondary.copy(alpha = if (colors.isDark) 0.72f else 0.55f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(cx + coreR * 0.36f, cy + coreR * 0.34f),
-                    radius = coreR * 0.92f,
-                ),
-                radius = coreR,
-                center = center,
-            )
+            // Centered minimalist equalizer bars
+            val barCount = 7
+            val span = coreR * 0.96f
+            val step = span / (barCount - 1)
+            val startX = cx - span / 2f
+            val profile = listOf(0.22f, 0.42f, 0.68f, 0.90f, 0.64f, 0.40f, 0.22f)
+            val strokeW = (coreR * 0.072f).coerceIn(2.dp.toPx(), 3.6.dp.toPx())
+            val barColor = if (active) Color.White else colors.primary
 
-            // Crisp glossy rim + top-left specular highlight
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (colors.isDark) 0.52f else 0.75f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(cx - coreR * 0.34f, cy - coreR * 0.36f),
-                    radius = coreR * 0.56f,
-                ),
-                radius = coreR,
-                center = center,
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = if (colors.isDark) 0.28f else 0.65f),
-                radius = coreR,
-                center = center,
-                style = Stroke(width = 1.2.dp.toPx()),
-            )
-
-            // Centered crisp equalizer waveform bars (for Voice Assistant orb)
-            if (showWaveform) {
-                val barCount = 9
-                val totalSpan = coreR * 1.18f
-                val step = totalSpan / (barCount - 1)
-                val startX = cx - totalSpan / 2f
-                val baseProfile = listOf(0.16f, 0.28f, 0.42f, 0.62f, 0.84f, 0.56f, 0.38f, 0.26f, 0.16f)
-                val strokeW = (coreR * 0.065f).coerceIn(2.dp.toPx(), 4.dp.toPx())
-
-                for (i in 0 until barCount) {
-                    val x = startX + i * step
-                    val mod = if (active) {
-                        0.55f + 0.45f * sin(wavePhase + i * 0.72f).coerceIn(-1f, 1f) * 0.5f + 0.25f
-                    } else {
-                        0.85f + 0.15f * sin(wavePhase + i * 0.55f)
-                    }
-                    val halfH = (coreR * 0.52f * baseProfile[i] * mod).coerceAtLeast(3.dp.toPx())
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.96f),
-                        start = Offset(x, cy - halfH),
-                        end = Offset(x, cy + halfH),
-                        strokeWidth = strokeW,
-                        cap = StrokeCap.Round,
-                    )
+            for (i in 0 until barCount) {
+                val x = startX + i * step
+                val amp = if (active) {
+                    0.50f + 0.50f * ((sin(wavePhase + i * 0.85f) + 1f) / 2f)
+                } else {
+                    0.35f
                 }
+                val halfH = (coreR * 0.44f * profile[i] * amp).coerceAtLeast(2.5.dp.toPx())
+                drawLine(
+                    color = barColor.copy(alpha = if (active) 0.96f else 0.78f),
+                    start = Offset(x, cy - halfH),
+                    end = Offset(x, cy + halfH),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
             }
         }
     }
 }
 
 /**
- * High-contrast flagship pill CTA button (crisp white pill in Dark mode, obsidian pill in Light mode).
+ * Clean borderless list row used across Chats, Search, Memory, Agents, Inbox, and Settings.
+ * Relies on typography, alignment, and subtle hover/press structure instead of heavy card borders.
  */
 @Composable
-fun KiraHeroPillButton(
-    text: String,
-    onClick: () -> Unit,
+fun KiraListRow(
+    title: String,
+    subtitle: String? = null,
+    leadingIcon: KiraIconKind? = null,
+    iconTint: Color = Kira.colors.onSurfaceVariant,
+    trailingText: String? = null,
+    showChevron: Boolean = false,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    icon: KiraIconKind? = null,
-    enabled: Boolean = true,
 ) {
-    val bg = if (enabled) Kira.colors.ctaSurface else Kira.colors.outline.copy(alpha = 0.25f)
-    val fg = if (enabled) Kira.colors.onCtaSurface else Kira.colors.onSurfaceVariant
-    Surface(
+    val clickMod = if (onClick != null) {
+        Modifier
+            .clip(RoundedCornerShape(KiraRadius.m))
+            .clickable(onClick = onClick)
+            .semantics { role = Role.Button; contentDescription = title }
+    } else {
+        Modifier
+    }
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = text },
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
+            .fillMaxWidth()
+            .then(clickMod)
+            .padding(horizontal = 4.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        if (leadingIcon != null) {
+            KiraVectorIcon(kind = leadingIcon, tint = iconTint, size = 18.dp)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (icon != null) {
-                KiraVectorIcon(kind = icon, tint = fg, size = 16.dp)
-            }
             Text(
-                text = text,
-                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                color = fg,
+                text = title,
+                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                color = Kira.colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
-}
-
-/**
- * 2x2 glassmorphic quick-action tile inspired by flagship dark & light AI dashboards.
- */
-@Composable
-fun KiraGlassTile(
-    title: String,
-    subtitle: String,
-    icon: KiraIconKind,
-    accentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(KiraRadius.l)
-    val surfaceBg = if (Kira.colors.isDark) {
-        Kira.colors.surfaceVariant.copy(alpha = 0.88f)
-    } else {
-        Kira.colors.surfaceElevated
-    }
-    Surface(
-        modifier = modifier
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = title },
-        shape = shape,
-        color = surfaceBg,
-        border = BorderStroke(1.dp, Kira.colors.borderSubtle),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accentColor.copy(alpha = if (Kira.colors.isDark) 0.16f else 0.12f))
-                    .border(1.dp, accentColor.copy(alpha = 0.26f), RoundedCornerShape(11.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                KiraVectorIcon(kind = icon, tint = accentColor, size = 18.dp)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = title,
-                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                    color = Kira.colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = Kira.typography.caption,
@@ -401,79 +231,104 @@ fun KiraGlassTile(
                 )
             }
         }
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (showChevron) {
+            KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 15.dp)
+        }
     }
 }
 
 /**
- * Clean floating Explore-style list row with tinted icon badge, title + subtitle, and trailing arrow.
+ * Semantic inline action strip (e.g. warning when no model route is configured, tapping straight to setup).
+ * Never pretends an unconfigured state is a green success badge.
  */
 @Composable
-fun KiraExploreRow(
-    title: String,
-    subtitle: String,
-    icon: KiraIconKind,
-    accentColor: Color,
+fun KiraActionBanner(
+    text: String,
+    actionLabel: String,
+    tone: KiraPillTone = KiraPillTone.WARNING,
     onClick: () -> Unit,
-    trailingBadge: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    val surfaceBg = if (Kira.colors.isDark) {
-        Kira.colors.surfaceVariant.copy(alpha = 0.88f)
-    } else {
-        Kira.colors.surfaceElevated
+    val accent = when (tone) {
+        KiraPillTone.WARNING -> Kira.colors.warning
+        KiraPillTone.DANGER -> Kira.colors.danger
+        KiraPillTone.SUCCESS -> Kira.colors.success
+        KiraPillTone.ACCENT -> Kira.colors.primary
+        KiraPillTone.NEUTRAL -> Kira.colors.onSurfaceVariant
     }
-    Surface(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(RoundedCornerShape(KiraRadius.m))
+            .background(accent.copy(alpha = if (Kira.colors.isDark) 0.12f else 0.09f))
             .clickable(onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = title },
-        shape = shape,
-        color = surfaceBg,
-        border = BorderStroke(1.dp, Kira.colors.borderSubtle),
+            .semantics { role = Role.Button; contentDescription = "$text $actionLabel" }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Text(
+            text = text,
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+            color = Kira.colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(accentColor.copy(alpha = if (Kira.colors.isDark) 0.16f else 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                KiraVectorIcon(kind = icon, tint = accentColor, size = 19.dp)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                    color = Kira.colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = Kira.typography.caption,
-                    color = Kira.colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (!trailingBadge.isNullOrBlank()) {
-                KiraStatusPill(trailingBadge, tone = KiraPillTone.ACCENT)
-            }
-            KiraVectorIcon(
-                kind = KiraIconKind.CHEVRON_RIGHT,
-                tint = Kira.colors.onSurfaceVariant,
-                size = 16.dp,
+            Text(
+                text = actionLabel,
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
             )
+            KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = accent, size = 13.dp)
         }
+    }
+}
+
+/**
+ * High-contrast primary pill button used sparingly for key actions (Onboarding CTA, Start Voice, Pair).
+ */
+@Composable
+fun KiraPrimaryPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: KiraIconKind? = null,
+    enabled: Boolean = true,
+) {
+    val bg = if (enabled) Kira.colors.ctaSurface else Kira.colors.surfaceElevated
+    val fg = if (enabled) Kira.colors.onCtaSurface else Kira.colors.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { role = Role.Button; contentDescription = text }
+            .padding(horizontal = 20.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) {
+            KiraVectorIcon(kind = icon, tint = fg, size = 15.dp)
+        }
+        Text(
+            text = text,
+            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

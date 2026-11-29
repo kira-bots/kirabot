@@ -15,11 +15,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** Type scale: display 28, title 20, body 15, label 13.5, caption 12 (UI plan §2). */
+/**
+ * Proportional editorial type scale tuned for both English and Arabic readability:
+ * display 22, title 17, body 15/22, label 13.5, caption 12.
+ */
 @Immutable
 data class KiraTypography(
-    val display: TextStyle = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
-    val title: TextStyle = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    val display: TextStyle = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+    val title: TextStyle = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
     val body: TextStyle = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
     val label: TextStyle = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
     val caption: TextStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
@@ -37,8 +40,7 @@ object Kira {
 }
 
 /**
- * The Kira theme. It provides the Kira tokens and maps them onto Material 3, which NativeCmpKit's Material
- * actuals (Android, desktop) read.
+ * The Kira theme. Provides Kira design tokens and maps them cleanly onto Material 3 for NativeCmpKit actuals.
  */
 @Composable
 fun KiraTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
@@ -49,7 +51,7 @@ fun KiraTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
         Typography(
             headlineSmall = typography.display,
             titleLarge = typography.title,
-            titleMedium = typography.title.copy(fontSize = 16.sp),
+            titleMedium = typography.title.copy(fontSize = 15.5.sp),
             bodyLarge = typography.body,
             bodyMedium = typography.body.copy(fontSize = 14.sp),
             labelLarge = typography.label,

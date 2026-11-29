@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,13 +26,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.kira.ui.designsystem.components.KiraAtmosphericCanvas
-import dev.kira.ui.designsystem.components.KiraAuraOrb
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
-import dev.kira.ui.designsystem.components.KiraHeroPillButton
+import dev.kira.ui.designsystem.components.KiraLogoMark
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
@@ -42,7 +39,7 @@ import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 
 /**
- * Skippable, resumable atmospheric first-run onboarding flow inspired by Images 1 & 2 (T-R1-UI-11).
+ * Calm, refined skippable onboarding experience on a neutral surface (T-R1-UI-11).
  */
 @Composable
 fun OnboardingScreen(
@@ -55,110 +52,112 @@ fun OnboardingScreen(
     val colors = Kira.colors
     var step by rememberSaveable { mutableIntStateOf(0) }
 
-    KiraAtmosphericCanvas(
-        modifier = modifier.testTag("onboarding.root"),
-        centerGlow = true,
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.surface)
+            .padding(KiraSpacing.xl)
+            .testTag("onboarding.root"),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(KiraSpacing.xl),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            KiraLogoMark(size = 44.dp)
+
+            val headline = when (step) {
+                0 -> "Meet Kira"
+                1 -> "Private by default"
+                else -> "Bring your models"
+            }
+            val subline = when (step) {
+                0 -> strings.onboardingWelcome
+                1 -> "Everything stays encrypted on your device."
+                else -> "Connect cloud providers or a local server."
+            }
+
             Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 500.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                KiraAuraOrb(size = 112.dp, active = true, showRings = true)
+                Text(
+                    text = headline,
+                    style = Kira.typography.display,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = subline,
+                    style = Kira.typography.body,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
 
-                val headline = when (step) {
-                    0 -> "Meet Kira"
-                    1 -> "Local-first privacy"
-                    else -> "Bring your models"
-                }
-                val accentLine = when (step) {
-                    0 -> "Your private AI assistant"
-                    1 -> "Encrypted on your device"
-                    else -> "API keys, OpenRouter or LAN"
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = headline,
-                        style = Kira.typography.display.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold),
-                        color = colors.onSurface,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = accentLine,
-                        style = Kira.typography.title.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
-                        color = if (colors.isDark) colors.accent else colors.primary,
-                        textAlign = TextAlign.Center,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(3) { idx ->
+                    Box(
+                        modifier = Modifier
+                            .height(5.dp)
+                            .width(if (idx == step) 20.dp else 5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (idx == step) colors.primary else colors.borderSubtle),
                     )
                 }
+            }
 
-                // Animated-style pill pagination dots (Image 1)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    repeat(3) { idx ->
-                        Box(
-                            modifier = Modifier
-                                .height(6.dp)
-                                .width(if (idx == step) 22.dp else 6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (idx == step) colors.ctaSurface else colors.outline.copy(alpha = 0.40f)),
-                        )
-                    }
-                }
-
+            KiraCard(containerColor = colors.surfaceVariant) {
                 when (step) {
-                    0 -> KiraCard {
-                        Text(strings.onboardingWelcome, style = Kira.typography.body, color = colors.onSurface)
-                        Text("Choose your language / اختر لغتك", style = Kira.typography.caption, color = colors.onSurfaceVariant)
+                    0 -> {
+                        Text(
+                            text = "Choose your language / اختر لغتك",
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = colors.onSurfaceVariant,
+                        )
                         KiraSegmentedControl(
                             options = listOf("English", "العربية"),
                             selectedIndex = if (currentLang == KiraLanguage.EN) 0 else 1,
                             onSelect = { idx -> onSelectLanguage(if (idx == 0) KiraLanguage.EN else KiraLanguage.AR) },
                             modifier = Modifier.fillMaxWidth(),
+                            optionTagPrefix = "onboarding.lang",
                         )
                     }
-                    1 -> KiraCard {
-                        Text(
-                            "Your conversations, memories, and attachments are encrypted locally with hardware-backed keys. " +
-                                "Kira connects only to providers, MCP servers, and T3 machines you explicitly approve.",
-                            style = Kira.typography.body,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    else -> KiraCard {
-                        Text(
-                            "Connect OpenAI, Anthropic, Gemini, OpenRouter PKCE, or a local Ollama / llama.cpp server. " +
-                                "You can skip now and configure providers anytime in Settings.",
-                            style = Kira.typography.body,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    KiraHeroPillButton(
-                        text = if (step < 2) strings.onboardingContinue else "Get Started",
-                        onClick = { if (step < 2) step++ else onComplete() },
-                        modifier = Modifier.fillMaxWidth().testTag(if (step < 2) "onboarding.next" else "onboarding.finish"),
+                    1 -> Text(
+                        text = "Your chats, saved memories, and attachments stay encrypted on your device. Kira only connects to providers, tools, and workspaces you explicitly add.",
+                        style = Kira.typography.body,
+                        color = colors.onSurface,
                     )
-                    KiraButton(
-                        text = strings.onboardingSkip,
-                        onClick = onComplete,
-                        style = KiraButtonStyle.Secondary,
-                        modifier = Modifier.fillMaxWidth().testTag("onboarding.skip"),
+                    else -> Text(
+                        text = "Use OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama / llama.cpp server. You can skip this now and set up models anytime in Settings.",
+                        style = Kira.typography.body,
+                        color = colors.onSurface,
                     )
                 }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                KiraPrimaryPillButton(
+                    text = if (step < 2) strings.onboardingContinue else "Get started",
+                    onClick = { if (step < 2) step++ else onComplete() },
+                    modifier = Modifier.fillMaxWidth().testTag(if (step < 2) "onboarding.next" else "onboarding.finish"),
+                )
+                KiraButton(
+                    text = strings.onboardingSkip,
+                    onClick = onComplete,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding.skip"),
+                )
             }
         }
     }

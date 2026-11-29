@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -20,15 +20,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.components.KiraAuraOrb
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
-import dev.kira.ui.designsystem.components.KiraCard
-import dev.kira.ui.designsystem.components.KiraHeroPillButton
+import dev.kira.ui.designsystem.components.KiraDivider
+import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -60,7 +59,7 @@ data class MachinesScreenState(
     val threads: List<T3ThreadUi> = emptyList(),
 )
 
-/** Glassmorphic T3 Code machines & threads monitor with high-contrast CTA and cited delta cards (T-R1-UI-07). */
+/** Clean workflow-oriented Coding Workspaces & Active Threads monitor (T-R1-UI-07). */
 @Composable
 fun MachinesScreen(
     state: MachinesScreenState,
@@ -78,119 +77,132 @@ fun MachinesScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 820.dp)
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                .widthIn(max = 760.dp)
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     KiraSectionHeader(
-                        strings.machinesTitle,
-                        subtitle = "Remote coding workspaces over MCP Streamable HTTP & OAuth 2.1",
-                        icon = KiraIconKind.MACHINES,
+                        title = strings.machinesTitle,
+                        subtitle = if (state.machines.isEmpty()) {
+                            "Remote coding computers and active agent threads"
+                        } else {
+                            "${state.machines.size} connected · ${state.threads.size} threads"
+                        },
+                        modifier = Modifier.weight(1f),
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KiraStatusPill(
-                                text = "${state.machines.size} paired",
-                                tone = if (state.machines.isNotEmpty()) KiraPillTone.SUCCESS else KiraPillTone.NEUTRAL,
-                                showDot = state.machines.isNotEmpty(),
-                            )
-                            if (state.threads.isNotEmpty()) {
-                                KiraStatusPill(
-                                    text = "${state.threads.size} threads",
-                                    tone = KiraPillTone.ACCENT,
-                                )
-                            }
-                        }
-                        KiraHeroPillButton(
-                            text = strings.addMachine,
-                            icon = KiraIconKind.PLUS,
-                            onClick = onAddMachine,
-                            modifier = Modifier.testTag("machines.add"),
-                        )
-                    }
+                    KiraPrimaryPillButton(
+                        text = strings.addMachine,
+                        icon = KiraIconKind.PLUS,
+                        onClick = onAddMachine,
+                        modifier = Modifier.testTag("machines.add"),
+                    )
                 }
             }
+
             if (state.machines.isEmpty()) {
                 item {
-                    KiraCard {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            KiraAuraOrb(size = 56.dp, active = false)
-                            Text(
-                                text = "No T3 machines paired",
-                                style = Kira.typography.title.copy(fontWeight = FontWeight.Bold),
-                                color = Kira.colors.onSurface,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "Pair a Mac or Linux workstation running T3 Code over Tailscale HTTPS, Cloudflare Tunnel, or LAN to inspect threads and approve actions.",
-                                style = Kira.typography.body,
-                                color = Kira.colors.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    KiraEmptyState(
+                        title = "No workspaces paired yet",
+                        subtitle = "Connect a Mac or Linux workstation running T3 Code to follow coding threads and approve actions from Kira.",
+                        icon = KiraIconKind.MACHINES,
+                    )
                 }
             } else {
-                items(state.machines, key = { it.id }) { m ->
+                itemsIndexed(state.machines, key = { _, m -> m.id }) { idx, m ->
                     val statusTone = when (m.status) {
                         "connected" -> KiraPillTone.SUCCESS
                         "identity_mismatch", "incompatible" -> KiraPillTone.DANGER
                         else -> KiraPillTone.WARNING
                     }
                     val modeTone = if (m.modeLimit == "full_access") KiraPillTone.DANGER else KiraPillTone.NEUTRAL
-                    KiraCard(modifier = Modifier.testTag("machines.item.${m.id}")) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("machines.item.${m.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(m.label, style = Kira.typography.title, color = Kira.colors.onSurface)
-                            Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.xs)) {
+                            Text(
+                                text = m.label,
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KiraStatusPill(m.status, tone = statusTone, showDot = true)
                                 KiraStatusPill(m.modeLimit, tone = modeTone)
                             }
                         }
                         Text(
-                            m.endpointUrl,
+                            text = m.endpointUrl,
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KiraButton("Refresh", onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
                             KiraButton("Remove", onClick = { onRemoveMachine(m.id) }, style = KiraButtonStyle.Destructive)
+                        }
+                        if (idx < state.machines.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
                         }
                     }
                 }
             }
+
             if (state.threads.isNotEmpty()) {
-                item { KiraSectionHeader("Recent threads", subtitle = "Cited event-cursor delta summaries") }
-                items(state.threads, key = { "${it.machineId}:${it.threadId}" }) { t ->
-                    KiraCard(modifier = Modifier.testTag("machines.thread.${t.threadId}")) {
+                item {
+                    KiraSectionHeader(
+                        title = "Active threads",
+                        subtitle = "Tap What changed for a cited summary of recent work",
+                    )
+                }
+                itemsIndexed(state.threads, key = { _, t -> "${t.machineId}:${t.threadId}" }) { idx, t ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("machines.thread.${t.threadId}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(t.title.ifBlank { t.threadId }, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
+                            Text(
+                                text = t.title.ifBlank { t.threadId },
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                color = Kira.colors.onSurface,
+                            )
                             KiraStatusPill(t.status, tone = KiraPillTone.ACCENT, showDot = true)
                         }
                         t.citedDeltaBullets.forEach { bullet ->
                             Text("• $bullet", style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         }
-                        KiraButton(strings.whatChanged, onClick = { onSummarizeThread(t.machineId, t.threadId) }, style = KiraButtonStyle.Secondary)
+                        KiraButton(
+                            text = strings.whatChanged,
+                            onClick = { onSummarizeThread(t.machineId, t.threadId) },
+                            style = KiraButtonStyle.Secondary,
+                        )
+                        if (idx < state.threads.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
                     }
                 }
             }
+
             item { Spacer(Modifier.height(8.dp)) }
         }
     }

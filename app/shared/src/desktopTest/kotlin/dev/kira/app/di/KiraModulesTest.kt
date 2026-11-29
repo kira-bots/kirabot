@@ -7,8 +7,12 @@ import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.SpaceRepository
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
+import dev.kira.core.model.MemoryScope
+import dev.kira.core.model.SpaceId
 import dev.kira.core.model.Outcome
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.memory.MemoryItem
+import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarEventDto
@@ -43,6 +47,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
@@ -165,5 +170,54 @@ class KiraModulesTest {
         assertEquals("Remember my trip to Cairo", msgs2[0].text)
         assertEquals("Hello from wired Kira runtime!", msgs2[1].text)
         app2.koin.get<StoreSession>().close()
+    }
+
+    @Test fun realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces() = runTest {
+        val prompts = mutableListOf<String>()
+        val capturingOpenAi = object : InferencePort {
+            override val dialect = Dialect.OPENAI_RESPONSES
+            override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+            override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+            override fun stream(request: InferenceRequest) = flow {
+                prompts += request.systemPrompt.orEmpty() + "\n" + request.messages.joinToString("\n")
+                emit(InferenceEvent.TextDelta("ok"))
+                emit(InferenceEvent.Usage(TokenUsage(inputTokens = 5, outputTokens = 1)))
+                emit(InferenceEvent.Completed(StopReason.END_TURN))
+            }
+        }
+        // The production graph (KiraModules) builds the engine, so this covers the DI wiring too (Issue #35).
+        val app = isolatedKira(platform(), extra = listOf(module { single { DialectRegistry(listOf(capturingOpenAi)) } }))
+        val controller = KiraAppController(app.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        val acc = assertIs<Outcome.Success<ProviderAccount>>(
+            rt.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
+        ).value
+        assertIs<Outcome.Success<*>>(rt.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+
+        val personal = SpaceId(rt.store.spaces.list().first { it.name == SpaceRepository.PERSONAL_NAME }.id)
+        val profile = assertIs<Outcome.Success<MemoryItem>>(
+            rt.memoryService.saveExplicit(personal, MemoryType.PREFERENCE, "user", "drink", "cardamom tea", "Prefers cardamom tea", pinned = true),
+        ).value
+        // CONTEXT memories are not part of the profile block, so this one reaches the prompt only through retrieval.
+        val trip = assertIs<Outcome.Success<MemoryItem>>(
+            rt.memoryService.saveExplicit(personal, MemoryType.CONTEXT, "user", "trip", "Aswan", "Booked a felucca ride in Aswan for March"),
+        ).value
+
+        controller.sendMessage("When is my felucca ride?")
+        val sharedPrompt = prompts.joinToString("\n")
+        assertTrue("[m:${profile.id}]" in sharedPrompt, "profile memory missing from the shared space prompt")
+        assertTrue("[m:${trip.id}]" in sharedPrompt, "retrieved memory missing from the shared space prompt")
+
+        rt.store.spaces.create("Clinic", MemoryScope.ISOLATED.wire)
+        controller.selectSpace("Clinic")
+        prompts.clear()
+        controller.sendMessage("When is my felucca ride? What do I like to drink?")
+        val isolatedPrompt = prompts.joinToString("\n")
+        assertTrue(isolatedPrompt.isNotEmpty(), "the isolated space turn never reached the provider")
+        assertFalse("[m:${profile.id}]" in isolatedPrompt, "personal profile memory leaked into an isolated space")
+        assertFalse("[m:${trip.id}]" in isolatedPrompt, "personal memory was retrieved into an isolated space")
+        assertFalse("cardamom" in isolatedPrompt, "personal memory text leaked into an isolated space")
+        assertFalse("Booked a felucca" in isolatedPrompt, "personal memory text leaked into an isolated space")
+        app.koin.get<StoreSession>().close()
     }
 }

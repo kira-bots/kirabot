@@ -113,6 +113,14 @@ enum class ChatIssue(val english: String, val arabic: String) {
         "Kira couldn't update the vault. Restart the app or retry to open it again.",
         "تعذّر تحديث الخزنة. أعد تشغيل التطبيق أو حاول فتحها مجدداً.",
     ),
+    STORE_KEY_UNREADABLE(
+        "The key for your encrypted vault couldn't be read. Retry; Kira hasn't changed or deleted your data.",
+        "تعذّرت قراءة مفتاح خزنتك المشفّرة. أعد المحاولة؛ لم يغيّر كيرا بياناتك ولم يحذفها.",
+    ),
+    STORE_FAILED(
+        "Kira couldn't open your encrypted vault. Retry; your data hasn't been changed.",
+        "تعذّر على كيرا فتح خزنتك المشفّرة. أعد المحاولة؛ لم تتغيّر بياناتك.",
+    ),
     PROVIDER_SETTINGS(
         "Check your model provider and account in Settings before trying again.",
         "تحقّق من مزوّد النموذج وحسابك في الإعدادات قبل إعادة المحاولة.",

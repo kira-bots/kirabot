@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "target": "linux",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Experimental (issue #36): with the Java ATK Wrapper the Compose navigation reaches AT-SPI.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "push button",
+            "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The CI keyring is unlocked, so the encrypted store opens: no vault banner is shown (issue #37).",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "couldn't open your encrypted vault"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 3000
+      }
+    },
+    {
+      "summary": "No missing-key banner either.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "encryption key is missing"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "summary": "No internal store state text reaches the screen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Failed("
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "summary": "The seeded workspace was written to and read back from the encrypted store.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "KMP Architecture Review"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the opened store.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

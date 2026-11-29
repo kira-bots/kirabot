@@ -18,9 +18,6 @@ import dev.kira.core.model.ToolCallStatus
 import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TurnExecutor
 import dev.kira.domain.memory.ContextAssembler
-import dev.kira.domain.memory.MemoryStatus
-import dev.kira.domain.memory.ProfileBlockBuilder
-import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
@@ -106,12 +103,12 @@ class Orchestrator(
             history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
             userMessage.id,
         )
-        val activeMemories = store.memories.listVisible(spaceId.value, isolatedSpace = false, status = MemoryStatus.ACTIVE.wire)
-            .map { it.toDomain() }
-        val profileBlock = ProfileBlockBuilder.build(activeMemories)
+        // Memory context (profile and retrieved memories) arrives already space-scoped in [systemPrompt] from the
+        // ConversationEngine. Re-reading memories here used to ignore isolation and leak personal memories into
+        // isolated spaces (Issue #35), so the orchestrator adds none of its own.
         val assembled = ContextAssembler.assemble(
             spaceInstructions = systemPrompt,
-            profileBlock = profileBlock,
+            profileBlock = "",
             rollingSummary = null,
             recentHistory = activeHistory,
             retrievedMemories = emptyList(),

@@ -60,6 +60,13 @@ data class KiraStrings(
     val lockedTitle: String,
     val unlock: String,
     val galleryLabel: String,
+    val storeUnavailable: String,
+    val storeKeyLost: String,
+    val storeNewerVersion: String,
+    val storeUpgradeFailed: String,
+    val storeKeyUnreadable: String,
+    val storeFailed: String,
+    val storeNotOpenStatus: String,
 ) {
     fun allValues(): Map<String, String> = mapOf(
         "appName" to appName, "tabChat" to tabChat, "tabSearch" to tabSearch, "tabMemory" to tabMemory,
@@ -73,7 +80,10 @@ data class KiraStrings(
         "addReminder" to addReminder, "settingsTitle" to settingsTitle, "privacyViewTitle" to privacyViewTitle,
         "diagnosticsTitle" to diagnosticsTitle, "backupTitle" to backupTitle, "onboardingWelcome" to onboardingWelcome,
         "onboardingSkip" to onboardingSkip, "onboardingContinue" to onboardingContinue, "lockedTitle" to lockedTitle,
-        "unlock" to unlock, "galleryLabel" to galleryLabel,
+        "unlock" to unlock, "galleryLabel" to galleryLabel, "storeUnavailable" to storeUnavailable,
+        "storeKeyLost" to storeKeyLost, "storeNewerVersion" to storeNewerVersion,
+        "storeUpgradeFailed" to storeUpgradeFailed, "storeKeyUnreadable" to storeKeyUnreadable,
+        "storeFailed" to storeFailed, "storeNotOpenStatus" to storeNotOpenStatus,
     )
 
     companion object {
@@ -120,6 +130,18 @@ data class KiraStrings(
             lockedTitle = "Kira is locked",
             unlock = "Unlock",
             galleryLabel = "Component gallery",
+            storeUnavailable = "Kira can't open your encrypted data yet because this device's secure key storage is " +
+                "locked or unavailable. Unlock your device, then tap Retry. Your data hasn't been changed.",
+            storeKeyLost = "Kira can't find the key for your encrypted data on this device, so the data can't be opened. " +
+                "Kira hasn't deleted anything. If you have an encrypted backup, you can restore it.",
+            storeNewerVersion = "Your data was saved by a newer version of Kira. Update the app to open it. " +
+                "Your data hasn't been changed.",
+            storeUpgradeFailed = "Kira couldn't finish updating your data for this version. Tap Retry. " +
+                "Kira hasn't deleted anything.",
+            storeKeyUnreadable = "The key for your encrypted data couldn't be read. Tap Retry. " +
+                "Kira hasn't changed or deleted your data.",
+            storeFailed = "Kira couldn't open your encrypted data. Tap Retry. Your data hasn't been changed.",
+            storeNotOpenStatus = "Encrypted data not open",
         )
 
         val Arabic = KiraStrings(
@@ -165,6 +187,15 @@ data class KiraStrings(
             lockedTitle = "كيرا مقفل",
             unlock = "فتح القفل",
             galleryLabel = "معرض المكوّنات",
+            storeUnavailable = "لا يستطيع كيرا فتح بياناتك المشفّرة الآن لأن مخزن المفاتيح الآمن في هذا الجهاز مقفل أو " +
+                "غير متاح. افتح قفل جهازك ثم اضغط إعادة المحاولة. لم تتغيّر بياناتك.",
+            storeKeyLost = "لا يجد كيرا مفتاح بياناتك المشفّرة على هذا الجهاز، لذلك لا يمكن فتحها. لم يحذف كيرا أي شيء. " +
+                "إن كانت لديك نسخة احتياطية مشفّرة، يمكنك استعادتها.",
+            storeNewerVersion = "حُفظت بياناتك بإصدار أحدث من كيرا. حدّث التطبيق لفتحها. لم تتغيّر بياناتك.",
+            storeUpgradeFailed = "لم يتمكّن كيرا من إكمال تحديث بياناتك لهذا الإصدار. اضغط إعادة المحاولة. لم يحذف كيرا أي شيء.",
+            storeKeyUnreadable = "تعذّرت قراءة مفتاح بياناتك المشفّرة. اضغط إعادة المحاولة. لم يغيّر كيرا بياناتك ولم يحذفها.",
+            storeFailed = "تعذّر على كيرا فتح بياناتك المشفّرة. اضغط إعادة المحاولة. لم تتغيّر بياناتك.",
+            storeNotOpenStatus = "البيانات المشفّرة غير مفتوحة",
         )
 
         fun forLanguage(lang: KiraLanguage): KiraStrings = when (lang) {

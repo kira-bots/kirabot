@@ -14,7 +14,7 @@ import kotlin.coroutines.cancellation.CancellationException
 /**
  * Owns the process's one open store (T-R1-CORE-01). The app opens it once at start; screens observe [state]
  * and show the matching recovery screen when it is not [State.Ready]. Opening again after success returns the
- * same store.
+ * same store; opening again after a failure retries without resetting anything.
  */
 class StoreSession(
     private val opener: KiraStoreOpener,
@@ -36,7 +36,12 @@ class StoreSession(
         /** The migration failed; when [restored] the store is back at its previous version. */
         data class MigrationFailed(val from: Long, val to: Long, val restored: Boolean) : State
 
-        data class Failed(val error: KiraError) : State
+        /**
+         * Opening failed. [secretKind] is set when the platform secret store failed (for example a keychain that is
+         * locked before first unlock reports [SecretStoreException.Kind.UNAVAILABLE]); such a failure leaves the
+         * store and its key untouched, so [open] can simply be called again (Issue #37).
+         */
+        data class Failed(val error: KiraError, val secretKind: SecretStoreException.Kind? = null) : State
     }
 
     private val mutex = Mutex()
@@ -71,6 +76,6 @@ class StoreSession(
     } catch (e: StoreOpenException) {
         State.Failed(e.error)
     } catch (e: SecretStoreException) {
-        State.Failed(KiraError.Storage("secret store: ${e.kind}"))
+        State.Failed(KiraError.Storage("secret store: ${e.kind}"), secretKind = e.kind)
     }
 }

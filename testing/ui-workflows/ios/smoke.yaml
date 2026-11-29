@@ -4,6 +4,52 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "The Kira shell is in the foreground (T-R1-PLAT-02 smoke launch).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat composer is reachable through the semantic tree.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The encrypted store opened: no error banner is shown (keychain entitlement present; issue #37 replaced the raw store status with localized copy, so this checks the banner itself).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture a stable screenshot as launch evidence.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
       "summary": "Capture the home screen and floating navigation on iPhone.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
     },

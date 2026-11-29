@@ -37,3 +37,4 @@ secrets.properties
 app/ios/Kira.xcodeproj/
 app/ios/build/
 .ui-harness/
+__pycache__/

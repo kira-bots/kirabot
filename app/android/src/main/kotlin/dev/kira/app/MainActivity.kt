@@ -107,6 +107,12 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Lets the app retry a store open that failed while the keystore was unavailable (Issue #37).
+        KiraAppEvents.notifyResumed()
+    }
+
     private fun applySystemBars(dark: Boolean) {
         val style = if (dark) {
             SystemBarStyle.dark(Color.TRANSPARENT)

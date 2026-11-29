@@ -44,7 +44,7 @@
     {
       "summary": "Dismiss the keyboard to review the connection details.",
       "action": {"command": "keyboard.dismiss", "params": {}},
-      "expect": {"element": {"selector": {"resource_id": "model.save", "visible": true}, "state": "enabled"}, "timeout_ms": 8000}
+      "expect": {"element": {"selector": {"resource_id": "model.save", "visible": true, "enabled": true}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Save the provider and verify that its chat model is shown in Settings.",

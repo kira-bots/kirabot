@@ -183,6 +183,8 @@ jobs:
           PY
           )
           xcrun simctl bootstatus "$udid" -b
+          # Keep the first-run QuickPath tutorial out of interaction evidence.
+          xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
           open -a Simulator --args -CurrentDeviceUDID "$udid"
           echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
       - name: Install the pinned iOS accessibility adapter

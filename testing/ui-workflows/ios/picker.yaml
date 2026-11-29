@@ -117,10 +117,11 @@
         "command": "text.insert",
         "params": {
           "text": "http://127.0.0.1:8766/v1",
-          "replace": true,
+          "replace": false,
           "selector": {
             "resource_id": "model.endpoint"
-          }
+          },
+          "method": "native"
         }
       }
     },
@@ -130,10 +131,11 @@
         "command": "text.insert",
         "params": {
           "text": "kira-fixture-alpha",
-          "replace": true,
+          "replace": false,
           "selector": {
             "resource_id": "model.id"
-          }
+          },
+          "method": "native"
         }
       }
     },
@@ -284,10 +286,11 @@
         "command": "text.insert",
         "params": {
           "text": "kira-fixture",
-          "replace": true,
+          "replace": false,
           "selector": {
             "resource_id": "picker.search"
-          }
+          },
+          "method": "native"
         }
       }
     },
@@ -443,10 +446,11 @@
         "command": "text.insert",
         "params": {
           "text": "Which model answers this chat?",
-          "replace": true,
+          "replace": false,
           "selector": {
             "resource_id": "chat.composer.input"
-          }
+          },
+          "method": "native"
         }
       },
       "expect": {

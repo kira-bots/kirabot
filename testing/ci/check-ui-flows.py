@@ -10,6 +10,8 @@ simulator run. This mirrors the rules of the pinned release (workflow.py and exp
   `element.assert` command, not expectation states.
 - A step without an action needs an expectation.
 - `element.wait` command timeouts are 100..30000.
+- On iOS, `text.insert` must type natively (`method: native`, no `replace`). Otherwise AXe pastes with Cmd+A and
+  Cmd+V, which doesn't reach Compose text fields, and the step still reports success.
 - A replayed selector click must not use `index`: replay requires exactly one match and ignores it
   (ui-test-actions#39). Replay also refuses `element.click` commands; use `element.perform_action`
   with `action: click`, which honours `index`.
@@ -111,6 +113,10 @@ def flow_errors(flow, name):
             for key in ("selector", "container_selector"):
                 if key in params:
                     errors += selector_errors(params[key], f"{where}.action.params.{key}")
+            if (action["command"] == "text.insert" and flow.get("target") == "ios"
+                    and (params.get("replace") or params.get("method") != "native")):
+                errors.append(f"{where}: on iOS use text.insert with method native and no replace; "
+                              "the clipboard paste doesn't reach Compose fields")
             if action["command"] == "element.click":
                 errors.append(f"{where}: replay refuses element.click commands; use element.perform_action with action click")
             if action["command"] == "element.wait":
@@ -138,6 +144,10 @@ def self_test():
         {"action": {"command": "element.click", "params": {"selector": {"label": "Set up", "index": 0}}}},
     ]}
     errs = flow_errors(bad, "bad")
+    ios = {"target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
+    assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
+    ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}
+    assert flow_errors(ios, "ios") == [], flow_errors(ios, "ios")
     for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "ui-test-actions#39", "replay refuses element.click"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")

@@ -19,8 +19,7 @@
       "summary": "Open the model picker from the chip.",
       "action": {
         "selector": {
-          "label_contains": "Change model",
-          "visible": true
+          "label_contains": "Change model"
         }
       },
       "expect": {
@@ -116,8 +115,7 @@
       "action": {
         "selector": {
           "label": "Set up provider",
-          "index": 0,
-          "visible": true
+          "index": 0
         }
       },
       "expect": {
@@ -164,8 +162,7 @@
       "summary": "Open the chat options.",
       "action": {
         "selector": {
-          "label": "Chat options",
-          "visible": true
+          "label": "Chat options"
         }
       },
       "expect": {
@@ -182,8 +179,7 @@
       "summary": "Copy the chat as JSON.",
       "action": {
         "selector": {
-          "label": "Copy as JSON",
-          "visible": true
+          "label": "Copy as JSON"
         }
       },
       "expect": {

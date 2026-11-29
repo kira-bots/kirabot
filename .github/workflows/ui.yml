@@ -156,11 +156,25 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           open -a Simulator --args -CurrentDeviceUDID "$udid"
           echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
+      # AXe gives ui-test-actions native iOS semantics (tree.snapshot, element.*, ui.windows, alert.*).
+      # Without it the iOS driver only has pointer, keyboard and screenshot commands. Pinned release and
+      # checksum match upstream's own ios-ax.yml workflow.
+      - name: Install the pinned AXe driver
+        run: |
+          work="$RUNNER_TEMP/axe"
+          mkdir -p "$work/bin"
+          asset=AXe-macOS-v2.1.1-universal.tar.gz
+          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$work/$asset"
+          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$work/$asset" | shasum -a 256 -c -
+          tar -xzf "$work/$asset" -C "$work/bin"
+          axe=$(find "$work/bin" -name axe -type f -print -quit)
+          test -x "$axe"
+          echo "UI_AXE=$axe" >> "$GITHUB_ENV"
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@ba613cfd496c4bac706ce012fa6f0672e6cb7890 # v4.2.4
         with:
@@ -169,12 +183,15 @@ jobs:
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
           duration-minutes: "10"
+          ios-axe-path: ${{ env.UI_AXE }}
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
             xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
-          ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
+          ready: >-
+            xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest' &&
+            "$UI_AXE" describe-ui --udid "$UI_DEVICE" | python3 -c 'import json, sys; assert json.load(sys.stdin)[0]["children"]'
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify

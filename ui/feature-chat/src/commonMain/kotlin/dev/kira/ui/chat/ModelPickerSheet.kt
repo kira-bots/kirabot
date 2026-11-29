@@ -509,7 +509,7 @@ private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
             .border(1.dp, if (model.selected) Kira.colors.accent else Kira.colors.borderSubtle, shape)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .semantics { contentDescription = description }
-            .testTag("picker.model.${model.key}"),
+            .testTag("picker.model.${model.modelId}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

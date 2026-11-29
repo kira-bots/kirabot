@@ -148,8 +148,8 @@ data class PickerSection(
     val configured: Boolean,
     val accountLabels: List<String>,
     val models: List<PickerModel>,
-    /** Set when the last model-list refresh for this family failed; the message is safe to show. */
-    val discoveryError: String? = null,
+    /** Set when the last model-list refresh for this family failed; the UI maps it to localized text. */
+    val discoveryError: KiraError? = null,
 )
 
 /** Capability filters offered by the picker. */
@@ -179,7 +179,7 @@ class ModelPickerService(
 ) {
     private val lock = SimpleLock()
     private val discovered = mutableMapOf<ProviderAccountId, List<RemoteModel>>()
-    private val discoveryErrors = mutableMapOf<ProviderAccountId, String>()
+    private val discoveryErrors = mutableMapOf<ProviderAccountId, KiraError>()
 
     fun availability(account: ProviderAccount, route: ProviderRoute?): ModelAvailability = when {
         !account.enabled -> ModelAvailability.ACCOUNT_DISABLED
@@ -313,7 +313,7 @@ class ModelPickerService(
                     results[account.id] = Outcome.Success(chat.size)
                 }
                 is Outcome.Failure -> {
-                    lock.withLock { discoveryErrors[account.id] = discoveryMessage(listed.error) }
+                    lock.withLock { discoveryErrors[account.id] = listed.error }
                     results[account.id] = listed
                 }
             }
@@ -371,14 +371,6 @@ class ModelPickerService(
             pricing.rankingScore <= 1_000_000L -> PriceTier.LOW
             pricing.rankingScore <= 5_000_000L -> PriceTier.MEDIUM
             else -> PriceTier.HIGH
-        }
-
-        fun discoveryMessage(error: KiraError): String = when (error) {
-            is KiraError.Auth -> "The provider rejected the API key."
-            is KiraError.Network -> "Couldn't reach the provider."
-            is KiraError.RateLimit -> "The provider is rate limiting requests."
-            is KiraError.Policy -> "Kira's network policy blocked this provider address."
-            else -> "Couldn't load the provider's model list."
         }
     }
 }

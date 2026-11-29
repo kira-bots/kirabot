@@ -37,8 +37,15 @@ import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.voice_issue_connection
+import dev.kira.ui.designsystem.resources.voice_issue_microphone
+import dev.kira.ui.designsystem.resources.voice_issue_needs_setup
+import dev.kira.ui.designsystem.resources.voice_issue_session_limit
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class VoiceScreenState(
@@ -53,23 +60,11 @@ data class VoiceScreenState(
     val issue: VoiceIssue? = null,
 )
 
-enum class VoiceIssue(val english: String, val arabic: String) {
-    NEEDS_SETUP(
-        "Add a live voice model in Settings to start a session.",
-        "أضف نموذجاً للصوت المباشر من الإعدادات لبدء الجلسة.",
-    ),
-    MICROPHONE(
-        "Allow microphone access in your device settings, then try again.",
-        "اسمح بالوصول إلى الميكروفون من إعدادات الجهاز ثم أعد المحاولة.",
-    ),
-    CONNECTION(
-        "Check your connection and voice provider, then try again.",
-        "تحقّق من الاتصال ومزوّد الصوت ثم أعد المحاولة.",
-    ),
-    SESSION_LIMIT(
-        "The session ended when it reached the time or cost limit.",
-        "انتهت الجلسة عند بلوغ الحد الزمني أو حدّ التكلفة.",
-    ),
+enum class VoiceIssue(val message: StringResource) {
+    NEEDS_SETUP(Res.string.voice_issue_needs_setup),
+    MICROPHONE(Res.string.voice_issue_microphone),
+    CONNECTION(Res.string.voice_issue_connection),
+    SESSION_LIMIT(Res.string.voice_issue_session_limit),
 }
 
 /**
@@ -106,7 +101,7 @@ fun VoiceScreen(
                 VoiceIssue.CONNECTION -> if (isAr) "مشكلة في الاتصال" else "Connection issue"
                 VoiceIssue.SESSION_LIMIT -> if (isAr) "انتهت الجلسة" else "Session ended"
             },
-            if (isAr) state.issue.arabic else state.issue.english,
+            stringResource(state.issue.message),
             if (state.issue == VoiceIssue.SESSION_LIMIT) KiraPillTone.NEUTRAL else KiraPillTone.WARNING,
         )
         normalizedState.contains("error") || normalizedState.contains("fail") -> Triple(

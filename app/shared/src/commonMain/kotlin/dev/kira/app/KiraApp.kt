@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.currentKiraKoinOrNull
 import dev.kira.ui.chat.ChatScreen
+import dev.kira.ui.chat.ModelPickerActions
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -71,6 +73,7 @@ import dev.kira.ui.mcp.McpServersScreen
 import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
 import dev.kira.ui.search.SearchScreen
+import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
 
@@ -124,6 +127,18 @@ fun KiraApp(
             val isAr = lang == KiraLanguage.AR
             val memoryNeedsAttention = ui.memory.pendingApprovals.isNotEmpty() || ui.memory.pendingConfirmations.isNotEmpty()
 
+            // The picker's "Set up provider" opens the same setup form as Settings, preset to that provider.
+            val setupRequest = ui.modelSetupRequest
+            if (setupRequest != null && !ui.locked) {
+                key(setupRequest) {
+                    ModelSetupSheet(
+                        onSave = { input -> controller?.configureModel(input) == true },
+                        onDismiss = { controller?.clearModelSetupRequest() },
+                        initialProvider = setupRequest.provider,
+                        initialEndpoint = setupRequest.endpoint,
+                    )
+                }
+            }
             when {
                 ui.locked -> KiraLockScreen(onUnlock = { controller?.unlockApp() })
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = { route = KiraRoute.Chat() })
@@ -164,6 +179,8 @@ fun KiraApp(
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenSearch = { route = KiraRoute.Search() },
                                         showRecentChats = !expanded,
+                                        modelPicker = ui.modelPicker,
+                                        modelActions = controller?.modelPicker ?: ModelPickerActions.None,
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,
@@ -728,8 +745,7 @@ private fun DesktopContextInspector(
     onOpenInbox: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val noModel = ui.chat.activeRouteLabel.contains("no model", ignoreCase = true) ||
-        ui.chat.activeRouteLabel.contains("not configured", ignoreCase = true)
+    val noModel = !ui.chat.modelConfigured
 
     Column(
         modifier = modifier

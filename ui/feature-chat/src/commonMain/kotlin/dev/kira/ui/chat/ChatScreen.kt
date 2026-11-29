@@ -59,8 +59,30 @@ import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_answered_by
+import dev.kira.ui.designsystem.resources.chat_answered_by_removed
+import dev.kira.ui.designsystem.resources.chat_choose_model
+import dev.kira.ui.designsystem.resources.chat_connect_model
+import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
+import dev.kira.ui.designsystem.resources.chat_issue_network
+import dev.kira.ui.designsystem.resources.chat_issue_provider_settings
+import dev.kira.ui.designsystem.resources.chat_issue_rate_limit
+import dev.kira.ui.designsystem.resources.chat_issue_send_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_key_missing
+import dev.kira.ui.designsystem.resources.chat_issue_store_key_unreadable
+import dev.kira.ui.designsystem.resources.chat_issue_store_migration_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_unavailable
+import dev.kira.ui.designsystem.resources.chat_issue_store_update_required
+import dev.kira.ui.designsystem.resources.chat_role_kira
+import dev.kira.ui.designsystem.resources.chat_role_you
+import dev.kira.ui.designsystem.resources.chat_set_up
+import dev.kira.ui.designsystem.resources.space_personal
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class ChatListItemUi(
@@ -75,12 +97,15 @@ data class ChatListItemUi(
 @Immutable
 data class ChatMessageUi(
     val id: String,
-    val roleLabel: String,
     val isUser: Boolean,
     val text: String,
     val stateLabel: String? = null,
     val citations: List<String> = emptyList(),
     val attachments: List<String> = emptyList(),
+    /** The route that answered this message ("OpenAI · GPT-4.1"), shown under assistant replies. */
+    val routeLabel: String? = null,
+    /** True when the route that answered has since been removed. */
+    val routeRemoved: Boolean = false,
 )
 
 @Immutable
@@ -90,44 +115,28 @@ data class ChatScreenState(
     val chats: List<ChatListItemUi> = emptyList(),
     val activeChatId: String? = null,
     val activeRouteLabel: String = "Auto · Main",
+    /** False when no configured route can answer, so the chat asks the user to set up a provider. */
+    val modelConfigured: Boolean = true,
     val messages: List<ChatMessageUi> = emptyList(),
     val streaming: Boolean = false,
     val issue: ChatIssue? = null,
     val quickTemplates: List<String> = listOf("Summarize", "Translate AR/EN", "Draft reply"),
 )
 
-enum class ChatIssue(val english: String, val arabic: String) {
-    STORE_UNAVAILABLE(
-        "Kira couldn't open your encrypted vault. Unlock your device or system keychain, then retry.",
-        "تعذّر فتح خزنتك المشفّرة. افتح قفل الجهاز أو مخزن المفاتيح ثم أعد المحاولة.",
-    ),
-    STORE_KEY_MISSING(
-        "Your vault's encryption key is missing. If the key becomes available again, retry to reopen the vault.",
-        "مفتاح تشفير الخزنة غير متاح. إذا استعدت المفتاح، أعد المحاولة لفتح الخزنة.",
-    ),
-    STORE_UPDATE_REQUIRED(
-        "This vault was opened by a newer version of Kira. Update Kira to continue.",
-        "فُتحت هذه الخزنة بإصدار أحدث من كيرا. حدّث التطبيق للمتابعة.",
-    ),
-    STORE_MIGRATION_FAILED(
-        "Kira couldn't update the vault. Restart the app or retry to open it again.",
-        "تعذّر تحديث الخزنة. أعد تشغيل التطبيق أو حاول فتحها مجدداً.",
-    ),
-    STORE_KEY_UNREADABLE(
-        "The key for your encrypted vault couldn't be read. Retry; Kira hasn't changed or deleted your data.",
-        "تعذّرت قراءة مفتاح خزنتك المشفّرة. أعد المحاولة؛ لم يغيّر كيرا بياناتك ولم يحذفها.",
-    ),
-    STORE_FAILED(
-        "Kira couldn't open your encrypted vault. Retry; your data hasn't been changed.",
-        "تعذّر على كيرا فتح خزنتك المشفّرة. أعد المحاولة؛ لم تتغيّر بياناتك.",
-    ),
-    PROVIDER_SETTINGS(
-        "Check your model provider and account in Settings before trying again.",
-        "تحقّق من مزوّد النموذج وحسابك في الإعدادات قبل إعادة المحاولة.",
-    ),
-    NETWORK("Couldn't connect. Check your connection and retry.", "تعذّر الاتصال. تحقّق من اتصالك ثم أعد المحاولة."),
-    RATE_LIMIT("The provider is busy. Wait a moment, then retry.", "المزوّد مشغول. انتظر قليلاً ثم أعد المحاولة."),
-    SEND_FAILED("Kira couldn't complete the response. Try again.", "تعذّر إكمال الرد. أعد المحاولة."),
+enum class ChatIssue(val message: StringResource) {
+    STORE_UNAVAILABLE(Res.string.chat_issue_store_unavailable),
+    STORE_KEY_MISSING(Res.string.chat_issue_store_key_missing),
+    STORE_UPDATE_REQUIRED(Res.string.chat_issue_store_update_required),
+    STORE_MIGRATION_FAILED(Res.string.chat_issue_store_migration_failed),
+    STORE_KEY_UNREADABLE(Res.string.chat_issue_store_key_unreadable),
+    STORE_FAILED(Res.string.chat_issue_store_failed),
+    PROVIDER_SETTINGS(Res.string.chat_issue_provider_settings),
+    NETWORK(Res.string.chat_issue_network),
+    RATE_LIMIT(Res.string.chat_issue_rate_limit),
+    SEND_FAILED(Res.string.chat_issue_send_failed),
+
+    /** The chat's manual model can't answer; Kira never switches it silently (architecture §7.4). */
+    MODEL_UNAVAILABLE(Res.string.chat_issue_model_unavailable),
 }
 
 private data class PromptShortcut(
@@ -156,6 +165,8 @@ fun ChatScreen(
     onOpenSearch: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
     showRecentChats: Boolean = true,
+    modelPicker: ModelPickerUi = ModelPickerUi(),
+    modelActions: ModelPickerActions = ModelPickerActions.None,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -166,8 +177,7 @@ fun ChatScreen(
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
-    val noModelConfigured = state.activeRouteLabel.contains("no model", ignoreCase = true) ||
-        state.activeRouteLabel.contains("not configured", ignoreCase = true)
+    val noModelConfigured = !state.modelConfigured
 
     val shortcuts = if (isAr) {
         listOf(
@@ -199,26 +209,29 @@ fun ChatScreen(
             if (noModelConfigured) {
                 Spacer(Modifier.height(8.dp))
                 KiraActionBanner(
-                    text = if (isAr) "اربط نموذجاً لبدء المحادثة" else "Connect a model to chat",
-                    actionLabel = if (isAr) "إعداد" else "Set up",
+                    text = stringResource(Res.string.chat_connect_model),
+                    actionLabel = stringResource(Res.string.chat_set_up),
                     tone = KiraPillTone.WARNING,
                     onClick = onOpenSettings,
-                    modifier = Modifier.testTag("chat.route"),
+                    modifier = Modifier.testTag("chat.setup"),
                 )
-            } else if (state.messages.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${state.activeRouteLabel} · ${if (isAr && state.activeSpace.equals("Personal", true)) "شخصي" else state.activeSpace}",
-                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("chat.route"),
-                    )
+            }
+            // The model chip is always reachable, so the user can see and change what answers (C-08).
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ModelChip(picker = modelPicker, onClick = modelActions::open)
+                Text(
+                    text = if (isAr && state.activeSpace.equals("Personal", true)) stringResource(Res.string.space_personal) else state.activeSpace,
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).testTag("chat.space"),
+                )
+                if (state.messages.isNotEmpty()) {
                     KiraCircleIconButton(
                         icon = KiraIconKind.PLUS,
                         contentDescriptionText = strings.newChat,
@@ -234,10 +247,11 @@ fun ChatScreen(
                 val action = when (issue) {
                     ChatIssue.STORE_UPDATE_REQUIRED -> null
                     ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
+                    ChatIssue.MODEL_UNAVAILABLE -> stringResource(Res.string.chat_choose_model) to modelActions::open
                     else -> strings.retry to onRetry
                 }
                 KiraErrorBanner(
-                    message = if (isAr) issue.arabic else issue.english,
+                    message = stringResource(issue.message),
                     retryLabel = action?.first,
                     onRetry = action?.second,
                     modifier = Modifier.testTag("chat.error"),
@@ -378,15 +392,29 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(state.messages.asReversed(), key = { it.id }) { msg ->
-                        KiraMessageBubble(
-                            roleLabel = if (isAr && msg.roleLabel.equals("Kira", ignoreCase = true)) "كيرا" else msg.roleLabel,
-                            text = msg.text,
-                            isUser = msg.isUser,
-                            stateLabel = msg.stateLabel,
-                            citations = msg.citations,
-                            attachments = msg.attachments,
-                            modifier = Modifier.testTag("chat.msg.${msg.id}"),
-                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            KiraMessageBubble(
+                                roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
+                                text = msg.text,
+                                isUser = msg.isUser,
+                                stateLabel = msg.stateLabel,
+                                citations = msg.citations,
+                                attachments = msg.attachments,
+                                modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                            )
+                            if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
+                                Text(
+                                    text = if (msg.routeLabel != null) {
+                                        stringResource(Res.string.chat_answered_by, msg.routeLabel)
+                                    } else {
+                                        stringResource(Res.string.chat_answered_by_removed)
+                                    },
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -415,5 +443,11 @@ fun ChatScreen(
                 modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
             )
         }
+        ChatModelPickerHost(modelPicker, modelActions)
     }
+}
+
+@Composable
+private fun ChatModelPickerHost(picker: ModelPickerUi, actions: ModelPickerActions) {
+    if (picker.open) ModelPickerSheet(picker = picker, actions = actions)
 }

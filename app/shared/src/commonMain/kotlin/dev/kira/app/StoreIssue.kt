@@ -3,14 +3,13 @@ package dev.kira.app
 import dev.kira.core.database.StoreSession
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.ui.chat.ChatIssue
-import dev.kira.ui.designsystem.i18n.KiraStrings
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Why the encrypted store is not open, as the user should understand it (Issue #37). The UI shows the localized
- * text from [message]; internal details go only to the redacted diagnostics log. None of these states changes or
+ * Why the encrypted store is not open, as the user should understand it (Issue #37). The chat banner shows the
+ * localized text of [chatIssue]; internal details go only to the redacted diagnostics log. None of these states changes or
  * deletes stored data, and Retry re-runs the same open.
  */
 enum class StoreIssue {
@@ -32,15 +31,6 @@ enum class StoreIssue {
     /** Any other open failure. */
     FAILED,
     ;
-
-    fun message(strings: KiraStrings): String = when (this) {
-        UNAVAILABLE -> strings.storeUnavailable
-        KEY_LOST -> strings.storeKeyLost
-        NEWER_VERSION -> strings.storeNewerVersion
-        UPGRADE_FAILED -> strings.storeUpgradeFailed
-        KEY_UNREADABLE -> strings.storeKeyUnreadable
-        FAILED -> strings.storeFailed
-    }
 
     /** The chat banner that explains this issue; Retry stays available except when only an update helps. */
     fun chatIssue(): ChatIssue = when (this) {

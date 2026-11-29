@@ -10,16 +10,19 @@ import dev.kira.core.model.EffectId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
-import dev.kira.ui.chat.ChatListItemUi
+import dev.kira.domain.providers.RouteSelector
 import dev.kira.ui.chat.ChatIssue
+import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatScreenState
+import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.inbox.InboxItemUi
@@ -43,8 +46,8 @@ import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,9 +55,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
@@ -76,6 +79,10 @@ data class KiraUiSnapshot(
     val settings: SettingsScreenState = SettingsScreenState(),
     /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
     val storeIssue: StoreIssue? = null,
+    /** The in-chat model picker (C-08): the chip in the chat header and, when open, the picker sheet. */
+    val modelPicker: ModelPickerUi = ModelPickerUi(),
+    /** Set when the picker asked to set up a provider; the app shows the setup form for it. */
+    val modelSetupRequest: ModelSetupRequest? = null,
 )
 
 /**
@@ -100,6 +107,10 @@ class KiraAppController(
     }
 
     val currentRuntime: KiraRuntime? get() = runtime
+
+    /** The model picker for the active chat; null until the store is open. */
+    var modelPicker: ChatModelPicker? = null
+        private set
 
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
@@ -138,6 +149,14 @@ class KiraAppController(
         val rt = KiraRuntime.create(koin, opened.data.store, scope)
         runtime = rt
         rt.startup()
+        val picker = ChatModelPicker(
+            rt = rt,
+            scope = scope,
+            onSelectionChanged = { refreshAll() },
+            onSetupRequested = { request -> _ui.update { it.copy(modelSetupRequest = request) } },
+        )
+        modelPicker = picker
+        scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
         val lockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
         val dark = rt.store.settings.get("ui.theme.dark")?.toBooleanStrictOrNull() ?: true
@@ -490,7 +509,7 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
         val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value, text.take(40)).id).also { activeChatId = it }
-        val res = rt.conversationEngine.send(sid, cid, text)
+        val res = rt.conversationEngine.send(sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value))
         when (res) {
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
@@ -522,7 +541,7 @@ class KiraAppController(
         val cid = activeChatId ?: return
         val lastUser = rt.store.messages.list(cid.value).lastOrNull { it.role == "user" } ?: return
         scope.launch {
-            when (val result = rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id))) {
+            when (val result = rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), explicitRouteId = modelPicker?.explicitRoute(cid.value))) {
                 is Outcome.Success -> {
                     _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                     rt.conversationEngine.awaitTurn(cid)
@@ -533,8 +552,14 @@ class KiraAppController(
         }
     }
 
-    private fun chatIssue(error: KiraError): ChatIssue? = when (error) {
-        KiraError.Cancelled -> null
+    private fun chatIssue(error: KiraError): ChatIssue? = when {
+        error == KiraError.Cancelled -> null
+        // A manual model that can't answer is reported as such; Kira never reroutes it silently (§7.4).
+        RouteSelector.isSelectedRouteUnavailable(error) -> ChatIssue.MODEL_UNAVAILABLE
+        else -> genericChatIssue(error)
+    }
+
+    private fun genericChatIssue(error: KiraError): ChatIssue = when (error) {
         is KiraError.Network -> ChatIssue.NETWORK
         is KiraError.RateLimit -> ChatIssue.RATE_LIMIT
         is KiraError.Auth, is KiraError.Quota, is KiraError.Policy, is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_SETTINGS
@@ -741,6 +766,11 @@ class KiraAppController(
         }
     }
 
+    /** Closes the provider setup form the picker opened. */
+    fun clearModelSetupRequest() {
+        _ui.update { it.copy(modelSetupRequest = null) }
+    }
+
     suspend fun configureModel(input: ModelSetupInput): Boolean {
         val rt = runtime ?: return false
         val (dialect, endpoint) = when (input.provider) {
@@ -829,10 +859,12 @@ class KiraAppController(
                 val body = parts.filter { it.kind == "text" }.joinToString("\n") { it.body }
                 val citations = parts.filter { it.kind == "citation" }.map { it.ref ?: it.body }
                 val attachments = parts.filter { it.kind == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val answered = if (m.role == "user") null else modelPicker?.answeredBy(m.route_id)
                 ChatMessageUi(
                     id = m.id,
-                    roleLabel = if (m.role == "user") "You" else "Kira",
                     isUser = m.role == "user",
+                    routeLabel = answered?.label,
+                    routeRemoved = answered?.removed == true,
                     text = body,
                     stateLabel = m.state.takeIf { it != "complete" },
                     citations = citations,
@@ -842,8 +874,17 @@ class KiraAppController(
         } else {
             emptyList()
         }
-        val activeRouteLabel = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)
-            ?.value?.let { "${it.account.label} · ${it.route.displayName}" }
+        val spaceDefault = spaces.firstOrNull { it.id == sid.value }?.default_route_id?.let(::RouteId)
+        modelPicker?.bind(cid?.value, spaceDefault)
+        val activeRouteLabel = (
+            rt.routeSelector.select(
+                ModelRole.MAIN,
+                explicitRouteId = modelPicker?.explicitRoute(cid?.value),
+                spaceDefaultRouteId = spaceDefault,
+            ) as? Outcome.Success
+            )?.value?.let { "${it.account.label} · ${it.route.displayName}" }
+        val anyRoute = activeRouteLabel != null ||
+            (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
         val activeMems = rt.memoryService.listActive(sid).map {
             MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive")
@@ -909,7 +950,8 @@ class KiraAppController(
                         ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
                     },
                     activeChatId = cid?.value,
-                    activeRouteLabel = activeRouteLabel ?: "No model route configured",
+                    activeRouteLabel = activeRouteLabel.orEmpty(),
+                    modelConfigured = anyRoute,
                     messages = msgUis,
                     streaming = msgUis.any { it.stateLabel == "streaming" },
                 ),

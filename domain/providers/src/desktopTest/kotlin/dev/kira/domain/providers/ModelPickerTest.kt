@@ -144,7 +144,7 @@ class ModelPickerTest {
             compatPort.result = Outcome.Failure(KiraError.Network("refused"))
             picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
             val failed = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
-            assertEquals("Couldn't reach the provider.", failed.discoveryError)
+            assertIs<KiraError.Network>(failed.discoveryError)
             assertEquals(2, failed.models.size, "the last good list stays visible")
         }
     }

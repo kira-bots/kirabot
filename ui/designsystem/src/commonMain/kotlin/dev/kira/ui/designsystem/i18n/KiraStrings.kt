@@ -3,9 +3,54 @@ package dev.kira.ui.designsystem.i18n
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.add_machine
+import dev.kira.ui.designsystem.resources.add_mcp_server
+import dev.kira.ui.designsystem.resources.add_reminder
+import dev.kira.ui.designsystem.resources.app_name
+import dev.kira.ui.designsystem.resources.attach
+import dev.kira.ui.designsystem.resources.backup_title
+import dev.kira.ui.designsystem.resources.captions_label
+import dev.kira.ui.designsystem.resources.composer_placeholder
+import dev.kira.ui.designsystem.resources.confirm
+import dev.kira.ui.designsystem.resources.diagnostics_title
+import dev.kira.ui.designsystem.resources.end_voice
+import dev.kira.ui.designsystem.resources.forget
+import dev.kira.ui.designsystem.resources.gallery_label
+import dev.kira.ui.designsystem.resources.inbox_title
+import dev.kira.ui.designsystem.resources.locked_title
+import dev.kira.ui.designsystem.resources.machines_title
+import dev.kira.ui.designsystem.resources.mcp_title
+import dev.kira.ui.designsystem.resources.memory_pending_title
+import dev.kira.ui.designsystem.resources.memory_title
+import dev.kira.ui.designsystem.resources.new_chat
+import dev.kira.ui.designsystem.resources.no_results
+import dev.kira.ui.designsystem.resources.onboarding_continue
+import dev.kira.ui.designsystem.resources.onboarding_skip
+import dev.kira.ui.designsystem.resources.onboarding_welcome
+import dev.kira.ui.designsystem.resources.privacy_view_title
+import dev.kira.ui.designsystem.resources.retry
+import dev.kira.ui.designsystem.resources.search_placeholder
+import dev.kira.ui.designsystem.resources.send
+import dev.kira.ui.designsystem.resources.settings_title
+import dev.kira.ui.designsystem.resources.start_voice
+import dev.kira.ui.designsystem.resources.stop
+import dev.kira.ui.designsystem.resources.tab_chat
+import dev.kira.ui.designsystem.resources.tab_inbox
+import dev.kira.ui.designsystem.resources.tab_machines
+import dev.kira.ui.designsystem.resources.tab_memory
+import dev.kira.ui.designsystem.resources.tab_search
+import dev.kira.ui.designsystem.resources.tab_settings
+import dev.kira.ui.designsystem.resources.tab_voice
+import dev.kira.ui.designsystem.resources.today_title
+import dev.kira.ui.designsystem.resources.unlock
+import dev.kira.ui.designsystem.resources.voice_title
+import dev.kira.ui.designsystem.resources.what_changed
+import org.jetbrains.compose.resources.stringResource
 
 enum class KiraLanguage(val tag: String, val isRtl: Boolean) {
     EN("en", isRtl = false),
@@ -13,8 +58,9 @@ enum class KiraLanguage(val tag: String, val isRtl: Boolean) {
 }
 
 /**
- * Complete bilingual English & Arabic UI string catalog (T-R1-UI-12, UI plan §8).
- * Every key is populated in both [English] and [Arabic]; [KiraStringsTest] enforces zero missing or blank keys.
+ * Complete bilingual English & Arabic UI string catalog (T-R1-UI-12, UI plan §8). The text lives in the compose
+ * string resources (`composeResources/values` and `values-ar`); `KiraStringResourcesTest` checks that both files
+ * have the same keys, no blank values and matching placeholders.
  */
 @Immutable
 data class KiraStrings(
@@ -60,161 +106,166 @@ data class KiraStrings(
     val lockedTitle: String,
     val unlock: String,
     val galleryLabel: String,
-    val storeUnavailable: String,
-    val storeKeyLost: String,
-    val storeNewerVersion: String,
-    val storeUpgradeFailed: String,
-    val storeKeyUnreadable: String,
-    val storeFailed: String,
-    val storeNotOpenStatus: String,
 ) {
     fun allValues(): Map<String, String> = mapOf(
-        "appName" to appName, "tabChat" to tabChat, "tabSearch" to tabSearch, "tabMemory" to tabMemory,
-        "tabMachines" to tabMachines, "tabVoice" to tabVoice, "tabInbox" to tabInbox, "tabSettings" to tabSettings,
-        "newChat" to newChat, "composerPlaceholder" to composerPlaceholder, "send" to send, "stop" to stop,
-        "retry" to retry, "attach" to attach, "searchPlaceholder" to searchPlaceholder, "noResults" to noResults,
-        "memoryTitle" to memoryTitle, "memoryPendingTitle" to memoryPendingTitle, "confirm" to confirm,
-        "forget" to forget, "machinesTitle" to machinesTitle, "addMachine" to addMachine, "whatChanged" to whatChanged,
-        "voiceTitle" to voiceTitle, "startVoice" to startVoice, "endVoice" to endVoice, "captionsLabel" to captionsLabel,
-        "mcpTitle" to mcpTitle, "addMcpServer" to addMcpServer, "inboxTitle" to inboxTitle, "todayTitle" to todayTitle,
-        "addReminder" to addReminder, "settingsTitle" to settingsTitle, "privacyViewTitle" to privacyViewTitle,
-        "diagnosticsTitle" to diagnosticsTitle, "backupTitle" to backupTitle, "onboardingWelcome" to onboardingWelcome,
-        "onboardingSkip" to onboardingSkip, "onboardingContinue" to onboardingContinue, "lockedTitle" to lockedTitle,
-        "unlock" to unlock, "galleryLabel" to galleryLabel, "storeUnavailable" to storeUnavailable,
-        "storeKeyLost" to storeKeyLost, "storeNewerVersion" to storeNewerVersion,
-        "storeUpgradeFailed" to storeUpgradeFailed, "storeKeyUnreadable" to storeKeyUnreadable,
-        "storeFailed" to storeFailed, "storeNotOpenStatus" to storeNotOpenStatus,
+        "appName" to appName,
+        "tabChat" to tabChat,
+        "tabSearch" to tabSearch,
+        "tabMemory" to tabMemory,
+        "tabMachines" to tabMachines,
+        "tabVoice" to tabVoice,
+        "tabInbox" to tabInbox,
+        "tabSettings" to tabSettings,
+        "newChat" to newChat,
+        "composerPlaceholder" to composerPlaceholder,
+        "send" to send,
+        "stop" to stop,
+        "retry" to retry,
+        "attach" to attach,
+        "searchPlaceholder" to searchPlaceholder,
+        "noResults" to noResults,
+        "memoryTitle" to memoryTitle,
+        "memoryPendingTitle" to memoryPendingTitle,
+        "confirm" to confirm,
+        "forget" to forget,
+        "machinesTitle" to machinesTitle,
+        "addMachine" to addMachine,
+        "whatChanged" to whatChanged,
+        "voiceTitle" to voiceTitle,
+        "startVoice" to startVoice,
+        "endVoice" to endVoice,
+        "captionsLabel" to captionsLabel,
+        "mcpTitle" to mcpTitle,
+        "addMcpServer" to addMcpServer,
+        "inboxTitle" to inboxTitle,
+        "todayTitle" to todayTitle,
+        "addReminder" to addReminder,
+        "settingsTitle" to settingsTitle,
+        "privacyViewTitle" to privacyViewTitle,
+        "diagnosticsTitle" to diagnosticsTitle,
+        "backupTitle" to backupTitle,
+        "onboardingWelcome" to onboardingWelcome,
+        "onboardingSkip" to onboardingSkip,
+        "onboardingContinue" to onboardingContinue,
+        "lockedTitle" to lockedTitle,
+        "unlock" to unlock,
+        "galleryLabel" to galleryLabel,
     )
 
     companion object {
-        val English = KiraStrings(
-            appName = "Kira",
-            tabChat = "Chats",
-            tabSearch = "Search",
-            tabMemory = "Memory",
-            tabMachines = "Agents",
-            tabVoice = "Voice",
-            tabInbox = "Inbox",
-            tabSettings = "Settings",
-            newChat = "New chat",
-            composerPlaceholder = "Message Kira",
-            send = "Send",
-            stop = "Stop",
-            retry = "Retry",
-            attach = "Attach",
-            searchPlaceholder = "Search conversations...",
-            noResults = "No matching conversations yet.",
-            memoryTitle = "Memory",
-            memoryPendingTitle = "Waiting for review",
-            confirm = "Save",
-            forget = "Forget",
-            machinesTitle = "Workspaces",
-            addMachine = "Pair machine",
-            whatChanged = "What changed",
-            voiceTitle = "Voice",
-            startVoice = "Start voice",
-            endVoice = "End",
-            captionsLabel = "Transcript",
-            mcpTitle = "Tools",
-            addMcpServer = "Connect tool",
-            inboxTitle = "Inbox",
-            todayTitle = "Today",
-            addReminder = "New reminder",
-            settingsTitle = "Settings",
-            privacyViewTitle = "Network activity",
-            diagnosticsTitle = "Diagnostics",
-            backupTitle = "Encrypted backup",
-            onboardingWelcome = "Your private personal AI assistant.",
-            onboardingSkip = "Skip for now",
-            onboardingContinue = "Continue",
-            lockedTitle = "Kira is locked",
-            unlock = "Unlock",
-            galleryLabel = "Component gallery",
-            storeUnavailable = "Kira can't open your encrypted data yet because this device's secure key storage is " +
-                "locked or unavailable. Unlock your device, then tap Retry. Your data hasn't been changed.",
-            storeKeyLost = "Kira can't find the key for your encrypted data on this device, so the data can't be opened. " +
-                "Kira hasn't deleted anything. If you have an encrypted backup, you can restore it.",
-            storeNewerVersion = "Your data was saved by a newer version of Kira. Update the app to open it. " +
-                "Your data hasn't been changed.",
-            storeUpgradeFailed = "Kira couldn't finish updating your data for this version. Tap Retry. " +
-                "Kira hasn't deleted anything.",
-            storeKeyUnreadable = "The key for your encrypted data couldn't be read. Tap Retry. " +
-                "Kira hasn't changed or deleted your data.",
-            storeFailed = "Kira couldn't open your encrypted data. Tap Retry. Your data hasn't been changed.",
-            storeNotOpenStatus = "Encrypted data not open",
+        /** Placeholder shown only when a composable renders outside [ProvideKiraLocale]: each value is its key. */
+        val KeysOnly: KiraStrings = KiraStrings(
+            appName = "appName",
+            tabChat = "tabChat",
+            tabSearch = "tabSearch",
+            tabMemory = "tabMemory",
+            tabMachines = "tabMachines",
+            tabVoice = "tabVoice",
+            tabInbox = "tabInbox",
+            tabSettings = "tabSettings",
+            newChat = "newChat",
+            composerPlaceholder = "composerPlaceholder",
+            send = "send",
+            stop = "stop",
+            retry = "retry",
+            attach = "attach",
+            searchPlaceholder = "searchPlaceholder",
+            noResults = "noResults",
+            memoryTitle = "memoryTitle",
+            memoryPendingTitle = "memoryPendingTitle",
+            confirm = "confirm",
+            forget = "forget",
+            machinesTitle = "machinesTitle",
+            addMachine = "addMachine",
+            whatChanged = "whatChanged",
+            voiceTitle = "voiceTitle",
+            startVoice = "startVoice",
+            endVoice = "endVoice",
+            captionsLabel = "captionsLabel",
+            mcpTitle = "mcpTitle",
+            addMcpServer = "addMcpServer",
+            inboxTitle = "inboxTitle",
+            todayTitle = "todayTitle",
+            addReminder = "addReminder",
+            settingsTitle = "settingsTitle",
+            privacyViewTitle = "privacyViewTitle",
+            diagnosticsTitle = "diagnosticsTitle",
+            backupTitle = "backupTitle",
+            onboardingWelcome = "onboardingWelcome",
+            onboardingSkip = "onboardingSkip",
+            onboardingContinue = "onboardingContinue",
+            lockedTitle = "lockedTitle",
+            unlock = "unlock",
+            galleryLabel = "galleryLabel",
         )
-
-        val Arabic = KiraStrings(
-            appName = "كيرا",
-            tabChat = "المحادثات",
-            tabSearch = "البحث",
-            tabMemory = "الذاكرة",
-            tabMachines = "الوكلاء",
-            tabVoice = "الصوت",
-            tabInbox = "الوارد",
-            tabSettings = "الإعدادات",
-            newChat = "محادثة جديدة",
-            composerPlaceholder = "راسل كيرا",
-            send = "إرسال",
-            stop = "إيقاف",
-            retry = "إعادة المحاولة",
-            attach = "إرفاق",
-            searchPlaceholder = "ابحث في المحادثات...",
-            noResults = "لا توجد نتائج مطابقة بعد.",
-            memoryTitle = "الذاكرة",
-            memoryPendingTitle = "بانتظار المراجعة",
-            confirm = "حفظ",
-            forget = "نسيان",
-            machinesTitle = "مساحات العمل",
-            addMachine = "ربط جهاز",
-            whatChanged = "ما الذي تغيّر",
-            voiceTitle = "الصوت",
-            startVoice = "بدء الصوت",
-            endVoice = "إنهاء",
-            captionsLabel = "النص المباشر",
-            mcpTitle = "الأدوات",
-            addMcpServer = "ربط أداة",
-            inboxTitle = "الوارد",
-            todayTitle = "اليوم",
-            addReminder = "تذكير جديد",
-            settingsTitle = "الإعدادات",
-            privacyViewTitle = "نشاط الشبكة",
-            diagnosticsTitle = "التشخيص",
-            backupTitle = "نسخ احتياطي مشفّر",
-            onboardingWelcome = "مساعدك الشخصي الذكي بخصوصية كاملة.",
-            onboardingSkip = "تخطي الآن",
-            onboardingContinue = "متابعة",
-            lockedTitle = "كيرا مقفل",
-            unlock = "فتح القفل",
-            galleryLabel = "معرض المكوّنات",
-            storeUnavailable = "لا يستطيع كيرا فتح بياناتك المشفّرة الآن لأن مخزن المفاتيح الآمن في هذا الجهاز مقفل أو " +
-                "غير متاح. افتح قفل جهازك ثم اضغط إعادة المحاولة. لم تتغيّر بياناتك.",
-            storeKeyLost = "لا يجد كيرا مفتاح بياناتك المشفّرة على هذا الجهاز، لذلك لا يمكن فتحها. لم يحذف كيرا أي شيء. " +
-                "إن كانت لديك نسخة احتياطية مشفّرة، يمكنك استعادتها.",
-            storeNewerVersion = "حُفظت بياناتك بإصدار أحدث من كيرا. حدّث التطبيق لفتحها. لم تتغيّر بياناتك.",
-            storeUpgradeFailed = "لم يتمكّن كيرا من إكمال تحديث بياناتك لهذا الإصدار. اضغط إعادة المحاولة. لم يحذف كيرا أي شيء.",
-            storeKeyUnreadable = "تعذّرت قراءة مفتاح بياناتك المشفّرة. اضغط إعادة المحاولة. لم يغيّر كيرا بياناتك ولم يحذفها.",
-            storeFailed = "تعذّر على كيرا فتح بياناتك المشفّرة. اضغط إعادة المحاولة. لم تتغيّر بياناتك.",
-            storeNotOpenStatus = "البيانات المشفّرة غير مفتوحة",
-        )
-
-        fun forLanguage(lang: KiraLanguage): KiraStrings = when (lang) {
-            KiraLanguage.EN -> English
-            KiraLanguage.AR -> Arabic
-        }
     }
 }
 
-val LocalKiraStrings = staticCompositionLocalOf { KiraStrings.English }
+/** Builds the catalog for the current app locale from the compose string resources (values, values-ar). */
+@Composable
+fun rememberKiraStrings(): KiraStrings = KiraStrings(
+    appName = stringResource(Res.string.app_name),
+    tabChat = stringResource(Res.string.tab_chat),
+    tabSearch = stringResource(Res.string.tab_search),
+    tabMemory = stringResource(Res.string.tab_memory),
+    tabMachines = stringResource(Res.string.tab_machines),
+    tabVoice = stringResource(Res.string.tab_voice),
+    tabInbox = stringResource(Res.string.tab_inbox),
+    tabSettings = stringResource(Res.string.tab_settings),
+    newChat = stringResource(Res.string.new_chat),
+    composerPlaceholder = stringResource(Res.string.composer_placeholder),
+    send = stringResource(Res.string.send),
+    stop = stringResource(Res.string.stop),
+    retry = stringResource(Res.string.retry),
+    attach = stringResource(Res.string.attach),
+    searchPlaceholder = stringResource(Res.string.search_placeholder),
+    noResults = stringResource(Res.string.no_results),
+    memoryTitle = stringResource(Res.string.memory_title),
+    memoryPendingTitle = stringResource(Res.string.memory_pending_title),
+    confirm = stringResource(Res.string.confirm),
+    forget = stringResource(Res.string.forget),
+    machinesTitle = stringResource(Res.string.machines_title),
+    addMachine = stringResource(Res.string.add_machine),
+    whatChanged = stringResource(Res.string.what_changed),
+    voiceTitle = stringResource(Res.string.voice_title),
+    startVoice = stringResource(Res.string.start_voice),
+    endVoice = stringResource(Res.string.end_voice),
+    captionsLabel = stringResource(Res.string.captions_label),
+    mcpTitle = stringResource(Res.string.mcp_title),
+    addMcpServer = stringResource(Res.string.add_mcp_server),
+    inboxTitle = stringResource(Res.string.inbox_title),
+    todayTitle = stringResource(Res.string.today_title),
+    addReminder = stringResource(Res.string.add_reminder),
+    settingsTitle = stringResource(Res.string.settings_title),
+    privacyViewTitle = stringResource(Res.string.privacy_view_title),
+    diagnosticsTitle = stringResource(Res.string.diagnostics_title),
+    backupTitle = stringResource(Res.string.backup_title),
+    onboardingWelcome = stringResource(Res.string.onboarding_welcome),
+    onboardingSkip = stringResource(Res.string.onboarding_skip),
+    onboardingContinue = stringResource(Res.string.onboarding_continue),
+    lockedTitle = stringResource(Res.string.locked_title),
+    unlock = stringResource(Res.string.unlock),
+    galleryLabel = stringResource(Res.string.gallery_label),
+)
+
+val LocalKiraStrings = staticCompositionLocalOf { KiraStrings.KeysOnly }
 val LocalKiraLanguage = staticCompositionLocalOf { KiraLanguage.EN }
 
+/**
+ * Applies the in-app language: sets the locale the string resources resolve against, remounts the content when
+ * the language changes so every `stringResource` reloads, and provides the RTL layout direction for Arabic.
+ */
 @Composable
 fun ProvideKiraLocale(language: KiraLanguage, content: @Composable () -> Unit) {
     val direction = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-    CompositionLocalProvider(
-        LocalKiraLanguage provides language,
-        LocalKiraStrings provides KiraStrings.forLanguage(language),
-        LocalLayoutDirection provides direction,
-        content = content,
-    )
+    CompositionLocalProvider(LocalAppLocale provides language.tag) {
+        key(language) {
+            CompositionLocalProvider(
+                LocalKiraLanguage provides language,
+                LocalKiraStrings provides rememberKiraStrings(),
+                LocalLayoutDirection provides direction,
+                content = content,
+            )
+        }
+    }
 }

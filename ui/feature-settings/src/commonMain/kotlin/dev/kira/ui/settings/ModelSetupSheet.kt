@@ -43,15 +43,18 @@ class ModelSetupInput(
     val liveModelId: String,
 )
 
+/** Provider setup form. The chat model picker opens it with the provider the user wants to set up. */
 @Composable
-internal fun ModelSetupSheet(
+fun ModelSetupSheet(
     onSave: suspend (ModelSetupInput) -> Boolean,
     onDismiss: () -> Unit,
+    initialProvider: ModelProvider = ModelProvider.OPENAI,
+    initialEndpoint: String = "",
 ) {
     val isAr = LocalKiraLanguage.current.isRtl
     val scope = rememberCoroutineScope()
-    var provider by remember { mutableStateOf(ModelProvider.OPENAI) }
-    var endpoint by remember { mutableStateOf("") }
+    var provider by remember { mutableStateOf(initialProvider) }
+    var endpoint by remember { mutableStateOf(initialEndpoint) }
     var apiKey by remember { mutableStateOf("") }
     var modelId by remember { mutableStateOf("") }
     var liveModelId by remember { mutableStateOf("") }

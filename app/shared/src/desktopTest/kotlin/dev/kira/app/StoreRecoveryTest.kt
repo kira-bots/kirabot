@@ -6,7 +6,6 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
-import dev.kira.ui.designsystem.i18n.KiraStrings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
@@ -33,19 +32,13 @@ class StoreRecoveryTest {
     private fun platform(secrets: InMemorySecretStore) = testPlatform(directory, secrets)
 
     private fun assertUserFacing(issue: StoreIssue) {
-        for (strings in listOf(KiraStrings.English, KiraStrings.Arabic)) {
-            val text = issue.message(strings)
-            assertTrue(text.isNotBlank())
-            for (internal in listOf("Failed(", "Storage(", "UNAVAILABLE", "secret store", "Exception")) {
-                assertFalse(internal in text, "internal text '$internal' in the $issue message")
-            }
-        }
-        // The chat banner shows the ChatIssue copy, in both languages.
+        // The chat banner shows the ChatIssue copy from the string resources, in both languages.
         val banner = issue.chatIssue()
-        for (text in listOf(banner.english, banner.arabic)) {
+        for (language in listOf("en", "ar")) {
+            val text = localizedText(banner.message, language)
             assertTrue(text.isNotBlank())
             for (internal in listOf("Failed(", "Storage(", "UNAVAILABLE", "secret store", "Exception")) {
-                assertFalse(internal in text, "internal text '$internal' in the $banner banner")
+                assertFalse(internal in text, "internal text '$internal' in the $banner banner ($language)")
             }
         }
     }
@@ -149,8 +142,9 @@ class StoreRecoveryTest {
         for ((state, issue) in cases) assertEquals(issue, StoreIssue.from(state), "for $state")
         assertEquals(StoreIssue.entries.size, StoreIssue.entries.map { it.chatIssue() }.toSet().size, "each issue has its own banner")
         StoreIssue.entries.forEach(::assertUserFacing)
-        for (strings in listOf(KiraStrings.English, KiraStrings.Arabic)) {
-            assertEquals(StoreIssue.entries.size, StoreIssue.entries.map { it.message(strings) }.toSet().size)
+        for (language in listOf("en", "ar")) {
+            val texts = StoreIssue.entries.map { localizedText(it.chatIssue().message, language) }
+            assertEquals(StoreIssue.entries.size, texts.toSet().size, "each issue has its own $language text")
         }
     }
 }

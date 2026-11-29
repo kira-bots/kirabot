@@ -14,7 +14,8 @@ import dev.kira.core.database.StoreSession
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
-import dev.kira.ui.designsystem.i18n.KiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.retry
 import kotlinx.coroutines.runBlocking
 import org.koin.core.Koin
 import java.nio.file.Files
@@ -27,9 +28,8 @@ import kotlin.test.assertEquals
  */
 @OptIn(ExperimentalTestApi::class)
 class StoreRecoveryUiTest {
-    private val strings = KiraStrings.English
-    private val unavailable = ChatIssue.STORE_UNAVAILABLE.english
-    private val retryInBanner = hasText(strings.retry) and hasAnyAncestor(hasTestTag("chat.error"))
+    private val unavailable = localizedText(ChatIssue.STORE_UNAVAILABLE.message)
+    private val retryInBanner = hasText(localizedText(Res.string.retry)) and hasAnyAncestor(hasTestTag("chat.error"))
 
     private class LockedApp(val secrets: InMemorySecretStore, val koin: Koin) {
         val controller = KiraAppController(koin)

@@ -49,8 +49,13 @@ def dismiss_runner_network_prompt(client, path: Path) -> None:
     The prompt belongs to the runner's Python, not to Kira, and covers the app window (ui-test-actions
     docs/mobile-lan.md). It is denied only when its text names local networks, so a Kira dialog is never touched.
     """
-    record = {"present": best_effort_command(client, "alert.present", {})}
-    if "local network" in json.dumps(record["present"], ensure_ascii=False).lower():
+    # alert.present reports this host prompt with an empty title and message, so identify it by the tree text.
+    record = {
+        "present": best_effort_command(client, "alert.present", {}),
+        "tree": best_effort_command(client, "tree.snapshot", {"format": "compact"}),
+    }
+    tree_text = json.dumps(record["tree"], ensure_ascii=False).lower()
+    if '"present": true' in json.dumps(record["present"]).lower() and "devices on local networks" in tree_text:
         record["deny"] = best_effort_command(client, "alert.deny", {})
         best_effort_command(client, "ui.settle", {"mode": "fast"})
     save_json(path, record)

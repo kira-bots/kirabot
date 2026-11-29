@@ -134,14 +134,29 @@ jobs:
           cache-read-only: true
       - name: Generate the Xcode project
         run: testing/ci/xcodegen.sh
+      # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and
+      # Kira's encrypted store cannot open. Ad-hoc sign with CI-only simulator entitlements (same approach as
+      # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
       - name: Build the simulator app (UITest configuration)
         run: |
+          ents="$RUNNER_TEMP/kira-uitest-simulator.entitlements"
+          cat > "$ents" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>application-identifier</key><string>UITEST0001.dev.kira.app.uitest</string>
+            <key>keychain-access-groups</key><array><string>UITEST0001.dev.kira.app.uitest</string></array>
+          </dict></plist>
+          PLIST
           xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build \
+            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGN_ENTITLEMENTS="$ents" build \
             > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
           test -d "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
+          otool -l "$app/$executable" | grep -Eq 'sectname __entitlements|sectname __ents_der'
           echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
       - name: Boot an iPhone simulator
         run: |

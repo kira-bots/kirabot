@@ -273,7 +273,7 @@ jobs:
           rt=app/desktop/build/compose/binaries/main/app/Kira/runtime
           grep MODULES "$rt/release"
           grep -q 'jdk.accessibility' "$rt/release"
-          ls "$rt/bin" | grep -i -E 'accessbridge|jabswitch'
+          for f in "$rt"/bin/*ccess*ridge* "$rt"/bin/jabswitch*; do echo "$f"; done
           test -f "$rt/bin/WindowsAccessBridge-64.dll"
           "$rt/bin/jabswitch.exe" -enable
           cat "$USERPROFILE/.accessibility.properties"

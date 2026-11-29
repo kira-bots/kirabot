@@ -4,12 +4,12 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Experimental (issue #36): with the Java ATK Wrapper the Compose navigation reaches AT-SPI.",
+      "summary": "Experimental (issue #36): with the Java ATK Wrapper the Compose sidebar reaches AT-SPI (its Settings button).",
       "expect": {
         "element": {
           "selector": {
             "role": "push button",
-            "label": "Chats"
+            "label": "Settings"
           },
           "state": "present"
         },

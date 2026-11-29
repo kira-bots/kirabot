@@ -31,7 +31,7 @@ class FileBlobStorage(
                 NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
             }
         }
-        data.writeToFile(full, atomically = true)
+        check(data.writeToFile(full, atomically = true)) { "Could not write blob" }
     }
 
     override fun read(relativePath: String): ByteArray? {
@@ -41,6 +41,8 @@ class FileBlobStorage(
         if (len == 0) return ByteArray(0)
         return data.bytes?.readBytes(len)
     }
+
+    override fun exists(relativePath: String): Boolean = fm.fileExistsAtPath(resolveSafe(relativePath))
 
     override fun delete(relativePath: String): Boolean {
         val full = resolveSafe(relativePath)

@@ -331,4 +331,11 @@
     <string name="remove_machine_message">This machine and its threads will disappear from Kira’s workspace list.</string>
     <string name="disconnect_server_title">Disconnect this server?</string>
     <string name="disconnect_server_message">Its tools will no longer be available in Kira.</string>
+    <string name="chat_edit_message">Edit message</string>
+    <string name="chat_edit_message_help">Your edit starts a new branch. You can switch back to the original message.</string>
+    <string name="chat_next_version">Next version</string>
+    <string name="chat_previous_version">Previous version</string>
+    <string name="chat_regenerate">Regenerate</string>
+    <string name="chat_send_edited_message">Send edit</string>
+    <string name="chat_version_count">%1$d / %2$d</string>
 </resources>

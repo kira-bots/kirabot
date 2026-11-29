@@ -120,6 +120,8 @@ data class ChatMessageUi(
     val routeLabel: String? = null,
     /** True when the route that answered has since been removed. */
     val routeRemoved: Boolean = false,
+    val versions: List<String> = emptyList(),
+    val canModify: Boolean = false,
 )
 
 @Immutable
@@ -183,9 +185,13 @@ fun ChatScreen(
     organize: ChatOrganizeUi = ChatOrganizeUi(),
     chatActions: ChatActions = ChatActions.None,
     focusMessageId: String? = null,
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
+    onRegenerate: (String) -> Unit = {},
+    onSelectVersion: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
+    var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -383,14 +389,13 @@ fun ChatScreen(
             } else {
                 val listState = rememberLazyListState()
                 // A search hit opens its chat at the matching message, once that chat's messages have loaded.
-                var pendingFocus by remember(focusMessageId) { mutableStateOf(focusMessageId) }
-                LaunchedEffect(state.activeChatId, state.messages.size, pendingFocus) {
-                    val target = pendingFocus
-                    if (target != null) {
-                        val index = state.messages.asReversed().indexOfFirst { it.id == target }
+                var focused by remember(focusMessageId) { mutableStateOf(false) }
+                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                    if (focusMessageId != null && !focused) {
+                        val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0) {
                             listState.scrollToItem(index)
-                            pendingFocus = null
+                            focused = true
                         }
                     } else if (listState.firstVisibleItemIndex <= 1) {
                         listState.scrollToItem(0)
@@ -429,6 +434,12 @@ fun ChatScreen(
                                     modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
                                 )
                             }
+                            MessageActions(
+                                message = msg,
+                                enabled = !state.streaming,
+                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                onSelectVersion = onSelectVersion,
+                            )
                         }
                     }
                 }
@@ -461,6 +472,13 @@ fun ChatScreen(
         ChatModelPickerHost(modelPicker, modelActions)
         if (showChatActions) {
             ChatActionsSheet(organize = organize, actions = chatActions, onDismiss = { showChatActions = false })
+        }
+        editing?.let { message ->
+            EditMessageSheet(
+                message = message,
+                onDismiss = { editing = null },
+                onSubmit = { text -> onEditMessage(message.id, text) },
+            )
         }
     }
 }

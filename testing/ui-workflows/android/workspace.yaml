@@ -243,19 +243,21 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "container_selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.list"
           },
-          "direction": "up",
+          "direction": "down",
           "max_scrolls": 10
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "state": "present"
         },
@@ -668,19 +670,21 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "container_selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.list"
           },
-          "direction": "up",
+          "direction": "down",
           "max_scrolls": 10
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "state": "present"
         },
@@ -883,19 +887,21 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "container_selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.list"
           },
-          "direction": "up",
+          "direction": "down",
           "max_scrolls": 10
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "resource_id": "settings.backup",
+            "visible": true
           },
           "state": "present"
         },
@@ -1096,19 +1102,21 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.diagnostics"
+            "resource_id": "settings.diagnostics",
+            "visible": true
           },
           "container_selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.list"
           },
-          "direction": "up",
+          "direction": "down",
           "max_scrolls": 10
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics"
+            "resource_id": "settings.diagnostics",
+            "visible": true
           },
           "state": "present"
         },

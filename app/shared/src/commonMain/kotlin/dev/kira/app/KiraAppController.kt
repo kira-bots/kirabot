@@ -3,16 +3,20 @@ package dev.kira.app
 import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreSession
+import dev.kira.core.database.toModel
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.EffectId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
+import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.core.model.map
 import dev.kira.core.secrets.SecretRef
+import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
@@ -112,6 +116,7 @@ class KiraAppController(
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
     private var activeChatId: ChatId? = null
+    private var selectedBranch: Pair<ChatId, MessageId>? = null
     private val liveVoice = KiraLiveVoice(koin, scope) { update ->
         _ui.update { it.copy(voice = update(it.voice)) }
     }
@@ -504,8 +509,10 @@ class KiraAppController(
         scope.launch { refreshAll() }
     }
 
-    fun selectChat(chatId: String) {
-        activeChatId = ChatId(chatId)
+    fun selectChat(chatId: String, focusMessageId: String? = null) {
+        val cid = ChatId(chatId)
+        activeChatId = cid
+        selectedBranch = focusMessageId?.let { cid to MessageId(it) }
         scope.launch { refreshAll() }
     }
 
@@ -580,11 +587,20 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
         val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value).id).also { activeChatId = it }
-        val res = rt.conversationEngine.send(sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value))
+        val parentId = selectedBranch?.takeIf { it.first == cid }?.let {
+            _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
+        }
+        val res = rt.conversationEngine.send(
+            sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
+        )
+        // A provider failure can still leave the first prompt safely persisted.
+        val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
+        if (firstPrompt != null) {
+            autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
+        }
         when (res) {
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
-                autoTitle(rt, cid, text)
                 rt.conversationEngine.awaitTurn(cid)
             }
             is Outcome.Failure -> {
@@ -618,7 +634,7 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
         val cid = activeChatId ?: return
-        val lastUser = rt.store.messages.list(cid.value).lastOrNull { it.role == "user" } ?: return
+        val lastUser = _ui.value.chat.messages.lastOrNull { it.isUser } ?: return
         scope.launch {
             when (val result = rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), explicitRouteId = modelPicker?.explicitRoute(cid.value))) {
                 is Outcome.Success -> {
@@ -627,6 +643,43 @@ class KiraAppController(
                 }
                 is Outcome.Failure -> _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(result.error))) }
             }
+            refreshAll()
+        }
+    }
+
+    fun showMessageVersion(messageId: String) {
+        val cid = activeChatId ?: return
+        if (_ui.value.chat.streaming) return
+        selectedBranch = cid to MessageId(messageId)
+        scope.launch { refreshAll() }
+    }
+
+    fun regenerateReply(messageId: String) = changeMessage { cid, sid, rt ->
+        val parent = rt.store.messages.get(messageId)?.takeIf { it.chat_id == cid.value && it.role == "assistant" }?.parent_id
+            ?: return@changeMessage Outcome.Failure(KiraError.InvalidRequest("reply not found"))
+        rt.conversationEngine.retry(sid, cid, MessageId(parent), modelPicker?.explicitRoute(cid.value))
+            .map { it.id }
+    }
+
+    fun editMessage(messageId: String, text: String) = changeMessage { cid, sid, rt ->
+        rt.conversationEngine.edit(sid, cid, MessageId(messageId), text, modelPicker?.explicitRoute(cid.value))
+            .map { it.userMessage.id }
+    }
+
+    private fun changeMessage(change: suspend (ChatId, SpaceId, KiraRuntime) -> Outcome<MessageId>) {
+        val rt = runtime ?: return
+        val cid = activeChatId ?: return
+        val sid = activeSpaceId ?: return
+        if (_ui.value.chat.streaming) return
+        scope.launch {
+            val result = change(cid, sid, rt)
+            if (cid == activeChatId) {
+                selectedBranch = (result as? Outcome.Success)?.value?.let { cid to it }
+                val issue = (result as? Outcome.Failure)?.error?.let(::chatIssue)
+                _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
+            }
+            refreshAll()
+            if (result is Outcome.Success) rt.conversationEngine.awaitTurn(cid)
             refreshAll()
         }
     }
@@ -913,8 +966,8 @@ class KiraAppController(
     /** Encrypts the store with [passphrase] and keeps the archive on this device (AT-BACKUP-01). */
     fun exportEncryptedBackup(passphrase: String) {
         val rt = runtime ?: return
-        scope.launch {
-            val status = when (val out = rt.backupVault.export(passphrase)) {
+        runBackupOperation(rt) {
+            when (val out = rt.backupVault.export(passphrase)) {
                 is Outcome.Success -> SettingsStatus.BackupExported(
                     chats = out.value.chats,
                     memories = out.value.memories,
@@ -923,7 +976,6 @@ class KiraAppController(
                 )
                 is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
             }
-            _ui.update { it.copy(settings = it.settings.copy(status = status, backupAvailable = rt.backupVault.hasBackup())) }
         }
     }
 
@@ -933,7 +985,7 @@ class KiraAppController(
      */
     fun restoreEncryptedBackup(passphrase: String) {
         val rt = runtime ?: return
-        scope.launch {
+        runBackupOperation(rt) {
             val status = when (val out = rt.backupVault.restore(passphrase)) {
                 is Outcome.Success -> SettingsStatus.BackupRestored(
                     chats = out.value.chatsRestored,
@@ -947,7 +999,22 @@ class KiraAppController(
                 rt.syncAllDestinations()
                 refreshAll()
             }
-            _ui.update { it.copy(settings = it.settings.copy(status = status)) }
+            status
+        }
+    }
+
+    private fun runBackupOperation(rt: KiraRuntime, operation: suspend () -> SettingsStatus) {
+        if (_ui.value.settings.backupBusy) return
+        _ui.update { it.copy(settings = it.settings.copy(backupBusy = true, status = null)) }
+        scope.launch {
+            try {
+                val status = operation()
+                _ui.update {
+                    it.copy(settings = it.settings.copy(status = status, backupAvailable = rt.backupVault.hasBackup()))
+                }
+            } finally {
+                _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
+            }
         }
     }
 
@@ -969,21 +1036,28 @@ class KiraAppController(
 
         val msgUis = if (cid != null) {
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
-            rt.store.messages.list(cid.value).map { m ->
-                val parts = partsByMessage[m.id].orEmpty()
-                val body = parts.filter { it.kind == "text" }.joinToString("\n") { it.body }
-                val citations = parts.filter { it.kind == "citation" }.map { it.ref ?: it.body }
-                val attachments = parts.filter { it.kind == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
-                val answered = if (m.role == "user") null else modelPicker?.answeredBy(m.route_id)
+            val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+            val versions = ActiveBranchResolver.versions(messages)
+            val selected = selectedBranch?.takeIf { it.first == cid }?.second
+            ActiveBranchResolver.visible(messages, selected).map { m ->
+                val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
+                val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 ChatMessageUi(
-                    id = m.id,
-                    isUser = m.role == "user",
+                    id = m.id.value,
+                    isUser = m.role.wire == "user",
                     routeLabel = answered?.label,
                     routeRemoved = answered?.removed == true,
-                    text = body,
-                    stateLabel = m.state.takeIf { it != "complete" },
+                    text = m.text,
+                    stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
                     attachments = attachments,
+                    versions = versions[m.id].orEmpty().map { it.value },
+                    canModify = m.state == MessageState.COMPLETE && when (m.role.wire) {
+                        "user" -> m.text.isNotBlank()
+                        "assistant" -> m.parentId != null
+                        else -> false
+                    },
                 )
             }
         } else {
@@ -1075,7 +1149,7 @@ class KiraAppController(
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
                     messages = msgUis,
-                    streaming = msgUis.any { it.stateLabel == "streaming" },
+                    streaming = cid in rt.conversationEngine.streamingChats.value || msgUis.any { it.stateLabel == "streaming" },
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),

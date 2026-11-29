@@ -94,6 +94,7 @@ data class SettingsScreenState(
     val activeModel: String? = null,
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
+    val backupBusy: Boolean = false,
 )
 
 /**
@@ -129,7 +130,8 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
+                .testTag("settings.list"),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             item {
@@ -310,6 +312,7 @@ fun SettingsScreen(
         BackupSheet(
             status = state.status,
             backupAvailable = state.backupAvailable,
+            busy = state.backupBusy,
             onExport = onExportBackup,
             onRestore = onRestoreBackup,
             onDismiss = { showBackup = false },

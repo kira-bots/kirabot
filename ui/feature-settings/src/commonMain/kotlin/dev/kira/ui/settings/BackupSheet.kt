@@ -20,6 +20,7 @@ import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
@@ -90,6 +91,7 @@ internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Mod
 internal fun BackupSheet(
     status: SettingsStatus?,
     backupAvailable: Boolean,
+    busy: Boolean,
     onExport: (String) -> Unit,
     onRestore: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -112,19 +114,21 @@ internal fun BackupSheet(
                 leadingIcon = KiraIconKind.LOCK,
                 singleLine = true,
                 password = true,
+                enabled = !busy,
                 inputModifier = Modifier.testTag("settings.backup.passphrase"),
             )
             backupStatus?.let { SettingsStatusPill(it, modifier = Modifier.testTag("settings.backup.status")) }
+            if (busy) KiraProgress()
             KiraButton(
                 text = stringResource(Res.string.backup_export),
                 onClick = { onExport(passphrase) },
-                enabled = passphrase.isNotEmpty(),
+                enabled = passphrase.isNotEmpty() && !busy,
                 modifier = Modifier.fillMaxWidth().testTag("settings.backup.export"),
             )
             KiraButton(
                 text = stringResource(Res.string.backup_restore),
                 onClick = { onRestore(passphrase) },
-                enabled = passphrase.isNotEmpty() && backupAvailable,
+                enabled = passphrase.isNotEmpty() && backupAvailable && !busy,
                 style = KiraButtonStyle.Secondary,
                 modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore"),
             )

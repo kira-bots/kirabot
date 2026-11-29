@@ -33,7 +33,7 @@ import platform.UIKit.UIViewController
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
-fun MainViewController(showGallery: Boolean = false): UIViewController {
+fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = false): UIViewController {
     startKiraOnce(
         PlatformServices(
             driverFactory = NativeEncryptedDriverFactory(),
@@ -64,6 +64,7 @@ fun MainViewController(showGallery: Boolean = false): UIViewController {
         }
         KiraApp(
             showGallery = showGallery,
+            seedPopulated = seedPopulated,
             onDarkThemeChanged = { dark ->
                 val style = if (dark) {
                     UIUserInterfaceStyle.UIUserInterfaceStyleDark

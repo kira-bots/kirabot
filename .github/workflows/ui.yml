@@ -216,7 +216,7 @@ jobs:
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
-            nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
+            SIMCTL_CHILD_KIRA_UITEST_SEED=1 nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
               > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
             sleep 3
             open -a Simulator || true

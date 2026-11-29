@@ -4,17 +4,8 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Capture the home screen and floating navigation on iPhone.",
+      "summary": "Capture the populated chat and floating navigation on iPhone.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
-    },
-    {
-      "summary": "Open the platform menu from the iPhone header.",
-      "action": {"selector": {"label": "More options", "visible": true}},
-      "expect": {"element": {"selector": {"label": "Load sample workspace", "visible": true}, "state": "present"}, "timeout_ms": 10000}
-    },
-    {
-      "summary": "Load the real encrypted sample workspace from the menu.",
-      "action": {"selector": {"label": "Load sample workspace", "visible": true}}
     },
     {
       "summary": "Open Memory using its accessible tab label.",

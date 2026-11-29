@@ -22,6 +22,8 @@ R2 builds directly on R1's store, event log, effect broker and orchestrator. Bui
 4. The physical-device rows in [r1-device-matrix.md](../qualification/r1-device-matrix.md) are signed off by the owner on real hardware.
 5. The owner explicitly authorizes R2 implementation (CLAUDE.md: R2–R4 need approval).
 
+Status update, 2026-11-29: the other agent closed #1–#31 and #34 by `cfb6ee8`. A targeted re-check confirmed the code changes for #17, #19, #23 and #34. It also found that #18's retrieval and the space isolation are not wired in the app (#35, high: an isolated space receives personal memories). Items 1–3 of this gate therefore still need #35, #36 and #37 resolved or moved to R1.1 with a written reason, plus semantic UI evidence on iOS and macOS ([PR #38](https://github.com/kira-bots/kirabot/pull/38)).
+
 ## 2. R1.1 closure milestone (prerequisite, part of R1)
 
 This is not R2 work. It is the remaining R1 work, ordered so that R2 inherits a sound base. Each item names its issue.
@@ -37,6 +39,7 @@ This is not R2 work. It is the remaining R1 work, ordered so that R2 inherits a 
 | 7 | Privacy: event log content, backup completeness, memory extraction | #13, #14, #29 |
 | 8 | Platform: real notifier, scheduler, calendar, audio, share-in; LAN servers; release packaging | #10, #22, #23, #30 |
 | 9 | Evidence: honest status docs, real red-team and live suites, signed release builds | #1, #3, #6, #16, #31 |
+| 10 | Found after the 2026-11-29 fixes: memory isolation and retrieval wiring, desktop accessibility (Windows Access Bridge, Linux limits), store-open failure handling | #35, #36, #37 |
 
 Item 7 matters most for R2, because R2 replicates the event log (§5.2). The event log must hold no plaintext user content, or must hold it encrypted per space, **before** it becomes a replication stream (#29).
 

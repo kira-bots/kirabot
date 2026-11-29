@@ -5,14 +5,14 @@ Owner: Sol 6.2 (lead) · Date: 2026-11-29 (Africa/Cairo) · Status: In review. C
 This report records what the R1 app was shown to do through its real UI, driven by [ui-test-actions](https://github.com/ui-test-actions/ui-test-actions) on GitHub-hosted runners. It also records what is proven only below the UI, and what is not proven. It supplements [r1-report.md](r1-report.md) and the [physical-device matrix](r1-device-matrix.md).
 
 **Bottom line:** R1 is **not fully qualified**.
-- **Shown working:** the chat, model selection, chat management, search, memory, reminders and encrypted backup paths work end to end on the Android emulator. The model picker and chat management are partly exercised on macOS and Windows, and model selection on the iOS simulator.
+- **Shown working:** the chat, model selection, chat management, search, memory, reminders and encrypted backup paths work end to end on the Android emulator. The model picker is partly exercised on macOS, Windows and Linux, and model selection on the iOS simulator.
 - **Not shown:**
   - voice on real audio hardware;
   - reminders firing with the app killed;
   - T3 against a real T3 server;
   - MCP against a real server;
   - the Anthropic, Gemini and OpenRouter APIs;
-  - Linux interaction;
+  - Linux beyond the model picker (no send, no settings flows);
   - every physical-device row.
 
 A green CI run is not, by itself, evidence that a feature works. Each claim below names the flow or test, the commit and the run.
@@ -26,7 +26,7 @@ All work is on branch `e2e/r1-qualification`, merged with the redesign branch `u
 | UI end to end | ui-test-actions **v4.4.0** (latest stable, released 2026-11-29) pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Earlier runs in this report used v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
 | Live provider | `live-openai.yml` (dispatch only, repository secret, cheap models). It runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. | ubuntu runner |
-| Unit, contract and red-team | `pr.yml`: 342 JVM tests in 41 modules plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
+| Unit, contract and red-team | `pr.yml`: 348 JVM tests in 41 modules plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
 | Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
@@ -44,11 +44,11 @@ Classification:
 
 | Target | Engine | Flows (steps) | Classification | Run |
 | --- | --- | --- | --- | --- |
-| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (49), gallery (22), streaming (18), picker (46), organize (34), workspace (69) | Interactive | ANDROID_RUN |
-| iOS simulator | AXe | smoke (10), tour (16), picker (44) | Interactive, except that selection state isn't exposed (see §6) | IOS_RUN |
+| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (54), gallery (28), streaming (20), picker (50), organize (35), workspace (89) | Interactive | ANDROID_RUN |
+| iOS simulator | AXe | smoke (10), tour (16), picker (45) | Interactive, except that selection state isn't exposed (see §6) | IOS_RUN |
 | macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | MACOS_RUN |
 | Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | WINDOWS_RUN |
-| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (6) | **Read-only.** Clicks in the chat pane miss (see §6). | LINUX_RUN |
+| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | LINUX_RUN |
 
 Each target's `initial.tree.json` and every flow's `report.json` are in the run's `ui-*` artifacts. Screenshots are kept as evidence of layout only, never of function.
 
@@ -83,10 +83,10 @@ Status per feature:
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | Chip in the chat header shows the current provider and model, or "Auto · <model>" | E2E, all five targets read it | Android and iOS `picker.yaml` ("Model: Auto · kira-fixture-alpha"); desktop and Linux `picker.yaml` |
-| Opens from the chat; sections for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenAI-compatible and local | E2E: Android, iOS, macOS, Windows | `picker.sheet`, `picker.section.*`. Linux read-only. |
+| Opens from the chat; sections for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenAI-compatible and local | E2E: all five targets | `picker.sheet`, `picker.section.*` on Android and iOS; desktop and Linux open it from the chip and read the OpenAI and Anthropic sections. |
 | Search; filters for vision, tools, reasoning, audio, long context and ready-only | E2E (search); Logic (filters) | Search in all four interactive picker flows. While searching, sections without a match are hidden (Android and iOS assert it). Filters in `ModelPickerTest`. Fixed in [#46](https://github.com/kira-bots/kirabot/issues/46): empty provider sections pushed the matches below the fold. |
 | Capability, availability and price indicators | E2E (visible); Logic (values) | Rows show the capability badges and price per 1M tokens from the signed catalog, plus availability pills ("Set up", "Not set up"). |
-| Unconfigured or unavailable providers explained, setup from the picker | E2E: Android, iOS, macOS, Windows | "Set up provider" opens the provider form. |
+| Unconfigured or unavailable providers explained, setup from the picker | E2E: Android, iOS, macOS, Windows, Linux | "Set up provider" opens the provider form. |
 | Models come from the catalog and live discovery, not a hard-coded list | E2E (fixture) and **live** | The fixture's `/v1/models` drives the list, and its embedding model is filtered out. Live: discovery listed 62 OpenAI chat models (§4). |
 | Manual choice is used for the request | E2E (fixture) and **live** | `check-fixture-log.py` proves the answer request used `kira-fixture-beta`. Live: the selector resolved the manual `gpt-5-nano`, which answered. |
 | Manual choice persists across navigation and restart | E2E, Android and iOS; live store reopen | `picker.yaml`; live §4 |
@@ -199,9 +199,9 @@ Upstream ui-test-actions reports (duplicate check done first):
 
 ## 6. Known limitations and open items
 
-1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)). Linux is read-only here, and Linux screen-reader support is not claimed.
+1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. With v4.4.0 clicks go through AT-SPI `Action.doAction` instead, and the Linux picker flow passes. Typing still needs a coordinate focus click, so the flow focuses the search field with an action click first. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)): the Java ATK Wrapper is a CI-only experiment, and Linux screen-reader support is not claimed.
 2. **iOS selection state.** AXe trees carry no element states, so on iOS the picker's selected row is verified through the chip label and the "Answered by" line, not a selected flag.
-3. **Desktop sends.** The macOS and Windows flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
+3. **Desktop sends.** The macOS, Windows and Linux flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
 4. **Not implemented:**
    - regenerate and edit-branch (C-07, #41);
    - saving an export or backup to a user-chosen file or another device (clipboard and app-private storage only);

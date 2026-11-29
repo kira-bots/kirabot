@@ -4,8 +4,50 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Capture a stable screenshot of the launched Kira shell (T-R1-PLAT-02 smoke launch). Semantic assertions for this target arrive with T-R1-CI-02.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
+      "summary": "The Kira shell is in the foreground (T-R1-PLAT-02 smoke launch).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat composer is reachable through the semantic tree.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The encrypted store opened: no store-failure banner is shown (keychain entitlement present).",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Encrypted store status"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture a stable screenshot as launch evidence.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
     }
   ]
 }

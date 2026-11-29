@@ -43,6 +43,24 @@ def best_effort_command(client, command: str, params: dict) -> dict:
         return {"ok": False, "command": command, "error": f"{type(error).__name__}: {error}"}
 
 
+def dismiss_runner_network_prompt(client, path: Path) -> None:
+    """Denies the hosted macOS runner's own "Allow Python to find devices on local networks?" prompt.
+
+    The prompt belongs to the runner's Python, not to Kira, and covers the app window (ui-test-actions
+    docs/mobile-lan.md). It is denied only when its text names local networks, so a Kira dialog is never touched.
+    """
+    # alert.present reports this host prompt with an empty title and message, so identify it by the tree text.
+    record = {
+        "present": best_effort_command(client, "alert.present", {}),
+        "tree": best_effort_command(client, "tree.snapshot", {"format": "compact"}),
+    }
+    tree_text = json.dumps(record["tree"], ensure_ascii=False).lower()
+    if '"present": true' in json.dumps(record["present"]).lower() and "devices on local networks" in tree_text:
+        record["deny"] = best_effort_command(client, "alert.deny", {})
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
+    save_json(path, record)
+
+
 def save_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -98,6 +116,8 @@ def main() -> int:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
         best_effort_command(client, "ui.settle", {"mode": "fast"})
+        if connection.get("target") == "macos":
+            dismiss_runner_network_prompt(client, args.evidence / "host-alert.json")
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
         last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
         for workflow in args.workflow:

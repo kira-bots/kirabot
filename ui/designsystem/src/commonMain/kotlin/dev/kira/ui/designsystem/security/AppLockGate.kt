@@ -1,16 +1,22 @@
 package dev.kira.ui.designsystem.security
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import dev.kira.ui.designsystem.components.KiraButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraAtmosphericCanvas
+import dev.kira.ui.designsystem.components.KiraAuraOrb
+import dev.kira.ui.designsystem.components.KiraHeroPillButton
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -68,12 +74,33 @@ fun KiraLockScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
-    Column(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).padding(KiraSpacing.xl).testTag("kira.lockscreen"),
-        verticalArrangement = Arrangement.spacedBy(KiraSpacing.l, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    KiraAtmosphericCanvas(
+        modifier = modifier.testTag("kira.lockscreen"),
+        centerGlow = true,
     ) {
-        Text(strings.lockedTitle, style = Kira.typography.display, color = Kira.colors.onSurface)
-        KiraButton(strings.unlock, onClick = onUnlock, modifier = Modifier.testTag("kira.unlock"))
+        Column(
+            modifier = Modifier.fillMaxSize().padding(KiraSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(KiraSpacing.l, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            KiraAuraOrb(size = 96.dp, active = false, showRings = true)
+            Text(
+                text = strings.lockedTitle,
+                style = Kira.typography.display.copy(fontWeight = FontWeight.Bold),
+                color = Kira.colors.onSurface,
+            )
+            Text(
+                text = "Your local encrypted vault is protected.",
+                style = Kira.typography.body,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            KiraHeroPillButton(
+                text = strings.unlock,
+                icon = KiraIconKind.LOCK,
+                onClick = onUnlock,
+                modifier = Modifier.testTag("kira.unlock"),
+            )
+        }
     }
 }

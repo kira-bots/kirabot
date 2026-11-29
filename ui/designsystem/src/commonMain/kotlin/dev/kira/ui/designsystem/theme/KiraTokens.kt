@@ -9,9 +9,9 @@ import kotlin.math.min
 import kotlin.math.pow
 
 /**
- * Kira color roles (UI plan §2). Text roles meet
- * WCAG AA (4.5:1) on both surfaces and `onSurface` meets AAA (7:1); `outline` meets the 3:1 non-text minimum.
- * [KiraContrastTest] enforces this for both palettes.
+ * Kira color roles — Obsidian Aurora (Dark) & Porcelain Iridescent (Light).
+ * Text roles meet WCAG AA (4.5:1) on both surfaces and `onSurface` meets AAA (7:1);
+ * `outline` meets the 3:1 non-text minimum. [KiraContrastTest] enforces this for both palettes.
  */
 @Immutable
 data class KiraColors(
@@ -28,43 +28,58 @@ data class KiraColors(
     val outline: Color,
     val scrim: Color,
     val isDark: Boolean,
-    val surfaceElevated: Color = if (isDark) Color(0xFF1B1F2C) else Color(0xFFFFFFFF),
-    val borderSubtle: Color = outline.copy(alpha = if (isDark) 0.22f else 0.18f),
+    val surfaceElevated: Color = if (isDark) Color(0xFF171B28) else Color(0xFFFFFFFF),
+    val borderSubtle: Color = outline.copy(alpha = if (isDark) 0.22f else 0.14f),
+    val glowPrimary: Color = if (isDark) Color(0xFF7B61FF) else Color(0xFF8B7BFF),
+    val glowSecondary: Color = if (isDark) Color(0xFF34D399) else Color(0xFF60B8FF),
+    val glowTertiary: Color = if (isDark) Color(0xFF38BDF8) else Color(0xFFD896FF),
+    val ctaSurface: Color = if (isDark) Color(0xFFFFFFFF) else Color(0xFF11131C),
+    val onCtaSurface: Color = if (isDark) Color(0xFF090A10) else Color(0xFFFFFFFF),
 ) {
     companion object {
         val Light = KiraColors(
-            surface = Color(0xFFF9FAFB),
-            surfaceVariant = Color(0xFFF1F3F7),
-            onSurface = Color(0xFF111318),
-            onSurfaceVariant = Color(0xFF4B5262),
-            primary = Color(0xFF4338CA),
+            surface = Color(0xFFF6F7FC),
+            surfaceVariant = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF0F1221),
+            onSurfaceVariant = Color(0xFF4F566B),
+            primary = Color(0xFF5B45E8),
             onPrimary = Color(0xFFFFFFFF),
-            accent = Color(0xFF0F766E),
-            success = Color(0xFF15803D),
-            warning = Color(0xFF92400E),
-            danger = Color(0xFFB91C1C),
-            outline = Color(0xFF6B7280),
+            accent = Color(0xFF0D7A64),
+            success = Color(0xFF147A40),
+            warning = Color(0xFF9A4A06),
+            danger = Color(0xFFC22030),
+            outline = Color(0xFF697288),
             scrim = Color(0x99000000),
             isDark = false,
             surfaceElevated = Color(0xFFFFFFFF),
-            borderSubtle = Color(0xFF111318).copy(alpha = 0.09f),
+            borderSubtle = Color(0xFF14182E).copy(alpha = 0.08f),
+            glowPrimary = Color(0xFF8B7BFF),
+            glowSecondary = Color(0xFF60B8FF),
+            glowTertiary = Color(0xFFD998FF),
+            ctaSurface = Color(0xFF11131C),
+            onCtaSurface = Color(0xFFFFFFFF),
         )
         val Dark = KiraColors(
-            surface = Color(0xFF0B0D12),
-            surfaceVariant = Color(0xFF141720),
-            onSurface = Color(0xFFF2F4F8),
-            onSurfaceVariant = Color(0xFF9CA3B5),
-            primary = Color(0xFF8B9AFF),
-            onPrimary = Color(0xFF0D154A),
-            accent = Color(0xFF38D9C0),
-            success = Color(0xFF4ADE80),
-            warning = Color(0xFFFBBF24),
-            danger = Color(0xFFF87171),
-            outline = Color(0xFF6E768A),
+            surface = Color(0xFF07080D),
+            surfaceVariant = Color(0xFF10131C),
+            onSurface = Color(0xFFF6F7FB),
+            onSurfaceVariant = Color(0xFFA0A8BE),
+            primary = Color(0xFF9B8CFF),
+            onPrimary = Color(0xFF0D0A24),
+            accent = Color(0xFF5EE8A8),
+            success = Color(0xFF52E59B),
+            warning = Color(0xFFFCC84B),
+            danger = Color(0xFFFF7A85),
+            outline = Color(0xFF6F7890),
             scrim = Color(0xB3000000),
             isDark = true,
-            surfaceElevated = Color(0xFF1B1F2C),
+            surfaceElevated = Color(0xFF171B28),
             borderSubtle = Color(0xFFFFFFFF).copy(alpha = 0.09f),
+            glowPrimary = Color(0xFF7B61FF),
+            glowSecondary = Color(0xFF34D399),
+            glowTertiary = Color(0xFF38BDF8),
+            ctaSurface = Color(0xFFFFFFFF),
+            onCtaSurface = Color(0xFF090A10),
         )
     }
 }
@@ -79,12 +94,12 @@ object KiraSpacing {
     val xxl: Dp = 32.dp
 }
 
-/** Corner radius scale 6/10/16/24. */
+/** Corner radius scale 8/14/22/28. */
 object KiraRadius {
-    val s: Dp = 6.dp
-    val m: Dp = 10.dp
-    val l: Dp = 16.dp
-    val xl: Dp = 24.dp
+    val s: Dp = 8.dp
+    val m: Dp = 14.dp
+    val l: Dp = 22.dp
+    val xl: Dp = 28.dp
 }
 
 /** Motion durations in milliseconds. With reduced motion, movement becomes a fade of [short]. */

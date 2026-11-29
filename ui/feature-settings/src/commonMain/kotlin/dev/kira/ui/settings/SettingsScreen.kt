@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,9 +22,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.components.KiraButton
-import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraExploreRow
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSectionHeader
@@ -46,7 +46,7 @@ data class EgressRowUi(
 
 @Immutable
 data class SettingsScreenState(
-    val appVersion: String = "1.0.0-rc.1",
+    val appVersion: String = "1.0.0-rc.2",
     val darkTheme: Boolean = true,
     val appLockEnabled: Boolean = false,
     val quietHoursEnabled: Boolean = false,
@@ -54,7 +54,7 @@ data class SettingsScreenState(
     val statusMessage: String? = null,
 )
 
-/** Flagship grouped Settings, Privacy audit view ("Where did my data go?"), backup, diagnostics & MCP (T-R1-CORE-06). */
+/** Glassmorphic Settings, Privacy audit view ("Where did my data go?"), backup, diagnostics & MCP (T-R1-CORE-06). */
 @Composable
 fun SettingsScreen(
     state: SettingsScreenState,
@@ -70,13 +70,18 @@ fun SettingsScreen(
 ) {
     val strings = LocalKiraStrings.current
     val lang = LocalKiraLanguage.current
+    val colors = Kira.colors
+
     Box(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("settings.root"),
+        modifier = modifier.fillMaxSize().testTag("settings.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().widthIn(max = 820.dp).padding(KiraSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(KiraSpacing.l),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 820.dp)
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 KiraSectionHeader(
@@ -90,7 +95,7 @@ fun SettingsScreen(
             }
             item {
                 KiraCard {
-                    Text("Appearance & Language", style = Kira.typography.title, color = Kira.colors.onSurface)
+                    Text("Appearance & Language", style = Kira.typography.title, color = colors.onSurface)
                     KiraSegmentedControl(
                         options = listOf("English", "العربية (RTL)"),
                         selectedIndex = if (lang == KiraLanguage.EN) 0 else 1,
@@ -98,19 +103,19 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     SettingsToggleRow(
-                        title = "Dark theme",
-                        subtitle = "Obsidian dark canvas optimized for focus",
+                        title = "Obsidian dark theme",
+                        subtitle = "Deep carbon canvas with aurora highlights",
                         checked = state.darkTheme,
                         onCheckedChange = onToggleDarkTheme,
                     )
-                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(colors.borderSubtle))
                     SettingsToggleRow(
                         title = "Biometric app lock",
                         subtitle = "Require Face ID, Touch ID, or device unlock on resume",
                         checked = state.appLockEnabled,
                         onCheckedChange = onToggleAppLock,
                     )
-                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(colors.borderSubtle))
                     SettingsToggleRow(
                         title = "Quiet hours",
                         subtitle = "Mute non-urgent reminder nudges overnight",
@@ -120,34 +125,58 @@ fun SettingsScreen(
                 }
             }
             item {
-                KiraCard {
-                    Text("Integrations, Backup & Diagnostics", style = Kira.typography.title, color = Kira.colors.onSurface)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Manage MCP tool servers, create Argon2id + XChaCha20-Poly1305 encrypted backups, or export fail-closed redacted diagnostics.",
-                        style = Kira.typography.caption,
-                        color = Kira.colors.onSurfaceVariant,
+                        text = "Tools & Vault",
+                        style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                        KiraButton(strings.mcpTitle, onClick = onOpenMcp, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("settings.mcp"))
-                        KiraButton(strings.backupTitle, onClick = onExportBackup, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("settings.backup"))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                        KiraButton(strings.diagnosticsTitle, onClick = onExportDiagnostics, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("settings.diagnostics"))
-                        KiraButton(strings.galleryLabel, onClick = onOpenGallery, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("settings.gallery"))
-                    }
+                    KiraExploreRow(
+                        title = strings.mcpTitle,
+                        subtitle = "Manage MCP servers, tool policies & drift pinning",
+                        icon = KiraIconKind.MCP,
+                        accentColor = colors.primary,
+                        onClick = onOpenMcp,
+                        modifier = Modifier.testTag("settings.mcp"),
+                    )
+                    KiraExploreRow(
+                        title = strings.backupTitle,
+                        subtitle = "Argon2id + XChaCha20-Poly1305 encrypted snapshot",
+                        icon = KiraIconKind.LOCK,
+                        accentColor = colors.accent,
+                        onClick = onExportBackup,
+                        modifier = Modifier.testTag("settings.backup"),
+                    )
+                    KiraExploreRow(
+                        title = strings.diagnosticsTitle,
+                        subtitle = "Fail-closed redacted bundle (zero secrets or content)",
+                        icon = KiraIconKind.SHIELD,
+                        accentColor = colors.glowTertiary,
+                        onClick = onExportDiagnostics,
+                        modifier = Modifier.testTag("settings.diagnostics"),
+                    )
+                    KiraExploreRow(
+                        title = strings.galleryLabel,
+                        subtitle = "Inspect adaptive components, RTL & contrast",
+                        icon = KiraIconKind.LAYERS,
+                        accentColor = colors.warning,
+                        onClick = onOpenGallery,
+                        modifier = Modifier.testTag("settings.gallery"),
+                    )
                 }
             }
             item {
                 KiraSectionHeader(
                     strings.privacyViewTitle,
-                    subtitle = "Live allowlisted egress audit log (metadata only, zero request or response bodies)",
+                    subtitle = "Live allowlisted egress audit log (metadata only, zero bodies)",
                     icon = KiraIconKind.SHIELD,
                 )
             }
             if (state.egressLog.isEmpty()) {
                 item {
                     KiraCard {
-                        Text("No outbound network requests recorded yet.", style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+                        Text("No outbound network requests recorded yet.", style = Kira.typography.body, color = colors.onSurfaceVariant)
                     }
                 }
             } else {
@@ -165,11 +194,12 @@ fun SettingsScreen(
                         Text(
                             row.origin,
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
-                            color = Kira.colors.onSurfaceVariant,
+                            color = colors.onSurfaceVariant,
                         )
                     }
                 }
             }
+            item { Spacer(Modifier.height(8.dp)) }
         }
     }
 }

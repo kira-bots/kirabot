@@ -132,6 +132,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Turn the switch on through its checked state, not a coordinate tap.",
       "action": {
         "command": "element.toggle",
@@ -161,6 +171,16 @@
           "selector": {
             "resource_id": "gallery.dialog.open"
           }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
         }
       }
     },
@@ -224,6 +244,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Ensure the sheet trigger is visible.",
       "action": {
         "command": "element.scroll_into_view",
@@ -231,6 +261,16 @@
           "selector": {
             "resource_id": "gallery.sheet.open"
           }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
         }
       }
     },
@@ -285,6 +325,16 @@
           },
           "direction": "up",
           "max_scrolls": 20
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
         }
       }
     },

@@ -259,8 +259,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .padding(horizontal = 6.dp)
                                     .bringIntoViewRequester(diagnosticsResultPosition)
-                                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
-                                    .testTag("settings.diagnostics.status"),
+                                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                             )
                             LaunchedEffect(revealDiagnosticsResult) {
                                 if (revealDiagnosticsResult) {

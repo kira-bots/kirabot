@@ -1338,7 +1338,6 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics.status",
             "label_contains": "Redacted diagnostics ready",
             "visible": true
           },

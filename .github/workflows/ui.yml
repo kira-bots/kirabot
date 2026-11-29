@@ -225,8 +225,13 @@ jobs:
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
+      - name: Start the model picker provider fixture
+        run: |
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml
+        id: ios_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
         with:
@@ -235,7 +240,7 @@ jobs:
           ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "15"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
@@ -249,6 +254,9 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -260,6 +268,8 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-provider-fixture.log
+            ${{ runner.temp }}/kira-provider-requests.jsonl
           retention-days: 14
 
   desktop:

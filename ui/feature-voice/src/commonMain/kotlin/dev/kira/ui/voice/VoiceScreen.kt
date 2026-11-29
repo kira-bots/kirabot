@@ -1,9 +1,7 @@
 package dev.kira.ui.voice
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,12 +18,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +33,9 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.KiraVoiceVisualizer
+import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -55,11 +52,11 @@ data class VoiceScreenState(
 )
 
 /**
- * Focused, practical Live Voice experience (T-R1-UI-08):
- * - Restrained warm-amber [KiraVoiceVisualizer] (calm resting ring when Idle; luminous pulse only when active).
- * - Honest state feedback (Idle, Connecting, Listening, Thinking, Speaking, Paused, Reconnecting, Error).
- * - Generous, readable scrollable live transcript pane.
- * - Ergonomic Start / Interrupt / End controls.
+ * State-responsive Live Voice experience (T-R1-UI-08):
+ * - Idle: calm, centered focus with Cobalt [KiraVoiceVisualizer], concise introduction, and Start CTA
+ *   (no huge empty transcript box!).
+ * - Active: compact visualizer + live state/mic/cost pills + expanded scrollable live transcript +
+ *   ergonomic Interrupt & End controls.
  */
 @Composable
 fun VoiceScreen(
@@ -71,51 +68,63 @@ fun VoiceScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     val colors = Kira.colors
     val normalizedState = state.sessionState.trim().lowercase()
     val isSpeaking = state.active && normalizedState.contains("speak")
+    val showExpandedTranscript = state.active || state.captionsText.isNotBlank()
 
     val (headline, guidance, statusTone) = when {
         normalizedState.contains("error") || normalizedState.contains("fail") -> Triple(
-            "Connection issue",
-            "Check your voice provider in Settings and try again.",
+            if (isAr) "مشكلة في الاتصال" else "Connection issue",
+            if (isAr) "تحقّق من مزوّد الصوت في الإعدادات وحاول مجدداً." else "Check your voice provider in Settings and try again.",
             KiraPillTone.DANGER,
         )
         normalizedState.contains("reconnect") -> Triple(
-            "Reconnecting…",
-            "Restoring your voice session.",
+            if (isAr) "إعادة الاتصال…" else "Reconnecting…",
+            if (isAr) "جارٍ استعادة الجلسة الصوتية." else "Restoring your voice session.",
             KiraPillTone.WARNING,
         )
         normalizedState.contains("connect") -> Triple(
-            "Connecting…",
-            "Opening a secure voice channel.",
+            if (isAr) "جارٍ الاتصال…" else "Connecting…",
+            if (isAr) "فتح قناة صوتية آمنة." else "Opening a secure voice channel.",
             KiraPillTone.ACCENT,
         )
         normalizedState.contains("think") -> Triple(
-            "Thinking…",
-            "Preparing a response.",
+            if (isAr) "جارٍ التفكير…" else "Thinking…",
+            if (isAr) "يتم تجهيز الرد." else "Preparing a response.",
             KiraPillTone.ACCENT,
         )
         normalizedState.contains("speak") -> Triple(
-            "Speaking",
-            "Tap Interrupt anytime to jump in.",
+            if (isAr) "يتحدث الآن" else "Speaking",
+            if (isAr) "اضغط مقاطعة في أي لحظة للحديث." else "Tap Interrupt anytime to jump in.",
             KiraPillTone.ACCENT,
         )
         normalizedState.contains("pause") || normalizedState.contains("mute") -> Triple(
-            "Paused",
-            "Microphone is muted.",
+            if (isAr) "متوقف مؤقتاً" else "Paused",
+            if (isAr) "الميكروفون مكتوم." else "Microphone is muted.",
             KiraPillTone.WARNING,
         )
         state.active || normalizedState.contains("listen") -> Triple(
-            "Listening",
-            "Speak naturally. Tap Interrupt or End anytime.",
+            if (isAr) "أستمع إليك" else "Listening",
+            if (isAr) "تحدث بشكل طبيعي. يمكنك المقاطعة أو الإنهاء بأي وقت." else "Speak naturally. Tap Interrupt or End anytime.",
             KiraPillTone.SUCCESS,
         )
         else -> Triple(
-            "Voice session idle",
-            "Tap Start voice to begin a live conversation.",
+            if (isAr) "المحادثة الصوتية" else "Live voice",
+            if (isAr) "تحدث مع كيرا بصوت طبيعي مع نص مباشر ومقاطعة فورية." else "Speak naturally with live captions and hands-free interruption.",
             KiraPillTone.NEUTRAL,
         )
+    }
+
+    val localizedStateBadge = when {
+        !isAr -> state.sessionState.ifBlank { "Idle" }
+        normalizedState.contains("listen") -> "يستمع"
+        normalizedState.contains("speak") -> "يتحدث"
+        normalizedState.contains("connect") -> "يتصل"
+        normalizedState.contains("think") -> "يفكر"
+        normalizedState.contains("error") -> "خطأ"
+        else -> "غير نشط"
     }
 
     Column(
@@ -125,7 +134,7 @@ fun VoiceScreen(
             .testTag("voice.root"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Minimal top chrome: Back + Title + Session cost
+        // Minimal top chrome
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -140,9 +149,9 @@ fun VoiceScreen(
             ) {
                 KiraCircleIconButton(
                     icon = KiraIconKind.BACK,
-                    contentDescriptionText = "Back",
+                    contentDescriptionText = if (isAr) "رجوع" else "Back",
                     onClick = onClose,
-                    sizeDp = 32,
+                    sizeDp = 34,
                     modifier = Modifier.testTag("voice.close"),
                 )
                 Text(
@@ -157,7 +166,7 @@ fun VoiceScreen(
             ) {
                 if (state.micActive) {
                     KiraStatusPill(
-                        text = "Mic live",
+                        text = if (isAr) "الميكروفون نشط" else "Mic live",
                         tone = KiraPillTone.DANGER,
                         showDot = true,
                     )
@@ -171,22 +180,20 @@ fun VoiceScreen(
         }
         KiraDivider()
 
-        // Main focused column: Visualizer + Honest State + Generous Transcript + Ergonomic Controls
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = KiraSpacing.xl, vertical = KiraSpacing.m),
+                .padding(horizontal = KiraSpacing.xl, vertical = KiraSpacing.l),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Subtle route metadata line
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 KiraStatusPill(
-                    text = state.sessionState.ifBlank { "Idle" },
+                    text = localizedStateBadge,
                     tone = statusTone,
                     showDot = state.active,
                 )
@@ -199,81 +206,116 @@ fun VoiceScreen(
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
-
-            KiraVoiceVisualizer(
-                active = state.active,
-                speaking = isSpeaking,
-                size = 104.dp,
-                modifier = Modifier.testTag("voice.orb"),
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text = headline,
-                style = Kira.typography.display,
-                color = colors.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = guidance,
-                style = Kira.typography.caption,
-                color = colors.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 320.dp),
-            )
-
-            Spacer(Modifier.height(18.dp))
-
-            // Generous readable scrollable live transcript pane
-            KiraCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .testTag("voice.captions"),
-                containerColor = colors.surfaceVariant,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = strings.captionsLabel,
-                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.onSurfaceVariant,
-                    )
-                    if (state.active) {
-                        Text(
-                            text = "Live",
-                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                            color = colors.primary,
-                        )
-                    }
-                }
-                KiraDivider()
-                Column(
+            if (showExpandedTranscript) {
+                // Active / populated transcript layout
+                Spacer(Modifier.height(10.dp))
+                KiraVoiceVisualizer(
+                    active = state.active,
+                    speaking = isSpeaking,
+                    size = 80.dp,
+                    modifier = Modifier.testTag("voice.orb"),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = headline,
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = guidance,
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(14.dp))
+                KiraCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .testTag("voice.captions"),
+                    containerColor = colors.surfaceVariant,
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = strings.captionsLabel,
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.onSurfaceVariant,
+                        )
+                        if (state.active) {
+                            KiraStatusPill(
+                                text = if (isAr) "مباشر" else "Live",
+                                tone = KiraPillTone.ACCENT,
+                                showDot = true,
+                            )
+                        }
+                    }
+                    KiraDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = state.captionsText.ifBlank {
+                                if (isAr) "تحدث الآن — سيظهر النص المباشر هنا." else "Listening — live captions will appear here as you speak."
+                            },
+                            style = Kira.typography.body,
+                            color = if (state.captionsText.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                        )
+                    }
+                }
+            } else {
+                // Calm, balanced Idle state — no oversized empty transcript panel
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    KiraVoiceVisualizer(
+                        active = false,
+                        speaking = false,
+                        size = 112.dp,
+                        modifier = Modifier.testTag("voice.orb"),
+                    )
+                    Spacer(Modifier.height(14.dp))
                     Text(
-                        text = state.captionsText.ifBlank {
-                            "Live transcript appears here once a voice session starts. External actions still ask for your approval."
-                        },
+                        text = headline,
+                        style = Kira.typography.display,
+                        color = colors.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = guidance,
                         style = Kira.typography.body,
-                        color = if (state.captionsText.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 320.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = if (isAr) {
+                            "تتطلب الإجراءات الخارجية موافقتك الصريحة دائماً."
+                        } else {
+                            "Live transcript appears automatically once you start. External actions still require approval."
+                        },
+                        style = Kira.typography.caption,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 300.dp).testTag("voice.captions"),
                     )
                 }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // Ergonomic primary controls
             if (state.active) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -283,10 +325,13 @@ fun VoiceScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(999.dp))
+                            .kiraClickable(
+                                shape = RoundedCornerShape(999.dp),
+                                role = Role.Button,
+                                contentDescriptionText = if (isAr) "مقاطعة" else "Interrupt",
+                                onClick = onBargeIn,
+                            )
                             .background(colors.surfaceElevated)
-                            .clickable(onClick = onBargeIn)
-                            .semantics { role = Role.Button; contentDescription = "Interrupt" }
                             .testTag("voice.bargein")
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -294,7 +339,7 @@ fun VoiceScreen(
                     ) {
                         KiraVectorIcon(kind = KiraIconKind.MUTE, tint = colors.onSurface, size = 16.dp)
                         Text(
-                            text = "Interrupt",
+                            text = if (isAr) "مقاطعة" else "Interrupt",
                             style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.onSurface,
                         )
@@ -302,20 +347,23 @@ fun VoiceScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(999.dp))
+                            .kiraClickable(
+                                shape = RoundedCornerShape(999.dp),
+                                role = Role.Button,
+                                contentDescriptionText = strings.endVoice,
+                                onClick = onEndSession,
+                            )
                             .background(colors.danger)
-                            .clickable(onClick = onEndSession)
-                            .semantics { role = Role.Button; contentDescription = strings.endVoice }
                             .testTag("voice.end")
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        KiraVectorIcon(kind = KiraIconKind.STOP, tint = colors.onPrimary, size = 15.dp)
+                        KiraVectorIcon(kind = KiraIconKind.STOP, tint = colors.surface, size = 15.dp)
                         Text(
                             text = strings.endVoice,
                             style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onPrimary,
+                            color = colors.surface,
                         )
                     }
                 }

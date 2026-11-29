@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
@@ -37,6 +36,8 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -68,12 +69,7 @@ data class MemoryScreenState(
     val pendingApprovals: List<PendingApprovalUi> = emptyList(),
 )
 
-/**
- * Clean personal Memory & Approvals hub (T-R1-UI-06):
- * - Plain human language (no database/vector jargon).
- * - Category filter chips for saved memories.
- * - Borderless rows with subtle hairlines instead of heavy repeated cards.
- */
+/** Clean personal Memory & Approvals hub with full English/Arabic localization (T-R1-UI-06). */
 @Composable
 fun MemoryScreen(
     state: MemoryScreenState,
@@ -85,6 +81,7 @@ fun MemoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     var categoryFilter by rememberSaveable { mutableStateOf("all") }
 
     val filteredMemories = state.activeMemories.filter { mem ->
@@ -111,33 +108,37 @@ fun MemoryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     KiraSectionHeader(
                         title = strings.memoryTitle,
-                        subtitle = "What Kira remembers for you — stored locally and removable anytime",
+                        subtitle = if (isAr) {
+                            "ما يتذكره كيرا عنك — محفوظ محلياً ويمكن حذفه بأي وقت"
+                        } else {
+                            "What Kira remembers for you — stored locally and removable anytime"
+                        },
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             KiraChip(
-                                label = "All (${state.activeMemories.size})",
+                                label = if (isAr) "الكل (${state.activeMemories.size})" else "All (${state.activeMemories.size})",
                                 selected = categoryFilter == "all",
                                 onClick = { categoryFilter = "all" },
                             )
                         }
                         item {
                             KiraChip(
-                                label = "Preferences",
+                                label = if (isAr) "التفضيلات" else "Preferences",
                                 selected = categoryFilter == "preference",
                                 onClick = { categoryFilter = "preference" },
                             )
                         }
                         item {
                             KiraChip(
-                                label = "Facts",
+                                label = if (isAr) "الحقائق" else "Facts",
                                 selected = categoryFilter == "fact",
                                 onClick = { categoryFilter = "fact" },
                             )
                         }
                         item {
                             KiraChip(
-                                label = "Commitments",
+                                label = if (isAr) "الالتزامات" else "Commitments",
                                 selected = categoryFilter == "commitment",
                                 onClick = { categoryFilter = "commitment" },
                             )
@@ -149,8 +150,8 @@ fun MemoryScreen(
             if (state.pendingApprovals.isNotEmpty()) {
                 item {
                     KiraSectionHeader(
-                        title = "Pending approvals",
-                        subtitle = "External actions waiting for your explicit sign-off",
+                        title = if (isAr) "موافقات بانتظارك" else "Pending approvals",
+                        subtitle = if (isAr) "إجراءات خارجية تتطلب موافقتك الصريحة" else "External actions waiting for your explicit sign-off",
                     )
                 }
                 items(state.pendingApprovals, key = { "appr:${it.effectId}" }) { appr ->
@@ -172,7 +173,7 @@ fun MemoryScreen(
                 item {
                     KiraSectionHeader(
                         title = strings.memoryPendingTitle,
-                        subtitle = "Confirm details Kira noticed before saving them",
+                        subtitle = if (isAr) "راجع التفاصيل قبل حفظها في الذاكرة" else "Confirm details Kira noticed before saving them",
                     )
                 }
                 items(state.pendingConfirmations, key = { "pend:${it.id}" }) { mem ->
@@ -182,7 +183,7 @@ fun MemoryScreen(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KiraStatusPill(mem.type, tone = KiraPillTone.WARNING, showDot = true)
-                            if (mem.sensitive) KiraStatusPill("Sensitive", tone = KiraPillTone.DANGER)
+                            if (mem.sensitive) KiraStatusPill(if (isAr) "حسّاس" else "Sensitive", tone = KiraPillTone.DANGER)
                         }
                         Text(mem.displayText, style = Kira.typography.body, color = Kira.colors.onSurface)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -204,11 +205,19 @@ fun MemoryScreen(
             if (filteredMemories.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = if (state.activeMemories.isEmpty()) "Nothing saved yet" else "No matches in this category",
-                        subtitle = if (state.activeMemories.isEmpty()) {
-                            "Preferences, facts, and commitments from your conversations will appear here — organized per space."
+                        title = if (state.activeMemories.isEmpty()) {
+                            if (isAr) "لا توجد ذكريات محفوظة بعد" else "Nothing saved yet"
                         } else {
-                            "Switch back to All to see everything Kira remembers."
+                            if (isAr) "لا توجد عناصر في هذا التصنيف" else "No matches in this category"
+                        },
+                        subtitle = if (state.activeMemories.isEmpty()) {
+                            if (isAr) {
+                                "ستظهر هنا التفضيلات والحقائق والالتزامات المستخلصة من محادثاتك."
+                            } else {
+                                "Preferences, facts, and commitments from your conversations will appear here."
+                            }
+                        } else {
+                            if (isAr) "اختر الكل لعرض جميع الذكريات المحفوظة." else "Switch back to All to see everything Kira remembers."
                         },
                         icon = KiraIconKind.MEMORY,
                     )

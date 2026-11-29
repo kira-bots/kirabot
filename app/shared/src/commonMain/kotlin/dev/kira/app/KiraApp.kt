@@ -1,7 +1,6 @@
 package dev.kira.app
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,23 +27,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.currentKiraKoinOrNull
 import dev.kira.ui.chat.ChatScreen
-import dev.kira.ui.designsystem.components.KiraBottomNavItem
+import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
+import dev.kira.ui.designsystem.components.KiraFloatingNavBar
 import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
+import dev.kira.ui.designsystem.components.KiraNavDestination
 import dev.kira.ui.designsystem.components.KiraNavItem
+import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
+import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.gallery.ComponentGallery
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
 import dev.kira.ui.designsystem.security.KiraLockScreen
@@ -63,26 +73,28 @@ import dev.kira.ui.voice.VoiceScreen
  * Root adaptive Kira R1 application shell backed by [KiraAppController] and the live encrypted
  * [KiraStore] (T-R1-UI-03..12).
  *
- * Redesigned Information Architecture:
- * - Mobile (< 720dp): 4 primary bottom-bar destinations (`Chats`, `Memory`, `Agents`, `Inbox`),
- *   zero overflow/clipping. Search and Settings live cleanly in the slim 48dp top bar; Voice opens
- *   directly from the chat composer as a focused full-screen experience; MCP tools live inside `Agents`
- *   (and Settings).
- * - Desktop (>= 720dp): True multi-pane workspace — left sidebar with New Chat, inline Search, live
- *   Recent Conversations list, Space switcher, and compact destination rail; spacious center canvas.
+ * - Mobile (< 720dp): Ultra-clean 2-icon top bar (Search + NativeCmpKit overflow menu) and the
+ *   signature floating charcoal pill navigation bar with vibrant cobalt active pill (Chats, Memory,
+ *   Agents, Inbox).
+ * - Desktop (>= 720dp): Full multi-pane workspace — left sidebar (New Chat, Search, Destinations,
+ *   live Recent Conversations) + spacious center canvas + collapsible right Context Inspector
+ *   (>= 920dp).
  */
 @Composable
 fun KiraApp(
     controller: KiraAppController? = remember { currentKiraKoinOrNull()?.let(::KiraAppController) },
     showGallery: Boolean = false,
+    seedPopulated: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
 ) {
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
-    var agentsSubTab by remember { mutableStateOf(0) } // 0 = T3 Workspaces, 1 = Connected Tools (MCP)
+    var agentsSubTab by remember { mutableStateOf(0) } // 0 = Workspaces, 1 = Tools
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showInspector by remember { mutableStateOf(true) }
 
-    LaunchedEffect(controller) {
-        controller?.start()
+    LaunchedEffect(controller, seedPopulated) {
+        controller?.start(seedPopulated = seedPopulated)
     }
     LaunchedEffect(ui.darkTheme) {
         onDarkThemeChanged?.invoke(ui.darkTheme)
@@ -91,6 +103,8 @@ fun KiraApp(
     KiraTheme(dark = ui.darkTheme) {
         ProvideKiraLocale(ui.language) {
             val strings = LocalKiraStrings.current
+            val lang = LocalKiraLanguage.current
+            val isAr = lang == KiraLanguage.AR
             val memoryNeedsAttention = ui.memory.pendingApprovals.isNotEmpty() || ui.memory.pendingConfirmations.isNotEmpty()
 
             when {
@@ -109,6 +123,7 @@ fun KiraApp(
                             .testTag("kira.root"),
                     ) {
                         val expanded = maxWidth >= 720.dp
+                        val canShowInspector = maxWidth >= 900.dp
                         val isSecondaryFullScreen = route is KiraRoute.Voice || route is KiraRoute.Search || route is KiraRoute.Settings
 
                         val bodyContent: @Composable (Modifier) -> Unit = { mod ->
@@ -121,7 +136,13 @@ fun KiraApp(
                                         onNewChat = { controller?.createNewChat() },
                                         onSend = { text -> controller?.sendMessageAsync(text) },
                                         onStop = { controller?.stopActiveTurn() },
-                                        onRetry = { controller?.retryLastTurn() },
+                                        onRetry = {
+                                            if (ui.chat.errorBanner != null && ui.chat.messages.isEmpty()) {
+                                                controller?.retryStorageInit()
+                                            } else {
+                                                controller?.retryLastTurn()
+                                            }
+                                        },
                                         onOpenVoice = { route = KiraRoute.Voice },
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenSearch = { route = KiraRoute.Search() },
@@ -221,17 +242,17 @@ fun KiraApp(
                         }
 
                         if (expanded) {
-                            // Desktop Multi-Pane Workspace: Sidebar (Conversations + Navigation) | Active Content Pane
+                            // True Multi-Pane Desktop Workspace: Left Sidebar | Active Canvas | Collapsible Context Inspector
                             Row(modifier = Modifier.fillMaxSize()) {
                                 Column(
                                     modifier = Modifier
-                                        .width(256.dp)
+                                        .width(252.dp)
                                         .fillMaxHeight()
                                         .background(Kira.colors.surfaceVariant)
                                         .padding(horizontal = 12.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    // Brand + quick actions
+                                    // Brand header
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -249,28 +270,27 @@ fun KiraApp(
                                                 modifier = Modifier.testTag("kira.placeholder"),
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            KiraCircleIconButton(
-                                                icon = KiraIconKind.PLUS,
-                                                contentDescriptionText = strings.newChat,
-                                                onClick = {
-                                                    controller?.createNewChat()
-                                                    route = KiraRoute.Chat()
-                                                },
-                                                sizeDp = 30,
-                                                modifier = Modifier.testTag("sidebar.new-chat"),
-                                            )
-                                            KiraCircleIconButton(
-                                                icon = if (ui.darkTheme) KiraIconKind.SUN else KiraIconKind.MOON,
-                                                contentDescriptionText = if (ui.darkTheme) "Light mode" else "Dark mode",
-                                                onClick = { controller?.setDarkTheme(!ui.darkTheme) },
-                                                sizeDp = 30,
-                                                modifier = Modifier.testTag("shell.theme"),
-                                            )
-                                        }
+                                        KiraCircleIconButton(
+                                            icon = if (ui.darkTheme) KiraIconKind.SUN else KiraIconKind.MOON,
+                                            contentDescriptionText = if (ui.darkTheme) "Light mode" else "Dark mode",
+                                            onClick = { controller?.setDarkTheme(!ui.darkTheme) },
+                                            sizeDp = 30,
+                                            modifier = Modifier.testTag("shell.theme"),
+                                        )
                                     }
 
-                                    // Inline search bar in desktop sidebar
+                                    // Prominent Cobalt New Chat pill CTA
+                                    KiraPrimaryPillButton(
+                                        text = strings.newChat,
+                                        icon = KiraIconKind.PLUS,
+                                        onClick = {
+                                            controller?.createNewChat()
+                                            route = KiraRoute.Chat()
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("sidebar.new-chat"),
+                                    )
+
+                                    // Inline search
                                     KiraTextField(
                                         value = ui.search.query,
                                         onValueChange = { q ->
@@ -287,7 +307,7 @@ fun KiraApp(
 
                                     if (ui.chat.spaceNames.size > 1) {
                                         KiraSegmentedControl(
-                                            options = ui.chat.spaceNames,
+                                            options = ui.chat.spaceNames.map { localizeSpaceName(it, isAr) },
                                             selectedIndex = ui.chat.spaceNames.indexOf(ui.chat.activeSpace).coerceAtLeast(0),
                                             onSelect = { idx -> controller?.selectSpace(ui.chat.spaceNames[idx]) },
                                             modifier = Modifier.fillMaxWidth(),
@@ -295,59 +315,8 @@ fun KiraApp(
                                         )
                                     }
 
-                                    // Live scrollable Recent Conversations in the sidebar
-                                    Text(
-                                        text = strings.tabChat,
-                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                        color = Kira.colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                    LazyColumn(
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        if (ui.chat.chats.isEmpty()) {
-                                            item {
-                                                Text(
-                                                    text = "No conversations yet",
-                                                    style = Kira.typography.caption,
-                                                    color = Kira.colors.onSurfaceVariant.copy(alpha = 0.7f),
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                        } else {
-                                            items(ui.chat.chats, key = { it.id }) { chat ->
-                                                val selected = route is KiraRoute.Chat && ui.chat.activeChatId == chat.id
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(if (selected) Kira.colors.surfaceElevated else Color.Transparent)
-                                                        .clickable {
-                                                            controller?.selectChat(chat.id)
-                                                            route = KiraRoute.Chat(chat.id)
-                                                        }
-                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(
-                                                        text = chat.title.ifBlank { "Untitled" },
-                                                        style = Kira.typography.label.copy(
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                        ),
-                                                        color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    KiraDivider()
-
-                                    // Compact secondary workspace destinations
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    // Primary destination rail with Cobalt active pills
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         KiraNavItem(
                                             label = strings.tabChat,
                                             icon = KiraIconKind.CHAT,
@@ -375,45 +344,191 @@ fun KiraApp(
                                             icon = KiraIconKind.INBOX,
                                             selected = route is KiraRoute.Inbox,
                                             onClick = { route = KiraRoute.Inbox() },
+                                            badge = if (ui.inbox.reminders.isNotEmpty()) "${ui.inbox.reminders.size}" else null,
                                             modifier = Modifier.testTag("nav.inbox"),
                                         )
-                                        KiraNavItem(
-                                            label = strings.tabVoice,
-                                            icon = KiraIconKind.VOICE,
-                                            selected = route is KiraRoute.Voice,
-                                            onClick = { route = KiraRoute.Voice },
-                                            modifier = Modifier.testTag("nav.voice"),
-                                        )
-                                        KiraNavItem(
-                                            label = strings.tabSettings,
+                                    }
+
+                                    KiraDivider()
+
+                                    // Scrollable Recent Conversations
+                                    Text(
+                                        text = if (isAr) "المحادثات الأخيرة" else "Recent conversations",
+                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Kira.colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                    )
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        if (ui.chat.chats.isEmpty()) {
+                                            item {
+                                                Text(
+                                                    text = if (isAr) "لا توجد محادثات بعد" else "No conversations yet",
+                                                    style = Kira.typography.caption,
+                                                    color = Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        } else {
+                                            items(ui.chat.chats, key = { it.id }) { chat ->
+                                                val selected = route is KiraRoute.Chat && ui.chat.activeChatId == chat.id
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .kiraClickable(
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            role = Role.Button,
+                                                            contentDescriptionText = chat.title,
+                                                            selectedState = selected,
+                                                            onClick = {
+                                                                controller?.selectChat(chat.id)
+                                                                route = KiraRoute.Chat(chat.id)
+                                                            },
+                                                        )
+                                                        .background(if (selected) Kira.colors.surfaceElevated else Color.Transparent)
+                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = localizeChatTitle(chat.title, isAr),
+                                                        style = Kira.typography.label.copy(
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        ),
+                                                        color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (chat.preview.isNotBlank()) {
+                                                        Text(
+                                                            text = chat.preview,
+                                                            style = Kira.typography.caption,
+                                                            color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    KiraDivider()
+
+                                    // Compact bottom utility links
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            KiraNavItem(
+                                                label = strings.tabVoice,
+                                                icon = KiraIconKind.VOICE,
+                                                selected = route is KiraRoute.Voice,
+                                                onClick = { route = KiraRoute.Voice },
+                                                modifier = Modifier.testTag("nav.voice"),
+                                            )
+                                        }
+                                        KiraCircleIconButton(
                                             icon = KiraIconKind.SETTINGS,
-                                            selected = route is KiraRoute.Settings,
+                                            contentDescriptionText = strings.settingsTitle,
                                             onClick = { route = KiraRoute.Settings },
+                                            active = route is KiraRoute.Settings,
+                                            sizeDp = 34,
                                             modifier = Modifier.testTag("nav.settings"),
                                         )
                                         if (showGallery) {
-                                            KiraNavItem(
-                                                label = strings.galleryLabel,
+                                            KiraCircleIconButton(
                                                 icon = KiraIconKind.LAYERS,
-                                                selected = false,
+                                                contentDescriptionText = strings.galleryLabel,
                                                 onClick = { route = KiraRoute.Gallery },
+                                                sizeDp = 34,
                                                 modifier = Modifier.testTag("kira.open-gallery"),
                                             )
                                         }
                                     }
                                 }
+
                                 Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Kira.colors.borderSubtle))
-                                bodyContent(Modifier.weight(1f).fillMaxHeight())
+
+                                // Center Active Content Pane + Desktop Workspace Header
+                                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .padding(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val activeTitle = when (route) {
+                                            is KiraRoute.Chat -> {
+                                                val currentChat = ui.chat.chats.firstOrNull { it.id == ui.chat.activeChatId }
+                                                localizeChatTitle(currentChat?.title ?: strings.tabChat, isAr)
+                                            }
+                                            is KiraRoute.Memory -> strings.memoryTitle
+                                            is KiraRoute.Machines -> strings.machinesTitle
+                                            KiraRoute.Mcp -> strings.mcpTitle
+                                            is KiraRoute.Inbox -> strings.inboxTitle
+                                            KiraRoute.Voice -> strings.voiceTitle
+                                            is KiraRoute.Search -> strings.tabSearch
+                                            KiraRoute.Settings -> strings.settingsTitle
+                                            else -> strings.appName
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = activeTitle,
+                                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Kira.colors.onSurface,
+                                            )
+                                            KiraStatusPill(
+                                                text = localizeSpaceName(ui.chat.activeSpace, isAr),
+                                                tone = KiraPillTone.NEUTRAL,
+                                            )
+                                        }
+                                        if (canShowInspector) {
+                                            KiraCircleIconButton(
+                                                icon = KiraIconKind.PANEL_RIGHT,
+                                                contentDescriptionText = if (isAr) "لوحة السياق" else "Toggle context panel",
+                                                onClick = { showInspector = !showInspector },
+                                                active = showInspector,
+                                                sizeDp = 30,
+                                                modifier = Modifier.testTag("desktop.inspector.toggle"),
+                                            )
+                                        }
+                                    }
+                                    KiraDivider()
+                                    bodyContent(Modifier.weight(1f).fillMaxWidth())
+                                }
+
+                                // Optional Right Context & Workspace Inspector on wide desktop windows
+                                if (canShowInspector && showInspector) {
+                                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Kira.colors.borderSubtle))
+                                    DesktopContextInspector(
+                                        ui = ui,
+                                        isAr = isAr,
+                                        onOpenSettings = { route = KiraRoute.Settings },
+                                        onOpenMemory = { route = KiraRoute.Memory },
+                                        onOpenAgents = { route = KiraRoute.Machines() },
+                                        onOpenInbox = { route = KiraRoute.Inbox() },
+                                        modifier = Modifier.width(236.dp).fillMaxHeight(),
+                                    )
+                                }
                             }
                         } else {
-                            // Mobile Shell: Slim 48dp Top Bar + Content + Compact 4-Destination Flush Bottom Bar
+                            // Mobile Shell: Simplified 2-Icon Top Bar + Content + Flagship Floating Cobalt Pill Nav Bar
                             Column(modifier = Modifier.fillMaxSize()) {
                                 if (route !is KiraRoute.Voice) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
-                                            .padding(horizontal = 12.dp),
+                                            .padding(horizontal = 14.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -424,9 +539,9 @@ fun KiraApp(
                                             if (isSecondaryFullScreen) {
                                                 KiraCircleIconButton(
                                                     icon = KiraIconKind.BACK,
-                                                    contentDescriptionText = "Back",
+                                                    contentDescriptionText = if (isAr) "رجوع" else "Back",
                                                     onClick = { route = KiraRoute.Chat() },
-                                                    sizeDp = 32,
+                                                    sizeDp = 34,
                                                     modifier = Modifier.testTag("shell.back"),
                                                 )
                                                 Text(
@@ -449,42 +564,84 @@ fun KiraApp(
                                             }
                                         }
 
+                                        // Clean 2-icon header: Search + NativeCmpKit Overflow Menu (⋯)
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             if (route !is KiraRoute.Search) {
                                                 KiraCircleIconButton(
                                                     icon = KiraIconKind.SEARCH,
                                                     contentDescriptionText = strings.tabSearch,
                                                     onClick = { route = KiraRoute.Search() },
-                                                    sizeDp = 34,
+                                                    sizeDp = 36,
                                                     modifier = Modifier.testTag("nav.search"),
                                                 )
                                             }
-                                            KiraCircleIconButton(
-                                                icon = if (ui.darkTheme) KiraIconKind.SUN else KiraIconKind.MOON,
-                                                contentDescriptionText = if (ui.darkTheme) "Light mode" else "Dark mode",
-                                                onClick = { controller?.setDarkTheme(!ui.darkTheme) },
-                                                sizeDp = 34,
-                                                modifier = Modifier.testTag("shell.theme"),
-                                            )
-                                            if (route !is KiraRoute.Settings) {
+                                            Box {
                                                 KiraCircleIconButton(
-                                                    icon = KiraIconKind.SETTINGS,
-                                                    contentDescriptionText = strings.settingsTitle,
-                                                    onClick = { route = KiraRoute.Settings },
-                                                    sizeDp = 34,
-                                                    modifier = Modifier.testTag("nav.settings"),
+                                                    icon = KiraIconKind.MORE,
+                                                    contentDescriptionText = if (isAr) "المزيد" else "More options",
+                                                    onClick = { showOverflowMenu = true },
+                                                    active = showOverflowMenu,
+                                                    sizeDp = 36,
+                                                    modifier = Modifier.testTag("shell.more"),
                                                 )
-                                            }
-                                            if (showGallery) {
-                                                KiraCircleIconButton(
-                                                    icon = KiraIconKind.LAYERS,
-                                                    contentDescriptionText = strings.galleryLabel,
-                                                    onClick = { route = KiraRoute.Gallery },
-                                                    sizeDp = 34,
-                                                    modifier = Modifier.testTag("kira.open-gallery"),
+                                                val menuItems = buildList {
+                                                    add(
+                                                        KiraMenuItem(
+                                                            title = strings.newChat,
+                                                            testTag = "menu.new-chat",
+                                                            onClick = {
+                                                                controller?.createNewChat()
+                                                                route = KiraRoute.Chat()
+                                                            },
+                                                        ),
+                                                    )
+                                                    add(
+                                                        KiraMenuItem(
+                                                            title = if (ui.darkTheme) {
+                                                                if (isAr) "المظهر الفاتح" else "Light mode"
+                                                            } else {
+                                                                if (isAr) "المظهر الداكن" else "Dark mode"
+                                                            },
+                                                            testTag = "shell.theme",
+                                                            onClick = { controller?.setDarkTheme(!ui.darkTheme) },
+                                                        ),
+                                                    )
+                                                    if (route !is KiraRoute.Settings) {
+                                                        add(
+                                                            KiraMenuItem(
+                                                                title = strings.settingsTitle,
+                                                                testTag = "nav.settings",
+                                                                onClick = { route = KiraRoute.Settings },
+                                                            ),
+                                                        )
+                                                    }
+                                                    if (showGallery) {
+                                                        add(
+                                                            KiraMenuItem(
+                                                                title = if (isAr) "بيانات تجريبية للمعاينة" else "Load sample workspace",
+                                                                testTag = "debug.seed-populated",
+                                                                onClick = {
+                                                                    controller?.seedPopulatedWorkspace()
+                                                                    route = KiraRoute.Chat()
+                                                                },
+                                                            ),
+                                                        )
+                                                        add(
+                                                            KiraMenuItem(
+                                                                title = strings.galleryLabel,
+                                                                testTag = "kira.open-gallery",
+                                                                onClick = { route = KiraRoute.Gallery },
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                                KiraMenu(
+                                                    expanded = showOverflowMenu,
+                                                    onDismiss = { showOverflowMenu = false },
+                                                    items = menuItems,
                                                 )
                                             }
                                         }
@@ -494,47 +651,43 @@ fun KiraApp(
 
                                 bodyContent(Modifier.weight(1f).fillMaxWidth())
 
-                                // Slim 4-destination bottom navigation (zero clipping, zero overflow, hidden in Voice)
+                                // Flagship Floating Cobalt-Pill Navigation Bar (matches reference design)
                                 if (!isSecondaryFullScreen) {
-                                    KiraDivider()
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(Kira.colors.surface)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        KiraBottomNavItem(
-                                            label = strings.tabChat,
-                                            icon = KiraIconKind.CHAT,
-                                            selected = route is KiraRoute.Chat,
-                                            onClick = { route = KiraRoute.Chat() },
-                                            modifier = Modifier.weight(1f).testTag("nav.chat"),
-                                        )
-                                        KiraBottomNavItem(
-                                            label = strings.tabMemory,
-                                            icon = KiraIconKind.MEMORY,
-                                            selected = route is KiraRoute.Memory,
-                                            onClick = { route = KiraRoute.Memory },
-                                            badgeDot = memoryNeedsAttention,
-                                            modifier = Modifier.weight(1f).testTag("nav.memory"),
-                                        )
-                                        KiraBottomNavItem(
-                                            label = strings.tabMachines,
-                                            icon = KiraIconKind.MACHINES,
-                                            selected = route is KiraRoute.Machines || route is KiraRoute.Mcp,
-                                            onClick = { route = KiraRoute.Machines() },
-                                            modifier = Modifier.weight(1f).testTag("nav.machines"),
-                                        )
-                                        KiraBottomNavItem(
-                                            label = strings.tabInbox,
-                                            icon = KiraIconKind.INBOX,
-                                            selected = route is KiraRoute.Inbox,
-                                            onClick = { route = KiraRoute.Inbox() },
-                                            modifier = Modifier.weight(1f).testTag("nav.inbox"),
-                                        )
-                                    }
+                                    KiraFloatingNavBar(
+                                        destinations = listOf(
+                                            KiraNavDestination(
+                                                testTag = "nav.chat",
+                                                label = strings.tabChat,
+                                                icon = KiraIconKind.CHAT,
+                                                selected = route is KiraRoute.Chat,
+                                                onClick = { route = KiraRoute.Chat() },
+                                            ),
+                                            KiraNavDestination(
+                                                testTag = "nav.memory",
+                                                label = strings.tabMemory,
+                                                icon = KiraIconKind.MEMORY,
+                                                selected = route is KiraRoute.Memory,
+                                                badgeDot = memoryNeedsAttention,
+                                                onClick = { route = KiraRoute.Memory },
+                                            ),
+                                            KiraNavDestination(
+                                                testTag = "nav.machines",
+                                                label = strings.tabMachines,
+                                                icon = KiraIconKind.MACHINES,
+                                                selected = route is KiraRoute.Machines || route is KiraRoute.Mcp,
+                                                onClick = { route = KiraRoute.Machines() },
+                                            ),
+                                            KiraNavDestination(
+                                                testTag = "nav.inbox",
+                                                label = strings.tabInbox,
+                                                icon = KiraIconKind.INBOX,
+                                                selected = route is KiraRoute.Inbox,
+                                                badgeDot = ui.inbox.reminders.isNotEmpty() || ui.inbox.inboxItems.isNotEmpty(),
+                                                onClick = { route = KiraRoute.Inbox() },
+                                            ),
+                                        ),
+                                        modifier = Modifier.testTag("nav.floating-bar"),
+                                    )
                                 }
                             }
                         }
@@ -542,5 +695,99 @@ fun KiraApp(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DesktopContextInspector(
+    ui: KiraUiSnapshot,
+    isAr: Boolean,
+    onOpenSettings: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenAgents: () -> Unit,
+    onOpenInbox: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val noModel = ui.chat.activeRouteLabel.contains("no model", ignoreCase = true) ||
+        ui.chat.activeRouteLabel.contains("not configured", ignoreCase = true)
+
+    Column(
+        modifier = modifier
+            .background(Kira.colors.surfaceVariant)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = if (isAr) "مساحة العمل" else "Workspace overview",
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = Kira.colors.onSurfaceVariant,
+        )
+
+        KiraCard(containerColor = Kira.colors.surfaceElevated, onClick = onOpenSettings) {
+            Text(
+                text = if (isAr) "النموذج النشط" else "Active model",
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            KiraStatusPill(
+                text = if (noModel) (if (isAr) "غير مُعدّ" else "Needs setup") else ui.chat.activeRouteLabel,
+                tone = if (noModel) KiraPillTone.WARNING else KiraPillTone.SUCCESS,
+                showDot = true,
+            )
+        }
+
+        KiraCard(containerColor = Kira.colors.surfaceElevated) {
+            KiraListRow(
+                title = if (isAr) "الذاكرة" else "Memory",
+                subtitle = if (isAr) "${ui.memory.activeMemories.size} محفوظة" else "${ui.memory.activeMemories.size} saved · ${ui.memory.pendingApprovals.size} approvals",
+                leadingIcon = KiraIconKind.MEMORY,
+                iconTint = Kira.colors.primary,
+                onClick = onOpenMemory,
+            )
+            KiraDivider()
+            KiraListRow(
+                title = if (isAr) "الوكلاء والأدوات" else "Agents & Tools",
+                subtitle = if (isAr) "${ui.machines.machines.size} أجهزة · ${ui.mcp.servers.size} أدوات" else "${ui.machines.machines.size} machines · ${ui.mcp.servers.size} tools",
+                leadingIcon = KiraIconKind.MACHINES,
+                iconTint = Kira.colors.primary,
+                onClick = onOpenAgents,
+            )
+            KiraDivider()
+            KiraListRow(
+                title = if (isAr) "اليوم" else "Today",
+                subtitle = if (isAr) "${ui.inbox.reminders.size} تذكيرات" else "${ui.inbox.reminders.size} reminders · ${ui.inbox.todayCalendarSummary.size} events",
+                leadingIcon = KiraIconKind.CLOCK,
+                iconTint = Kira.colors.primary,
+                onClick = onOpenInbox,
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Text(
+            text = if (isAr) "تخزين محلي مشفّر بالكامل" else "Encrypted local-first vault",
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
+        )
+    }
+}
+
+private fun localizeSpaceName(name: String, isAr: Boolean): String = if (!isAr) {
+    name
+} else {
+    when (name.trim().lowercase()) {
+        "personal" -> "شخصي"
+        "work" -> "العمل"
+        else -> name
+    }
+}
+
+private fun localizeChatTitle(title: String, isAr: Boolean): String = if (!isAr) {
+    title.ifBlank { "Untitled" }
+} else {
+    when (title.trim().lowercase()) {
+        "", "untitled" -> "محادثة جديدة"
+        "general" -> "عام"
+        else -> title
     }
 }

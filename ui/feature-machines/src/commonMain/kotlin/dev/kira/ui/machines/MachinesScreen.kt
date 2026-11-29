@@ -30,6 +30,8 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -70,6 +72,7 @@ fun MachinesScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
         contentAlignment = Alignment.TopCenter,
@@ -90,9 +93,9 @@ fun MachinesScreen(
                     KiraSectionHeader(
                         title = strings.machinesTitle,
                         subtitle = if (state.machines.isEmpty()) {
-                            "Remote coding computers and active agent threads"
+                            if (isAr) "أجهزة البرمجة البعيدة ومهام الوكلاء النشطة" else "Remote coding computers and active agent threads"
                         } else {
-                            "${state.machines.size} connected · ${state.threads.size} threads"
+                            if (isAr) "${state.machines.size} متصلة · ${state.threads.size} مهام" else "${state.machines.size} connected · ${state.threads.size} threads"
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -108,8 +111,12 @@ fun MachinesScreen(
             if (state.machines.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = "No workspaces paired yet",
-                        subtitle = "Connect a Mac or Linux workstation running T3 Code to follow coding threads and approve actions from Kira.",
+                        title = if (isAr) "لا توجد مساحات عمل مرتبطة بعد" else "No workspaces paired yet",
+                        subtitle = if (isAr) {
+                            "اربط جهاز Mac أو Linux يعمل عليه T3 Code لمتابعة المهام والموافقة على التغييرات."
+                        } else {
+                            "Connect a Mac or Linux workstation running T3 Code to follow coding threads and approve actions from Kira."
+                        },
                         icon = KiraIconKind.MACHINES,
                     )
                 }
@@ -149,8 +156,8 @@ fun MachinesScreen(
                             color = Kira.colors.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KiraButton("Refresh", onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton("Remove", onClick = { onRemoveMachine(m.id) }, style = KiraButtonStyle.Destructive)
+                            KiraButton(if (isAr) "تحديث" else "Refresh", onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
+                            KiraButton(if (isAr) "إزالة" else "Remove", onClick = { onRemoveMachine(m.id) }, style = KiraButtonStyle.Destructive)
                         }
                         if (idx < state.machines.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -163,8 +170,8 @@ fun MachinesScreen(
             if (state.threads.isNotEmpty()) {
                 item {
                     KiraSectionHeader(
-                        title = "Active threads",
-                        subtitle = "Tap What changed for a cited summary of recent work",
+                        title = if (isAr) "المهام النشطة" else "Active threads",
+                        subtitle = if (isAr) "اضغط ما الذي تغيّر للحصول على ملخّص موثّق" else "Tap What changed for a cited summary of recent work",
                     )
                 }
                 itemsIndexed(state.threads, key = { _, t -> "${t.machineId}:${t.threadId}" }) { idx, t ->
@@ -184,6 +191,7 @@ fun MachinesScreen(
                                 text = t.title.ifBlank { t.threadId },
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
                                 color = Kira.colors.onSurface,
+                                modifier = Modifier.weight(1f),
                             )
                             KiraStatusPill(t.status, tone = KiraPillTone.ACCENT, showDot = true)
                         }

@@ -2,26 +2,45 @@
 
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraRadius
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveButton
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveIconButton
@@ -31,6 +50,7 @@ import io.github.apdelrahman1911.kira.ui.dialog.AdaptiveAlertDialog
 import io.github.apdelrahman1911.kira.ui.dialog.uikit.AlertDialogIosActionStyle
 import io.github.apdelrahman1911.kira.ui.dropdown.AdaptiveDropDown
 import io.github.apdelrahman1911.kira.ui.dropdown.AdaptiveDropDownItem
+import io.github.apdelrahman1911.kira.ui.gesture.adaptiveClickable
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveTopBar
 import io.github.apdelrahman1911.kira.ui.progress.AdaptiveCircularProgressIndicator
 import io.github.apdelrahman1911.kira.ui.sheet.AdaptiveBottomSheet
@@ -43,9 +63,38 @@ import kotlinx.coroutines.launch
 
 /*
  * Kira's wrappers over NativeCmpKit's adaptive controls (ADR-020, UI plan §2–3). Feature code uses only these;
- * `checkModuleRules` rejects a NativeCmpKit dependency outside :ui:designsystem. The wrappers expose Kira-shaped
- * parameters, so a NativeCmpKit API change or a Kira-local replacement (T-R1-UI-01 gap decisions) stays here.
+ * `checkModuleRules` rejects a NativeCmpKit dependency outside :ui:designsystem.
  */
+
+/**
+ * NativeCmpKit-backed platform-adaptive clickable modifier with haptics, shape clipping, and semantics.
+ */
+@Composable
+fun Modifier.kiraClickable(
+    shape: Shape = RectangleShape,
+    role: Role = Role.Button,
+    contentDescriptionText: String? = null,
+    selectedState: Boolean? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): Modifier = this
+    .clip(shape)
+    .adaptiveClickable(
+        enabled = enabled,
+        onClickLabel = contentDescriptionText,
+        role = role,
+        shape = shape,
+        hapticFeedbackEnabled = true,
+        onClick = onClick,
+    )
+    .semantics {
+        if (!contentDescriptionText.isNullOrBlank()) {
+            contentDescription = contentDescriptionText
+        }
+        if (selectedState != null) {
+            selected = selectedState
+        }
+    }
 
 enum class KiraButtonStyle { Primary, Secondary, Destructive }
 
@@ -59,28 +108,100 @@ fun KiraButton(
 ) {
     val colors = Kira.colors
     val buttonColors = when (style) {
-        KiraButtonStyle.Primary -> ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)
-        KiraButtonStyle.Secondary -> ButtonDefaults.buttonColors(containerColor = colors.surfaceVariant, contentColor = colors.onSurface)
-        KiraButtonStyle.Destructive -> ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.surface)
+        KiraButtonStyle.Primary -> ButtonDefaults.buttonColors(
+            containerColor = colors.navPill,
+            contentColor = colors.onNavPill,
+        )
+        KiraButtonStyle.Secondary -> ButtonDefaults.buttonColors(
+            containerColor = colors.surfaceVariant,
+            contentColor = colors.onSurface,
+        )
+        KiraButtonStyle.Destructive -> ButtonDefaults.buttonColors(
+            containerColor = colors.danger,
+            contentColor = colors.surface,
+        )
     }
-    AdaptiveButton(onClick = onClick, modifier = modifier, enabled = enabled, colors = buttonColors) {
+    AdaptiveButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(KiraRadius.m),
+        colors = buttonColors,
+    ) {
         Text(text, style = Kira.typography.label)
     }
 }
 
-/** An icon button. [contentDescription] is required: icon-only controls must be named for screen readers. */
+/**
+ * Cobalt-accented primary pill action button built on NativeCmpKit [AdaptiveButton].
+ */
+@Composable
+fun KiraPrimaryPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: KiraIconKind? = null,
+    enabled: Boolean = true,
+) {
+    val colors = Kira.colors
+    AdaptiveButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.ctaSurface,
+            contentColor = colors.onCtaSurface,
+            disabledContainerColor = colors.surfaceElevated,
+            disabledContentColor = colors.onSurfaceVariant,
+        ),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            if (icon != null) {
+                KiraVectorIcon(
+                    kind = icon,
+                    tint = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
+                    size = 15.dp,
+                )
+            }
+            Text(
+                text = text,
+                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                color = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** An icon button built on NativeCmpKit [AdaptiveIconButton]. [contentDescription] is required. */
 @Composable
 fun KiraIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    containerColor: Color = Color.Transparent,
+    contentColor: Color = Kira.colors.onSurfaceVariant,
     icon: @Composable () -> Unit,
 ) {
     AdaptiveIconButton(
         onClick = onClick,
-        modifier = modifier.semantics { this.contentDescription = contentDescription; role = Role.Button },
+        modifier = modifier
+            .clip(CircleShape)
+            .semantics { this.contentDescription = contentDescription; role = Role.Button },
         enabled = enabled,
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = containerColor.copy(alpha = 0.45f),
+            disabledContentColor = contentColor.copy(alpha = 0.45f),
+        ),
         content = icon,
     )
 }
@@ -102,7 +223,7 @@ fun KiraSlider(
     AdaptiveSlider(value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps)
 }
 
-/** An indeterminate progress indicator, for background operations only (UI plan §1: prefer skeletons). */
+/** An indeterminate progress indicator built on NativeCmpKit [AdaptiveCircularProgressIndicator]. */
 @Composable
 fun KiraProgress(modifier: Modifier = Modifier) {
     AdaptiveCircularProgressIndicator(modifier = modifier, color = Kira.colors.primary)
@@ -110,7 +231,6 @@ fun KiraProgress(modifier: Modifier = Modifier) {
 
 /**
  * A confirmation dialog. On iOS it is a native `UIAlertController`; elsewhere a Material dialog.
- * [destructive] marks the confirm action, as for deletes and irreversible effects.
  */
 @Composable
 fun KiraDialog(
@@ -137,7 +257,7 @@ fun KiraDialog(
     )
 }
 
-/** A modal bottom sheet, shown while composed. [onDismiss] runs after the sheet has animated away. */
+/** A modal bottom sheet built on NativeCmpKit [AdaptiveBottomSheet]. */
 @Composable
 fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
@@ -147,33 +267,57 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
         onDismissRequest = onDismiss,
         modifier = modifier.kiraWindowSemantics(),
         adaptiveSheetState = state,
-        containerColor = Kira.colors.surface,
+        containerColor = Kira.colors.surfaceElevated,
     ) { content(close) }
 }
 
-/** One menu entry. On iOS menus render natively from these values. */
-data class KiraMenuItem(val title: String, val destructive: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
+/** One menu entry. On iOS menus render natively from these values via NativeCmpKit [AdaptiveDropDown]. */
+data class KiraMenuItem(
+    val title: String,
+    val destructive: Boolean = false,
+    val enabled: Boolean = true,
+    val testTag: String? = null,
+    val onClick: () -> Unit,
+)
 
-/** A drop-down menu anchored in a [BoxScope]. */
+/** A drop-down menu anchored in a [BoxScope], powered by NativeCmpKit [AdaptiveDropDown]. */
 @Composable
 fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<KiraMenuItem>, modifier: Modifier = Modifier) {
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,
         iosItems = items.map { AdaptiveDropDownItem(it.title, isDestructive = it.destructive, isDisabled = !it.enabled, onClick = it.onClick) },
-        modifier = modifier,
+        modifier = modifier.kiraWindowSemantics(),
+        shape = RoundedCornerShape(KiraRadius.l),
+        containerColor = Kira.colors.surfaceElevated,
+        border = BorderStroke(1.dp, Kira.colors.borderSubtle),
     ) {
         items.forEach { item ->
+            val itemMod = if (item.testTag != null) {
+                Modifier.kiraWindowSemantics().testTag(item.testTag)
+            } else {
+                Modifier.kiraWindowSemantics()
+            }
             DropdownMenuItem(
-                text = { Text(item.title, color = if (item.destructive) Kira.colors.danger else Kira.colors.onSurface) },
-                onClick = { item.onClick(); onDismiss() },
+                text = {
+                    Text(
+                        text = item.title,
+                        style = Kira.typography.label,
+                        color = if (item.destructive) Kira.colors.danger else Kira.colors.onSurface,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    item.onClick()
+                },
                 enabled = item.enabled,
+                modifier = itemMod,
             )
         }
     }
 }
 
-/** Inline date selection. [onSelected] gets the start of the chosen day in UTC epoch milliseconds. */
+/** Inline date selection built on NativeCmpKit [AdaptiveDatePicker]. */
 @Composable
 fun KiraDatePicker(initialDateMillis: Long?, onSelected: (Long?) -> Unit, modifier: Modifier = Modifier) {
     val state = rememberAdaptiveDatePickerState(initialSelectedDateMillis = initialDateMillis)
@@ -184,7 +328,7 @@ fun KiraDatePicker(initialDateMillis: Long?, onSelected: (Long?) -> Unit, modifi
     }
 }
 
-/** Time selection. [onSelected] gets hour and minute. */
+/** Time selection built on NativeCmpKit [AdaptiveTimePicker]. */
 @Composable
 fun KiraTimePicker(initialHour: Int, initialMinute: Int, is24Hour: Boolean, onSelected: (Int, Int) -> Unit, modifier: Modifier = Modifier) {
     val state = rememberAdaptiveTimePickerState(initialHour, initialMinute, is24Hour)
@@ -195,7 +339,7 @@ fun KiraTimePicker(initialHour: Int, initialMinute: Int, is24Hour: Boolean, onSe
     }
 }
 
-/** The phone top bar. On iOS NativeCmpKit hosts a native `UINavigationBar` with [title]. */
+/** The phone top bar built on NativeCmpKit [AdaptiveTopBar]. */
 @Composable
 fun KiraTopBar(
     title: String,

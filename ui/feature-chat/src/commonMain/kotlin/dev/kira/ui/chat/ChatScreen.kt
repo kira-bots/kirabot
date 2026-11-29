@@ -2,7 +2,6 @@
 
 package dev.kira.ui.chat
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,19 +16,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +46,7 @@ import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -69,6 +70,7 @@ data class ChatMessageUi(
     val text: String,
     val stateLabel: String? = null,
     val citations: List<String> = emptyList(),
+    val attachments: List<String> = emptyList(),
 )
 
 @Immutable
@@ -91,11 +93,10 @@ private data class PromptShortcut(
 )
 
 /**
- * Clean, conversation-first Chat experience (T-R1-UI-04, T-R1-UI-05):
- * - Honest warning strip when no model route is configured (guides directly to Settings).
- * - Calm, restrained empty state with small brand mark, proportional greeting, compact inline
- *   prompt chips, and directly accessible borderless Recent Conversations list.
- * - Clean editorial thread view with minimal header and lightweight single-row composer.
+ * Balanced, conversation-first Chat experience (T-R1-UI-04, T-R1-UI-05):
+ * - Vertically balanced empty state that adapts cleanly to first launch vs. populated history.
+ * - Full Markdown, code blocks, citations, attachments, and streaming support in active threads.
+ * - Sleek single-row pill composer anchored cleanly above the floating navigation bar.
  */
 @Composable
 fun ChatScreen(
@@ -115,6 +116,7 @@ fun ChatScreen(
 ) {
     val strings = LocalKiraStrings.current
     val lang = LocalKiraLanguage.current
+    val isAr = lang == KiraLanguage.AR
     val colors = Kira.colors
     var draft by rememberSaveable { mutableStateOf("") }
     var webSearchEnabled by rememberSaveable { mutableStateOf(false) }
@@ -122,7 +124,7 @@ fun ChatScreen(
     val noModelConfigured = state.activeRouteLabel.contains("no model", ignoreCase = true) ||
         state.activeRouteLabel.contains("not configured", ignoreCase = true)
 
-    val shortcuts = if (lang == KiraLanguage.AR) {
+    val shortcuts = if (isAr) {
         listOf(
             PromptShortcut("تلخيص", "لخّص النقاط الأساسية في: ", KiraIconKind.SPARKLES),
             PromptShortcut("ترجمة عربي/إنجليزي", "ترجم بصياغة طبيعية: ", KiraIconKind.TRANSLATE),
@@ -138,6 +140,16 @@ fun ChatScreen(
         )
     }
 
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.activeChatId) {
+        draft = ""
+    }
+    LaunchedEffect(state.messages.size) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize().testTag("chat.root"),
         contentAlignment = Alignment.TopCenter,
@@ -145,27 +157,27 @@ fun ChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp)
+                .widthIn(max = 780.dp)
                 .padding(horizontal = KiraSpacing.l),
         ) {
-            // Subtle context bar: active model (or warning banner if unconfigured) + new chat when in thread
+            // Honest warning banner when no model is configured (never a green pill)
             if (noModelConfigured) {
                 Spacer(Modifier.height(8.dp))
                 KiraActionBanner(
-                    text = if (lang == KiraLanguage.AR) "لم يتم إعداد نموذج محادثة بعد" else "Connect a model provider to start chatting",
-                    actionLabel = if (lang == KiraLanguage.AR) "إعداد" else "Set up",
+                    text = if (isAr) "اربط مزوّد نموذج لبدء المحادثة" else "Connect a model provider to start chatting",
+                    actionLabel = if (isAr) "إعداد" else "Set up",
                     tone = KiraPillTone.WARNING,
                     onClick = onOpenSettings,
                     modifier = Modifier.testTag("chat.route"),
                 )
             } else if (state.messages.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${state.activeRouteLabel} · ${state.activeSpace}",
+                        text = "${state.activeRouteLabel} · ${if (isAr && state.activeSpace.equals("Personal", true)) "شخصي" else state.activeSpace}",
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
@@ -188,39 +200,50 @@ fun ChatScreen(
             }
 
             if (state.messages.isEmpty()) {
-                // Clean, calm conversation-first home view
+                val visibleRecents = if (showRecentChats) state.chats.take(5) else emptyList()
+                // Balanced vertical composition: centered prompt stage + grounded Recent list above composer
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .testTag("chat.empty"),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Centered minimal prompt area
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 36.dp, bottom = 4.dp),
+                            .padding(top = if (visibleRecents.isEmpty()) 96.dp else 44.dp, bottom = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        KiraLogoMark(size = 32.dp)
+                        KiraLogoMark(size = 36.dp)
                         Text(
-                            text = if (lang == KiraLanguage.AR) "كيف يمكنني مساعدتك؟" else "What can I help with?",
+                            text = if (isAr) "كيف يمكنني مساعدتك اليوم؟" else "What can I help with?",
                             style = Kira.typography.display,
                             color = colors.onSurface,
                             textAlign = TextAlign.Center,
                         )
+                        Text(
+                            text = if (isAr) {
+                                "اسأل أي شيء، لخّص ملفاتك، أو تابع مهام وكلائك."
+                            } else {
+                                "Ask anything, summarize notes, or check on your coding agents."
+                            },
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(top = 6.dp),
                         ) {
                             shortcuts.forEachIndexed { idx, item ->
                                 KiraChip(
                                     label = item.label,
-                                    selected = false,
+                                    selected = draft == item.prompt,
                                     onClick = { draft = item.prompt },
                                     icon = item.icon,
                                     modifier = Modifier.testTag("chat.shortcut.$idx"),
@@ -229,10 +252,9 @@ fun ChatScreen(
                         }
                     }
 
-                    // Directly accessible borderless Recent Conversations list on mobile
-                    if (showRecentChats && state.chats.isNotEmpty()) {
+                    if (visibleRecents.isNotEmpty()) {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Row(
@@ -241,30 +263,38 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = if (lang == KiraLanguage.AR) "المحادثات الأخيرة" else "Recent",
+                                    text = if (isAr) "المحادثات الأخيرة" else "Recent",
                                     style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = if (lang == KiraLanguage.AR) "بحث" else "Search all",
+                                    text = if (isAr) "عرض الكل" else "Search all",
                                     style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                                     color = colors.primary,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(onClick = onOpenSearch)
+                                        .kiraClickable(shape = RoundedCornerShape(6.dp), onClick = onOpenSearch)
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
                             KiraDivider()
-                            state.chats.take(5).forEachIndexed { idx, chat ->
+                            visibleRecents.forEachIndexed { idx, chat ->
+                                val displayTitle = when {
+                                    isAr && chat.title.equals("General", ignoreCase = true) -> "عام"
+                                    chat.title.isBlank() -> if (isAr) "محادثة جديدة" else "Untitled conversation"
+                                    else -> chat.title
+                                }
+                                val displaySub = chat.preview.ifBlank {
+                                    if (isAr && chat.spaceName.equals("Personal", ignoreCase = true)) "شخصي" else chat.spaceName
+                                }
                                 KiraListRow(
-                                    title = chat.title.ifBlank { "Untitled conversation" },
-                                    subtitle = chat.preview.ifBlank { chat.spaceName },
+                                    title = displayTitle,
+                                    subtitle = displaySub,
                                     leadingIcon = KiraIconKind.CHAT,
                                     showChevron = true,
                                     onClick = { onSelectChat(chat.id) },
+                                    modifier = Modifier.testTag("chat.recent.${chat.id}"),
                                 )
-                                if (idx < state.chats.take(5).lastIndex) {
+                                if (idx < visibleRecents.lastIndex) {
                                     KiraDivider()
                                 }
                             }
@@ -273,6 +303,7 @@ fun ChatScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -282,19 +313,20 @@ fun ChatScreen(
                 ) {
                     items(state.messages, key = { it.id }) { msg ->
                         KiraMessageBubble(
-                            roleLabel = msg.roleLabel,
+                            roleLabel = if (isAr && msg.roleLabel.equals("Kira", ignoreCase = true)) "كيرا" else msg.roleLabel,
                             text = msg.text,
                             isUser = msg.isUser,
                             stateLabel = msg.stateLabel,
                             citations = msg.citations,
+                            attachments = msg.attachments,
                             modifier = Modifier.testTag("chat.msg.${msg.id}"),
                         )
                     }
-                    item { Spacer(Modifier.height(8.dp)) }
+                    item { Spacer(Modifier.height(10.dp)) }
                 }
             }
 
-            // Sleek, lightweight single-row composer (no oversized rectangular box)
+            // Sleek single-row pill composer
             KiraComposerBox(
                 value = draft,
                 onValueChange = { draft = it },
@@ -315,7 +347,7 @@ fun ChatScreen(
                     }
                 },
                 onStop = onStop,
-                modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
             )
         }
     }

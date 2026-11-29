@@ -23,6 +23,8 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.KiraSpacing
 
@@ -54,6 +56,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     Box(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
@@ -75,7 +78,7 @@ fun SearchScreen(
                     {
                         KiraCircleIconButton(
                             icon = KiraIconKind.CLOSE,
-                            contentDescriptionText = "Clear",
+                            contentDescriptionText = if (isAr) "مسح" else "Clear",
                             onClick = { onQueryChange("") },
                             sizeDp = 28,
                             modifier = Modifier.testTag("search.clear"),
@@ -88,19 +91,27 @@ fun SearchScreen(
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { KiraChip("All", state.roleFilter == null, { onRoleFilterChange(null) }) }
-                item { KiraChip("You", state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                item { KiraChip("Kira", state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
-                item { KiraChip("With files", state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
+                item { KiraChip(if (isAr) "الكل" else "All", state.roleFilter == null, { onRoleFilterChange(null) }) }
+                item { KiraChip(if (isAr) "أنت" else "You", state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                item { KiraChip(if (isAr) "كيرا" else "Kira", state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                item { KiraChip(if (isAr) "بمرفقات" else "With files", state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
             }
 
             if (state.hits.isEmpty()) {
                 KiraEmptyState(
-                    title = if (state.query.isBlank()) "Search your history" else strings.noResults,
-                    subtitle = if (state.query.isBlank()) {
-                        "Find past messages and attachments in English or Arabic — runs privately on your device."
+                    title = if (state.query.isBlank()) {
+                        if (isAr) "ابحث في سجل محادثاتك" else "Search your history"
                     } else {
-                        "Try another keyword or clear the active filter."
+                        strings.noResults
+                    },
+                    subtitle = if (state.query.isBlank()) {
+                        if (isAr) {
+                            "ابحث في الرسائل والمرفقات بالعربية أو الإنجليزية — يعمل محلياً بخصوصية تامة."
+                        } else {
+                            "Find past messages and attachments in English or Arabic — runs privately on your device."
+                        }
+                    } else {
+                        if (isAr) "جرّب كلمة أخرى أو أزل الفلتر النشط." else "Try another keyword or clear the active filter."
                     },
                     icon = KiraIconKind.SEARCH,
                     modifier = Modifier.testTag("search.empty"),
@@ -111,7 +122,7 @@ fun SearchScreen(
                 ) {
                     itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
                         KiraListRow(
-                            title = hit.chatTitle.ifBlank { "Conversation" },
+                            title = hit.chatTitle.ifBlank { if (isAr) "محادثة" else "Conversation" },
                             subtitle = hit.snippet,
                             leadingIcon = KiraIconKind.CHAT,
                             trailingText = hit.roleLabel,

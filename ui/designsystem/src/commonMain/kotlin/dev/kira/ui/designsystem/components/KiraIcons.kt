@@ -55,37 +55,39 @@ enum class KiraIconKind {
     BACK,
     CLOSE,
     MUTE,
+    MORE,
+    PANEL_RIGHT,
 }
 
-/** Minimal geometric Kira brand mark: clean warm-amber 4-point spark (used selectively, never noisy). */
+/** Minimal geometric Kira brand mark: clean cobalt tile with crisp white 4-point spark. */
 @Composable
 fun KiraLogoMark(
     size: Dp = 26.dp,
     modifier: Modifier = Modifier,
 ) {
-    val primary = Kira.colors.primary
-    val bg = Kira.colors.surfaceElevated
+    val bg = Kira.colors.navPill
+    val fg = Kira.colors.onNavPill
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.28f))
+            .clip(RoundedCornerShape(size * 0.30f))
             .background(bg),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(size * 0.62f)) {
+        Canvas(modifier = Modifier.size(size * 0.60f)) {
             val w = this.size.width
             val h = this.size.height
             val cx = w / 2f
             val cy = h / 2f
             val star = Path().apply {
                 moveTo(cx, h * 0.06f)
-                quadraticTo(cx + w * 0.07f, cy - h * 0.07f, w * 0.94f, cy)
-                quadraticTo(cx + w * 0.07f, cy + h * 0.07f, cx, h * 0.94f)
-                quadraticTo(cx - w * 0.07f, cy + h * 0.07f, w * 0.06f, cy)
-                quadraticTo(cx - w * 0.07f, cy - h * 0.07f, cx, h * 0.06f)
+                quadraticTo(cx + w * 0.08f, cy - h * 0.08f, w * 0.94f, cy)
+                quadraticTo(cx + w * 0.08f, cy + h * 0.08f, cx, h * 0.94f)
+                quadraticTo(cx - w * 0.08f, cy + h * 0.08f, w * 0.06f, cy)
+                quadraticTo(cx - w * 0.08f, cy - h * 0.08f, cx, h * 0.06f)
                 close()
             }
-            drawPath(star, color = primary)
+            drawPath(star, color = fg)
         }
     }
 }
@@ -425,6 +427,24 @@ fun KiraVectorIcon(
                     style = stroke,
                 )
                 drawLine(tint, Offset(w * 0.18f, h * 0.18f), Offset(w * 0.82f, h * 0.82f), stroke.width, StrokeCap.Round)
+            }
+
+            KiraIconKind.MORE -> {
+                val r = w * 0.075f
+                drawCircle(tint, radius = r, center = Offset(w * 0.22f, h * 0.50f))
+                drawCircle(tint, radius = r, center = Offset(w * 0.50f, h * 0.50f))
+                drawCircle(tint, radius = r, center = Offset(w * 0.78f, h * 0.50f))
+            }
+
+            KiraIconKind.PANEL_RIGHT -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.14f, h * 0.18f),
+                    size = Size(w * 0.72f, h * 0.64f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.62f, h * 0.20f), Offset(w * 0.62f, h * 0.80f), stroke.width, StrokeCap.Round)
             }
         }
     }

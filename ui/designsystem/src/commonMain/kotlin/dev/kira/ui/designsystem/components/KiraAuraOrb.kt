@@ -8,7 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,9 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,10 +46,10 @@ fun KiraDivider(modifier: Modifier = Modifier) {
 }
 
 /**
- * Refined warm-amber Voice Visualizer used selectively for Live Voice (never repeated on empty states).
- * - Idle: calm, understated matte sphere with subtle amber rim.
- * - Active (Connecting / Listening / Thinking / Speaking): warm luminous core, restrained concentric
- *   pulse rings, and crisp animated equalizer bars.
+ * Refined Cobalt-Blue Voice Visualizer used selectively for Live Voice (never repeated on empty states).
+ * - Idle: calm matte sphere with subtle cobalt rim and static balanced bars.
+ * - Active (Connecting / Listening / Thinking / Speaking): luminous electric-cobalt radial core,
+ *   restrained acoustic pulse rings, and crisp animated equalizer bars.
  */
 @Composable
 fun KiraVoiceVisualizer(
@@ -77,13 +73,13 @@ fun KiraVoiceVisualizer(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (speaking) 750 else 1400, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (speaking) 720 else 1350, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "voice-wave",
     )
 
-    val outerSize = size * 1.55f
+    val outerSize = size * 1.50f
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = this.size.width / 2f
@@ -93,30 +89,28 @@ fun KiraVoiceVisualizer(
             val coreR = baseR * (1f + if (active) pulse * 0.05f else 0f)
 
             if (active) {
-                // Restrained warm ambient halo & two subtle acoustic rings
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(colors.primary.copy(alpha = 0.28f), Color.Transparent),
+                        colors = listOf(colors.navPill.copy(alpha = 0.30f), Color.Transparent),
                         center = center,
-                        radius = coreR * 1.55f,
+                        radius = coreR * 1.52f,
                     ),
-                    radius = coreR * 1.55f,
+                    radius = coreR * 1.52f,
                     center = center,
                 )
-                listOf(1.22f, 1.44f).forEachIndexed { idx, scale ->
+                listOf(1.22f, 1.42f).forEachIndexed { idx, scale ->
                     drawCircle(
-                        color = colors.primary.copy(alpha = 0.22f - idx * 0.08f),
+                        color = colors.primary.copy(alpha = 0.24f - idx * 0.09f),
                         radius = coreR * scale,
                         center = center,
                         style = Stroke(width = 1.dp.toPx()),
                     )
                 }
-                // Warm luminous core inspired by Reference Image 3's amber orb
-                val coreColors = if (colors.isDark) {
-                    listOf(Color(0xFFFFD8A8), colors.primary, Color(0xFFB35216))
-                } else {
-                    listOf(Color(0xFFFFCF91), Color(0xFFE88635), colors.primary)
-                }
+                val coreColors = listOf(
+                    Color(0xFF7CB2FF),
+                    colors.navPill,
+                    Color(0xFF0E3EC2),
+                )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = coreColors,
@@ -127,7 +121,6 @@ fun KiraVoiceVisualizer(
                     center = center,
                 )
             } else {
-                // Calm resting ring when idle — communicates "not started yet" honestly
                 drawCircle(
                     color = colors.surfaceVariant,
                     radius = coreR,
@@ -135,19 +128,18 @@ fun KiraVoiceVisualizer(
                 )
                 drawCircle(
                     color = colors.borderSubtle,
-                    radius = coreR * 1.18f,
+                    radius = coreR * 1.16f,
                     center = center,
                     style = Stroke(width = 1.dp.toPx()),
                 )
                 drawCircle(
-                    color = colors.primary.copy(alpha = 0.45f),
+                    color = colors.navPill.copy(alpha = 0.45f),
                     radius = coreR,
                     center = center,
                     style = Stroke(width = 1.5.dp.toPx()),
                 )
             }
 
-            // Centered minimalist equalizer bars
             val barCount = 7
             val span = coreR * 0.96f
             val step = span / (barCount - 1)
@@ -161,11 +153,11 @@ fun KiraVoiceVisualizer(
                 val amp = if (active) {
                     0.50f + 0.50f * ((sin(wavePhase + i * 0.85f) + 1f) / 2f)
                 } else {
-                    0.35f
+                    0.36f
                 }
                 val halfH = (coreR * 0.44f * profile[i] * amp).coerceAtLeast(2.5.dp.toPx())
                 drawLine(
-                    color = barColor.copy(alpha = if (active) 0.96f else 0.78f),
+                    color = barColor.copy(alpha = if (active) 0.96f else 0.82f),
                     start = Offset(x, cy - halfH),
                     end = Offset(x, cy + halfH),
                     strokeWidth = strokeW,
@@ -177,8 +169,7 @@ fun KiraVoiceVisualizer(
 }
 
 /**
- * Clean borderless list row used across Chats, Search, Memory, Agents, Inbox, and Settings.
- * Relies on typography, alignment, and subtle hover/press structure instead of heavy card borders.
+ * Clean borderless list row powered by NativeCmpKit [kiraClickable].
  */
 @Composable
 fun KiraListRow(
@@ -192,10 +183,12 @@ fun KiraListRow(
     modifier: Modifier = Modifier,
 ) {
     val clickMod = if (onClick != null) {
-        Modifier
-            .clip(RoundedCornerShape(KiraRadius.m))
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = title }
+        Modifier.kiraClickable(
+            shape = RoundedCornerShape(KiraRadius.m),
+            role = Role.Button,
+            contentDescriptionText = title,
+            onClick = onClick,
+        )
     } else {
         Modifier
     }
@@ -203,7 +196,7 @@ fun KiraListRow(
         modifier = modifier
             .fillMaxWidth()
             .then(clickMod)
-            .padding(horizontal = 4.dp, vertical = 11.dp),
+            .padding(horizontal = 6.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -246,8 +239,7 @@ fun KiraListRow(
 }
 
 /**
- * Semantic inline action strip (e.g. warning when no model route is configured, tapping straight to setup).
- * Never pretends an unconfigured state is a green success badge.
+ * Semantic inline action strip powered by NativeCmpKit [kiraClickable].
  */
 @Composable
 fun KiraActionBanner(
@@ -267,10 +259,13 @@ fun KiraActionBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(KiraRadius.m))
+            .kiraClickable(
+                shape = RoundedCornerShape(KiraRadius.m),
+                role = Role.Button,
+                contentDescriptionText = "$text $actionLabel",
+                onClick = onClick,
+            )
             .background(accent.copy(alpha = if (Kira.colors.isDark) 0.12f else 0.09f))
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = "$text $actionLabel" }
             .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -294,41 +289,5 @@ fun KiraActionBanner(
             )
             KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = accent, size = 13.dp)
         }
-    }
-}
-
-/**
- * High-contrast primary pill button used sparingly for key actions (Onboarding CTA, Start Voice, Pair).
- */
-@Composable
-fun KiraPrimaryPillButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: KiraIconKind? = null,
-    enabled: Boolean = true,
-) {
-    val bg = if (enabled) Kira.colors.ctaSurface else Kira.colors.surfaceElevated
-    val fg = if (enabled) Kira.colors.onCtaSurface else Kira.colors.onSurfaceVariant
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = text }
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        if (icon != null) {
-            KiraVectorIcon(kind = icon, tint = fg, size = 15.dp)
-        }
-        Text(
-            text = text,
-            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

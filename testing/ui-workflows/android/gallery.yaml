@@ -4,7 +4,12 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Open the component gallery from the launch screen (T-R1-UI-01 spike).",
+      "summary": "Open the header overflow menu on the launch screen.",
+      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "kira.open-gallery"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open the component gallery from the NativeCmpKit overflow menu (T-R1-UI-01 spike).",
       "action": {"selector": {"resource_id": "kira.open-gallery", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "gallery.root"}, "state": "present"}, "timeout_ms": 10000}
     },

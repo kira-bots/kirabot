@@ -32,6 +32,8 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -73,6 +75,7 @@ fun McpServersScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     Box(
         modifier = modifier.fillMaxSize().testTag("mcp.root"),
         contentAlignment = Alignment.TopCenter,
@@ -93,9 +96,9 @@ fun McpServersScreen(
                     KiraSectionHeader(
                         title = strings.mcpTitle,
                         subtitle = if (state.servers.isEmpty()) {
-                            "External tools with per-action approval controls"
+                            if (isAr) "أدوات خارجية مع قواعد موافقة لكل إجراء" else "External tools with per-action approval controls"
                         } else {
-                            "${state.servers.size} connected · Allow, Ask, or Deny per tool"
+                            if (isAr) "${state.servers.size} متصلة · سماح أو سؤال أو رفض لكل أداة" else "${state.servers.size} connected · Allow, Ask, or Deny per tool"
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -111,11 +114,13 @@ fun McpServersScreen(
             if (state.servers.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = "No external tools connected",
-                        subtitle = if (state.stdioSupported) {
-                            "Add remote or local MCP tool servers. Every tool runs with your chosen permission rule and change verification."
+                        title = if (isAr) "لا توجد أدوات خارجية متصلة" else "No external tools connected",
+                        subtitle = if (isAr) {
+                            "أضف خوادم أدوات MCP لتشغيل المهام وفق قواعد الأذونات التي تختارها."
+                        } else if (state.stdioSupported) {
+                            "Add remote or local MCP tool servers. Every tool runs with your chosen permission rule."
                         } else {
-                            "Add remote MCP tool servers. Every tool runs with your chosen permission rule and change verification."
+                            "Add remote MCP tool servers. Every tool runs with your chosen permission rule."
                         },
                         icon = KiraIconKind.MCP,
                     )
@@ -142,9 +147,9 @@ fun McpServersScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KiraStatusPill(srv.transport)
                                 when {
-                                    srv.quarantined -> KiraStatusPill("Paused", tone = KiraPillTone.DANGER, showDot = true)
-                                    srv.enabled -> KiraStatusPill("Active", tone = KiraPillTone.SUCCESS, showDot = true)
-                                    else -> KiraStatusPill("Off", tone = KiraPillTone.WARNING)
+                                    srv.quarantined -> KiraStatusPill(if (isAr) "موقوف" else "Paused", tone = KiraPillTone.DANGER, showDot = true)
+                                    srv.enabled -> KiraStatusPill(if (isAr) "نشط" else "Active", tone = KiraPillTone.SUCCESS, showDot = true)
+                                    else -> KiraStatusPill(if (isAr) "معطّل" else "Off", tone = KiraPillTone.WARNING)
                                 }
                             }
                         }
@@ -168,7 +173,7 @@ fun McpServersScreen(
                                                 color = Kira.colors.onSurface,
                                             )
                                             if (t.digestChanged) {
-                                                KiraStatusPill("Changed", tone = KiraPillTone.DANGER, showDot = true)
+                                                KiraStatusPill(if (isAr) "تغيّر التعريف" else "Changed", tone = KiraPillTone.DANGER, showDot = true)
                                             }
                                         }
                                         if (t.description.isNotBlank()) {
@@ -180,15 +185,24 @@ fun McpServersScreen(
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf("allow", "ask", "deny").forEach { pol ->
+                                                val polLabel = if (isAr) {
+                                                    when (pol) {
+                                                        "allow" -> "سماح"
+                                                        "ask" -> "سؤال"
+                                                        else -> "رفض"
+                                                    }
+                                                } else {
+                                                    pol.replaceFirstChar { it.uppercase() }
+                                                }
                                                 KiraChip(
-                                                    label = pol.replaceFirstChar { it.uppercase() },
+                                                    label = polLabel,
                                                     selected = t.policy == pol,
                                                     onClick = { onSetPolicy(srv.id, t.name, pol) },
                                                 )
                                             }
                                             if (t.digestChanged) {
                                                 KiraButton(
-                                                    text = "Approve update",
+                                                    text = if (isAr) "اعتماد التحديث" else "Approve update",
                                                     onClick = { onApproveDigest(srv.id, t.name) },
                                                     style = KiraButtonStyle.Secondary,
                                                 )
@@ -202,7 +216,7 @@ fun McpServersScreen(
                             }
                         }
                         KiraButton(
-                            text = "Disconnect",
+                            text = if (isAr) "فصل الخادم" else "Disconnect",
                             onClick = { onRemoveServer(srv.id) },
                             style = KiraButtonStyle.Destructive,
                         )

@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
                     showGallery = isDebuggable,
+                    seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
                 )
             }

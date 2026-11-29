@@ -174,6 +174,13 @@ jobs:
           launch: |
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
             xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
+            sleep 3
+            osascript -e 'tell application "System Events" to if exists process "UserNotificationCenter" then tell process "UserNotificationCenter" to repeat with w in windows
+              try
+                click button "Allow" of w
+              end try
+            end repeat' 2>/dev/null || true
+            open -a Simulator || true
           ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
       - name: Check the observer result
         if: ${{ !cancelled() }}

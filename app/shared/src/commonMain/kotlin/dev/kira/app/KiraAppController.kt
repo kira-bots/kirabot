@@ -85,12 +85,15 @@ class KiraAppController(
     val currentRuntime: KiraRuntime? get() = runtime
 
     /** Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits. */
-    suspend fun start(): KiraRuntime? {
-        runtime?.let { return it }
+    suspend fun start(seedPopulated: Boolean = false): KiraRuntime? {
+        runtime?.let {
+            if (seedPopulated) seedPopulatedWorkspace()
+            return it
+        }
         val session = koin.get<StoreSession>()
         val opened = session.open()
         if (opened !is StoreSession.State.Ready) {
-            _ui.update { it.copy(chat = it.chat.copy(errorBanner = "Encrypted store status: $opened")) }
+            _ui.update { it.copy(chat = it.chat.copy(errorBanner = friendlyStorageError(opened.toString()))) }
             return null
         }
         val rt = KiraRuntime.create(koin, opened.data.store, scope)
@@ -118,9 +121,14 @@ class KiraAppController(
                 locked = lock.locked.value,
                 darkTheme = dark,
                 language = lang,
+                chat = it.chat.copy(errorBanner = null),
             )
         }
-        refreshAll()
+        if (seedPopulated) {
+            seedPopulatedWorkspace()
+        } else {
+            refreshAll()
+        }
 
         scope.launch {
             rt.store.changes.collect { refreshAll() }
@@ -129,6 +137,295 @@ class KiraAppController(
             lock.locked.collect { isLocked -> _ui.update { it.copy(locked = isLocked) } }
         }
         return rt
+    }
+
+    /** Retries opening the encrypted local vault after a transient keyring/storage issue. */
+    fun retryStorageInit() {
+        scope.launch {
+            _ui.update { it.copy(chat = it.chat.copy(errorBanner = null)) }
+            start()
+        }
+    }
+
+    private fun friendlyStorageError(raw: String): String = when {
+        raw.contains("UNAVAILABLE", ignoreCase = true) || raw.contains("keystore", ignoreCase = true) || raw.contains("secret store", ignoreCase = true) ->
+            "Your system keychain isn't unlocked yet. Unlock your device keyring and tap Retry."
+        raw.contains("permission", ignoreCase = true) ->
+            "Kira needs permission to access local secure storage. Check permissions and tap Retry."
+        else ->
+            "Unable to open your encrypted local vault right now. Tap Retry to try again."
+    }
+
+    /**
+     * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
+     * debug/uiTest visual verification (never exposed in release builds).
+     */
+    fun seedPopulatedWorkspace() {
+        val rt = runtime ?: return
+        val sid = activeSpaceId ?: return
+        scope.launch {
+            val now = rt.clock.nowMillis()
+            val existingChats = rt.store.chats.list(sid.value, state = "active", limit = 50)
+            if (existingChats.none { it.title == "KMP Architecture Review" }) {
+                val archChat = rt.store.chats.create(sid.value, "KMP Architecture Review")
+                val u1 = rt.store.messages.insertUserMessage(
+                    chatId = archChat.id,
+                    clientMsgId = "seed-u1",
+                    text = "Can you review how Kira separates NativeCmpKit from feature screens and show a clean wrapper example?",
+                )
+                val u1Id = when (u1) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> u1.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u1.message.id
+                }
+                rt.store.messages.attachPart(u1Id, "attachment", "architecture-notes.md", "architecture-notes.md")
+                rt.store.messages.transition(u1Id, "sending", "complete")
+
+                val a1 = rt.store.messages.startAssistant(archChat.id, u1Id, null, "seed-a1")
+                rt.store.messages.checkpoint(
+                    a1.id,
+                    0,
+                    "text",
+                    """
+                    ## NativeCmpKit Boundary
+                    Kira keeps all NativeCmpKit imports inside `:ui:designsystem` so feature modules stay clean and portable:
+                    - Use **`Modifier.kiraClickable`** for native haptics and press feedback across iOS, Android, and Desktop.
+                    - Wrap **`AdaptiveButton`**, **`AdaptiveDropDown`**, and **`AdaptiveBottomSheet`** once inside `KiraControls.kt`.
+
+                    ```kotlin
+                    @Composable
+                    fun KiraPrimaryPillButton(text: String, onClick: () -> Unit) {
+                        AdaptiveButton(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(text, style = Kira.typography.label)
+                        }
+                    }
+                    ```
+
+                    Both light and dark themes share the same **`#165DFC`** cobalt accent while maintaining WCAG AA contrast.
+                    """.trimIndent(),
+                )
+                rt.store.messages.attachPart(a1.id, "citation", "ADR-020", "ADR-020 · NativeCmpKit")
+                rt.store.messages.attachPart(a1.id, "citation", "KiraControls.kt", "KiraControls.kt")
+                rt.store.messages.transition(a1.id, "streaming", "complete")
+
+                val u2 = rt.store.messages.insertUserMessage(
+                    chatId = archChat.id,
+                    clientMsgId = "seed-u2",
+                    text = "ممتاز! هل يعمل شريط التنقل العائم بنفس السلاسة في اتجاه العربية RTL؟",
+                    parentId = a1.id,
+                )
+                val u2Id = when (u2) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> u2.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u2.message.id
+                }
+                rt.store.messages.transition(u2Id, "sending", "complete")
+
+                val a2 = rt.store.messages.startAssistant(archChat.id, u2Id, null, "seed-a2")
+                rt.store.messages.checkpoint(
+                    a2.id,
+                    0,
+                    "text",
+                    "نعم — يتم عكس ترتيب الوجهات وأيقونات الاتجاه تلقائياً مع **`LayoutDirection.Rtl`** وتوسيع الكبسولة الزرقاء بسلاسة.",
+                )
+                rt.store.messages.transition(a2.id, "streaming", "complete")
+
+                val relChat = rt.store.chats.create(sid.value, "Q4 Release Checklist")
+                val ru = rt.store.messages.insertUserMessage(relChat.id, "seed-rel-u1", "Draft the pre-release QA checklist for Android, iOS, and Desktop.")
+                val ruId = when (ru) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> ru.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> ru.message.id
+                }
+                rt.store.messages.transition(ruId, "sending", "complete")
+
+                val arChat = rt.store.chats.create(sid.value, "ملاحظات اجتماع التصميم")
+                val aru = rt.store.messages.insertUserMessage(arChat.id, "seed-ar-u1", "لخّص أهم ملاحظات مراجعة واجهة المستخدم.")
+                val aruId = when (aru) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> aru.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> aru.message.id
+                }
+                rt.store.messages.transition(aruId, "sending", "complete")
+
+                activeChatId = ChatId(archChat.id)
+            }
+
+            if (rt.store.memories.listActive(sid.value).isEmpty()) {
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "preference",
+                    subject = "user",
+                    predicate = "response_style",
+                    valueText = "Concise answers with runnable Kotlin examples",
+                    displayText = "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "fact",
+                    subject = "user",
+                    predicate = "workstation",
+                    valueText = "macOS 15 + Android Studio + Xcode",
+                    displayText = "Primary development workstation runs macOS 15 with Android Studio and Xcode.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "commitment",
+                    subject = "user",
+                    predicate = "deadline",
+                    valueText = "Share Q4 release notes by Friday 5 PM",
+                    displayText = "Share the Q4 release summary and screenshots with the team before Friday 5 PM.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "preference",
+                    subject = "user",
+                    predicate = "language_personal",
+                    valueText = "Arabic for personal notes",
+                    displayText = "Prefers Arabic summaries for personal notes and reminders.",
+                    sensitivity = "sensitive",
+                    status = "pending_confirmation",
+                )
+            }
+
+            if (rt.store.t3.listMachines().isEmpty()) {
+                rt.store.t3.addMachine(
+                    id = "mac-studio-1",
+                    label = "MacBook Pro M3",
+                    endpointUrl = "https://mbp-m3.tailnet.ts.net:8443",
+                    environmentId = "env-mbp-m3",
+                    oauthClientId = "kira-mobile",
+                    modeLimit = "supervised",
+                    secretRef = "t3:mac-studio-1",
+                    status = "connected",
+                )
+                rt.store.t3.addMachine(
+                    id = "linux-builder-1",
+                    label = "Linux Build Box",
+                    endpointUrl = "https://builder.tailnet.ts.net:8443",
+                    environmentId = "env-linux-1",
+                    oauthClientId = "kira-mobile",
+                    modeLimit = "read_only",
+                    secretRef = "t3:linux-builder-1",
+                    status = "connected",
+                )
+                rt.store.t3.upsertThread(
+                    machineId = "mac-studio-1",
+                    threadId = "thr-ui-polish",
+                    projectId = "kirabot",
+                    title = "Floating cobalt nav bar & NativeCmpKit polish",
+                    status = "running",
+                    lastPosition = 18L,
+                    lastSeenPosition = 12L,
+                )
+                rt.store.t3.upsertCheckpoint(
+                    machineId = "mac-studio-1",
+                    threadId = "thr-ui-polish",
+                    upToPosition = 18L,
+                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nAdded floating cobalt-pill bottom navigation with RTL mirroring",
+                    citationsJson = "[]",
+                )
+                rt.store.t3.upsertThread(
+                    machineId = "linux-builder-1",
+                    threadId = "thr-ci-verify",
+                    projectId = "kirabot",
+                    title = "Cross-platform UI regression suite",
+                    status = "completed",
+                    lastPosition = 9L,
+                    lastSeenPosition = 9L,
+                )
+            }
+
+            if (rt.store.mcp.listServers().isEmpty()) {
+                rt.store.mcp.addServer(
+                    id = "mcp-github",
+                    label = "GitHub Workspace",
+                    transport = "http",
+                    endpoint = "https://mcp.github.example/v1",
+                    authKind = "oauth",
+                    enabled = true,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "list_pull_requests",
+                    description = "Read open pull requests and CI check statuses.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:aaa",
+                    pinnedDigestSha256 = "sha256:aaa",
+                    digestChanged = false,
+                    writeLike = false,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "create_issue",
+                    description = "Open a new issue in a repository after your approval.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:bbb",
+                    pinnedDigestSha256 = "sha256:bbb",
+                    digestChanged = false,
+                    writeLike = true,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "delete_branch",
+                    description = "Permanently delete a remote git branch.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:ccc",
+                    pinnedDigestSha256 = "sha256:ccc",
+                    digestChanged = false,
+                    writeLike = true,
+                )
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "list_pull_requests", "allow")
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "create_issue", "ask")
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "delete_branch", "deny")
+            }
+
+            if (rt.store.notifications.listReminders(sid.value).isEmpty()) {
+                val tz = TimeZone.currentSystemDefault()
+                val due1 = now + 45 * 60_000L
+                val due2 = now + 3 * 3_600_000L
+                @OptIn(ExperimentalTime::class)
+                val iso1 = Instant.fromEpochMilliseconds(due1).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
+                @OptIn(ExperimentalTime::class)
+                val iso2 = Instant.fromEpochMilliseconds(due2).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
+                rt.store.notifications.createReminder(sid.value, "Review Android & Desktop screenshots", "", due1, tz.id, iso1)
+                rt.store.notifications.createReminder(sid.value, "Sync with design on v1.0 ship list", "", due2, tz.id, iso2)
+            }
+
+            if (rt.store.notifications.listActiveInbox().isEmpty()) {
+                rt.store.notifications.postInboxItem(
+                    spaceId = sid.value,
+                    kind = "t3_milestone",
+                    title = "Cross-platform UI suite passed",
+                    body = "Android, iOS, macOS, Windows, and Linux workflows completed with zero regressions.",
+                    dedupeKey = "seed:t3:passed",
+                    priority = "normal",
+                )
+                rt.store.notifications.postInboxItem(
+                    spaceId = sid.value,
+                    kind = "reminder",
+                    title = "Release notes due before 5 PM",
+                    body = "Draft is ready in Q4 Release Checklist.",
+                    dedupeKey = "seed:rem:release",
+                    priority = "high",
+                )
+            }
+
+            _ui.update { prev ->
+                prev.copy(
+                    voice = prev.voice.copy(
+                        captionsText = "You: Summarize what changed in the navigation redesign.\n\nKira: The bottom navigation is now a compact floating charcoal dock with an electric-cobalt active pill, outline inactive icons, smooth spring transitions, and full Arabic RTL mirroring.",
+                    ),
+                )
+            }
+            refreshAll()
+        }
     }
 
     /** Unlocks the app lock gate using the platform [BiometricAuthenticator]. */
@@ -454,6 +751,7 @@ class KiraAppController(
                 val parts = rt.store.messages.parts(m.id)
                 val body = parts.filter { it.kind == "text" }.joinToString("\n") { it.body }
                 val citations = parts.filter { it.kind == "citation" }.map { it.ref ?: it.body }
+                val attachments = parts.filter { it.kind == "attachment" }.map { it.ref ?: it.body }
                 ChatMessageUi(
                     id = m.id,
                     roleLabel = if (m.role == "user") "You" else "Kira",
@@ -461,6 +759,7 @@ class KiraAppController(
                     text = body,
                     stateLabel = m.state.takeIf { it != "complete" },
                     citations = citations,
+                    attachments = attachments,
                 )
             }
         } else {
@@ -521,7 +820,20 @@ class KiraAppController(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
                     activeSpace = activeSpaceName,
-                    chats = chats.map { ChatListItemUi(it.id, it.title ?: "Untitled", activeSpaceName, it.pinned != 0L) },
+                    chats = chats.map { c ->
+                        val lastPreview = rt.store.messages.listForChat(c.id).lastOrNull()?.let { lastMsg ->
+                            rt.store.messages.partsFor(lastMsg.id)
+                                .firstOrNull { it.kind == "text" }
+                                ?.body
+                                ?.lineSequence()
+                                ?.firstOrNull { it.isNotBlank() }
+                                ?.trim()
+                                ?.removePrefix("#")
+                                ?.trim()
+                                ?.take(72)
+                        }.orEmpty()
+                        ChatListItemUi(c.id, c.title ?: "Untitled", activeSpaceName, c.pinned != 0L, preview = lastPreview)
+                    },
                     activeChatId = cid?.value,
                     activeRouteLabel = activeRouteLabel,
                     messages = msgUis,

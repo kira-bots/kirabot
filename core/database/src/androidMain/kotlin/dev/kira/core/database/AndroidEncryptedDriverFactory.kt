@@ -22,16 +22,30 @@ class AndroidEncryptedDriverFactory(private val context: Context) : EncryptedDri
                 throw NewerSchemaException(oldVersion.toLong(), newVersion.toLong())
             }
         }
-        val driver = AndroidSqliteDriver(schema, context, name, factory, callback)
-        try {
-            StoreVerifier.configureAndVerify(driver, CIPHER_VERSION_QUERY)
-        } catch (t: Throwable) {
-            driver.close()
-            throw t
-        } finally {
+        val driver = try {
+            AndroidSqliteDriver(schema, context, name, factory, callback)
+        } catch (error: Throwable) {
             password.fill(0)
+            throw error
         }
-        return driver
+        // SQLCipher shares the password array with its WAL connection pool. Readers may open
+        // additional keyed connections after verification, including during a concurrent write.
+        val keyedDriver = object : SqlDriver by driver {
+            override fun close() {
+                try {
+                    driver.close()
+                } finally {
+                    password.fill(0)
+                }
+            }
+        }
+        try {
+            StoreVerifier.configureAndVerify(keyedDriver, CIPHER_VERSION_QUERY)
+        } catch (t: Throwable) {
+            runCatching(keyedDriver::close).onFailure(t::addSuppressed)
+            throw t
+        }
+        return keyedDriver
     }
 
     override fun path(name: String): String = context.getDatabasePath(name).absolutePath

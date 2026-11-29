@@ -18,7 +18,7 @@
     },
     {
       "summary": "Open the native iOS alert for a memory awaiting review.",
-      "action": {"command": "element.click", "params": {"selector": {"role": "button", "label": "Forget", "visible": true, "enabled": true}, "index": 0}},
+      "action": {"command": "element.perform_action", "params": {"action": "click", "selector": {"role": "button", "label": "Forget", "visible": true, "enabled": true}, "index": 0}},
       "expect": {"element": {"selector": {"label_contains": "Forget this memory?", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
@@ -26,9 +26,13 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
-      "summary": "Cancel and verify that Forget is still available.",
-      "action": {"command": "element.click", "params": {"selector": {"role": "button", "label": "Cancel", "visible": true, "enabled": true}, "index": 0}},
-      "expect": {"element": {"selector": {"label": "Forget", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "summary": "Cancel the native alert and verify it closes.",
+      "action": {"command": "element.perform_action", "params": {"action": "click", "selector": {"role": "button", "label": "Cancel", "visible": true, "enabled": true}, "index": 0}},
+      "expect": {"element": {"selector": {"label_contains": "Forget this memory?"}, "state": "absent"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Verify the pending memory remains after cancelling.",
+      "expect": {"element": {"selector": {"label_contains": "Prefers Arabic summaries", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Return to Chats and verify the composer is reachable.",

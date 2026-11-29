@@ -77,7 +77,7 @@
       }
     },
     {
-      "summary": "Open the provider list.",
+      "summary": "Open the provider list. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
           "resource_id": "model.provider",
@@ -87,7 +87,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider.compatible"
+            "label": "OpenAI-compatible"
           },
           "state": "present"
         },
@@ -98,8 +98,7 @@
       "summary": "Choose an OpenAI-compatible provider.",
       "action": {
         "selector": {
-          "resource_id": "model.provider.compatible",
-          "visible": true
+          "label": "OpenAI-compatible"
         }
       },
       "expect": {

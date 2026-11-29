@@ -74,6 +74,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
+import kotlin.concurrent.Volatile
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -118,6 +119,8 @@ class KiraAppController(
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
+    // Written by UI actions on other threads while a refresh runs; see refreshAllLocked.
+    @Volatile
     private var activeChatId: ChatId? = null
     private var selectedBranch: Pair<ChatId, MessageId>? = null
     private val liveVoice = KiraLiveVoice(koin, scope) { update ->
@@ -982,7 +985,7 @@ class KiraAppController(
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
         val status = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.redactedLogs.length)
+            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.characters)
             is Outcome.Failure -> SettingsStatus.DiagnosticsFailed
         }
         _ui.update { it.copy(settings = it.settings.copy(status = status)) }
@@ -1063,11 +1066,14 @@ class KiraAppController(
         val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return
         val activeSpaceName = spaces.firstOrNull { it.id == sid.value }?.name ?: "Personal"
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
-        val activeChat = activeChatId?.let { rt.store.chats.get(it.value) }
+        val requestedChat = activeChatId
+        val activeChat = requestedChat?.let { rt.store.chats.get(it.value) }
             ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
             ?: chats.firstOrNull()
         val cid = activeChat?.let { ChatId(it.id) }
-        activeChatId = cid
+        // Write back only if no action chose another chat while this refresh read the store. Otherwise this stale
+        // choice would replace it (Load sample workspace stayed on an empty chat); the action's own refresh follows.
+        if (activeChatId == requestedChat) activeChatId = cid
 
         val msgUis = if (cid != null) {
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }

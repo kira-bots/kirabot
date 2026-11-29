@@ -1338,13 +1338,35 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics.status",
-            "label_contains": "Redacted diagnostics ready",
-            "visible": true
+            "label_contains": "Redacted diagnostics ready"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The status is the diagnostics row's own status (Android puts its tag and its text on different nodes).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.diagnostics.status"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "An empty report is never shown as ready: the size covers the manifest and egress table, not only logs.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "ready (0 chars)"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
       }
     },
     {

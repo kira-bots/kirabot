@@ -8,8 +8,8 @@ import dev.kira.core.database.SpaceRepository
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MemoryScope
-import dev.kira.core.model.SpaceId
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryItem
 import dev.kira.domain.memory.MemoryType
@@ -32,17 +32,21 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
-import dev.kira.ui.settings.ModelProvider
-import dev.kira.ui.settings.ModelSetupInput
-import dev.kira.ui.voice.VoiceIssue
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import dev.kira.ui.voice.VoiceIssue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.koin.dsl.module
 import java.io.File
 import java.nio.file.Files
@@ -208,6 +212,30 @@ class KiraModulesTest {
         controller.refreshAll()
         controller.sendMessage("Book the felucca")
         assertEquals("Trip notes", controller.ui.value.chatOrganize.title)
+        app.koin.get<StoreSession>().close()
+    }
+
+    @Test fun aChosenChatIsNotReplacedByARefreshThatWasAlreadyRunning() = runTest {
+        val app = isolatedKira(platform())
+        val controller = KiraAppController(app.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        controller.createNewChat()
+        val empty = rt.store.spaces.list().flatMap { rt.store.chats.list(it.id) }.single { it.title == null }
+        val target = rt.store.chats.create(empty.space_id, "KMP Architecture Review")
+        // Load sample workspace chose its chat while store-change refreshes were running; one of them had read the
+        // empty chat first and wrote it back, so the app stayed on the empty chat.
+        repeat(40) {
+            controller.selectChat(empty.id)
+            controller.refreshAll()
+            withContext(Dispatchers.Default) {
+                coroutineScope {
+                    repeat(6) { launch { controller.refreshAll() } }
+                    launch { controller.selectChat(target.id) }
+                }
+            }
+            controller.refreshAll()
+            assertEquals(target.id, controller.ui.value.chat.activeChatId, "iteration $it")
+        }
         app.koin.get<StoreSession>().close()
     }
 

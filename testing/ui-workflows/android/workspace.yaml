@@ -224,8 +224,22 @@
         "params": {
           "selector": {
             "resource_id": "settings.backup"
-          }
+          },
+          "container_selector": {
+            "resource_id": "settings.root"
+          },
+          "direction": "up",
+          "max_scrolls": 10
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -625,8 +639,22 @@
         "params": {
           "selector": {
             "resource_id": "settings.backup"
-          }
+          },
+          "container_selector": {
+            "resource_id": "settings.root"
+          },
+          "direction": "up",
+          "max_scrolls": 10
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -816,8 +844,22 @@
         "params": {
           "selector": {
             "resource_id": "settings.backup"
-          }
+          },
+          "container_selector": {
+            "resource_id": "settings.root"
+          },
+          "direction": "up",
+          "max_scrolls": 10
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1005,8 +1047,22 @@
         "params": {
           "selector": {
             "resource_id": "settings.diagnostics"
-          }
+          },
+          "container_selector": {
+            "resource_id": "settings.root"
+          },
+          "direction": "up",
+          "max_scrolls": 10
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.diagnostics"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {

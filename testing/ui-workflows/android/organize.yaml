@@ -248,8 +248,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.pin",
-            "label_contains": "Unpin"
+            "label_contains": "Unpin chat"
           },
           "state": "present"
         },
@@ -394,8 +393,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.pin",
-            "label_contains": "Unpin"
+            "label_contains": "Unpin chat"
           },
           "state": "present"
         },

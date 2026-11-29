@@ -13,11 +13,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -382,7 +388,19 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                     modifier = Modifier.testTag("picker.refresh"),
                 )
             }
+            val listState = rememberLazyListState()
+            // The picker opens on the current manual choice, which can sit far down a long catalog. Once only, so
+            // scrolling by hand or searching isn't overridden.
+            var shownSelection by remember { mutableStateOf(picker.auto) }
+            LaunchedEffect(picker.sections) {
+                if (shownSelection) return@LaunchedEffect
+                selectedModelIndex(picker.sections)?.let {
+                    listState.scrollToItem(it)
+                    shownSelection = true
+                }
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).testTag("picker.list"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -424,6 +442,18 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
             }
         }
     }
+}
+
+/** The lazy-list index of the selected model: each section is a header, then its models or one empty line. */
+internal fun selectedModelIndex(sections: List<ModelSectionUi>): Int? {
+    var index = 0
+    for (section in sections) {
+        index += 1
+        val position = section.models.indexOfFirst { it.selected }
+        if (position >= 0) return index + position
+        index += section.models.size.coerceAtLeast(1)
+    }
+    return null
 }
 
 @Composable

@@ -58,8 +58,8 @@ class OpenAiLiveSmokeTest {
     @Test fun liveOpenAiSmoke() {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
         if (key.isEmpty()) return
-        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4.1-nano"
-        val report = StringBuilder("## OpenAI live smoke\n\n- Model: `$model`\n\n")
+        val requested = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4.1-nano"
+        val report = StringBuilder("## OpenAI live smoke\n\n- Requested model: `$requested`\n\n")
         val failures = mutableListOf<String>()
 
         runBlocking {
@@ -85,6 +85,27 @@ class OpenAiLiveSmokeTest {
                         createdAt = 1L,
                         updatedAt = 1L,
                     )
+                    fun userText(text: String) = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(text))))
+
+                    // 1. Key check through the app's adapter (free call). If the requested model is not available to
+                    // this key, fall back to the cheapest-looking listed model (a "nano", then a "mini" text model).
+                    var model = requested
+                    when (val models = adapter.listModels(account)) {
+                        is Outcome.Failure -> failures += "listModels failed: ${models.error::class.simpleName}".also {
+                            report.append("### 1. List models\n\nFAILED: `${models.error::class.simpleName}`\n\n")
+                        }
+                        is Outcome.Success -> {
+                            val ids = models.value.map { it.id }
+                            val textOnly = ids.filterNot { id -> NON_TEXT.any { it in id } }
+                            val cheap = textOnly.filter { "nano" in it }.sortedBy { it.length } +
+                                textOnly.filter { "mini" in it }.sortedBy { it.length }
+                            if (requested !in ids) cheap.firstOrNull()?.let { model = it }
+                            report.append(
+                                "### 1. List models\n\nOK: ${ids.size} models. Requested model listed: ${requested in ids}. " +
+                                    "Cheap candidates: ${cheap.take(12).joinToString { "`$it`" }}\n\n- Model used: `$model`\n\n",
+                            )
+                        }
+                    }
                     val route = ProviderRoute(
                         id = RouteId("live-route"),
                         accountId = account.id,
@@ -96,18 +117,12 @@ class OpenAiLiveSmokeTest {
                         createdAt = 1L,
                         updatedAt = 1L,
                     )
-                    fun userText(text: String) = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(text))))
-
-                    // 1. Key check through the app's adapter (free call).
-                    when (val models = adapter.listModels(account)) {
-                        is Outcome.Failure -> failures += "listModels failed: ${models.error::class.simpleName}".also {
-                            report.append("### 1. List models\n\nFAILED: `${models.error::class.simpleName}`\n\n")
-                        }
-                        is Outcome.Success -> report.append(
-                            "### 1. List models\n\nOK: ${models.value.size} models; requested model listed: " +
-                                "${models.value.any { it.id == model }}\n\n",
-                        )
-                    }
+                    // Reasoning models spend output tokens on thinking first; give the text and tool probes room and
+                    // low effort. The planner probe below keeps the app's own settings on purpose.
+                    val reasoning = model.startsWith("gpt-5") || model.startsWith("o")
+                    val probeOptions = if (reasoning) buildJsonObject { put("reasoning_effort", "low") } else JsonObject(emptyMap())
+                    val textCap = if (reasoning) 400 else 16
+                    val toolCap = if (reasoning) 400 else 64
 
                     // 2. Plain streamed text.
                     val text = adapter.stream(
@@ -116,8 +131,9 @@ class OpenAiLiveSmokeTest {
                             account = account,
                             systemPrompt = "You are a test probe. Follow the instruction exactly.",
                             messages = userText("Reply with exactly the single word: pong"),
-                            maxOutputTokens = 16,
+                            maxOutputTokens = textCap,
                             temperature = 0.0,
+                            options = probeOptions,
                         ),
                     ).toList()
                     report.section("2. Streamed text", text)
@@ -139,8 +155,9 @@ class OpenAiLiveSmokeTest {
                             messages = userText("What is the weather in Cairo? Use the tool."),
                             tools = listOf(ToolDefinition("get_weather", "Get the current weather for a city.", toolSchema, strict = true)),
                             toolChoice = ToolChoice.Required,
-                            maxOutputTokens = 64,
+                            maxOutputTokens = toolCap,
                             temperature = 0.0,
+                            options = probeOptions,
                         ),
                     ).toList()
                     report.section("3. Strict tool call", tool)
@@ -157,7 +174,8 @@ class OpenAiLiveSmokeTest {
                         }
                     }
 
-                    // 4. The app's real context-planner schema (Issue #19), with the planner's own limits.
+                    // 4. The app's real context-planner schema (Issue #19), with the planner's own limits
+                    // (ContextPlanner: 300 output tokens, temperature 0 unless the route is a reasoning model).
                     val plan = adapter.stream(
                         InferenceRequest(
                             route = route,
@@ -165,7 +183,7 @@ class OpenAiLiveSmokeTest {
                             systemPrompt = "Decide what context is needed to answer the user message. Return JSON matching the schema only.",
                             messages = userText("What did I tell you about my sister's birthday last week?"),
                             maxOutputTokens = 300,
-                            temperature = 0.0,
+                            temperature = if (reasoning) null else 0.0,
                             responseSchema = ResponseSchema(name = "retrieval_plan", schema = ContextPlanner.PLANNER_SCHEMA, strict = true),
                         ),
                     ).toList()
@@ -188,6 +206,10 @@ class OpenAiLiveSmokeTest {
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
+    }
+
+    private companion object {
+        val NON_TEXT = listOf("audio", "realtime", "tts", "transcribe", "search", "image", "embedding", "moderation", "codex", "computer")
     }
 
     /** Provider error bodies can echo a masked key prefix; strip anything key-shaped before it reaches a log. */

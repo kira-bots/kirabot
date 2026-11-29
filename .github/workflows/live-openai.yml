@@ -9,14 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Cheap OpenAI model to probe"
+        description: "Cheap OpenAI model to probe (falls back to the cheapest listed nano/mini model if unavailable)"
         required: false
         default: "gpt-4.1-nano"
-        type: choice
-        options:
-          - gpt-4.1-nano
-          - gpt-4o-mini
-          - gpt-4.1-mini
+        type: string
 
 permissions:
   contents: read

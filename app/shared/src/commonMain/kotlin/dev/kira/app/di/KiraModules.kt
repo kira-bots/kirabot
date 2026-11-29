@@ -509,8 +509,7 @@ fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): Ko
 /** Idempotent process-wide starter safe across Android Activity recreations and all KMP targets. */
 fun startKiraOnce(platform: PlatformServices, extra: List<Module> = emptyList()): Koin =
     kiraKoinLock.withLock {
-        activeKiraKoin?.let { return it }
-        startKoin { modules(kiraModules(platform) + extra) }.koin.also { activeKiraKoin = it }
+        activeKiraKoin ?: startKoin { modules(kiraModules(platform) + extra) }.koin.also { activeKiraKoin = it }
     }
 
 /** A graph that is not registered globally, for tests and previews. */

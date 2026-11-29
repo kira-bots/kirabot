@@ -156,10 +156,20 @@ def main() -> int:
                 command += ["--inputs", str(args.inputs)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1200)
             (args.evidence / f"{workflow.stem}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-            summary["workflows"].append({"workflow": workflow.name, "exit": result.returncode})
-            last_snapshot_id = save_tree_diff(client, args.evidence / f"{workflow.stem}.diff.json", last_snapshot_id)
+            workflow_result = {"workflow": workflow.name, "exit": result.returncode}
             if result.returncode != 0:
+                try:
+                    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                    steps = report.get("steps") or []
+                    if steps:
+                        workflow_result["last_step"] = steps[-1].get("step")
+                        workflow_result["stage"] = steps[-1].get("stage")
+                    workflow_result["driver_error"] = report.get("driver_error")
+                except (OSError, ValueError):
+                    pass
                 failures += 1
+            summary["workflows"].append(workflow_result)
+            last_snapshot_id = save_tree_diff(client, args.evidence / f"{workflow.stem}.diff.json", last_snapshot_id)
         best_effort_command(client, "ui.settle", {"mode": "fast"})
         (args.evidence / "final.png").write_bytes(client.fetch("/v1/screenshot"))
     except Exception as error:  # record the failure, then still close the session

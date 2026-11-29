@@ -131,6 +131,7 @@
     <string name="mcp_policy_deny">رفض</string>
     <string name="mcp_title">الأدوات</string>
     <string name="memory_filter_all">الكل (%1$d)</string>
+    <string name="memory_forget_named">نسيان: %1$s</string>
     <string name="memory_pending_title">بانتظار المراجعة</string>
     <string name="memory_title">الذاكرة</string>
     <string name="mic_live">الميكروفون نشط</string>

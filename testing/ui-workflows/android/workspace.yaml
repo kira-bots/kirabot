@@ -413,12 +413,8 @@
       "summary": "Forget the workstation memory from its own card.",
       "action": {
         "selector": {
-          "label": "Forget",
-          "within": {
-            "has_child": {
-              "label_contains": "Primary development workstation"
-            }
-          }
+          "label_contains": "Forget: Primary development workstation",
+          "visible": true
         }
       },
       "expect": {

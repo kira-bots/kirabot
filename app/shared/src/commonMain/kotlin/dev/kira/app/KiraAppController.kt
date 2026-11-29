@@ -114,6 +114,7 @@ class KiraAppController(
     private var runtime: KiraRuntime? = null
     private val startMutex = Mutex()
     private val chatMutation = Mutex()
+    private val refreshMutex = Mutex()
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
@@ -1049,7 +1050,10 @@ class KiraAppController(
         else -> BackupFailure.FAILED
     }
 
-    suspend fun refreshAll() {
+    // Store notifications and UI actions can both request a refresh while a snapshot is being read.
+    suspend fun refreshAll() = refreshMutex.withLock { refreshAllLocked() }
+
+    private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
         val spaces = rt.store.spaces.list()
         val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return

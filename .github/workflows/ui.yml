@@ -163,12 +163,14 @@ jobs:
         run: testing/ci/xcodegen.sh
       - name: Build the simulator app (UITest configuration)
         run: |
+          # Give the simulator-only app its own Keychain group so the encrypted vault can open.
           xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build \
+            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/testing/ci/ios-uitest.entitlements" build \
             > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
-          test -d "$app"
+          codesign --verify --strict --deep "$app"
           echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
       - name: Boot an iPhone simulator
         run: |
@@ -219,6 +221,12 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Collect scoped simulator Keychain diagnostics
+        if: ${{ failure() && env.UI_DEVICE != '' }}
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" log show --last 20m --style compact \
+            --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "dev.kira.app.uitest" OR eventMessage CONTAINS[c] "missing entitlement")' \
+            > "$RUNNER_TEMP/ios-keychain.log" || true
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -230,6 +238,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/ios-keychain.log
           retention-days: 14
 
   desktop:

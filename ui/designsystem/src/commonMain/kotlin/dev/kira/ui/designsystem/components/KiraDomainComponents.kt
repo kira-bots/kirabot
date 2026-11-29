@@ -2,9 +2,7 @@ package dev.kira.ui.designsystem.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -16,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -27,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -306,21 +307,14 @@ data class KiraNavDestination(
     val onClick: () -> Unit,
 )
 
-/**
- * Flagship floating horizontal navigation bar closely inspired by the user's reference design:
- * - Sleek dark charcoal (or elevated porcelain light) rounded floating pill container (`28.dp` corners).
- * - Prominent vibrant electric-cobalt blue rounded pill (`#165DFC`) for the active destination with
- *   pure white outline icon + bold white destination label smoothly expanding inside.
- * - Clean, understated monochrome outline icons for inactive destinations (`>= 48.dp` accessible tap target).
- * - Smooth spring transitions & native platform haptics via NativeCmpKit [kiraClickable], fully RTL-aware.
- */
+/** The floating tab group uses NativeCmpKit press feedback with a width-animated cobalt selection. */
 @Composable
 fun KiraFloatingNavBar(
     destinations: List<KiraNavDestination>,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    val outerShape = RoundedCornerShape(28.dp)
+    val outerShape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -328,101 +322,90 @@ fun KiraFloatingNavBar(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 396.dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = 332.dp).fillMaxWidth(),
             shape = outerShape,
             color = colors.navSurface,
-            border = BorderStroke(1.dp, colors.borderSubtle),
-            shadowElevation = if (colors.isDark) 10.dp else 8.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+            shadowElevation = if (colors.isDark) 6.dp else 4.dp,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                destinations.forEach { dest ->
-                    val pillColor by animateColorAsState(
-                        targetValue = if (dest.selected) colors.navPill else Color.Transparent,
-                        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
-                        label = "float-nav-pill",
-                    )
-                    val contentTint by animateColorAsState(
-                        targetValue = if (dest.selected) colors.onNavPill else colors.navInactive,
-                        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
-                        label = "float-nav-tint",
-                    )
-                    val itemShape = RoundedCornerShape(22.dp)
-
-                    Box(
-                        modifier = Modifier
-                            .testTag(dest.testTag)
-                            .animateContentSize(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            )
-                            .height(46.dp)
-                            .widthIn(min = 50.dp)
-                            .kiraClickable(
-                                shape = itemShape,
-                                role = Role.Tab,
-                                contentDescriptionText = dest.label,
-                                selectedState = dest.selected,
-                                onClick = dest.onClick,
-                            )
-                            .background(pillColor)
-                            .padding(horizontal = if (dest.selected) 16.dp else 13.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                KiraVectorIcon(
-                                    kind = dest.icon,
-                                    tint = contentTint,
-                                    size = 20.dp,
-                                )
-                                if (dest.badgeDot && !dest.selected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.navPill),
-                                    )
-                                }
-                            }
-                            AnimatedVisibility(
-                                visible = dest.selected,
-                                enter = fadeIn(tween(KiraMotion.SHORT_MS)) + expandHorizontally(
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                    ),
-                                ),
-                                exit = fadeOut(tween(80)) + shrinkHorizontally(
-                                    animationSpec = tween(KiraMotion.SHORT_MS),
-                                ),
-                            ) {
-                                Text(
-                                    text = dest.label,
-                                    style = Kira.typography.label.copy(
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = contentTint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 8.dp),
-                                )
-                            }
-                        }
+            BoxWithConstraints(Modifier.padding(5.dp)) {
+                val gap = 4.dp
+                val slotWidth = maxWidth - gap * (destinations.size - 1)
+                // Limit the selected slot's share so the inactive slots keep 48 dp where space permits.
+                val selectedWeight = (slotWidth.value / 48f - (destinations.size - 1)).coerceIn(1f, 1.85f)
+                Row(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    destinations.forEach { destination ->
+                        val weight by animateFloatAsState(
+                            targetValue = if (destination.selected) selectedWeight else 1f,
+                            animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
+                            label = "float-nav-width",
+                        )
+                        KiraFloatingNavTab(destination, Modifier.weight(weight))
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun KiraFloatingNavTab(destination: KiraNavDestination, modifier: Modifier) {
+    val colors = Kira.colors
+    val pillColor by animateColorAsState(
+        targetValue = if (destination.selected) colors.navPill else Color.Transparent,
+        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
+        label = "float-nav-pill",
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (destination.selected) colors.onNavPill else colors.navInactive,
+        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
+        label = "float-nav-tint",
+    )
+    Row(
+        modifier = modifier
+            .testTag(destination.testTag)
+            .height(48.dp)
+            .kiraClickable(
+                shape = RoundedCornerShape(percent = 50),
+                role = Role.Tab,
+                contentDescriptionText = destination.label,
+                selectedState = destination.selected,
+                onClick = destination.onClick,
+            )
+            .background(pillColor)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            KiraVectorIcon(kind = destination.icon, tint = contentTint, size = 20.dp)
+            if (destination.badgeDot && !destination.selected) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(colors.navPill))
+            }
+        }
+        AnimatedVisibility(
+            visible = destination.selected,
+            enter = fadeIn(tween(KiraMotion.SHORT_MS)) + expandHorizontally(
+                animationSpec = tween(KiraMotion.MEDIUM_MS),
+                expandFrom = Alignment.Start,
+            ),
+            exit = fadeOut(tween(80)) + shrinkHorizontally(
+                animationSpec = tween(KiraMotion.SHORT_MS),
+                shrinkTowards = Alignment.Start,
+            ),
+        ) {
+            Text(
+                text = destination.label,
+                style = Kira.typography.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                color = contentTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 7.dp).clearAndSetSemantics {},
+            )
         }
     }
 }

@@ -4,6 +4,11 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "Restart Kira so the gallery starts from the app shell independently of the tour.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "shell.more", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
       "summary": "Open the header overflow menu on the launch screen.",
       "action": {"selector": {"resource_id": "shell.more", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "kira.open-gallery"}, "state": "present"}, "timeout_ms": 8000}

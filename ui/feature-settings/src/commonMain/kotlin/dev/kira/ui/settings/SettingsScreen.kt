@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -121,6 +127,9 @@ fun SettingsScreen(
     val colors = Kira.colors
     var showModelSetup by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
+    val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
+    val diagnosticsResultPosition = remember { BringIntoViewRequester() }
+    var revealDiagnosticsResult by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize().testTag("settings.root"),
@@ -141,7 +150,7 @@ fun SettingsScreen(
                 )
             }
 
-            state.status?.let { status ->
+            state.status?.takeUnless { it == diagnosticsStatus }?.let { status ->
                 item {
                     SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
                 }
@@ -238,9 +247,28 @@ fun SettingsScreen(
                             subtitle = stringResource(Res.string.create_a_redacted_troubleshooting_report_wit),
                             leadingIcon = KiraIconKind.SHIELD,
                             showChevron = true,
-                            onClick = onExportDiagnostics,
+                            onClick = {
+                                onExportDiagnostics()
+                                revealDiagnosticsResult = true
+                            },
                             modifier = Modifier.testTag("settings.diagnostics"),
                         )
+                        diagnosticsStatus?.let { result ->
+                            SettingsStatusPill(
+                                result,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .bringIntoViewRequester(diagnosticsResultPosition)
+                                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                                    .testTag("settings.diagnostics.status"),
+                            )
+                            LaunchedEffect(revealDiagnosticsResult) {
+                                if (revealDiagnosticsResult) {
+                                    diagnosticsResultPosition.bringIntoView()
+                                    revealDiagnosticsResult = false
+                                }
+                            }
+                        }
                         if (showGallery) {
                             KiraDivider()
                             KiraListRow(

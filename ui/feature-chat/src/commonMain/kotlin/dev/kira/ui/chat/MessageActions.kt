@@ -60,19 +60,20 @@ internal fun MessageActions(
         if (index >= 0) {
             val previous = message.versions.getOrNull(index - 1)
             val next = message.versions.getOrNull(index + 1)
+            val kind = if (message.isUser) "prompt" else "reply"
             KiraCircleIconButton(
                 icon = KiraIconKind.BACK,
                 contentDescriptionText = stringResource(Res.string.chat_previous_version),
                 onClick = { previous?.let(onSelectVersion) },
                 enabled = enabled && previous != null,
                 sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.previous"),
+                modifier = Modifier.testTag("chat.message.$kind.previous"),
             )
             Text(
                 text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
                 style = Kira.typography.caption,
                 color = Kira.colors.onSurfaceVariant,
-                modifier = Modifier.testTag("chat.message.version"),
+                modifier = Modifier.testTag("chat.message.$kind.version"),
             )
             KiraCircleIconButton(
                 icon = KiraIconKind.CHEVRON_RIGHT,
@@ -80,7 +81,7 @@ internal fun MessageActions(
                 onClick = { next?.let(onSelectVersion) },
                 enabled = enabled && next != null,
                 sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.next"),
+                modifier = Modifier.testTag("chat.message.$kind.next"),
             )
         }
     }

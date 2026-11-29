@@ -166,11 +166,31 @@
       }
     },
     {
+      "summary": "Wait for the version selector after the reply finishes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.message.reply.previous",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      }
+    },
+    {
       "summary": "Select the original reply.",
       "action": {
-        "selector": {
-          "resource_id": "chat.message.previous",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "chat.message.reply.previous",
+            "visible": true,
+            "enabled": true
+          }
         }
       }
     },
@@ -263,11 +283,31 @@
       }
     },
     {
+      "summary": "Wait for the version selector after the reply finishes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.message.prompt.previous",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      }
+    },
+    {
       "summary": "Switch to the original version of the prompt.",
       "action": {
-        "selector": {
-          "resource_id": "chat.message.previous",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "chat.message.prompt.previous",
+            "visible": true,
+            "enabled": true
+          }
         }
       }
     },

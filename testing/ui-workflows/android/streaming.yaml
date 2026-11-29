@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the streaming workflow from a fresh app shell.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "shell.more", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Open Settings from the Android app shell.",
+      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "nav.settings"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open Kira's model setup controls.",
+      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "settings.models"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open the provider configuration form.",
+      "action": {"selector": {"resource_id": "settings.models", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "model.provider"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {"selector": {"resource_id": "model.provider", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "model.provider.compatible"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Select an OpenAI-compatible local provider.",
+      "action": {"selector": {"resource_id": "model.provider.compatible", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "model.endpoint"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Set the provider URL to the runner's loopback fixture.",
+      "action": {"command": "text.insert", "params": {"text": "http://127.0.0.1:8765/v1", "replace": true, "selector": {"resource_id": "model.endpoint"}}}
+    },
+    {
+      "summary": "Enter the fixture model ID.",
+      "action": {"command": "text.insert", "params": {"text": "kira-ui-fixture", "replace": true, "selector": {"resource_id": "model.id"}}}
+    },
+    {
+      "summary": "Dismiss the keyboard to review the connection details.",
+      "action": {"command": "keyboard.dismiss", "params": {}},
+      "expect": {"element": {"selector": {"resource_id": "model.save", "visible": true}, "state": "enabled"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Save the provider and verify that its chat model is shown in Settings.",
+      "action": {"selector": {"resource_id": "model.save", "visible": true}},
+      "expect": {"element": {"selector": {"text_contains": "kira-ui-fixture", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Return to Chats and open the new conversation action.",
+      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Open the Chats overflow menu.",
+      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "menu.new-chat"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Start a fresh conversation.",
+      "action": {"selector": {"resource_id": "menu.new-chat", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.empty"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Type a request in the real composer.",
+      "action": {"command": "text.insert", "params": {"text": "Summarize the release notes.", "replace": true, "selector": {"resource_id": "chat.composer.input"}}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.send"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Send the request and wait for the partial streamed response.",
+      "action": {"selector": {"resource_id": "chat.composer.send", "visible": true}},
+      "expect": {"element": {"selector": {"text_contains": "The response is arriving in chunks."}, "state": "present"}, "timeout_ms": 15000}
+    },
+    {
+      "summary": "Capture the partial response while Stop is available.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 200, "timeout_ms": 5000}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.stop"}, "state": "present"}, "timeout_ms": 3000}
+    },
+    {
+      "summary": "Wait for the assistant to finish the response and restore the default composer action.",
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.voice"}, "state": "present"}, "timeout_ms": 15000}
+    },
+    {
+      "summary": "Capture the completed response, including the streamed Kotlin code block.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}},
+      "expect": {"element": {"selector": {"text_contains": "val releaseReady = true"}, "state": "present"}, "timeout_ms": 8000}
+    }
+  ]
+}

@@ -81,7 +81,7 @@ internal fun ModelSetupSheet(
                     expanded = showProviders,
                     onDismiss = { showProviders = false },
                     items = ModelProvider.entries.map { item ->
-                        KiraMenuItem(item.label, onClick = {
+                        KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
                             provider = item
                             endpoint = ""
                             apiKey = ""

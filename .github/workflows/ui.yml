@@ -72,11 +72,16 @@ jobs:
           testing/ci/android-emulator.sh 36 5554
           adb -s emulator-5554 shell wm size 864x1920
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+      - name: Start the loopback streaming fixture
+        run: |
+          nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+          adb -s emulator-5554 reverse tcp:8765 tcp:8765
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
@@ -111,6 +116,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-streaming-fixture.log
           retention-days: 14
 
   ios:

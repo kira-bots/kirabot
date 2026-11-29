@@ -31,6 +31,7 @@ import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
+import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
@@ -112,6 +113,7 @@ class KiraAppController(
 
     private var runtime: KiraRuntime? = null
     private val startMutex = Mutex()
+    private val chatMutation = Mutex()
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
@@ -503,6 +505,7 @@ class KiraAppController(
         val rt = runtime ?: return
         val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
         activeSpaceId = SpaceId(match.id)
+        selectedBranch = null
         val chats = rt.store.chats.list(match.id, state = "active", limit = 50)
         activeChatId = chats.firstOrNull()?.let { ChatId(it.id) }
             ?: ChatId(rt.store.chats.create(match.id, "General").id)
@@ -522,6 +525,7 @@ class KiraAppController(
         // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
         val created = rt.store.chats.create(sid.value)
         activeChatId = ChatId(created.id)
+        selectedBranch = null
         scope.launch { refreshAll() }
     }
 
@@ -536,15 +540,18 @@ class KiraAppController(
         override fun restore(chatId: String) = organize(ChatId(chatId)) { sid, cid -> conversationManagement.restore(sid, cid) }
         override fun deleteForever(chatId: String) =
             organize(ChatId(chatId)) { sid, cid -> conversationManagement.deleteTrashedNow(sid, cid) }
-        override fun export(markdown: Boolean) {
+        override fun move(spaceId: String) = organize(leaveChat = true) { sid, cid ->
+            conversationManagement.move(sid, cid, SpaceId(spaceId))
+        }
+        override fun export(markdown: Boolean, space: Boolean) {
             val rt = runtime ?: return
             val sid = activeSpaceId ?: return
             val cid = activeChatId ?: return
             scope.launch {
-                val result = if (markdown) {
-                    rt.conversationManagement.exportMarkdown(sid, cid)
-                } else {
-                    rt.conversationManagement.exportJson(sid, cid)
+                val result = when {
+                    space -> rt.conversationManagement.exportSpace(sid, markdown)
+                    markdown -> rt.conversationManagement.exportMarkdown(sid, cid)
+                    else -> rt.conversationManagement.exportJson(sid, cid)
                 }
                 _ui.update {
                     it.copy(
@@ -571,7 +578,7 @@ class KiraAppController(
         val sid = activeSpaceId ?: return
         val cid = chatId ?: return
         scope.launch {
-            val result = rt.action(sid, cid)
+            val result = chatMutation.withLock { rt.action(sid, cid) }
             val ok = result is Outcome.Success && result.value != false
             if (ok && leaveChat && cid == activeChatId) {
                 activeChatId = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
@@ -587,12 +594,14 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
         val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value).id).also { activeChatId = it }
-        val parentId = selectedBranch?.takeIf { it.first == cid }?.let {
-            _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
+        val res = chatMutation.withLock {
+            val parentId = selectedBranch?.takeIf { it.first == cid }?.let {
+                _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
+            }
+            rt.conversationEngine.send(
+                sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
+            )
         }
-        val res = rt.conversationEngine.send(
-            sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
-        )
         // A provider failure can still leave the first prompt safely persisted.
         val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
         if (firstPrompt != null) {
@@ -636,7 +645,10 @@ class KiraAppController(
         val cid = activeChatId ?: return
         val lastUser = _ui.value.chat.messages.lastOrNull { it.isUser } ?: return
         scope.launch {
-            when (val result = rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), explicitRouteId = modelPicker?.explicitRoute(cid.value))) {
+            val result = chatMutation.withLock {
+                rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), modelPicker?.explicitRoute(cid.value))
+            }
+            when (result) {
                 is Outcome.Success -> {
                     _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                     rt.conversationEngine.awaitTurn(cid)
@@ -672,7 +684,10 @@ class KiraAppController(
         val sid = activeSpaceId ?: return
         if (_ui.value.chat.streaming) return
         scope.launch {
-            val result = change(cid, sid, rt)
+            val result = chatMutation.withLock {
+                if (cid in rt.conversationEngine.streamingChats.value) return@launch
+                change(cid, sid, rt)
+            }
             if (cid == activeChatId) {
                 selectedBranch = (result as? Outcome.Success)?.value?.let { cid to it }
                 val issue = (result as? Outcome.Failure)?.error?.let(::chatIssue)
@@ -1156,6 +1171,7 @@ class KiraAppController(
                     pinned = activeChat?.pinned == 1L,
                     archived = archivedChats,
                     trashed = trashedChats,
+                    otherSpaces = spaces.filter { it.id != sid.value }.map { ChatSpaceUi(it.id, it.name) },
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),

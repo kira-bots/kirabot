@@ -53,6 +53,8 @@ import dev.kira.ui.designsystem.components.KiraErrorBanner
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -191,6 +193,7 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
+    var showSpaces by remember { mutableStateOf(false) }
     var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
@@ -235,14 +238,30 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ModelChip(picker = modelPicker, onClick = modelActions::open)
-                Text(
-                    text = localizedSpaceName(state.activeSpace),
-                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).testTag("chat.space"),
-                )
+                Box(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = localizedSpaceName(state.activeSpace),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("chat.space").then(
+                            if (state.spaceNames.size > 1) {
+                                Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
+                                    .padding(vertical = 10.dp)
+                            } else Modifier,
+                        ),
+                    )
+                    if (state.spaceNames.size > 1) {
+                        KiraMenu(
+                            expanded = showSpaces,
+                            onDismiss = { showSpaces = false },
+                            items = state.spaceNames.map { space ->
+                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                            },
+                        )
+                    }
+                }
                 if (state.activeChatId != null && chatActions !== ChatActions.None) {
                     KiraCircleIconButton(
                         icon = KiraIconKind.MORE,
@@ -471,7 +490,12 @@ fun ChatScreen(
         }
         ChatModelPickerHost(modelPicker, modelActions)
         if (showChatActions) {
-            ChatActionsSheet(organize = organize, actions = chatActions, onDismiss = { showChatActions = false })
+            ChatActionsSheet(
+                organize = organize,
+                actions = chatActions,
+                streaming = state.streaming,
+                onDismiss = { showChatActions = false },
+            )
         }
         editing?.let { message ->
             EditMessageSheet(

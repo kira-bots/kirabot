@@ -25,6 +25,9 @@ DELETE FROM message_search WHERE message_id = :message_id;
 deleteDocsForChat:
 DELETE FROM message_search WHERE chat_id = :chat_id;
 
+moveSearchDocs:
+UPDATE message_search SET space_id = :target WHERE chat_id = :chat;
+
 deleteAllDocs:
 DELETE FROM message_search;
 

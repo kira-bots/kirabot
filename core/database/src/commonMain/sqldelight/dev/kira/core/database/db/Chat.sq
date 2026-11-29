@@ -27,6 +27,13 @@ listChats:
 SELECT * FROM chat WHERE space_id = :space_id AND state = :state
 ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
 
+chatsForExport:
+SELECT * FROM chat WHERE space_id = :space_id AND state != 'trashed'
+ORDER BY pinned DESC, updated_at DESC, id DESC;
+
+moveChat:
+UPDATE chat SET space_id = :target, updated_at = :now WHERE id = :chat;
+
 renameChat:
 UPDATE chat SET title = :title, title_source = :title_source, updated_at = :now WHERE id = :id;
 

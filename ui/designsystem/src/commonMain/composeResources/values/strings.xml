@@ -338,4 +338,7 @@
     <string name="chat_regenerate">Regenerate</string>
     <string name="chat_send_edited_message">Send edit</string>
     <string name="chat_version_count">%1$d / %2$d</string>
+    <string name="chat_export_space_json">Copy space as JSON</string>
+    <string name="chat_export_space_markdown">Copy space as Markdown</string>
+    <string name="chat_move_to_space">Move to space</string>
 </resources>

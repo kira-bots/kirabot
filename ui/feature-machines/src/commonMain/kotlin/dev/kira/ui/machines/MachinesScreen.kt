@@ -15,6 +15,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -23,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -73,6 +78,7 @@ fun MachinesScreen(
 ) {
     val strings = LocalKiraStrings.current
     val isAr = LocalKiraLanguage.current == KiraLanguage.AR
+    var machineToRemove by remember { mutableStateOf<String?>(null) }
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
         contentAlignment = Alignment.TopCenter,
@@ -157,7 +163,12 @@ fun MachinesScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KiraButton(if (isAr) "تحديث" else "Refresh", onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton(if (isAr) "إزالة" else "Remove", onClick = { onRemoveMachine(m.id) }, style = KiraButtonStyle.Destructive)
+                            KiraButton(
+                                text = strings.removeMachine,
+                                onClick = { machineToRemove = m.id },
+                                style = KiraButtonStyle.Destructive,
+                                modifier = Modifier.testTag("machines.remove.${m.id}"),
+                            )
                         }
                         if (idx < state.machines.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -213,5 +224,19 @@ fun MachinesScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    machineToRemove?.let { machineId ->
+        KiraDialog(
+            title = strings.removeMachineTitle,
+            text = strings.removeMachineMessage,
+            confirmText = strings.removeMachine,
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { machineToRemove = null },
+            onConfirm = {
+                machineToRemove = null
+                onRemoveMachine(machineId)
+            },
+        )
     }
 }

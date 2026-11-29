@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraErrorBanner
@@ -100,6 +101,7 @@ internal fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.endpoint"),
+                    textDirection = TextDirection.Ltr,
                 )
             }
             KiraTextField(
@@ -115,6 +117,7 @@ internal fun ModelSetupSheet(
                 enabled = !saving,
                 password = true,
                 inputModifier = Modifier.testTag("model.key"),
+                textDirection = TextDirection.Ltr,
             )
             KiraTextField(
                 value = modelId,
@@ -123,6 +126,7 @@ internal fun ModelSetupSheet(
                 singleLine = true,
                 enabled = !saving,
                 inputModifier = Modifier.testTag("model.id"),
+                textDirection = TextDirection.Ltr,
             )
             if (provider.supportsLiveVoice) {
                 KiraTextField(
@@ -132,6 +136,7 @@ internal fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.voice"),
+                    textDirection = TextDirection.Ltr,
                 )
             }
             if (failed) {
@@ -140,8 +145,14 @@ internal fun ModelSetupSheet(
                 )
             }
             KiraButton(
-                text = if (isAr) "حفظ المزوّد" else "Save provider",
-                enabled = canSave && !saving,
+                text = when {
+                    saving && isAr -> "جارٍ الحفظ…"
+                    saving -> "Saving…"
+                    isAr -> "حفظ المزوّد"
+                    else -> "Save provider"
+                },
+                enabled = canSave,
+                busy = saving,
                 modifier = Modifier.fillMaxWidth().testTag("model.save"),
                 onClick = {
                     saving = true

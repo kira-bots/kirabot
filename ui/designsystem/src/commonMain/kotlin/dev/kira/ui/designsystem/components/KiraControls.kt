@@ -16,6 +16,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -105,6 +106,8 @@ fun KiraButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     style: KiraButtonStyle = KiraButtonStyle.Primary,
+    icon: KiraIconKind? = null,
+    busy: Boolean = false,
 ) {
     val colors = Kira.colors
     val buttonColors = when (style) {
@@ -124,11 +127,22 @@ fun KiraButton(
     AdaptiveButton(
         onClick = onClick,
         modifier = modifier,
-        enabled = enabled,
+        enabled = enabled && !busy,
         shape = RoundedCornerShape(KiraRadius.m),
         colors = buttonColors,
+        contentPadding = if (icon == null) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Text(text, style = Kira.typography.label)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (busy) {
+                KiraProgress(modifier = Modifier.size(14.dp), color = LocalContentColor.current)
+            } else if (icon != null) {
+                KiraVectorIcon(kind = icon, tint = LocalContentColor.current, size = 15.dp)
+            }
+            Text(text, style = Kira.typography.label)
+        }
     }
 }
 
@@ -207,8 +221,19 @@ fun KiraIconButton(
 }
 
 @Composable
-fun KiraSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    AdaptiveSwitch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled)
+fun KiraSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: String? = null,
+) {
+    AdaptiveSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier.semantics { if (label != null) contentDescription = label },
+        enabled = enabled,
+    )
 }
 
 @Composable
@@ -225,8 +250,8 @@ fun KiraSlider(
 
 /** An indeterminate progress indicator built on NativeCmpKit [AdaptiveCircularProgressIndicator]. */
 @Composable
-fun KiraProgress(modifier: Modifier = Modifier) {
-    AdaptiveCircularProgressIndicator(modifier = modifier, color = Kira.colors.primary)
+fun KiraProgress(modifier: Modifier = Modifier, color: Color = Kira.colors.primary) {
+    AdaptiveCircularProgressIndicator(modifier = modifier, color = color)
 }
 
 /**
@@ -250,10 +275,20 @@ fun KiraDialog(
         dismissText = dismissText,
         title = title,
         text = text,
+        materialConfirmButton = if (destructive) {
+            { KiraButton(confirmText, onClick = onConfirm, style = KiraButtonStyle.Destructive) }
+        } else {
+            null
+        },
+        shape = RoundedCornerShape(KiraRadius.l),
+        containerColor = Kira.colors.surfaceElevated,
+        titleContentColor = Kira.colors.onSurface,
+        textContentColor = Kira.colors.onSurfaceVariant,
+        tonalElevation = 0.dp,
         iosConfirmButtonStyle = if (destructive) AlertDialogIosActionStyle.Destructive else AlertDialogIosActionStyle.Default,
         iosDismissButtonStyle = AlertDialogIosActionStyle.Cancel,
         iosConfirmButtonIsPreferred = !destructive,
-        modifier = modifier,
+        modifier = modifier.kiraWindowSemantics(),
     )
 }
 

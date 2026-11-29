@@ -302,6 +302,6 @@ private fun SettingsToggleRow(
                 color = Kira.colors.onSurfaceVariant,
             )
         }
-        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag))
+        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag), label = title)
     }
 }

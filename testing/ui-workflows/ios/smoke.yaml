@@ -8,6 +8,15 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
     },
     {
+      "summary": "Open the platform menu from the iPhone header.",
+      "action": {"selector": {"label": "More options", "visible": true}},
+      "expect": {"element": {"selector": {"label": "Load sample workspace", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Load the real encrypted sample workspace from the menu.",
+      "action": {"selector": {"label": "Load sample workspace", "visible": true}}
+    },
+    {
       "summary": "Open Memory using its accessible tab label.",
       "action": {"selector": {"label": "Memory", "visible": true}},
       "expect": {"element": {"selector": {"label_contains": "stored locally and removable anytime"}, "state": "present"}, "timeout_ms": 10000}
@@ -15,6 +24,20 @@
     {
       "summary": "Capture the selected Memory pill and its content.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open the native iOS alert for a memory awaiting review.",
+      "action": {"selector": {"label": "Forget", "visible": true}},
+      "expect": {"element": {"selector": {"label": "Forget this memory?", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Capture the UIKit alert.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Cancel and verify that Forget is still available.",
+      "action": {"selector": {"label": "Cancel", "visible": true}},
+      "expect": {"element": {"selector": {"label": "Forget", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Return to Chats and verify the composer is reachable.",

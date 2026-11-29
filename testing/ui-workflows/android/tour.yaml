@@ -192,6 +192,34 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
+      "summary": "Find the sample MacBook's removal action.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "machines.remove.mac-studio-1"}}}
+    },
+    {
+      "summary": "Open the confirmation before removing the sample MacBook.",
+      "action": {"selector": {"resource_id": "machines.remove.mac-studio-1", "visible": true}},
+      "expect": {"element": {"selector": {"text": "Remove this machine?", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture the destructive confirmation on the compact Android screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Cancel and verify the same machine is still available.",
+      "action": {"selector": {"text": "Cancel", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "machines.remove.mac-studio-1", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Reopen the confirmation.",
+      "action": {"selector": {"resource_id": "machines.remove.mac-studio-1", "visible": true}},
+      "expect": {"element": {"selector": {"text": "Remove this machine?", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Confirm removal and verify the sample MacBook disappears.",
+      "action": {"selector": {"text": "Remove", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "machines.item.mac-studio-1"}, "state": "absent"}, "timeout_ms": 8000}
+    },
+    {
       "summary": "Switch Agents sub-tab to Populated MCP Tools.",
       "action": {"selector": {"resource_id": "agents.tab.1", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "mcp.root"}, "state": "present"}, "timeout_ms": 8000}

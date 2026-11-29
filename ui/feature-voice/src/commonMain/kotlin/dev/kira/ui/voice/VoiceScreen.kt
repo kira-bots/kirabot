@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,11 +19,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -31,9 +32,7 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraStatusPill
-import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.KiraVoiceVisualizer
-import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -358,51 +357,20 @@ fun VoiceScreen(
                         sizeDp = 48,
                         modifier = Modifier.testTag("voice.mic"),
                     )
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .kiraClickable(
-                                shape = RoundedCornerShape(999.dp),
-                                role = Role.Button,
-                                contentDescriptionText = if (isAr) "مقاطعة" else "Interrupt",
-                                enabled = isSpeaking,
-                                onClick = onBargeIn,
-                            )
-                            .background(colors.surfaceElevated)
-                            .testTag("voice.bargein")
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        KiraVectorIcon(kind = KiraIconKind.MUTE, tint = colors.onSurface, size = 16.dp)
-                        Text(
-                            text = if (isAr) "مقاطعة" else "Interrupt",
-                            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onSurface,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .kiraClickable(
-                                shape = RoundedCornerShape(999.dp),
-                                role = Role.Button,
-                                contentDescriptionText = strings.endVoice,
-                                onClick = onEndSession,
-                            )
-                            .background(colors.danger)
-                            .testTag("voice.end")
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        KiraVectorIcon(kind = KiraIconKind.STOP, tint = colors.surface, size = 15.dp)
-                        Text(
-                            text = strings.endVoice,
-                            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.surface,
-                        )
-                    }
+                    KiraButton(
+                        text = if (isAr) "مقاطعة" else "Interrupt",
+                        onClick = onBargeIn,
+                        enabled = isSpeaking,
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("voice.bargein"),
+                    )
+                    KiraButton(
+                        text = strings.endVoice,
+                        onClick = onEndSession,
+                        style = KiraButtonStyle.Destructive,
+                        icon = KiraIconKind.STOP,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("voice.end"),
+                    )
                 }
             } else if (state.issue == VoiceIssue.NEEDS_SETUP) {
                 KiraPrimaryPillButton(

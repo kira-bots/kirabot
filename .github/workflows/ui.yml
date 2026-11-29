@@ -265,14 +265,36 @@ jobs:
         run: |
           ./gradlew :app:desktop:createDistributable
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
+      - name: Enable the Java Access Bridge (Windows)
+        if: ${{ matrix.target == 'windows' }}
+        # Issue #36: the packaged runtime must contain jdk.accessibility, and the bridge must be on before the
+        # app starts, or Windows assistive technology sees an empty window.
+        run: |
+          rt=app/desktop/build/compose/binaries/main/app/Kira/runtime
+          grep MODULES "$rt/release"
+          grep -q 'jdk.accessibility' "$rt/release"
+          ls "$rt/bin" | grep -i -E 'accessbridge|jabswitch'
+          test -f "$rt/bin/WindowsAccessBridge-64.dll"
+          "$rt/bin/jabswitch.exe" -enable
+          cat "$USERPROFILE/.accessibility.properties"
+      - name: Install the Java ATK Wrapper (Linux experiment)
+        if: ${{ matrix.target == 'linux' }}
+        # Issue #36: Compose doesn't support Linux accessibility. This checks whether the distro's AT-SPI bridge for
+        # javax.accessibility exposes Kira to AT-SPI anyway; the evidence's initial.tree.json shows the result.
+        continue-on-error: true
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
+          dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         env:
           UI_TARGET: ${{ matrix.target }}
-        # smoke.yaml first, then any further flows for this target (macOS has a semantic tour; Windows and
-        # Linux expose no Compose content to UIA/AT-SPI, see issue #36).
+        # smoke.yaml first, then any further flows for this target (macOS has a semantic tour). Windows content
+        # is checked through the Java Access Bridge instead, because UIA can't see it; Linux has no Compose
+        # accessibility at all (issue #36).
         run: |
           flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
@@ -288,6 +310,12 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the Java Access Bridge tree (Windows)
+        if: ${{ !cancelled() && matrix.target == 'windows' }}
+        run: |
+          jab="$RUNNER_TEMP/kira-jab"
+          cat "$jab/probe.log" || true
+          test "$(cat "$jab/exit" 2>/dev/null)" = 0
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -299,6 +327,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-desktop.log
+            ${{ runner.temp }}/kira-desktop.log*
+            ${{ runner.temp }}/kira-jab/
             app/desktop/build/compose/logs/
           retention-days: 14

@@ -30,7 +30,9 @@ compose.desktop {
             description = "Kira personal assistant"
             vendor = "Kira"
             // jlink keeps only the modules Kira needs, plus what the JNA keystore and JDBC store use.
-            modules("java.sql", "jdk.unsupported", "java.naming")
+            // jdk.accessibility is the Java Access Bridge, the only way Windows screen readers can read Compose
+            // Desktop (Issue #36). Users or installers still have to turn it on with `jabswitch -enable`.
+            modules("java.sql", "jdk.unsupported", "java.naming", "jdk.accessibility")
             macOS {
                 // Placeholder identifier until the user confirms it (production-plan README, decision 7).
                 bundleID = "dev.kira.app"

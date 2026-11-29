@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -16,6 +17,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraErrorBanner
@@ -113,6 +116,7 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.endpoint"),
+                    keyboardOptions = UrlKeyboard,
                 )
             }
             KiraTextField(
@@ -135,6 +139,7 @@ fun ModelSetupSheet(
                 singleLine = true,
                 enabled = !saving,
                 inputModifier = Modifier.testTag("model.id"),
+                keyboardOptions = IdentifierKeyboard,
             )
             if (provider.supportsLiveVoice) {
                 KiraTextField(
@@ -144,6 +149,7 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.voice"),
+                    keyboardOptions = IdentifierKeyboard,
                 )
             }
             if (failed) {
@@ -173,3 +179,16 @@ fun ModelSetupSheet(
         }
     }
 }
+
+/** URLs and model IDs are case-sensitive: no auto-capitalization or auto-correct, which iOS applies by default. */
+private val UrlKeyboard = KeyboardOptions(
+    capitalization = KeyboardCapitalization.None,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Uri,
+)
+
+private val IdentifierKeyboard = KeyboardOptions(
+    capitalization = KeyboardCapitalization.None,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Ascii,
+)

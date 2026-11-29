@@ -129,7 +129,8 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
+                .testTag("settings.list"),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             item {

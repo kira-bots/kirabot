@@ -238,18 +238,14 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup"
-          },
-          "container_selector": {
-            "resource_id": "settings.root"
-          },
-          "direction": "up",
-          "max_scrolls": 10
+            "resource_id": "settings.list"
+          }
         }
       },
       "expect": {
@@ -663,18 +659,14 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup"
-          },
-          "container_selector": {
-            "resource_id": "settings.root"
-          },
-          "direction": "up",
-          "max_scrolls": 10
+            "resource_id": "settings.list"
+          }
         }
       },
       "expect": {
@@ -878,18 +870,14 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup"
-          },
-          "container_selector": {
-            "resource_id": "settings.root"
-          },
-          "direction": "up",
-          "max_scrolls": 10
+            "resource_id": "settings.list"
+          }
         }
       },
       "expect": {
@@ -1091,18 +1079,14 @@
       }
     },
     {
-      "summary": "Bring diagnostics into view.",
+      "summary": "Bring diagnostics into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.diagnostics"
-          },
-          "container_selector": {
-            "resource_id": "settings.root"
-          },
-          "direction": "up",
-          "max_scrolls": 10
+            "resource_id": "settings.list"
+          }
         }
       },
       "expect": {

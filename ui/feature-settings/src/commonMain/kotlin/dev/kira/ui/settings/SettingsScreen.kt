@@ -37,8 +37,33 @@ import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.settings_backup_ready
+import dev.kira.ui.designsystem.resources.settings_diagnostics_failed
+import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
+import dev.kira.ui.designsystem.resources.app_lock
+import dev.kira.ui.designsystem.resources.create_a_redacted_troubleshooting_report_wit
+import dev.kira.ui.designsystem.resources.dark_appearance
+import dev.kira.ui.designsystem.resources.export_an_encrypted_snapshot_of_your
+import dev.kira.ui.designsystem.resources.hold_non_urgent_reminder_notifications_overn
+import dev.kira.ui.designsystem.resources.inspect_design_primitives_dark_mode_and
+import dev.kira.ui.designsystem.resources.language
+import dev.kira.ui.designsystem.resources.language_arabic
+import dev.kira.ui.designsystem.resources.language_english
+import dev.kira.ui.designsystem.resources.low_glare_charcoal_theme_for_comfortable
+import dev.kira.ui.designsystem.resources.manage_connected_tool_servers_and_approval
+import dev.kira.ui.designsystem.resources.model_setup
+import dev.kira.ui.designsystem.resources.no_outbound_network_requests_recorded_yet
+import dev.kira.ui.designsystem.resources.outbound_connections_made_by_kira_hosts
+import dev.kira.ui.designsystem.resources.preferences
+import dev.kira.ui.designsystem.resources.quiet_hours
+import dev.kira.ui.designsystem.resources.require_biometric_or_device_unlock_when
+import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
+import dev.kira.ui.designsystem.resources.settings_version_subtitle
+import dev.kira.ui.designsystem.resources.tools_data
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class EgressRowUi(
@@ -48,6 +73,15 @@ data class EgressRowUi(
     val status: Int?,
 )
 
+/** The result of the last Settings action, shown as a status pill in the user's language. */
+sealed interface SettingsStatus {
+    data class DiagnosticsReady(val characters: Int) : SettingsStatus
+
+    data object DiagnosticsFailed : SettingsStatus
+
+    data class BackupReady(val chats: Int, val memories: Int, val notes: Int) : SettingsStatus
+}
+
 @Immutable
 data class SettingsScreenState(
     val appVersion: String = "1.0.0-rc.2",
@@ -55,7 +89,7 @@ data class SettingsScreenState(
     val appLockEnabled: Boolean = false,
     val quietHoursEnabled: Boolean = false,
     val egressLog: List<EgressRowUi> = emptyList(),
-    val statusMessage: String? = null,
+    val status: SettingsStatus? = null,
     val activeModel: String? = null,
 )
 
@@ -79,7 +113,6 @@ fun SettingsScreen(
 ) {
     val strings = LocalKiraStrings.current
     val lang = LocalKiraLanguage.current
-    val isAr = lang == KiraLanguage.AR
     val colors = Kira.colors
     var showModelSetup by remember { mutableStateOf(false) }
 
@@ -97,28 +130,35 @@ fun SettingsScreen(
             item {
                 KiraSectionHeader(
                     title = strings.settingsTitle,
-                    subtitle = if (isAr) "كيرا v${state.appVersion} · تخزين محلي مشفّر" else "Kira v${state.appVersion} · Private on-device storage",
+                    subtitle = stringResource(Res.string.settings_version_subtitle, state.appVersion),
                 )
             }
 
-            state.statusMessage?.let { msg ->
+            state.status?.let { status ->
                 item {
-                    KiraStatusPill(msg, tone = KiraPillTone.SUCCESS, showDot = true)
+                    val (text, tone) = when (status) {
+                        is SettingsStatus.DiagnosticsReady ->
+                            stringResource(Res.string.settings_diagnostics_ready, status.characters) to KiraPillTone.SUCCESS
+                        SettingsStatus.DiagnosticsFailed -> stringResource(Res.string.settings_diagnostics_failed) to KiraPillTone.DANGER
+                        is SettingsStatus.BackupReady ->
+                            stringResource(Res.string.settings_backup_ready, status.chats, status.memories, status.notes) to KiraPillTone.SUCCESS
+                    }
+                    KiraStatusPill(text, tone = tone, showDot = true, modifier = Modifier.testTag("settings.status"))
                 }
             }
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     KiraListRow(
-                        title = if (isAr) "إعداد النماذج" else "Model setup",
-                        subtitle = state.activeModel ?: if (isAr) "اربط مزوّد نموذج" else "Connect a model provider",
+                        title = stringResource(Res.string.model_setup),
+                        subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
                         leadingIcon = KiraIconKind.SPARKLES,
                         showChevron = true,
                         onClick = { showModelSetup = true },
                         modifier = Modifier.testTag("settings.models"),
                     )
                     Text(
-                        text = if (isAr) "التفضيلات" else "Preferences",
+                        text = stringResource(Res.string.preferences),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -126,12 +166,12 @@ fun SettingsScreen(
                     KiraCard(containerColor = colors.surfaceVariant) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (isAr) "اللغة" else "Language",
+                                text = stringResource(Res.string.language),
                                 style = Kira.typography.label.copy(fontWeight = FontWeight.Medium),
                                 color = colors.onSurface,
                             )
                             KiraSegmentedControl(
-                                options = listOf("English", "العربية"),
+                                options = listOf(stringResource(Res.string.language_english), stringResource(Res.string.language_arabic)),
                                 selectedIndex = if (lang == KiraLanguage.EN) 0 else 1,
                                 onSelect = { idx -> onSelectLanguage(if (idx == 0) KiraLanguage.EN else KiraLanguage.AR) },
                                 modifier = Modifier.fillMaxWidth(),
@@ -140,24 +180,24 @@ fun SettingsScreen(
                         }
                         KiraDivider()
                         SettingsToggleRow(
-                            title = if (isAr) "المظهر الداكن" else "Dark appearance",
-                            subtitle = if (isAr) "ألوان داكنة مريحة للعين أثناء القراءة" else "Low-glare charcoal theme for comfortable reading",
+                            title = stringResource(Res.string.dark_appearance),
+                            subtitle = stringResource(Res.string.low_glare_charcoal_theme_for_comfortable),
                             checked = state.darkTheme,
                             onCheckedChange = onToggleDarkTheme,
                             testTag = "settings.dark",
                         )
                         KiraDivider()
                         SettingsToggleRow(
-                            title = if (isAr) "قفل التطبيق" else "App lock",
-                            subtitle = if (isAr) "طلب البصمة أو رمز الجهاز عند العودة لكيرا" else "Require biometric or device unlock when returning to Kira",
+                            title = stringResource(Res.string.app_lock),
+                            subtitle = stringResource(Res.string.require_biometric_or_device_unlock_when),
                             checked = state.appLockEnabled,
                             onCheckedChange = onToggleAppLock,
                             testTag = "settings.applock",
                         )
                         KiraDivider()
                         SettingsToggleRow(
-                            title = if (isAr) "ساعات الهدوء" else "Quiet hours",
-                            subtitle = if (isAr) "تأجيل التنبيهات غير العاجلة ليلاً" else "Hold non-urgent reminder notifications overnight",
+                            title = stringResource(Res.string.quiet_hours),
+                            subtitle = stringResource(Res.string.hold_non_urgent_reminder_notifications_overn),
                             checked = state.quietHoursEnabled,
                             onCheckedChange = onToggleQuietHours,
                             testTag = "settings.quiet",
@@ -169,7 +209,7 @@ fun SettingsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (isAr) "الأدوات والبيانات" else "Tools & Data",
+                        text = stringResource(Res.string.tools_data),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -177,7 +217,7 @@ fun SettingsScreen(
                     KiraCard(containerColor = colors.surfaceVariant) {
                         KiraListRow(
                             title = strings.mcpTitle,
-                            subtitle = if (isAr) "إدارة خوادم الأدوات وقواعد الموافقة" else "Manage connected tool servers and approval rules",
+                            subtitle = stringResource(Res.string.manage_connected_tool_servers_and_approval),
                             leadingIcon = KiraIconKind.MCP,
                             showChevron = true,
                             onClick = onOpenMcp,
@@ -186,7 +226,7 @@ fun SettingsScreen(
                         KiraDivider()
                         KiraListRow(
                             title = strings.backupTitle,
-                            subtitle = if (isAr) "تصدير نسخة مشفّرة من المحادثات والذاكرة" else "Export an encrypted snapshot of your local history and memory",
+                            subtitle = stringResource(Res.string.export_an_encrypted_snapshot_of_your),
                             leadingIcon = KiraIconKind.LOCK,
                             showChevron = true,
                             onClick = onExportBackup,
@@ -195,7 +235,7 @@ fun SettingsScreen(
                         KiraDivider()
                         KiraListRow(
                             title = strings.diagnosticsTitle,
-                            subtitle = if (isAr) "إنشاء تقرير تشخيصي خالٍ من البيانات الشخصية" else "Create a redacted troubleshooting report with no personal data",
+                            subtitle = stringResource(Res.string.create_a_redacted_troubleshooting_report_wit),
                             leadingIcon = KiraIconKind.SHIELD,
                             showChevron = true,
                             onClick = onExportDiagnostics,
@@ -205,7 +245,7 @@ fun SettingsScreen(
                             KiraDivider()
                             KiraListRow(
                                 title = strings.galleryLabel,
-                                subtitle = if (isAr) "معاينة مكوّنات التصميم والمظهر الداكن واتجاه RTL" else "Inspect design primitives, dark mode, and RTL layout",
+                                subtitle = stringResource(Res.string.inspect_design_primitives_dark_mode_and),
                                 leadingIcon = KiraIconKind.LAYERS,
                                 showChevron = true,
                                 onClick = onOpenGallery,
@@ -219,11 +259,7 @@ fun SettingsScreen(
             item {
                 KiraSectionHeader(
                     title = strings.privacyViewTitle,
-                    subtitle = if (isAr) {
-                        "الاتصالات الصادرة من كيرا — العناوين والحالة فقط دون محتوى الرسائل"
-                    } else {
-                        "Outbound connections made by Kira — hosts and status only, never message bodies"
-                    },
+                    subtitle = stringResource(Res.string.outbound_connections_made_by_kira_hosts),
                 )
             }
 
@@ -231,7 +267,7 @@ fun SettingsScreen(
                 item {
                     KiraCard(containerColor = colors.surfaceVariant) {
                         Text(
-                            text = if (isAr) "لم يتم تسجيل أي طلبات شبكة صادرة بعد." else "No outbound network requests recorded yet.",
+                            text = stringResource(Res.string.no_outbound_network_requests_recorded_yet),
                             style = Kira.typography.body,
                             color = colors.onSurfaceVariant,
                         )

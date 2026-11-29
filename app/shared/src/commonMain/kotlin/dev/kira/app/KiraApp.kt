@@ -60,10 +60,29 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.gallery.ComponentGallery
-import dev.kira.ui.designsystem.i18n.KiraLanguage
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
+import dev.kira.ui.designsystem.i18n.localizedChatTitle
+import dev.kira.ui.designsystem.i18n.localizedSpaceName
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.active_model
+import dev.kira.ui.designsystem.resources.agents_tools
+import dev.kira.ui.designsystem.resources.back
+import dev.kira.ui.designsystem.resources.dark_mode
+import dev.kira.ui.designsystem.resources.encrypted_local_first_vault
+import dev.kira.ui.designsystem.resources.inspector_agents_count
+import dev.kira.ui.designsystem.resources.inspector_memory_count
+import dev.kira.ui.designsystem.resources.inspector_today_count
+import dev.kira.ui.designsystem.resources.light_mode
+import dev.kira.ui.designsystem.resources.load_sample_workspace
+import dev.kira.ui.designsystem.resources.more_options
+import dev.kira.ui.designsystem.resources.needs_setup
+import dev.kira.ui.designsystem.resources.no_conversations_yet
+import dev.kira.ui.designsystem.resources.recent_conversations
+import dev.kira.ui.designsystem.resources.tab_memory
+import dev.kira.ui.designsystem.resources.today_title
+import dev.kira.ui.designsystem.resources.toggle_context_panel
+import dev.kira.ui.designsystem.resources.workspace_overview
 import dev.kira.ui.designsystem.security.KiraLockScreen
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraTheme
@@ -76,6 +95,7 @@ import dev.kira.ui.search.SearchScreen
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * Root adaptive Kira R1 application shell backed by [KiraAppController] and the live encrypted
@@ -123,8 +143,6 @@ fun KiraApp(
     KiraTheme(dark = ui.darkTheme) {
         ProvideKiraLocale(ui.language) {
             val strings = LocalKiraStrings.current
-            val lang = LocalKiraLanguage.current
-            val isAr = lang == KiraLanguage.AR
             val memoryNeedsAttention = ui.memory.pendingApprovals.isNotEmpty() || ui.memory.pendingConfirmations.isNotEmpty()
 
             // The picker's "Set up provider" opens the same setup form as Settings, preset to that provider.
@@ -309,7 +327,7 @@ fun KiraApp(
                                         }
                                         KiraCircleIconButton(
                                             icon = if (ui.darkTheme) KiraIconKind.SUN else KiraIconKind.MOON,
-                                            contentDescriptionText = if (ui.darkTheme) "Light mode" else "Dark mode",
+                                            contentDescriptionText = if (ui.darkTheme) stringResource(Res.string.light_mode) else stringResource(Res.string.dark_mode),
                                             onClick = { controller?.setDarkTheme(!ui.darkTheme) },
                                             sizeDp = 30,
                                             modifier = Modifier.testTag("shell.theme"),
@@ -344,7 +362,7 @@ fun KiraApp(
 
                                     if (ui.chat.spaceNames.size > 1) {
                                         KiraSegmentedControl(
-                                            options = ui.chat.spaceNames.map { localizeSpaceName(it, isAr) },
+                                            options = ui.chat.spaceNames.map { localizedSpaceName(it) },
                                             selectedIndex = ui.chat.spaceNames.indexOf(ui.chat.activeSpace).coerceAtLeast(0),
                                             onSelect = { idx -> controller?.selectSpace(ui.chat.spaceNames[idx]) },
                                             modifier = Modifier.fillMaxWidth(),
@@ -390,7 +408,7 @@ fun KiraApp(
 
                                     // Scrollable Recent Conversations
                                     Text(
-                                        text = if (isAr) "المحادثات الأخيرة" else "Recent conversations",
+                                        text = stringResource(Res.string.recent_conversations),
                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                         color = Kira.colors.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 6.dp),
@@ -402,7 +420,7 @@ fun KiraApp(
                                         if (ui.chat.chats.isEmpty()) {
                                             item {
                                                 Text(
-                                                    text = if (isAr) "لا توجد محادثات بعد" else "No conversations yet",
+                                                    text = stringResource(Res.string.no_conversations_yet),
                                                     style = Kira.typography.caption,
                                                     color = Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -429,7 +447,7 @@ fun KiraApp(
                                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                                 ) {
                                                     Text(
-                                                        text = localizeChatTitle(chat.title, isAr),
+                                                        text = localizedChatTitle(chat.title),
                                                         style = Kira.typography.label.copy(
                                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                         ),
@@ -503,7 +521,7 @@ fun KiraApp(
                                         val activeTitle = when (route) {
                                             is KiraRoute.Chat -> {
                                                 val currentChat = ui.chat.chats.firstOrNull { it.id == ui.chat.activeChatId }
-                                                localizeChatTitle(currentChat?.title ?: strings.tabChat, isAr)
+                                                localizedChatTitle(currentChat?.title ?: strings.tabChat)
                                             }
                                             is KiraRoute.Memory -> strings.memoryTitle
                                             is KiraRoute.Machines -> strings.machinesTitle
@@ -524,14 +542,14 @@ fun KiraApp(
                                                 color = Kira.colors.onSurface,
                                             )
                                             KiraStatusPill(
-                                                text = localizeSpaceName(ui.chat.activeSpace, isAr),
+                                                text = localizedSpaceName(ui.chat.activeSpace),
                                                 tone = KiraPillTone.NEUTRAL,
                                             )
                                         }
                                         if (canShowInspector) {
                                             KiraCircleIconButton(
                                                 icon = KiraIconKind.PANEL_RIGHT,
-                                                contentDescriptionText = if (isAr) "لوحة السياق" else "Toggle context panel",
+                                                contentDescriptionText = stringResource(Res.string.toggle_context_panel),
                                                 onClick = { showInspector = !showInspector },
                                                 active = showInspector,
                                                 sizeDp = 30,
@@ -548,7 +566,6 @@ fun KiraApp(
                                     Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Kira.colors.borderSubtle))
                                     DesktopContextInspector(
                                         ui = ui,
-                                        isAr = isAr,
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenMemory = { route = KiraRoute.Memory },
                                         onOpenAgents = { route = KiraRoute.Machines() },
@@ -576,7 +593,7 @@ fun KiraApp(
                                             if (isSecondaryFullScreen) {
                                                 KiraCircleIconButton(
                                                     icon = KiraIconKind.BACK,
-                                                    contentDescriptionText = if (isAr) "رجوع" else "Back",
+                                                    contentDescriptionText = stringResource(Res.string.back),
                                                     onClick = { route = KiraRoute.Chat() },
                                                     sizeDp = 34,
                                                     modifier = Modifier.testTag("shell.back"),
@@ -618,7 +635,7 @@ fun KiraApp(
                                             Box {
                                                 KiraCircleIconButton(
                                                     icon = KiraIconKind.MORE,
-                                                    contentDescriptionText = if (isAr) "المزيد" else "More options",
+                                                    contentDescriptionText = stringResource(Res.string.more_options),
                                                     onClick = { showOverflowMenu = true },
                                                     active = showOverflowMenu,
                                                     sizeDp = 36,
@@ -638,9 +655,9 @@ fun KiraApp(
                                                     add(
                                                         KiraMenuItem(
                                                             title = if (ui.darkTheme) {
-                                                                if (isAr) "المظهر الفاتح" else "Light mode"
+                                                                stringResource(Res.string.light_mode)
                                                             } else {
-                                                                if (isAr) "المظهر الداكن" else "Dark mode"
+                                                                stringResource(Res.string.dark_mode)
                                                             },
                                                             testTag = "shell.theme",
                                                             onClick = { controller?.setDarkTheme(!ui.darkTheme) },
@@ -658,7 +675,7 @@ fun KiraApp(
                                                     if (showGallery) {
                                                         add(
                                                             KiraMenuItem(
-                                                                title = if (isAr) "بيانات تجريبية للمعاينة" else "Load sample workspace",
+                                                                title = stringResource(Res.string.load_sample_workspace),
                                                                 testTag = "debug.seed-populated",
                                                                 onClick = {
                                                                     controller?.seedPopulatedWorkspace()
@@ -738,7 +755,6 @@ fun KiraApp(
 @Composable
 private fun DesktopContextInspector(
     ui: KiraUiSnapshot,
-    isAr: Boolean,
     onOpenSettings: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenAgents: () -> Unit,
@@ -754,19 +770,19 @@ private fun DesktopContextInspector(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = if (isAr) "مساحة العمل" else "Workspace overview",
+            text = stringResource(Res.string.workspace_overview),
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = Kira.colors.onSurfaceVariant,
         )
 
         KiraCard(containerColor = Kira.colors.surfaceElevated, onClick = onOpenSettings) {
             Text(
-                text = if (isAr) "النموذج النشط" else "Active model",
+                text = stringResource(Res.string.active_model),
                 style = Kira.typography.caption,
                 color = Kira.colors.onSurfaceVariant,
             )
             KiraStatusPill(
-                text = if (noModel) (if (isAr) "غير مُعدّ" else "Needs setup") else ui.chat.activeRouteLabel,
+                text = if (noModel) (stringResource(Res.string.needs_setup)) else ui.chat.activeRouteLabel,
                 tone = if (noModel) KiraPillTone.WARNING else KiraPillTone.SUCCESS,
                 showDot = true,
             )
@@ -774,24 +790,24 @@ private fun DesktopContextInspector(
 
         KiraCard(containerColor = Kira.colors.surfaceElevated) {
             KiraListRow(
-                title = if (isAr) "الذاكرة" else "Memory",
-                subtitle = if (isAr) "${ui.memory.activeMemories.size} محفوظة" else "${ui.memory.activeMemories.size} saved · ${ui.memory.pendingApprovals.size} approvals",
+                title = stringResource(Res.string.tab_memory),
+                subtitle = stringResource(Res.string.inspector_memory_count, ui.memory.activeMemories.size, ui.memory.pendingApprovals.size),
                 leadingIcon = KiraIconKind.MEMORY,
                 iconTint = Kira.colors.primary,
                 onClick = onOpenMemory,
             )
             KiraDivider()
             KiraListRow(
-                title = if (isAr) "الوكلاء والأدوات" else "Agents & Tools",
-                subtitle = if (isAr) "${ui.machines.machines.size} أجهزة · ${ui.mcp.servers.size} أدوات" else "${ui.machines.machines.size} machines · ${ui.mcp.servers.size} tools",
+                title = stringResource(Res.string.agents_tools),
+                subtitle = stringResource(Res.string.inspector_agents_count, ui.machines.machines.size, ui.mcp.servers.size),
                 leadingIcon = KiraIconKind.MACHINES,
                 iconTint = Kira.colors.primary,
                 onClick = onOpenAgents,
             )
             KiraDivider()
             KiraListRow(
-                title = if (isAr) "اليوم" else "Today",
-                subtitle = if (isAr) "${ui.inbox.reminders.size} تذكيرات" else "${ui.inbox.reminders.size} reminders · ${ui.inbox.todayCalendarSummary.size} events",
+                title = stringResource(Res.string.today_title),
+                subtitle = stringResource(Res.string.inspector_today_count, ui.inbox.reminders.size, ui.inbox.todayCalendarSummary.size),
                 leadingIcon = KiraIconKind.CLOCK,
                 iconTint = Kira.colors.primary,
                 onClick = onOpenInbox,
@@ -801,29 +817,9 @@ private fun DesktopContextInspector(
         Spacer(Modifier.weight(1f))
 
         Text(
-            text = if (isAr) "تخزين محلي مشفّر بالكامل" else "Encrypted local-first vault",
+            text = stringResource(Res.string.encrypted_local_first_vault),
             style = Kira.typography.caption,
             color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
         )
-    }
-}
-
-private fun localizeSpaceName(name: String, isAr: Boolean): String = if (!isAr) {
-    name
-} else {
-    when (name.trim().lowercase()) {
-        "personal" -> "شخصي"
-        "work" -> "العمل"
-        else -> name
-    }
-}
-
-private fun localizeChatTitle(title: String, isAr: Boolean): String = if (!isAr) {
-    title.ifBlank { "Untitled" }
-} else {
-    when (title.trim().lowercase()) {
-        "", "untitled", "new chat" -> "محادثة جديدة"
-        "general" -> "عام"
-        else -> title
     }
 }

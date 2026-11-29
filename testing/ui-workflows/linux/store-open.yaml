@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "encryption key is missing"
+            "text_contains": "find the key for your encrypted data"
           },
           "state": "absent"
         },

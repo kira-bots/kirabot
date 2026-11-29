@@ -56,10 +56,11 @@ import dev.kira.ui.designsystem.components.KiraLogoMark
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.kiraClickable
-import dev.kira.ui.designsystem.i18n.KiraLanguage
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.i18n.localizedChatTitle
+import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
 import dev.kira.ui.designsystem.resources.chat_answered_by
 import dev.kira.ui.designsystem.resources.chat_answered_by_removed
 import dev.kira.ui.designsystem.resources.chat_choose_model
@@ -78,7 +79,19 @@ import dev.kira.ui.designsystem.resources.chat_issue_store_update_required
 import dev.kira.ui.designsystem.resources.chat_role_kira
 import dev.kira.ui.designsystem.resources.chat_role_you
 import dev.kira.ui.designsystem.resources.chat_set_up
+import dev.kira.ui.designsystem.resources.recent
+import dev.kira.ui.designsystem.resources.search_all
+import dev.kira.ui.designsystem.resources.shortcut_agents
+import dev.kira.ui.designsystem.resources.shortcut_agents_prompt
+import dev.kira.ui.designsystem.resources.shortcut_summarize
+import dev.kira.ui.designsystem.resources.shortcut_summarize_prompt
+import dev.kira.ui.designsystem.resources.shortcut_today
+import dev.kira.ui.designsystem.resources.shortcut_today_prompt
+import dev.kira.ui.designsystem.resources.shortcut_translate
+import dev.kira.ui.designsystem.resources.shortcut_translate_prompt
 import dev.kira.ui.designsystem.resources.space_personal
+import dev.kira.ui.designsystem.resources.untitled_conversation
+import dev.kira.ui.designsystem.resources.what_can_i_help_with
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.StringResource
@@ -120,7 +133,6 @@ data class ChatScreenState(
     val messages: List<ChatMessageUi> = emptyList(),
     val streaming: Boolean = false,
     val issue: ChatIssue? = null,
-    val quickTemplates: List<String> = listOf("Summarize", "Translate AR/EN", "Draft reply"),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -170,8 +182,6 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
-    val lang = LocalKiraLanguage.current
-    val isAr = lang == KiraLanguage.AR
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val composerFocus = remember { FocusRequester() }
@@ -179,21 +189,12 @@ fun ChatScreen(
 
     val noModelConfigured = !state.modelConfigured
 
-    val shortcuts = if (isAr) {
-        listOf(
-            PromptShortcut("تلخيص", "لخّص النقاط الأساسية في: ", KiraIconKind.SPARKLES),
-            PromptShortcut("ترجمة عربي/إنجليزي", "ترجم بصياغة طبيعية: ", KiraIconKind.TRANSLATE),
-            PromptShortcut("حالة الوكلاء", "ما الذي تغيّر في مهامي النشطة؟", KiraIconKind.TERMINAL),
-            PromptShortcut("جدول اليوم", "ما مواعيدي وتذكيراتي اليوم؟", KiraIconKind.CLOCK),
-        )
-    } else {
-        listOf(
-            PromptShortcut("Summarize", "Summarize the key points from: ", KiraIconKind.SPARKLES),
-            PromptShortcut("Translate AR/EN", "Translate naturally between English and Arabic: ", KiraIconKind.TRANSLATE),
-            PromptShortcut("Agent updates", "What changed across my active agent threads?", KiraIconKind.TERMINAL),
-            PromptShortcut("Plan today", "What is on my schedule and reminders today?", KiraIconKind.CLOCK),
-        )
-    }
+    val shortcuts = listOf(
+        PromptShortcut(stringResource(Res.string.shortcut_summarize), stringResource(Res.string.shortcut_summarize_prompt), KiraIconKind.SPARKLES),
+        PromptShortcut(stringResource(Res.string.shortcut_translate), stringResource(Res.string.shortcut_translate_prompt), KiraIconKind.TRANSLATE),
+        PromptShortcut(stringResource(Res.string.shortcut_agents), stringResource(Res.string.shortcut_agents_prompt), KiraIconKind.TERMINAL),
+        PromptShortcut(stringResource(Res.string.shortcut_today), stringResource(Res.string.shortcut_today_prompt), KiraIconKind.CLOCK),
+    )
 
     Box(
         modifier = modifier.fillMaxSize().testTag("chat.root"),
@@ -224,7 +225,7 @@ fun ChatScreen(
             ) {
                 ModelChip(picker = modelPicker, onClick = modelActions::open)
                 Text(
-                    text = if (isAr && state.activeSpace.equals("Personal", true)) stringResource(Res.string.space_personal) else state.activeSpace,
+                    text = localizedSpaceName(state.activeSpace),
                     style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -288,17 +289,13 @@ fun ChatScreen(
                         ) {
                             KiraLogoMark(size = 36.dp)
                             Text(
-                                text = if (isAr) "كيف يمكنني مساعدتك اليوم؟" else "What can I help with?",
+                                text = stringResource(Res.string.what_can_i_help_with),
                                 style = Kira.typography.display,
                                 color = colors.onSurface,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = if (isAr) {
-                                    "اسأل أي شيء، لخّص ملفاتك، أو تابع مهام وكلائك."
-                                } else {
-                                    "Ask anything, summarize notes, or check on your coding agents."
-                                },
+                                text = stringResource(Res.string.ask_anything_summarize_notes_or_check),
                                 style = Kira.typography.caption,
                                 color = colors.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -336,12 +333,12 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = if (isAr) "المحادثات الأخيرة" else "Recent",
+                                        text = stringResource(Res.string.recent),
                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = if (isAr) "عرض الكل" else "Search all",
+                                        text = stringResource(Res.string.search_all),
                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                                         color = colors.primary,
                                         modifier = Modifier
@@ -351,15 +348,8 @@ fun ChatScreen(
                                 }
                                 KiraDivider()
                                 visibleRecents.forEachIndexed { idx, chat ->
-                                    val displayTitle = when {
-                                        isAr && chat.title.equals("General", ignoreCase = true) -> "عام"
-                                        chat.title.isBlank() || (isAr && chat.title.equals("New chat", ignoreCase = true)) ->
-                                            if (isAr) "محادثة جديدة" else "Untitled conversation"
-                                        else -> chat.title
-                                    }
-                                    val displaySub = chat.preview.ifBlank {
-                                        if (isAr && chat.spaceName.equals("Personal", ignoreCase = true)) "شخصي" else chat.spaceName
-                                    }
+                                    val displayTitle = localizedChatTitle(chat.title)
+                                    val displaySub = chat.preview.ifBlank { localizedSpaceName(chat.spaceName) }
                                     KiraListRow(
                                         title = displayTitle,
                                         subtitle = displaySub,

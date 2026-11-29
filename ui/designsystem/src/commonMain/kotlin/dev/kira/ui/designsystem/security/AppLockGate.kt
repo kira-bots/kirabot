@@ -21,11 +21,14 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.lock_unlock_to_continue
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.jetbrains.compose.resources.stringResource
 
 /** Platform biometric / device-credential authenticator SPI (T-R1-SEC-02). */
 fun interface BiometricAuthenticator {
@@ -93,7 +96,7 @@ fun KiraLockScreen(
             KiraVectorIcon(kind = KiraIconKind.LOCK, tint = Kira.colors.primary, size = 22.dp)
         }
         Text(strings.lockedTitle, style = Kira.typography.display, color = Kira.colors.onSurface)
-        Text("Unlock to continue", style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+        Text(stringResource(Res.string.lock_unlock_to_continue), style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         KiraPrimaryPillButton(
             text = strings.unlock,

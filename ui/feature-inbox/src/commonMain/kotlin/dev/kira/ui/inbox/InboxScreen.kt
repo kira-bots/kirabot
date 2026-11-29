@@ -31,11 +31,23 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
-import dev.kira.ui.designsystem.i18n.KiraLanguage
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.activity
+import dev.kira.ui.designsystem.resources.all_caught_up
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.finished_coding_runs_missed_reminders_and
+import dev.kira.ui.designsystem.resources.inbox_active_reminders_today
+import dev.kira.ui.designsystem.resources.inbox_reminders_scheduled
+import dev.kira.ui.designsystem.resources.reminders
+import dev.kira.ui.designsystem.resources.schedule_reminders_and_workspace_updates
+import dev.kira.ui.designsystem.resources.snooze_15m
+import dev.kira.ui.designsystem.resources.urgent
+import dev.kira.ui.designsystem.resources.your_schedule_is_clear_today
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class ReminderUi(
@@ -72,7 +84,6 @@ fun InboxScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
-    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     Box(
         modifier = modifier.fillMaxSize().testTag("inbox.root"),
         contentAlignment = Alignment.TopCenter,
@@ -93,9 +104,9 @@ fun InboxScreen(
                     KiraSectionHeader(
                         title = strings.inboxTitle,
                         subtitle = if (state.reminders.isEmpty()) {
-                            if (isAr) "الجدول والتذكيرات وتحديثات مساحات العمل" else "Schedule, reminders, and workspace updates"
+                            stringResource(Res.string.schedule_reminders_and_workspace_updates)
                         } else {
-                            if (isAr) "${state.reminders.size} تذكيرات مجدولة" else "${state.reminders.size} reminders scheduled"
+                            stringResource(Res.string.inbox_reminders_scheduled, state.reminders.size)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -126,13 +137,13 @@ fun InboxScreen(
                     }
                     if (state.todayCalendarSummary.isEmpty() && state.reminders.isEmpty()) {
                         Text(
-                            text = if (isAr) "جدولك فارغ اليوم." else "Your schedule is clear today.",
+                            text = stringResource(Res.string.your_schedule_is_clear_today),
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
                         )
                     } else if (state.todayCalendarSummary.isEmpty()) {
                         Text(
-                            text = if (isAr) "لديك ${state.reminders.size} تذكيرات نشطة اليوم." else "You have ${state.reminders.size} active reminder(s) today.",
+                            text = stringResource(Res.string.inbox_active_reminders_today, state.reminders.size),
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
                         )
@@ -145,7 +156,7 @@ fun InboxScreen(
             }
 
             if (state.reminders.isNotEmpty()) {
-                item { KiraSectionHeader(if (isAr) "التذكيرات" else "Reminders") }
+                item { KiraSectionHeader(stringResource(Res.string.reminders)) }
                 itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { idx, rem ->
                     Column(
                         modifier = Modifier
@@ -173,8 +184,8 @@ fun InboxScreen(
                         }
                         Text(rem.whenLabel, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KiraButton(if (isAr) "غفوة 15د" else "Snooze 15m", onClick = { onSnoozeReminder(rem.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton(if (isAr) "تم" else "Done", onClick = { onDoneReminder(rem.id) })
+                            KiraButton(stringResource(Res.string.snooze_15m), onClick = { onSnoozeReminder(rem.id) }, style = KiraButtonStyle.Secondary)
+                            KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) })
                         }
                         if (idx < state.reminders.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -184,17 +195,13 @@ fun InboxScreen(
                 }
             }
 
-            item { KiraSectionHeader(if (isAr) "النشاط" else "Activity") }
+            item { KiraSectionHeader(stringResource(Res.string.activity)) }
 
             if (state.inboxItems.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = if (isAr) "لا توجد تحديثات جديدة" else "All caught up",
-                        subtitle = if (isAr) {
-                            "ستظهر هنا مهام الوكلاء المكتملة والتذكيرات الفائتة والتنبيهات."
-                        } else {
-                            "Finished coding runs, missed reminders, and follow-up nudges will appear here."
-                        },
+                        title = stringResource(Res.string.all_caught_up),
+                        subtitle = stringResource(Res.string.finished_coding_runs_missed_reminders_and),
                         icon = KiraIconKind.CHECK,
                     )
                 }
@@ -219,13 +226,13 @@ fun InboxScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (item.priority == "high") {
-                                KiraStatusPill(if (isAr) "عاجل" else "Urgent", tone = KiraPillTone.DANGER, showDot = true)
+                                KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)
                             }
                         }
                         if (item.body.isNotBlank()) {
                             Text(item.body, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         }
-                        KiraButton(if (isAr) "إخفاء" else "Dismiss", onClick = { onDismissInbox(item.id) }, style = KiraButtonStyle.Secondary)
+                        KiraButton(stringResource(Res.string.dismiss), onClick = { onDismissInbox(item.id) }, style = KiraButtonStyle.Secondary)
                         if (idx < state.inboxItems.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()

@@ -25,8 +25,19 @@ import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.change_provider
+import dev.kira.ui.designsystem.resources.chat_model_id
+import dev.kira.ui.designsystem.resources.connect_a_model_provider
+import dev.kira.ui.designsystem.resources.couldn_t_save_the_provider_check
+import dev.kira.ui.designsystem.resources.live_voice_model_id_optional
+import dev.kira.ui.designsystem.resources.model_api_key
+import dev.kira.ui.designsystem.resources.model_api_key_optional
+import dev.kira.ui.designsystem.resources.save_provider
+import dev.kira.ui.designsystem.resources.server_base_url
+import dev.kira.ui.designsystem.resources.your_api_key_is_stored_in
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 
 enum class ModelProvider(val label: String, val supportsLiveVoice: Boolean = false) {
     OPENAI("OpenAI", supportsLiveVoice = true),
@@ -51,7 +62,6 @@ fun ModelSetupSheet(
     initialProvider: ModelProvider = ModelProvider.OPENAI,
     initialEndpoint: String = "",
 ) {
-    val isAr = LocalKiraLanguage.current.isRtl
     val scope = rememberCoroutineScope()
     var provider by remember { mutableStateOf(initialProvider) }
     var endpoint by remember { mutableStateOf(initialEndpoint) }
@@ -70,13 +80,13 @@ fun ModelSetupSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             KiraSectionHeader(
-                title = if (isAr) "ربط مزوّد نموذج" else "Connect a model provider",
-                subtitle = if (isAr) "يُحفظ مفتاح الواجهة في مخزن مفاتيح الجهاز." else "Your API key is stored in the device keychain.",
+                title = stringResource(Res.string.connect_a_model_provider),
+                subtitle = stringResource(Res.string.your_api_key_is_stored_in),
             )
             Box(Modifier.fillMaxWidth()) {
                 KiraListRow(
                     title = provider.label,
-                    subtitle = if (isAr) "تغيير المزوّد" else "Change provider",
+                    subtitle = stringResource(Res.string.change_provider),
                     onClick = { if (!saving) showProviders = true },
                     modifier = Modifier.testTag("model.provider"),
                 )
@@ -99,7 +109,7 @@ fun ModelSetupSheet(
                 KiraTextField(
                     value = endpoint,
                     onValueChange = { endpoint = it },
-                    placeholder = if (isAr) "عنوان الخادم الأساسي" else "Server base URL",
+                    placeholder = stringResource(Res.string.server_base_url),
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.endpoint"),
@@ -108,11 +118,10 @@ fun ModelSetupSheet(
             KiraTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                placeholder = when {
-                    compatible && isAr -> "مفتاح API (اختياري)"
-                    compatible -> "API key (optional)"
-                    isAr -> "مفتاح API"
-                    else -> "API key"
+                placeholder = if (compatible) {
+                    stringResource(Res.string.model_api_key_optional)
+                } else {
+                    stringResource(Res.string.model_api_key)
                 },
                 singleLine = true,
                 enabled = !saving,
@@ -122,7 +131,7 @@ fun ModelSetupSheet(
             KiraTextField(
                 value = modelId,
                 onValueChange = { modelId = it },
-                placeholder = if (isAr) "معرّف نموذج المحادثة" else "Chat model ID",
+                placeholder = stringResource(Res.string.chat_model_id),
                 singleLine = true,
                 enabled = !saving,
                 inputModifier = Modifier.testTag("model.id"),
@@ -131,7 +140,7 @@ fun ModelSetupSheet(
                 KiraTextField(
                     value = liveModelId,
                     onValueChange = { liveModelId = it },
-                    placeholder = if (isAr) "معرّف نموذج الصوت المباشر (اختياري)" else "Live voice model ID (optional)",
+                    placeholder = stringResource(Res.string.live_voice_model_id_optional),
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.voice"),
@@ -139,11 +148,11 @@ fun ModelSetupSheet(
             }
             if (failed) {
                 KiraErrorBanner(
-                    message = if (isAr) "تعذّر حفظ المزوّد. تحقّق من الحقول ومخزن المفاتيح." else "Couldn't save the provider. Check the fields and your device keychain.",
+                    message = stringResource(Res.string.couldn_t_save_the_provider_check),
                 )
             }
             KiraButton(
-                text = if (isAr) "حفظ المزوّد" else "Save provider",
+                text = stringResource(Res.string.save_provider),
                 enabled = canSave && !saving,
                 modifier = Modifier.fillMaxWidth().testTag("model.save"),
                 onClick = {

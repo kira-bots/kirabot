@@ -43,6 +43,7 @@ import dev.kira.ui.settings.EgressRowUi
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
+import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -823,23 +824,19 @@ class KiraAppController(
 
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
-        val msg = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> "Redacted diagnostics ready (${res.value.redactedLogs.length} chars)"
-            is Outcome.Failure -> if (_ui.value.language == KiraLanguage.AR) {
-                "تعذّر تجهيز التشخيصات. حاول مجدداً."
-            } else {
-                "Couldn't prepare diagnostics. Try again."
-            }
+        val status = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
+            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.redactedLogs.length)
+            is Outcome.Failure -> SettingsStatus.DiagnosticsFailed
         }
-        _ui.update { it.copy(settings = it.settings.copy(statusMessage = msg)) }
+        _ui.update { it.copy(settings = it.settings.copy(status = status)) }
     }
 
     fun exportBackupNotice() {
         val rt = runtime ?: return
         scope.launch {
             val snap = rt.store.backups.captureSnapshot()
-            val msg = "Backup ready: ${snap.chats.size} chats, ${snap.memories.size} memories, ${snap.notes.size} notes"
-            _ui.update { it.copy(settings = it.settings.copy(statusMessage = msg)) }
+            val status = SettingsStatus.BackupReady(snap.chats.size, snap.memories.size, snap.notes.size)
+            _ui.update { it.copy(settings = it.settings.copy(status = status)) }
         }
     }
 

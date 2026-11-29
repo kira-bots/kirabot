@@ -1,0 +1,29 @@
+package dev.kira.ui.designsystem.i18n
+
+import androidx.compose.runtime.Composable
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_general
+import dev.kira.ui.designsystem.resources.chat_new_title
+import dev.kira.ui.designsystem.resources.space_personal
+import dev.kira.ui.designsystem.resources.space_work
+import dev.kira.ui.designsystem.resources.untitled_conversation
+import org.jetbrains.compose.resources.stringResource
+
+/**
+ * Kira creates spaces and chats with default English names ("Personal", "General", "New chat"). They are stored as
+ * data, so the UI shows them in the current language; names the user typed are shown as they are.
+ */
+@Composable
+fun localizedSpaceName(name: String): String = when (name.trim().lowercase()) {
+    "personal" -> stringResource(Res.string.space_personal)
+    "work" -> stringResource(Res.string.space_work)
+    else -> name
+}
+
+@Composable
+fun localizedChatTitle(title: String): String = when (title.trim().lowercase()) {
+    "", "untitled" -> stringResource(Res.string.untitled_conversation)
+    "new chat" -> stringResource(Res.string.chat_new_title)
+    "general" -> stringResource(Res.string.chat_general)
+    else -> title
+}

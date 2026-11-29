@@ -64,6 +64,8 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--title", default="Kira")
     parser.add_argument("--expect", action="append", default=[])
+    parser.add_argument("--expect-disabled", action="append", default=[],
+                        help="label of a control that must be present without the 'enabled' state")
     parser.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args()
 
@@ -151,7 +153,13 @@ def main():
 
     labels = {n["name"] for n in report["nodes"]} | {n["description"] for n in report["nodes"]}
     report["missing"] = [label for label in args.expect if label not in labels]
+    for label in args.expect_disabled:
+        states = [n["states"].split(",") for n in report["nodes"] if label in (n["name"], n["description"])]
+        if not states or any("enabled" in s for s in states):
+            report["missing"].append(f"{label} (disabled)")
     report["ok"] = got_root and not report["missing"]
+    # The Windows console is cp1252; labels such as "New chat, \u2318N" must not crash the report.
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=1)
 

@@ -262,8 +262,11 @@ jobs:
         with:
           cache-read-only: true
       - name: Build the desktop distributable
+        env:
+          # The Linux ATK Wrapper experiment (issue #36) needs java.management; shipped builds don't include it.
+          EXTRA_MODULES: ${{ matrix.target == 'linux' && 'java.management' || '' }}
         run: |
-          ./gradlew :app:desktop:createDistributable
+          ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
       - name: Check the packaged Java Access Bridge (Windows)
         if: ${{ matrix.target == 'windows' }}

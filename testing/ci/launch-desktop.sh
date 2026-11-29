@@ -51,7 +51,8 @@ if [[ "$target" == windows ]]; then
   mkdir -p "$jab"
   set +e
   "$py" testing/ci/jab-probe.py --dll "$root/Kira/runtime/bin/WindowsAccessBridge-64.dll" --out "$jab/tree.json" \
-    --timeout 45 --expect Chats --expect Memory --expect Machines --expect Send >"$jab/probe.log" 2>&1
+    --timeout 45 --expect Chats --expect Memory --expect Machines --expect Settings --expect-disabled Send \
+    >"$jab/probe.log" 2>&1
   echo "$?" >"$jab/exit"
   set -e
 fi

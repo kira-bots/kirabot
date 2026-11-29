@@ -38,6 +38,10 @@ compose.desktop {
             // jdk.accessibility is the Java Access Bridge, the only way Windows screen readers can read Compose
             // Desktop (Issue #36). The Windows build turns it on for Kira's JVM (jvmArgs above).
             modules("java.sql", "jdk.unsupported", "java.naming", "jdk.accessibility")
+            // CI experiments only (Issue #36, Linux ATK Wrapper): extra jlink modules, comma-separated.
+            providers.gradleProperty("kira.desktop.extraModules").orNull
+                ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+                ?.let { modules(*it.toTypedArray()) }
             macOS {
                 // Placeholder identifier until the user confirms it (production-plan README, decision 7).
                 bundleID = "dev.kira.app"

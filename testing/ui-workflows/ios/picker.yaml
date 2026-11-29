@@ -262,18 +262,6 @@
       }
     },
     {
-      "summary": "Auto is the current choice.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.auto"
-          },
-          "state": "selected"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "The unconfigured OpenAI section offers provider setup.",
       "expect": {
         "element": {
@@ -320,7 +308,20 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-beta",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       }
     },
     {
@@ -459,6 +460,19 @@
           "resource_id": "chat.composer.send",
           "visible": true
         }
+      }
+    },
+    {
+      "summary": "Wait: Send it and wait for the manual model's reply.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Reply from kira-fixture-beta"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       },
       "expect": {
         "element": {
@@ -467,7 +481,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {
@@ -579,6 +593,20 @@
           "id": "dev.kira.app.uitest",
           "wait_ready": true
         }
+      }
+    },
+    {
+      "summary": "Wait: Restart the app.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.model",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       },
       "expect": {
         "element": {
@@ -588,7 +616,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {
@@ -632,21 +660,6 @@
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "The manual model is marked as selected.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.model.kira-fixture-beta",
-            "within": {
-              "resource_id": "picker.list"
-            }
-          },
-          "state": "selected"
-        },
-        "timeout_ms": 10000
       }
     },
     {

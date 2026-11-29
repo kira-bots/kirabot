@@ -57,11 +57,11 @@
       }
     },
     {
-      "summary": "The OpenAI-compatible and local section is listed.",
+      "summary": "A second provider section (Anthropic) is listed below OpenAI; lower sections are composed only when scrolled to.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "OpenAI-compatible & local"
+            "label_contains": "Anthropic"
           },
           "state": "present"
         },

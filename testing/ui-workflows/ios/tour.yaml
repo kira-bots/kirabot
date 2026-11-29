@@ -11,6 +11,20 @@
           "id": "dev.kira.app.uitest",
           "wait_ready": true
         }
+      }
+    },
+    {
+      "summary": "Wait: Start the tour from a fresh launch of the Kira shell.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       },
       "expect": {
         "element": {
@@ -20,7 +34,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {

@@ -266,9 +266,12 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.auto"
+            "resource_id": "picker.auto",
+            "properties": {
+              "checked": true
+            }
           },
-          "state": "selected"
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -320,7 +323,20 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-beta",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       }
     },
     {
@@ -459,6 +475,19 @@
           "resource_id": "chat.composer.send",
           "visible": true
         }
+      }
+    },
+    {
+      "summary": "Wait: Send it and wait for the manual model's reply.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Reply from kira-fixture-beta"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       },
       "expect": {
         "element": {
@@ -467,7 +496,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {
@@ -579,6 +608,20 @@
           "id": "dev.kira.app.uitest",
           "wait_ready": true
         }
+      }
+    },
+    {
+      "summary": "Wait: Restart the app.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.model",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
       },
       "expect": {
         "element": {
@@ -588,7 +631,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 10000
       }
     },
     {
@@ -642,9 +685,12 @@
             "resource_id": "picker.model.kira-fixture-beta",
             "within": {
               "resource_id": "picker.list"
+            },
+            "properties": {
+              "checked": true
             }
           },
-          "state": "selected"
+          "state": "present"
         },
         "timeout_ms": 10000
       }

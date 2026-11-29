@@ -259,6 +259,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open the encrypted backup sheet.",
       "action": {
         "selector": {
@@ -401,6 +411,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "The seeded workstation memory is listed.",
       "expect": {
         "element": {
@@ -499,6 +519,16 @@
           "selector": {
             "resource_id": "memory.list"
           }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
         }
       }
     },
@@ -711,6 +741,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open the encrypted backup sheet.",
       "action": {
         "selector": {
@@ -867,6 +907,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "The refused restore changed nothing: the forgotten memory is still gone.",
       "expect": {
         "element": {
@@ -943,6 +993,16 @@
           "state": "present"
         },
         "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -1090,6 +1150,16 @@
       }
     },
     {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "The restore brought the forgotten memory back from the encrypted backup.",
       "expect": {
         "element": {
@@ -1176,6 +1246,16 @@
           "state": "present"
         },
         "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {

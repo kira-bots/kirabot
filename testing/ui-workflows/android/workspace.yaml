@@ -399,24 +399,11 @@
       }
     },
     {
-      "summary": "Scroll the memory list so rows below the fold are on screen (Android leaves off-screen rows out of the tree).",
+      "summary": "Filter Memory to the workstation category.",
       "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_forward",
-          "selector": {
-            "resource_id": "memory.list"
-          }
-        }
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
         }
       }
     },
@@ -433,20 +420,61 @@
       }
     },
     {
-      "summary": "Forget the workstation memory with its own button, which names the memory for screen readers.",
+      "summary": "Forget the workstation memory from its own card.",
       "action": {
         "selector": {
-          "label_contains": "Forget: Primary development workstation"
+          "label_contains": "Forget: Primary development workstation",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Primary development workstation"
+            "text": "Forget this memory?",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Confirm forgetting the workstation memory.",
+      "action": {
+        "selector": {
+          "text": "Forget",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Forget this memory?"
           },
           "state": "absent"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The workstation is no longer in the active memory count.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Show the saved preferences.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
       }
     },
     {
@@ -511,24 +539,11 @@
       }
     },
     {
-      "summary": "Scroll the memory list so rows below the fold are on screen (Android leaves off-screen rows out of the tree).",
+      "summary": "Filter Memory to the workstation category.",
       "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_forward",
-          "selector": {
-            "resource_id": "memory.list"
-          }
-        }
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
         }
       }
     },
@@ -542,6 +557,15 @@
           "state": "absent"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Show the saved preferences.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
       }
     },
     {
@@ -895,24 +919,11 @@
       }
     },
     {
-      "summary": "Scroll the memory list so rows below the fold are on screen (Android leaves off-screen rows out of the tree).",
+      "summary": "Filter Memory to the workstation category.",
       "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_forward",
-          "selector": {
-            "resource_id": "memory.list"
-          }
-        }
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
         }
       }
     },
@@ -1138,24 +1149,11 @@
       }
     },
     {
-      "summary": "Scroll the memory list so rows below the fold are on screen (Android leaves off-screen rows out of the tree).",
+      "summary": "Filter Memory to the workstation category.",
       "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_forward",
-          "selector": {
-            "resource_id": "memory.list"
-          }
-        }
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
         }
       }
     },

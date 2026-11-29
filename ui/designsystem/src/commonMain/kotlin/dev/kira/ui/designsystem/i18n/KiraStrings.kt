@@ -50,6 +50,15 @@ import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.unlock
 import dev.kira.ui.designsystem.resources.voice_title
 import dev.kira.ui.designsystem.resources.what_changed
+import dev.kira.ui.designsystem.resources.cancel
+import dev.kira.ui.designsystem.resources.forget_memory_title
+import dev.kira.ui.designsystem.resources.forget_memory_message
+import dev.kira.ui.designsystem.resources.remove
+import dev.kira.ui.designsystem.resources.remove_machine_title
+import dev.kira.ui.designsystem.resources.remove_machine_message
+import dev.kira.ui.designsystem.resources.disconnect
+import dev.kira.ui.designsystem.resources.disconnect_server_title
+import dev.kira.ui.designsystem.resources.disconnect_server_message
 import org.jetbrains.compose.resources.stringResource
 
 enum class KiraLanguage(val tag: String, val isRtl: Boolean) {
@@ -84,6 +93,15 @@ data class KiraStrings(
     val memoryPendingTitle: String,
     val confirm: String,
     val forget: String,
+    val cancel: String,
+    val forgetMemoryTitle: String,
+    val forgetMemoryMessage: String,
+    val remove: String,
+    val removeMachineTitle: String,
+    val removeMachineMessage: String,
+    val disconnect: String,
+    val disconnectServerTitle: String,
+    val disconnectServerMessage: String,
     val machinesTitle: String,
     val addMachine: String,
     val whatChanged: String,
@@ -128,6 +146,15 @@ data class KiraStrings(
         "memoryPendingTitle" to memoryPendingTitle,
         "confirm" to confirm,
         "forget" to forget,
+        "cancel" to cancel,
+        "forgetMemoryTitle" to forgetMemoryTitle,
+        "forgetMemoryMessage" to forgetMemoryMessage,
+        "remove" to remove,
+        "removeMachineTitle" to removeMachineTitle,
+        "removeMachineMessage" to removeMachineMessage,
+        "disconnect" to disconnect,
+        "disconnectServerTitle" to disconnectServerTitle,
+        "disconnectServerMessage" to disconnectServerMessage,
         "machinesTitle" to machinesTitle,
         "addMachine" to addMachine,
         "whatChanged" to whatChanged,
@@ -175,6 +202,15 @@ data class KiraStrings(
             memoryPendingTitle = "memoryPendingTitle",
             confirm = "confirm",
             forget = "forget",
+            cancel = "cancel",
+            forgetMemoryTitle = "forgetMemoryTitle",
+            forgetMemoryMessage = "forgetMemoryMessage",
+            remove = "remove",
+            removeMachineTitle = "removeMachineTitle",
+            removeMachineMessage = "removeMachineMessage",
+            disconnect = "disconnect",
+            disconnectServerTitle = "disconnectServerTitle",
+            disconnectServerMessage = "disconnectServerMessage",
             machinesTitle = "machinesTitle",
             addMachine = "addMachine",
             whatChanged = "whatChanged",
@@ -224,6 +260,15 @@ fun rememberKiraStrings(): KiraStrings = KiraStrings(
     memoryPendingTitle = stringResource(Res.string.memory_pending_title),
     confirm = stringResource(Res.string.confirm),
     forget = stringResource(Res.string.forget),
+    cancel = stringResource(Res.string.cancel),
+    forgetMemoryTitle = stringResource(Res.string.forget_memory_title),
+    forgetMemoryMessage = stringResource(Res.string.forget_memory_message),
+    remove = stringResource(Res.string.remove),
+    removeMachineTitle = stringResource(Res.string.remove_machine_title),
+    removeMachineMessage = stringResource(Res.string.remove_machine_message),
+    disconnect = stringResource(Res.string.disconnect),
+    disconnectServerTitle = stringResource(Res.string.disconnect_server_title),
+    disconnectServerMessage = stringResource(Res.string.disconnect_server_message),
     machinesTitle = stringResource(Res.string.machines_title),
     addMachine = stringResource(Res.string.add_machine),
     whatChanged = stringResource(Res.string.what_changed),

@@ -15,6 +15,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -25,6 +29,7 @@ import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -89,6 +94,7 @@ fun McpServersScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    var serverToDisconnect by remember { mutableStateOf<String?>(null) }
     Box(
         modifier = modifier.fillMaxSize().testTag("mcp.root"),
         contentAlignment = Alignment.TopCenter,
@@ -223,9 +229,10 @@ fun McpServersScreen(
                             }
                         }
                         KiraButton(
-                            text = stringResource(Res.string.disconnect),
-                            onClick = { onRemoveServer(srv.id) },
+                            text = strings.disconnect,
+                            onClick = { serverToDisconnect = srv.id },
                             style = KiraButtonStyle.Destructive,
+                            modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
                         )
                         if (idx < state.servers.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -237,5 +244,19 @@ fun McpServersScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    serverToDisconnect?.let { serverId ->
+        KiraDialog(
+            title = strings.disconnectServerTitle,
+            text = strings.disconnectServerMessage,
+            confirmText = strings.disconnect,
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { serverToDisconnect = null },
+            onConfirm = {
+                serverToDisconnect = null
+                onRemoveServer(serverId)
+            },
+        )
     }
 }

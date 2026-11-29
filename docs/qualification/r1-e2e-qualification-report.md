@@ -70,10 +70,11 @@ Status per feature:
 | Restart keeps messages | E2E, Android and iOS | `picker.yaml` "The earlier reply is still in the restored chat". Logic: `KiraModulesTest.endToEndControllerSendsMessagePersistsReplyAndSurvivesRestart` |
 | Cancel mid-stream | Logic | `ConversationEngineTest`. No UI flow cancels a live stream. |
 | Retry after a provider error | Logic | `ConversationEngineTest`. Errors are shown as a localized `chat.error` banner. |
-| Regenerate, edit and branch (C-07) | **Gap** | Not implemented in the UI. Tracked in [#41](https://github.com/kira-bots/kirabot/issues/41). |
+| Regenerate, edit and branch (C-07) | Automated coverage | Android `turns.yaml` switches reply versions and returns from an edited branch to the original. `ConversationEngineTest` verifies the original history is preserved and only the selected branch reaches the provider. |
 | Auto-title from the first prompt; a user name is never replaced | E2E (fixture), Android; Logic | `organize.yaml`, `KiraModulesTest.newChatIsNamedAfterItsFirstPromptAndAUserNameIsNeverReplaced`. Fixed in [#44](https://github.com/kira-bots/kirabot/issues/44): chats made with New chat were stored with a *user* title and never auto-named. |
 | Rename, pin, archive, restore, trash, delete forever (with confirmation) | E2E, Android. Pin and options exist on macOS and Windows. | `organize.yaml` (rename and pin survive a restart), desktop `picker.yaml`. Fixed in [#41](https://github.com/kira-bots/kirabot/issues/41). |
-| Export as Markdown or JSON | E2E, Android; JSON on macOS and Windows | Copied to the clipboard. There is no file save yet (deviation). |
+| Export a chat or a space as Markdown or JSON | Chat E2E on Android, macOS, and Windows. Space tested in `ConversationManagementTest`. | Export copies to the clipboard. JSON includes version ancestry and an attachment manifest. |
+| Move a chat between spaces | Logic | `ConversationManagementTest` verifies the move updates search visibility and retains attachments and message history. |
 | Search: Arabic ignoring tashkeel, English prefix, open a hit at the matched message | E2E, Android | `workspace.yaml` (لخص finds لخّص; "Nativ" finds NativeCmpKit; the opened chat shows the match). Fixed in [#45](https://github.com/kira-bots/kirabot/issues/45): the hit's message was dropped. Logic: `SearchTest`, `SearchTextTest`. The ≤ 300 ms at 100k messages target was not measured. |
 | Attachments (image, PDF, text) to capable routes | Logic | The UI shows a seeded attachment only. No upload flow. |
 | Markdown and code rendering | Screenshot only | Populated tour screenshots. |
@@ -182,7 +183,7 @@ The key never appears in logs or artifacts: the report holds model output and to
 | Issue | Root cause | Fix and regression |
 | --- | --- | --- |
 | [#40](https://github.com/kira-bots/kirabot/issues/40) No model picker; a manual route silently fell back | No UI for route choice. `RouteSelector` replaced an unusable explicit choice with the default. | In-chat picker with a strict manual mode. `ModelPickerTest`, picker flows on four targets, the fixture-log check and the live run. |
-| [#41](https://github.com/kira-bots/kirabot/issues/41) Chat management missing | No rename, archive, trash, restore, delete or export in the UI | Chat options sheet and `ConversationManagementService.deleteTrashedNow`; `organize.yaml`. Regenerate and edit-branch remain open. |
+| [#41](https://github.com/kira-bots/kirabot/issues/41) Chat management missing | No rename, archive, trash, restore, delete or export in the UI | Chat options, version switching and edit branching. Covered by `organize.yaml`, `turns.yaml`, and the conversation tests. |
 | [#42](https://github.com/kira-bots/kirabot/issues/42) Hard-coded EN/AR text; failed diagnostics shown as success; vacuous Linux check | Strings in Kotlin; one status pill for every outcome; an absent-check on text that never existed | All UI text in resources, `SettingsStatus` with a danger tone, the Linux check fixed |
 | [#43](https://github.com/kira-bots/kirabot/issues/43) Backup reported success but wrote nothing | The controller only counted rows | Passphrase sheet, `LocalBackupVault`, `LocalBackupVaultTest`, `workspace.yaml` |
 | [#44](https://github.com/kira-bots/kirabot/issues/44) New chats never auto-named | `chats.create(sid, "New chat")` stored a *user* title, which auto-titles may not replace | Untitled chats store no title; the UI shows the localized "New chat". `KiraModulesTest` and `organize.yaml`. |
@@ -203,7 +204,6 @@ Upstream ui-test-actions reports (duplicate check done first):
 2. **iOS selection state.** AXe trees carry no element states, so on iOS the picker's selected row is verified through the chip label and the "Answered by" line, not a selected flag.
 3. **Desktop sends.** The macOS, Windows and Linux flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
 4. **Not implemented:**
-   - regenerate and edit-branch (C-07, #41);
    - saving an export or backup to a user-chosen file or another device (clipboard and app-private storage only);
    - showing deep-link `ResolvedLink.notice`.
 5. **No outbox worker.** The 30-day trash purge runs at app start.
@@ -219,6 +219,5 @@ Upstream ui-test-actions reports (duplicate check done first):
 | What | Run | Commit | Result |
 | --- | --- | --- | --- |
 | PR gate | [46265644146](https://github.com/kira-bots/kirabot/actions/runs/46265644146) | `cfb0f9d` | 5/5 jobs; 342 JVM tests, 0 failed, 0 skipped |
-| PR gate (latest) | PR_RUN | PR_SHA | PR_RESULT |
-| UI, all five targets (latest) | UI_RUN | `e617bd1` | UI_RESULT |
+| Redesign merge checks | [PR #47](https://github.com/kira-bots/kirabot/pull/47/checks) | See PR head | GitHub Actions build, functional and UI evidence |
 | Live OpenAI (picker included) | [46267364010](https://github.com/kira-bots/kirabot/actions/runs/46267364010) | `074a586` | All checks passed |

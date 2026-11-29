@@ -15,10 +15,13 @@ struct KiraIOSApp: App {
 
 private struct ComposeRoot: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        #if DEBUG || UI_TEST
-        return MainViewControllerKt.MainViewController(showGallery: true)
+        #if UI_TEST
+        let seedPopulated = ProcessInfo.processInfo.environment["KIRA_UITEST_SEED"] == "1"
+        return MainViewControllerKt.MainViewController(showGallery: true, seedPopulated: seedPopulated)
+        #elseif DEBUG
+        return MainViewControllerKt.MainViewController(showGallery: true, seedPopulated: false)
         #else
-        return MainViewControllerKt.MainViewController(showGallery: false)
+        return MainViewControllerKt.MainViewController(showGallery: false, seedPopulated: false)
         #endif
     }
 

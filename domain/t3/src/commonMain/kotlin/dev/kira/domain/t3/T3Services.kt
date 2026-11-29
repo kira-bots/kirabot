@@ -349,7 +349,15 @@ class MachineService(
     /** Removes machine, deletes its tokens from `SecretStore`, revokes egress, and wipes all cached data (AT-T3-07). */
     suspend fun removeMachine(machineId: String) {
         val m = store.t3.getMachine(machineId)
-        m?.let { secrets.delete(SecretRef(it.secret_ref)) }
+        if (m != null) {
+            val accessRef = try {
+                SecretRef(m.secret_ref)
+            } catch (_: IllegalArgumentException) {
+                // Older sample workspaces stored a colon-delimited reference.
+                SecretRef.t3Machine(machineId)
+            }
+            secrets.delete(accessRef)
+        }
         secrets.delete(SecretRef("t3/$machineId/refresh"))
         verifiedAtMillis.remove(machineId)
         store.t3.removeMachine(machineId)

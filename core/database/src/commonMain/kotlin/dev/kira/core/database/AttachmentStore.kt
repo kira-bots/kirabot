@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 interface BlobStorage {
     fun writeAtomic(relativePath: String, bytes: ByteArray)
     fun read(relativePath: String): ByteArray?
+    fun exists(relativePath: String): Boolean
     fun delete(relativePath: String): Boolean
 }
 
@@ -24,6 +25,7 @@ class InMemoryBlobStorage : BlobStorage {
         map[relativePath] = bytes.copyOf()
     }
     override fun read(relativePath: String): ByteArray? = map[relativePath]?.copyOf()
+    override fun exists(relativePath: String): Boolean = relativePath in map
     override fun delete(relativePath: String): Boolean = map.remove(relativePath) != null
     fun size(): Int = map.size
 }

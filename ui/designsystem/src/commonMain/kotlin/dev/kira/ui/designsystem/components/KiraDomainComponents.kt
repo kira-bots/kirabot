@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -480,7 +482,8 @@ fun KiraTextField(
     enabled: Boolean = true,
     password: Boolean = false,
     inputModifier: Modifier = Modifier,
-    keyboardOptions: KeyboardOptions? = null,
+    textDirection: TextDirection = TextDirection.Content,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
     // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
@@ -500,7 +503,14 @@ fun KiraTextField(
         }
         Box(modifier = Modifier.weight(1f)) {
             if (shown.isEmpty()) {
-                Text(placeholder, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = placeholder,
+                    modifier = Modifier.clearAndSetSemantics {},
+                    style = Kira.typography.body,
+                    color = Kira.colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             BasicTextField(
                 value = shown,
@@ -511,12 +521,11 @@ fun KiraTextField(
                 enabled = enabled,
                 singleLine = singleLine,
                 maxLines = maxLines,
-                textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface),
+                textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
                 cursorBrush = SolidColor(Kira.colors.primary),
-                keyboardOptions = keyboardOptions
-                    ?: if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-                modifier = inputModifier.fillMaxWidth(),
+                modifier = inputModifier.fillMaxWidth().semantics { contentDescription = placeholder },
             )
         }
         trailingAction?.invoke()
@@ -580,6 +589,7 @@ fun KiraComposerBox(
             if (value.text.isEmpty()) {
                 Text(
                     text = placeholder,
+                    modifier = Modifier.clearAndSetSemantics {},
                     style = Kira.typography.body,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -592,7 +602,9 @@ fun KiraComposerBox(
                 textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = 5,
-                modifier = inputModifier.fillMaxWidth().testTag("chat.composer.input"),
+                modifier = inputModifier.fillMaxWidth()
+                    .testTag("chat.composer.input")
+                    .semantics { contentDescription = placeholder },
             )
         }
         when {

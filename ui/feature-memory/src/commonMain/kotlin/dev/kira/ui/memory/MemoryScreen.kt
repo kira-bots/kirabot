@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,6 +33,7 @@ import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -99,6 +101,7 @@ fun MemoryScreen(
 ) {
     val strings = LocalKiraStrings.current
     var categoryFilter by rememberSaveable { mutableStateOf("all") }
+    var memoryToForget by remember { mutableStateOf<String?>(null) }
 
     val filteredMemories = state.activeMemories.filter { mem ->
         when (categoryFilter) {
@@ -140,6 +143,7 @@ fun MemoryScreen(
                                 label = stringResource(Res.string.preferences),
                                 selected = categoryFilter == "preference",
                                 onClick = { categoryFilter = "preference" },
+                                modifier = Modifier.testTag("memory.filter.preferences"),
                             )
                         }
                         item {
@@ -147,6 +151,7 @@ fun MemoryScreen(
                                 label = stringResource(Res.string.facts),
                                 selected = categoryFilter == "fact",
                                 onClick = { categoryFilter = "fact" },
+                                modifier = Modifier.testTag("memory.filter.facts"),
                             )
                         }
                         item {
@@ -212,10 +217,10 @@ fun MemoryScreen(
                             )
                             KiraButton(
                                 text = strings.forget,
-                                onClick = { onForgetMemory(mem.id) },
+                                onClick = { memoryToForget = mem.id },
                                 style = KiraButtonStyle.Destructive,
                                 modifier = Modifier
-                                    .testTag("memory.pending.forget.${mem.id}")
+                                    .testTag("memory.forget.pending.${mem.id}")
                                     .semantics { contentDescription = forgetLabel },
                             )
                         }
@@ -260,7 +265,7 @@ fun MemoryScreen(
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
                                 text = strings.forget,
-                                onClick = { onForgetMemory(mem.id) },
+                                onClick = { memoryToForget = mem.id },
                                 style = KiraButtonStyle.Secondary,
                                 modifier = Modifier
                                     .testTag("memory.forget.${mem.id}")
@@ -282,5 +287,19 @@ fun MemoryScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    memoryToForget?.let { memoryId ->
+        KiraDialog(
+            title = strings.forgetMemoryTitle,
+            text = strings.forgetMemoryMessage,
+            confirmText = strings.forget,
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { memoryToForget = null },
+            onConfirm = {
+                memoryToForget = null
+                onForgetMemory(memoryId)
+            },
+        )
     }
 }

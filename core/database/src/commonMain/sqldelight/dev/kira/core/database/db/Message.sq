@@ -81,6 +81,27 @@ SELECT * FROM message_part
 WHERE message_id IN (SELECT id FROM message WHERE chat_id = :chat_id)
 ORDER BY message_id, idx;
 
+hasPendingChatMessages:
+SELECT count(*) FROM message WHERE chat_id = :chat AND state IN ('queued', 'sending', 'streaming');
+
+moveMessages:
+UPDATE message SET space_id = :target WHERE chat_id = :chat;
+
+moveParts:
+UPDATE message_part SET space_id = :target WHERE message_id IN (SELECT id FROM message WHERE chat_id = :chat);
+
+grantChatAttachments:
+INSERT OR IGNORE INTO attachment(
+    sha256, space_id, mime, bytes, enc_path, width, height, pages, extracted_text_ref, created_at, updated_at, lineage_id, epoch
+)
+SELECT a.sha256, CAST(:target AS TEXT), a.mime, a.bytes, a.enc_path, a.width, a.height, a.pages,
+    a.extracted_text_ref, a.created_at, a.updated_at, a.lineage_id, a.epoch
+FROM attachment a
+WHERE a.space_id = :source AND a.sha256 IN (
+    SELECT p.ref FROM message_part p JOIN message m ON m.id = p.message_id
+    WHERE m.chat_id = :chat AND p.kind IN ('attachment', 'audio') AND p.ref IS NOT NULL
+);
+
 messagesAfter:
 SELECT * FROM message WHERE id > :after ORDER BY id LIMIT :limit;
 
@@ -107,20 +128,28 @@ SELECT * FROM attachment WHERE space_id = :space_id AND sha256 = :sha256;
 listAttachmentsInSpace:
 SELECT * FROM attachment WHERE space_id = :space_id ORDER BY created_at DESC;
 
+attachmentsForChat:
+SELECT a.* FROM attachment a
+WHERE a.space_id = :space AND a.sha256 IN (
+    SELECT p.ref FROM message_part p JOIN message m ON m.id = p.message_id
+    WHERE m.chat_id = :chat AND p.kind IN ('attachment', 'audio') AND p.ref IS NOT NULL
+)
+ORDER BY a.sha256;
+
 setAttachmentExtractedText:
 UPDATE attachment SET extracted_text_ref = :extracted_text_ref, pages = :pages, updated_at = :now WHERE sha256 = :sha256;
 
 unreferencedAttachments:
 SELECT a.* FROM attachment a
 WHERE NOT EXISTS (
-    SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256 AND p.space_id = a.space_id
+    SELECT 1 FROM message_part p WHERE p.kind IN ('attachment', 'audio') AND p.ref = a.sha256 AND p.space_id = a.space_id
 );
 
 unreferencedAttachmentsBefore:
 SELECT a.* FROM attachment a
 WHERE a.created_at <= :cutoff
   AND NOT EXISTS (
-      SELECT 1 FROM message_part p WHERE p.kind = 'attachment' AND p.ref = a.sha256 AND p.space_id = a.space_id
+      SELECT 1 FROM message_part p WHERE p.kind IN ('attachment', 'audio') AND p.ref = a.sha256 AND p.space_id = a.space_id
   );
 
 countAttachmentRows:

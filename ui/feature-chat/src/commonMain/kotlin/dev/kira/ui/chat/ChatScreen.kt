@@ -53,6 +53,8 @@ import dev.kira.ui.designsystem.components.KiraErrorBanner
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -120,6 +122,8 @@ data class ChatMessageUi(
     val routeLabel: String? = null,
     /** True when the route that answered has since been removed. */
     val routeRemoved: Boolean = false,
+    val versions: List<String> = emptyList(),
+    val canModify: Boolean = false,
 )
 
 @Immutable
@@ -183,9 +187,14 @@ fun ChatScreen(
     organize: ChatOrganizeUi = ChatOrganizeUi(),
     chatActions: ChatActions = ChatActions.None,
     focusMessageId: String? = null,
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
+    onRegenerate: (String) -> Unit = {},
+    onSelectVersion: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
+    var showSpaces by remember { mutableStateOf(false) }
+    var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -229,14 +238,30 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ModelChip(picker = modelPicker, onClick = modelActions::open)
-                Text(
-                    text = localizedSpaceName(state.activeSpace),
-                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).testTag("chat.space"),
-                )
+                Box(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = localizedSpaceName(state.activeSpace),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("chat.space").then(
+                            if (state.spaceNames.size > 1) {
+                                Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
+                                    .padding(vertical = 10.dp)
+                            } else Modifier,
+                        ),
+                    )
+                    if (state.spaceNames.size > 1) {
+                        KiraMenu(
+                            expanded = showSpaces,
+                            onDismiss = { showSpaces = false },
+                            items = state.spaceNames.map { space ->
+                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                            },
+                        )
+                    }
+                }
                 if (state.activeChatId != null && chatActions !== ChatActions.None) {
                     KiraCircleIconButton(
                         icon = KiraIconKind.MORE,
@@ -383,14 +408,13 @@ fun ChatScreen(
             } else {
                 val listState = rememberLazyListState()
                 // A search hit opens its chat at the matching message, once that chat's messages have loaded.
-                var pendingFocus by remember(focusMessageId) { mutableStateOf(focusMessageId) }
-                LaunchedEffect(state.activeChatId, state.messages.size, pendingFocus) {
-                    val target = pendingFocus
-                    if (target != null) {
-                        val index = state.messages.asReversed().indexOfFirst { it.id == target }
+                var focused by remember(focusMessageId) { mutableStateOf(false) }
+                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                    if (focusMessageId != null && !focused) {
+                        val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0) {
                             listState.scrollToItem(index)
-                            pendingFocus = null
+                            focused = true
                         }
                     } else if (listState.firstVisibleItemIndex <= 1) {
                         listState.scrollToItem(0)
@@ -429,6 +453,12 @@ fun ChatScreen(
                                     modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
                                 )
                             }
+                            MessageActions(
+                                message = msg,
+                                enabled = !state.streaming,
+                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                onSelectVersion = onSelectVersion,
+                            )
                         }
                     }
                 }
@@ -460,7 +490,19 @@ fun ChatScreen(
         }
         ChatModelPickerHost(modelPicker, modelActions)
         if (showChatActions) {
-            ChatActionsSheet(organize = organize, actions = chatActions, onDismiss = { showChatActions = false })
+            ChatActionsSheet(
+                organize = organize,
+                actions = chatActions,
+                streaming = state.streaming,
+                onDismiss = { showChatActions = false },
+            )
+        }
+        editing?.let { message ->
+            EditMessageSheet(
+                message = message,
+                onDismiss = { editing = null },
+                onSubmit = { text -> onEditMessage(message.id, text) },
+            )
         }
     }
 }

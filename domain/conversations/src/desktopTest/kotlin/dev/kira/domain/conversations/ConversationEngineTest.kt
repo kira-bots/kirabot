@@ -7,6 +7,7 @@ import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.OutboxWorker
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.database.toModel
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.ClientMessageId
 import dev.kira.core.model.KiraError
@@ -241,6 +242,43 @@ class ConversationEngineTest {
             val blockedRetry = engine.retry(spaceId, chatId, first.userMessage.id)
             assertIs<Outcome.Failure>(blockedRetry)
             assertIs<KiraError.Policy>(blockedRetry.error)
+        }
+    }
+
+    @Test fun editingTheFirstPromptKeepsTheOriginalConversationAndUsesOnlyTheNewBranch() = runTest {
+        val requests = mutableListOf<InferenceRequest>()
+        withEnv(onStream = { request ->
+            requests += request
+            flow {
+                emit(InferenceEvent.TextDelta("A reply"))
+                emit(InferenceEvent.Completed(StopReason.END_TURN))
+            }
+        }) { store, spaceId, chatId, engine, _ ->
+            val original = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Original prompt")).value
+            engine.awaitTurn(chatId)
+            val followUp = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Original follow-up")).value
+            engine.awaitTurn(chatId)
+            val edit = assertIs<Outcome.Success<SendResult>>(
+                engine.edit(spaceId, chatId, original.userMessage.id, "Edited prompt"),
+            ).value
+            engine.awaitTurn(chatId)
+
+            assertEquals(original.userMessage.id, edit.userMessage.versionOf)
+            assertEquals(null, edit.userMessage.parentId)
+            val history = store.messages.list(chatId.value).map { it.toModel(store.messages.parts(it.id)) }
+            assertEquals(
+                listOf(original.userMessage.id, edit.userMessage.id),
+                ActiveBranchResolver.versions(history)[edit.userMessage.id],
+            )
+            assertEquals(
+                listOf(original.userMessage.id, original.assistantMessage!!.id, followUp.userMessage.id, followUp.assistantMessage!!.id),
+                ActiveBranchResolver.visible(history, original.userMessage.id).map { it.id },
+            )
+            assertEquals(listOf(edit.userMessage.id, edit.assistantMessage!!.id), ActiveBranchResolver.visible(history, null).map { it.id })
+            val lastRequestText = requests.last().messages.flatMap { it.parts }
+                .filterIsInstance<dev.kira.domain.providers.InferencePart.Text>()
+                .map { it.text }
+            assertEquals(listOf("Edited prompt"), lastRequestText)
         }
     }
 

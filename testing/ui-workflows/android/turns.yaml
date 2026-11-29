@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the chat organize workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Start the chat organize workflow from a fresh app shell.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type the first prompt.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Plan the organize test",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send it and wait for the assistant reply row.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Send it and wait for the assistant reply row.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Regenerate the existing reply.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.regenerate",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "A sibling reply is selected.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "2 / 2",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Select the original reply.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.previous",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The original reply remains available.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "1 / 2",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Edit the original prompt.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.edit",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.edit_input",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type an edited prompt.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Plan the edited branch",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.message.edit_input",
+            "visible": true
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Send the edited prompt on its own branch.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.edit_send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The original prompt is replaced in the selected branch.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Plan the edited branch",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Wait for the edited branch reply.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Switch to the original version of the prompt.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.previous",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The original prompt and its branch remain available.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Plan the organize test",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

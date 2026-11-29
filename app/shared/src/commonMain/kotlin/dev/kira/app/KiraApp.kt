@@ -209,6 +209,9 @@ fun KiraApp(
                                         organize = ui.chatOrganize,
                                         chatActions = controller?.chatActions ?: ChatActions.None,
                                         focusMessageId = (route as KiraRoute.Chat).focusMessageId,
+                                        onEditMessage = { id, text -> controller?.editMessage(id, text) },
+                                        onRegenerate = { controller?.regenerateReply(it) },
+                                        onSelectVersion = { controller?.showMessageVersion(it) },
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,
@@ -216,7 +219,7 @@ fun KiraApp(
                                         onRoleFilterChange = { controller?.updateSearch(roleFilter = it) },
                                         onToggleAttachmentOnly = { controller?.updateSearch(toggleAttachment = true) },
                                         onOpenHit = { cid, messageId ->
-                                            controller?.selectChat(cid)
+                                            controller?.selectChat(cid, messageId)
                                             route = KiraRoute.Chat(cid, focusMessageId = messageId)
                                         },
                                     )

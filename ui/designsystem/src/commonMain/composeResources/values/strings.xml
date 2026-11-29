@@ -133,6 +133,7 @@
     <string name="mcp_policy_deny">Deny</string>
     <string name="mcp_title">Tools</string>
     <string name="memory_filter_all">All (%1$d)</string>
+    <string name="memory_forget_named">Forget: %1$s</string>
     <string name="memory_pending_title">Waiting for review</string>
     <string name="memory_title">Memory</string>
     <string name="mic_live">Mic live</string>
@@ -326,4 +327,21 @@
     <string name="backup_export">Make encrypted backup</string>
     <string name="backup_restore">Restore this device's backup</string>
     <string name="backup_restore_note">Restoring adds the backup's records and keeps what is already here. Restored MCP servers and T3 machines stay off until you sign in again.</string>
+    <string name="cancel">Cancel</string>
+    <string name="forget_memory_title">Forget this memory?</string>
+    <string name="forget_memory_message">Kira will stop using this detail from memory.</string>
+    <string name="remove_machine_title">Remove this machine?</string>
+    <string name="remove_machine_message">This machine and its threads will disappear from Kira’s workspace list.</string>
+    <string name="disconnect_server_title">Disconnect this server?</string>
+    <string name="disconnect_server_message">Its tools will no longer be available in Kira.</string>
+    <string name="chat_edit_message">Edit message</string>
+    <string name="chat_edit_message_help">Your edit starts a new branch. You can switch back to the original message.</string>
+    <string name="chat_next_version">Next version</string>
+    <string name="chat_previous_version">Previous version</string>
+    <string name="chat_regenerate">Regenerate</string>
+    <string name="chat_send_edited_message">Send edit</string>
+    <string name="chat_version_count">%1$d / %2$d</string>
+    <string name="chat_export_space_json">Copy space as JSON</string>
+    <string name="chat_export_space_markdown">Copy space as Markdown</string>
+    <string name="chat_move_to_space">Move to space</string>
 </resources>

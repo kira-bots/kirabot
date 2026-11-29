@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraErrorBanner
@@ -55,6 +56,12 @@ class ModelSetupInput(
     val apiKey: String,
     val modelId: String,
     val liveModelId: String,
+)
+
+private val modelIdKeyboard = KeyboardOptions(
+    capitalization = KeyboardCapitalization.None,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Ascii,
 )
 
 /** Provider setup form. The chat model picker opens it with the provider the user wants to set up. */
@@ -116,7 +123,8 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.endpoint"),
-                    keyboardOptions = UrlKeyboard,
+                    keyboardOptions = modelIdKeyboard.copy(keyboardType = KeyboardType.Uri),
+                    textDirection = TextDirection.Ltr,
                 )
             }
             KiraTextField(
@@ -131,6 +139,7 @@ fun ModelSetupSheet(
                 enabled = !saving,
                 password = true,
                 inputModifier = Modifier.testTag("model.key"),
+                textDirection = TextDirection.Ltr,
             )
             KiraTextField(
                 value = modelId,
@@ -139,7 +148,8 @@ fun ModelSetupSheet(
                 singleLine = true,
                 enabled = !saving,
                 inputModifier = Modifier.testTag("model.id"),
-                keyboardOptions = IdentifierKeyboard,
+                keyboardOptions = modelIdKeyboard,
+                textDirection = TextDirection.Ltr,
             )
             if (provider.supportsLiveVoice) {
                 KiraTextField(
@@ -149,7 +159,8 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.voice"),
-                    keyboardOptions = IdentifierKeyboard,
+                    keyboardOptions = modelIdKeyboard,
+                    textDirection = TextDirection.Ltr,
                 )
             }
             if (failed) {
@@ -159,7 +170,8 @@ fun ModelSetupSheet(
             }
             KiraButton(
                 text = stringResource(Res.string.save_provider),
-                enabled = canSave && !saving,
+                enabled = canSave,
+                busy = saving,
                 modifier = Modifier.fillMaxWidth().testTag("model.save"),
                 onClick = {
                     saving = true
@@ -179,16 +191,3 @@ fun ModelSetupSheet(
         }
     }
 }
-
-/** URLs and model IDs are case-sensitive: no auto-capitalization or auto-correct, which iOS applies by default. */
-private val UrlKeyboard = KeyboardOptions(
-    capitalization = KeyboardCapitalization.None,
-    autoCorrectEnabled = false,
-    keyboardType = KeyboardType.Uri,
-)
-
-private val IdentifierKeyboard = KeyboardOptions(
-    capitalization = KeyboardCapitalization.None,
-    autoCorrectEnabled = false,
-    keyboardType = KeyboardType.Ascii,
-)

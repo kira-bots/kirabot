@@ -94,6 +94,7 @@ data class SettingsScreenState(
     val activeModel: String? = null,
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
+    val backupBusy: Boolean = false,
 )
 
 /**
@@ -311,6 +312,7 @@ fun SettingsScreen(
         BackupSheet(
             status = state.status,
             backupAvailable = state.backupAvailable,
+            busy = state.backupBusy,
             onExport = onExportBackup,
             onRestore = onRestoreBackup,
             onDismiss = { showBackup = false },
@@ -346,6 +348,6 @@ private fun SettingsToggleRow(
                 color = Kira.colors.onSurfaceVariant,
             )
         }
-        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag))
+        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag), label = title)
     }
 }

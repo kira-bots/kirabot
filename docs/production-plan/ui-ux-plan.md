@@ -22,29 +22,20 @@ Author: Opus 5.5 (High). Date: 2026-11-28 (Africa/Cairo). Status: accepted plann
 
 ## 3. NativeCmpKit component mapping
 
-Status comes from the NativeCmpKit feature matrix at `v0.1.0-preview.1` (commit `6fac2815`, 2026-11-18).
+Kira pins [NativeCmpKit v0.1.0-preview.1](https://github.com/NativeCmpKit/NativeCmpKit/releases/tag/v0.1.0-preview.1). The published `kira-ui` uses Material 3 on Android, Desktop JVM, and web. On iOS, the buttons and Switch are Compose Cupertino before iOS 26 and Compose Liquid Glass from iOS 26. Alerts, modal page sheets, and supported pickers use UIKit. The upstream `main` reviewed at `a2c48c0` has the same component source as this release. [Platform matrix](https://github.com/NativeCmpKit/NativeCmpKit/blob/v0.1.0-preview.1/docs/platforms/README.md) · [Sample screens](https://github.com/NativeCmpKit/NativeCmpKit/tree/v0.1.0-preview.1/sample)
 
-| Kira need | NativeCmpKit module and API | Status there | Kira plan |
-| --- | --- | --- | --- |
-| Buttons, icon buttons | `kira-ui` `AdaptiveButton`, `AdaptiveIconButton` | Implemented | Wrap |
-| Switches, sliders | `AdaptiveSwitch`, `AdaptiveSlider` | Implemented | Wrap |
-| Alerts | `AdaptiveAlertDialog`, `AdaptiveBasicAlertDialog` | Implemented | Wrap. Destructive confirms. |
-| Bottom sheets | `AdaptiveBottomSheet` | Implemented | Approval sheet, route picker, attachments |
-| Date and time pickers | `AdaptiveDatePicker`, `AdaptiveTimePicker`, `AdaptiveCompactDatePicker`, `AdaptiveDateRangePicker` | Implemented | Reminders, "changed since" picker, search filters |
-| Menus | `AdaptiveDropDownItem` | Implemented | Message actions, thread actions |
-| Top bar, toolbar, navigation bar, scaffold | `AdaptiveTopBar`, `AdaptiveToolbar`, `AdaptiveNavigationBar`, `AdaptiveScaffold` | Implemented (iOS native bar via `TopBarManager`) | Phone shell |
-| FAB | `AdaptiveExpandableFAB` | Implemented | New chat, voice, launch thread |
-| Progress | `AdaptiveCircularProgressIndicator` | Implemented | Background operations only |
-| File picking | `kira-file-picker` (+ `kira-file-picker-coil`) | Implemented | Attachments, backup destination, restore |
-| Camera capture | `kira-camera-picker` | Implemented on mobile | Photo attachment |
-| Share out | `kira-share` | Implemented | Export, share message |
-| Runtime permissions | `kira-permissions` (camera, microphone, notifications and others) | Implemented on mobile. Desktop and web are stubs. | Microphone, notifications, calendar on mobile. Desktop uses Kira-local checks (macOS AVFoundation and TCC status). |
-| Web content | `kira-webview` | Implemented | OAuth fallback only when the system auth session is unavailable (desktop), and the URL reader preview |
-| Navigation | `kira-navigation` | Experimental, no native gestures | **Not used.** JetBrains `navigation-compose` (multiplatform) instead. Revisit in R2. |
-| Media playback and recording | `kira-media` | Absent or stub | **Kira-local** `platform/audio` (AVAudioEngine, AudioRecord/AudioTrack/Oboe, Java Sound and CoreAudio bridge). Candidate for upstream contribution. |
-| Local notifications | `kira-notifications` | Absent or stub | **Kira-local** `platform/notifications` (UNUserNotificationCenter, NotificationManager plus AlarmManager, macOS UN, Windows toast and Linux libnotify in CI-only builds). Candidate for upstream. |
-| Maps, geo | `kira-maps`, `kira-geo` | Absent or incomplete | Not needed in R1 |
-| Inbound share sheet | n/a | Not in NativeCmpKit | Kira-local: Android intent filter, iOS Share Extension, macOS Services |
+| Kira surface | Published API | Fit in Kira |
+| --- | --- | --- |
+| Buttons, Voice and contextual actions | `AdaptiveButton`, `AdaptiveIconButton`, `adaptiveClickable` | Standard controls use the adaptive wrappers. Voice interrupt and end use the same buttons as other features. The gesture modifier supplies Kira's custom navigation and row interactions. iOS buttons use platform shape and padding. |
+| Settings and feedback | `AdaptiveSwitch`, `AdaptiveSlider`, `AdaptiveCircularProgressIndicator` | Settings uses labelled adaptive switches. Streaming chat and model setup share the indeterminate indicator. Sliders fit continuous settings. iOS 26 drops discrete slider steps. |
+| Confirmation | `AdaptiveAlertDialog`, `AdaptiveBasicAlertDialog` | Memory removal, machine removal, and server disconnect use the shared destructive confirmation. The lower-level alert supports UIKit action styles, action sheets, and dialog text fields for short prompts. |
+| Model configuration and overlays | `AdaptiveBottomSheet`, `AdaptiveDropDown`, `AdaptiveDropDownItem`, `AdaptiveDropDownSection` | Model setup uses the sheet and provider menu. The shell uses the same menu for overflow. Menus and sheets can also host future message actions and multi-step flows. |
+| Chat, search and provider inputs | Compose text fields and segmented control | Compose supplies the multiline composer, search, masked input, filters, Markdown, and attachment display. The form keeps technical values LTR and the surrounding Arabic layout RTL. |
+| Navigation shell | `AdaptiveTopBar`, `AdaptiveToolbar`, `AdaptiveNavigationBar`, `AdaptiveScaffold` | Use these where standard platform chrome fits. The iOS actuals mount UIKit bars with a separate item model. Kira's floating pill, RTL motion, compact header, and desktop panes use Compose layout with adaptive interactions. The released iOS toolbar requires UIKit items to render. |
+| Date and time scheduling | `AdaptiveDatePicker`, `AdaptiveCompactDatePicker`, `AdaptiveDateRangePicker`, `AdaptiveTimePicker` | Inline, compact, wheel, and range variants fit date entry and search filters when those flows take user-entered dates. iOS uses UICalendarView or UIDatePicker with OS-availability rules. Kira's quick reminder currently uses a fixed delay. |
+| Attachments and exports | `kira-file-picker`, `kira-io`, `kira-file-picker-coil` | Candidates for document open/save and thumbnails once connected to Kira's attachment send and encrypted import/export paths. Published native desktop picker builds cover macOS Intel and Apple Silicon, Windows x64, and Linux x64/ARM64. |
+| Camera, sharing, permissions | `kira-camera-picker`, `kira-share`, permission leaf modules | Camera and permission requests fit mobile. Outbound share can present a system sheet on Android, iOS, and macOS. Windows and Linux use desktop fallbacks. Kira uses its own microphone permission and audio lifecycle. |
+| Routing and platform services | `kira-navigation`, `kira-webview`, `kira-geo` | Kira owns its route state, audio and notification services. Navigation and geo are experimental. WebView fits embedded content when required. The expandable FAB is internal to the toolkit. |
 
 **Contract with the library owner.** The user maintains NativeCmpKit, so Kira pins exact versions, wraps every API, and files gaps upstream. T-R1-UI-01 runs the integration spike and records any blocking defect. Its outcome is either a NativeCmpKit release with the fixes or a Kira-local component behind the same wrapper.
 

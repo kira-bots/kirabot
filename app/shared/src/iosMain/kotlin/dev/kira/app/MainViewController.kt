@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -27,12 +29,13 @@ import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
 
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
-@OptIn(ExperimentalForeignApi::class)
-fun MainViewController(showGallery: Boolean = false): UIViewController {
+@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
+fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = false): UIViewController {
     startKiraOnce(
         PlatformServices(
             driverFactory = NativeEncryptedDriverFactory(),
@@ -47,6 +50,7 @@ fun MainViewController(showGallery: Boolean = false): UIViewController {
     )
     registerResumeObservers()
     return ComposeUIViewController {
+        val host = LocalUIViewController.current
         var foreground by remember { mutableStateOf(true) }
         DisposableEffect(Unit) {
             val center = NSNotificationCenter.defaultCenter
@@ -61,7 +65,21 @@ fun MainViewController(showGallery: Boolean = false): UIViewController {
                 center.removeObserver(foregroundObserver)
             }
         }
-        KiraApp(showGallery = showGallery, requestMicrophone = ::requestMicrophonePermission, voiceForeground = foreground)
+        KiraApp(
+            showGallery = showGallery,
+            seedPopulated = seedPopulated,
+            onDarkThemeChanged = { dark ->
+                val style = if (dark) {
+                    UIUserInterfaceStyle.UIUserInterfaceStyleDark
+                } else {
+                    UIUserInterfaceStyle.UIUserInterfaceStyleLight
+                }
+                host.overrideUserInterfaceStyle = style
+                host.view.window?.overrideUserInterfaceStyle = style
+            },
+            requestMicrophone = ::requestMicrophonePermission,
+            voiceForeground = foreground,
+        )
     }
 }
 

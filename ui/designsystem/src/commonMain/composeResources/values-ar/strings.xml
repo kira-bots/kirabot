@@ -133,6 +133,7 @@
     <string name="mcp_policy_deny">رفض</string>
     <string name="mcp_title">الأدوات</string>
     <string name="memory_filter_all">الكل (%1$d)</string>
+    <string name="memory_forget_named">نسيان: %1$s</string>
     <string name="memory_pending_title">بانتظار المراجعة</string>
     <string name="memory_title">الذاكرة</string>
     <string name="mic_live">الميكروفون نشط</string>
@@ -326,4 +327,21 @@
     <string name="backup_export">إنشاء نسخة احتياطية مشفّرة</string>
     <string name="backup_restore">استعادة النسخة الاحتياطية لهذا الجهاز</string>
     <string name="backup_restore_note">تضيف الاستعادة سجلات النسخة الاحتياطية وتُبقي ما هو موجود. تبقى خوادم MCP وأجهزة T3 المستعادة متوقفة حتى تسجّل الدخول من جديد.</string>
+    <string name="cancel">إلغاء</string>
+    <string name="forget_memory_title">هل تريد حذف هذه الذكرى؟</string>
+    <string name="forget_memory_message">سيتوقف كيرا عن استخدام هذه المعلومة المحفوظة في الذاكرة.</string>
+    <string name="remove_machine_title">هل تريد إزالة هذا الجهاز؟</string>
+    <string name="remove_machine_message">سيختفي هذا الجهاز ومحادثاته من قائمة مساحات العمل في كيرا.</string>
+    <string name="disconnect_server_title">هل تريد قطع الاتصال بهذا الخادم؟</string>
+    <string name="disconnect_server_message">لن تتوفر أدوات هذا الخادم في كيرا بعد الآن.</string>
+    <string name="chat_edit_message">تعديل الرسالة</string>
+    <string name="chat_edit_message_help">يبدأ التعديل فرعًا جديدًا. يمكنك العودة إلى الرسالة الأصلية.</string>
+    <string name="chat_next_version">النسخة التالية</string>
+    <string name="chat_previous_version">النسخة السابقة</string>
+    <string name="chat_regenerate">إنشاء رد جديد</string>
+    <string name="chat_send_edited_message">إرسال التعديل</string>
+    <string name="chat_version_count">%1$d من %2$d</string>
+    <string name="chat_export_space_json">نسخ مساحة العمل بصيغة JSON</string>
+    <string name="chat_export_space_markdown">نسخ مساحة العمل بصيغة Markdown</string>
+    <string name="chat_move_to_space">نقل إلى مساحة عمل</string>
 </resources>

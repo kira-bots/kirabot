@@ -1,6 +1,7 @@
 package dev.kira.ui.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,9 +29,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
+import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.chat_actions_archive
@@ -51,12 +55,18 @@ import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_trash_hint
 import dev.kira.ui.designsystem.resources.chat_actions_trash_title
 import dev.kira.ui.designsystem.resources.chat_actions_unpin
+import dev.kira.ui.designsystem.resources.chat_export_space_json
+import dev.kira.ui.designsystem.resources.chat_export_space_markdown
+import dev.kira.ui.designsystem.resources.chat_move_to_space
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 /** A chat export ready for the clipboard. */
 @Immutable
 data class ChatExportUi(val markdown: Boolean, val text: String)
+
+@Immutable
+data class ChatSpaceUi(val id: String, val name: String)
 
 /** What the chat options sheet shows (C-04 organize, C-11 export). Titles are data; every label is a resource. */
 @Immutable
@@ -68,6 +78,7 @@ data class ChatOrganizeUi(
     val export: ChatExportUi? = null,
     /** The last organize action failed; nothing was changed. */
     val failed: Boolean = false,
+    val otherSpaces: List<ChatSpaceUi> = emptyList(),
 )
 
 /** Chat organize and export callbacks; the app controller implements them. */
@@ -78,7 +89,9 @@ interface ChatActions {
     fun trash()
     fun restore(chatId: String)
     fun deleteForever(chatId: String)
-    fun export(markdown: Boolean)
+    fun export(markdown: Boolean, space: Boolean = false)
+    fun consumeExport(export: ChatExportUi)
+    fun move(spaceId: String)
 
     companion object {
         val None: ChatActions = object : ChatActions {
@@ -88,7 +101,9 @@ interface ChatActions {
             override fun trash() = Unit
             override fun restore(chatId: String) = Unit
             override fun deleteForever(chatId: String) = Unit
-            override fun export(markdown: Boolean) = Unit
+            override fun export(markdown: Boolean, space: Boolean) = Unit
+            override fun consumeExport(export: ChatExportUi) = Unit
+            override fun move(spaceId: String) = Unit
         }
     }
 }
@@ -98,16 +113,18 @@ interface ChatActions {
  * Rows are tagged by list position (most recent first) so UI workflows can address them.
  */
 @Composable
-fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: () -> Unit) {
+fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, streaming: Boolean, onDismiss: () -> Unit) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
-    var copied by remember { mutableStateOf<ChatExportUi?>(null) }
+    var copied by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+    var showSpaces by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(organize.export) {
         organize.export?.let {
             clipboard.setText(AnnotatedString(it.text))
-            copied = it
+            copied = it.markdown to it.text.length
+            actions.consumeExport(it)
         }
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
@@ -169,11 +186,11 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: 
                     modifier = Modifier.testTag("chat.actions.export.json"),
                 )
             }
-            copied?.let {
+            copied?.let { (markdown, length) ->
                 Text(
                     text = stringResource(
-                        if (it.markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
-                        it.text.length,
+                        if (markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
+                        length,
                     ),
                     style = Kira.typography.caption,
                     color = Kira.colors.onSurfaceVariant,
@@ -248,6 +265,36 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: 
                     }
                 }
             }
+            if (organize.otherSpaces.isNotEmpty()) {
+                Box {
+                    KiraButton(
+                        text = stringResource(Res.string.chat_move_to_space),
+                        onClick = { showSpaces = true },
+                        enabled = !streaming,
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("chat.actions.move"),
+                    )
+                    KiraMenu(
+                        expanded = showSpaces,
+                        onDismiss = { showSpaces = false },
+                        items = organize.otherSpaces.map { space ->
+                            KiraMenuItem(localizedSpaceName(space.name), onClick = { actions.move(space.id) })
+                        },
+                    )
+                }
+            }
+            KiraButton(
+                text = stringResource(Res.string.chat_export_space_markdown),
+                onClick = { actions.export(markdown = true, space = true) },
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("chat.actions.export_space.md"),
+            )
+            KiraButton(
+                text = stringResource(Res.string.chat_export_space_json),
+                onClick = { actions.export(markdown = false, space = true) },
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("chat.actions.export_space.json"),
+            )
         }
     }
 }

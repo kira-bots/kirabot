@@ -66,6 +66,7 @@ data class KiraStrings(
     val storeUpgradeFailed: String,
     val storeKeyUnreadable: String,
     val storeFailed: String,
+    val storeNotOpenStatus: String,
 ) {
     fun allValues(): Map<String, String> = mapOf(
         "appName" to appName, "tabChat" to tabChat, "tabSearch" to tabSearch, "tabMemory" to tabMemory,
@@ -82,7 +83,7 @@ data class KiraStrings(
         "unlock" to unlock, "galleryLabel" to galleryLabel, "storeUnavailable" to storeUnavailable,
         "storeKeyLost" to storeKeyLost, "storeNewerVersion" to storeNewerVersion,
         "storeUpgradeFailed" to storeUpgradeFailed, "storeKeyUnreadable" to storeKeyUnreadable,
-        "storeFailed" to storeFailed,
+        "storeFailed" to storeFailed, "storeNotOpenStatus" to storeNotOpenStatus,
     )
 
     companion object {
@@ -140,6 +141,7 @@ data class KiraStrings(
             storeKeyUnreadable = "The key for your encrypted data couldn't be read. Tap Retry. " +
                 "Kira hasn't changed or deleted your data.",
             storeFailed = "Kira couldn't open your encrypted data. Tap Retry. Your data hasn't been changed.",
+            storeNotOpenStatus = "Encrypted data not open",
         )
 
         val Arabic = KiraStrings(
@@ -193,6 +195,7 @@ data class KiraStrings(
             storeUpgradeFailed = "لم يتمكّن كيرا من إكمال تحديث بياناتك لهذا الإصدار. اضغط إعادة المحاولة. لم يحذف كيرا أي شيء.",
             storeKeyUnreadable = "تعذّرت قراءة مفتاح بياناتك المشفّرة. اضغط إعادة المحاولة. لم يغيّر كيرا بياناتك ولم يحذفها.",
             storeFailed = "تعذّر على كيرا فتح بياناتك المشفّرة. اضغط إعادة المحاولة. لم تتغيّر بياناتك.",
+            storeNotOpenStatus = "البيانات المشفّرة غير مفتوحة",
         )
 
         fun forLanguage(lang: KiraLanguage): KiraStrings = when (lang) {

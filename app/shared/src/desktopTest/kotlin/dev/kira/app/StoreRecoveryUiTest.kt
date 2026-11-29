@@ -49,6 +49,8 @@ class StoreRecoveryUiTest {
         waitUntil(timeoutMillis = 15_000) { controller.ui.value.storeIssue == StoreIssue.UNAVAILABLE }
         onNodeWithTag("chat.error").assertExists()
         onNodeWithText(strings.storeUnavailable).assertExists()
+        onNodeWithText(strings.storeNotOpenStatus).assertExists()
+        onNodeWithText("Opening vault…").assertDoesNotExist()
         for (internal in listOf("Encrypted store status", "Failed(", "Storage(", "UNAVAILABLE")) {
             onAllNodesWithText(internal, substring = true).fetchSemanticsNodes().let {
                 assertEquals(0, it.size, "internal text '$internal' is on screen")
@@ -67,6 +69,7 @@ class StoreRecoveryUiTest {
         waitForIdle()
         onNodeWithText(strings.storeUnavailable).assertDoesNotExist()
         onNodeWithTag("chat.error").assertDoesNotExist()
+        onNodeWithText(strings.storeNotOpenStatus).assertDoesNotExist()
         app.close()
     }
 

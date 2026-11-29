@@ -41,17 +41,24 @@
       }
     },
     {
-      "summary": "Retry re-runs the store open; the keyring is still missing, so the explanation stays.",
-      "action": {
-        "selector": {
-          "role": "push button",
-          "label": "Retry"
-        }
-      },
+      "summary": "The banner offers Retry. (The ATK Wrapper doesn't expose it as actionable; StoreRecoveryUiTest covers the Retry behavior.)",
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "secure key storage is locked or unavailable"
+            "role": "push button",
+            "label": "Retry"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The sidebar status says the encrypted data isn't open, not that it is still opening.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Encrypted data not open"
           },
           "state": "present"
         },

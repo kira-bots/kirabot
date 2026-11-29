@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "target": "windows",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The sidebar is exposed through the Java Access Bridge (issue #36) with its Chats button.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The composer Send button is present and disabled while the message is empty.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Send",
+            "enabled": false
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Open Memory from the sidebar; the chat composer leaves the screen.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Memory"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Send"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the Memory screen.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Machines from the sidebar.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Machines"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Send"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the Machines screen.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return to Chats; the composer and its Send button come back.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Chats"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the Chats screen.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

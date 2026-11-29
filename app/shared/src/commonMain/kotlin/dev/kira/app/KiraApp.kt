@@ -297,9 +297,18 @@ fun KiraApp(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Kira.colors.success))
+                                            val storeClosed = ui.storeIssue != null
+                                            Box(
+                                                modifier = Modifier.size(7.dp).clip(CircleShape)
+                                                    .background(if (storeClosed) Kira.colors.danger else Kira.colors.success),
+                                            )
                                             Text(
-                                                text = if (ui.ready) "Encrypted · Local-first" else "Opening vault…",
+                                                // A failed open must not read as still opening (Issue #37).
+                                                text = when {
+                                                    storeClosed -> strings.storeNotOpenStatus
+                                                    ui.ready -> "Encrypted · Local-first"
+                                                    else -> "Opening vault…"
+                                                },
                                                 style = Kira.typography.caption,
                                                 color = Kira.colors.onSurfaceVariant,
                                             )

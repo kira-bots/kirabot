@@ -1338,7 +1338,9 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Redacted diagnostics ready"
+            "resource_id": "settings.diagnostics.status",
+            "label_contains": "Redacted diagnostics ready",
+            "visible": true
           },
           "state": "present"
         },

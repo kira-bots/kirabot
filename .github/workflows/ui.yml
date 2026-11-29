@@ -214,19 +214,24 @@ jobs:
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
-            xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
+            nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
+              > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
             sleep 3
             open -a Simulator || true
           ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
-      - name: Collect scoped simulator Keychain diagnostics
+      - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}
         run: |
           xcrun simctl spawn "$UI_DEVICE" log show --last 20m --style compact \
             --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "missing entitlement" OR eventMessage CONTAINS[c] "has neither application-identifier nor keychain-access-groups")' \
             > "$RUNNER_TEMP/ios-keychain.log" || true
+          reports="$RUNNER_TEMP/kira-ios-crashes"
+          mkdir -p "$reports"
+          find "$HOME/Library/Logs/DiagnosticReports" -name 'Kira-*.ips' -mmin -30 \
+            -exec cp {} "$reports/" \; 2>/dev/null || true
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -239,6 +244,8 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/ios-keychain.log
+            ${{ runner.temp }}/kira-ios-console.log
+            ${{ runner.temp }}/kira-ios-crashes/
           retention-days: 14
 
   desktop:

@@ -74,7 +74,7 @@
     {
       "summary": "Send the request and wait for the partial streamed response.",
       "action": {"selector": {"resource_id": "chat.composer.send", "visible": true}},
-      "expect": {"element": {"selector": {"text_contains": "The response is arriving in chunks."}, "state": "present"}, "timeout_ms": 15000}
+      "expect": {"element": {"selector": {"text_contains": "The response is arriving in chunks."}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Capture the partial response while Stop is available.",
@@ -83,7 +83,7 @@
     },
     {
       "summary": "Wait for the assistant to finish the response and restore the default composer action.",
-      "expect": {"element": {"selector": {"resource_id": "chat.composer.voice"}, "state": "present"}, "timeout_ms": 15000}
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.voice"}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Capture the completed response, including the streamed Kotlin code block.",

@@ -71,10 +71,10 @@ Status per feature:
 | Cancel mid-stream | Logic | `ConversationEngineTest`. No UI flow cancels a live stream. |
 | Retry after a provider error | Logic | `ConversationEngineTest`. Errors are shown as a localized `chat.error` banner. |
 | Regenerate, edit and branch (C-07) | **Gap** | Not implemented in the UI. Tracked in [#41](https://github.com/kira-bots/kirabot/issues/41). |
-| Auto-title from the first prompt | E2E (fixture), Android | `organize.yaml` |
+| Auto-title from the first prompt; a user name is never replaced | E2E (fixture), Android; Logic | `organize.yaml`, `KiraModulesTest.newChatIsNamedAfterItsFirstPromptAndAUserNameIsNeverReplaced`. Fixed in [#44](https://github.com/kira-bots/kirabot/issues/44): chats made with New chat were stored with a *user* title and never auto-named. |
 | Rename, pin, archive, restore, trash, delete forever (with confirmation) | E2E, Android. Pin and options exist on macOS and Windows. | `organize.yaml` (rename and pin survive a restart), desktop `picker.yaml`. Fixed in [#41](https://github.com/kira-bots/kirabot/issues/41). |
 | Export as Markdown or JSON | E2E, Android; JSON on macOS and Windows | Copied to the clipboard. There is no file save yet (deviation). |
-| Search: Arabic ignoring tashkeel, English prefix, open a hit | E2E, Android | `workspace.yaml` (لخص finds لخّص; "Nativ" finds NativeCmpKit). Logic: `SearchTest`, `SearchTextTest`. The ≤ 300 ms at 100k messages target was not measured. |
+| Search: Arabic ignoring tashkeel, English prefix, open a hit at the matched message | E2E, Android | `workspace.yaml` (لخص finds لخّص; "Nativ" finds NativeCmpKit; the opened chat shows the match). Fixed in [#45](https://github.com/kira-bots/kirabot/issues/45): the hit's message was dropped. Logic: `SearchTest`, `SearchTextTest`. The ≤ 300 ms at 100k messages target was not measured. |
 | Attachments (image, PDF, text) to capable routes | Logic | The UI shows a seeded attachment only. No upload flow. |
 | Markdown and code rendering | Screenshot only | Populated tour screenshots. |
 
@@ -84,7 +84,7 @@ Status per feature:
 | --- | --- | --- |
 | Chip in the chat header shows the current provider and model, or "Auto · <model>" | E2E, all five targets read it | Android and iOS `picker.yaml` ("Model: Auto · kira-fixture-alpha"); desktop and Linux `picker.yaml` |
 | Opens from the chat; sections for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenAI-compatible and local | E2E: Android, iOS, macOS, Windows | `picker.sheet`, `picker.section.*`. Linux read-only. |
-| Search; filters for vision, tools, reasoning, audio, long context and ready-only | E2E (search); Logic (filters) | Search in all four interactive picker flows. Filters in `ModelPickerTest`. |
+| Search; filters for vision, tools, reasoning, audio, long context and ready-only | E2E (search); Logic (filters) | Search in all four interactive picker flows. While searching, sections without a match are hidden (Android and iOS assert it). Filters in `ModelPickerTest`. Fixed in [#46](https://github.com/kira-bots/kirabot/issues/46): empty provider sections pushed the matches below the fold. |
 | Capability, availability and price indicators | E2E (visible); Logic (values) | Rows show the capability badges and price per 1M tokens from the signed catalog, plus availability pills ("Set up", "Not set up"). |
 | Unconfigured or unavailable providers explained, setup from the picker | E2E: Android, iOS, macOS, Windows | "Set up provider" opens the provider form. |
 | Models come from the catalog and live discovery, not a hard-coded list | E2E (fixture) and **live** | The fixture's `/v1/models` drives the list, and its embedding model is filtered out. Live: discovery listed 62 OpenAI chat models (§4). |
@@ -185,10 +185,13 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#41](https://github.com/kira-bots/kirabot/issues/41) Chat management missing | No rename, archive, trash, restore, delete or export in the UI | Chat options sheet and `ConversationManagementService.deleteTrashedNow`; `organize.yaml`. Regenerate and edit-branch remain open. |
 | [#42](https://github.com/kira-bots/kirabot/issues/42) Hard-coded EN/AR text; failed diagnostics shown as success; vacuous Linux check | Strings in Kotlin; one status pill for every outcome; an absent-check on text that never existed | All UI text in resources, `SettingsStatus` with a danger tone, the Linux check fixed |
 | [#43](https://github.com/kira-bots/kirabot/issues/43) Backup reported success but wrote nothing | The controller only counted rows | Passphrase sheet, `LocalBackupVault`, `LocalBackupVaultTest`, `workspace.yaml` |
+| [#44](https://github.com/kira-bots/kirabot/issues/44) New chats never auto-named | `chats.create(sid, "New chat")` stored a *user* title, which auto-titles may not replace | Untitled chats store no title; the UI shows the localized "New chat". `KiraModulesTest` and `organize.yaml`. |
+| [#45](https://github.com/kira-bots/kirabot/issues/45) A search hit opened at the newest message | `onOpenHit` dropped the message ID | `KiraRoute.Chat.focusMessageId`; the chat scrolls to it. `workspace.yaml`. |
+| [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
 | Flow schema errors (test-side) | Expectations used states and timeouts the v4.3.2 replay rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):
-- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks. Workaround: `element.click` command steps.
+- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks, and refuses `element.click` command steps. Workaround (passed on macOS and Windows): an `element.perform_action` step with `action: click`, commented on the issue.
 - [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): feature request for a Linux click through the AT-SPI `Action` interface, because extents from the Java ATK Wrapper are unreliable.
 
 ## 6. Known limitations and open items

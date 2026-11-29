@@ -79,7 +79,7 @@
     },
     {
       "summary": "Return to the top of the gallery.",
-      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.rtl"}}}
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.rtl"}, "container_selector": {"resource_id": "gallery.root"}, "direction": "up", "max_scrolls": 20}}
     },
     {
       "summary": "Switch the gallery to right-to-left.",

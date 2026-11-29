@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-${{ github.ref }}
+  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}
   cancel-in-progress: true
 
 env:
@@ -62,7 +62,16 @@ jobs:
           cache-read-only: true
       - name: Build the uiTest APK
         run: |
-          ./gradlew :app:android:assembleUiTest
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :app:android:assembleUiTest 2>&1 | tee "$RUNNER_TEMP/kira-android-build.log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -q 'status code 429' "$RUNNER_TEMP/kira-android-build.log"; then
+              exit 1
+            fi
+            sleep 15
+          done
           apk=$(find app/android/build/outputs/apk/uiTest -name '*.apk' | head -1)
           test -n "$apk"
           echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
@@ -81,6 +90,7 @@ jobs:
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
+        id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
@@ -98,7 +108,7 @@ jobs:
             adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
@@ -117,6 +127,7 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-streaming-fixture.log
+            ${{ runner.temp }}/kira-android-build.log
           retention-days: 14
 
   ios:
@@ -274,6 +285,11 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         run: '& "$env:JAVA_HOME\bin\jabswitch.exe" -enable'
+      - name: Install the Linux Secret Service
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring libsecret-1-0 dbus-x11
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare

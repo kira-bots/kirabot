@@ -11,7 +11,11 @@ case "$target" in
     sleep 8
     ;;
   linux)
-    nohup "$root/Kira/bin/Kira" >"$log" 2>&1 &
+    nohup dbus-run-session -- bash -c '
+      set -euo pipefail
+      printf %s ci-only-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+      exec "$1"
+    ' _ "$root/Kira/bin/Kira" >"$log" 2>&1 &
     sleep 8
     ;;
   windows)

@@ -17,7 +17,7 @@ This report records what the R1 app was shown to do through its real UI, driven 
 
 A green CI run is not, by itself, evidence that a feature works. Each claim below names the flow or test, the commit and the run.
 
-All work is on branch `e2e/r1-qualification`, merged with the redesign branch `ui/redesign` at `f191786`.
+All work is on branch `e2e/r1-qualification`. It was merged with the redesign branch `ui/redesign` at `f191786` and again at `7abe1ee`, so the final runs test the redesigned app with the qualification fixes. The final evidence is from commit `d9b2e9d`: every flow on all five targets passed in UI run [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590).
 
 ## 1. How it was tested
 
@@ -26,7 +26,7 @@ All work is on branch `e2e/r1-qualification`, merged with the redesign branch `u
 | UI end to end | ui-test-actions **v4.4.0** (latest stable, released 2026-11-29) pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Earlier runs in this report used v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
 | Live provider | `live-openai.yml` (dispatch only, repository secret, cheap models). It runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. | ubuntu runner |
-| Unit, contract and red-team | `pr.yml`: 348 JVM tests in 41 modules plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
+| Unit, contract and red-team | `pr.yml`: 357 JVM tests plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
 | Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
@@ -44,11 +44,11 @@ Classification:
 
 | Target | Engine | Flows (steps) | Classification | Run |
 | --- | --- | --- | --- | --- |
-| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (54), gallery (28), streaming (20), picker (50), organize (35), workspace (89) | Interactive | ANDROID_RUN |
-| iOS simulator | AXe | smoke (10), tour (16), picker (45) | Interactive, except that selection state isn't exposed (see §6) | IOS_RUN |
-| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | MACOS_RUN |
-| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | WINDOWS_RUN |
-| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | LINUX_RUN |
+| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (60), gallery (28), streaming (20), picker (50), organize (35), turns (23), workspace (94) | Interactive | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
+| iOS simulator | AXe | smoke (13), tour (16), picker (46) | Interactive, except that selection state isn't exposed (see §6) | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
+| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
+| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
+| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
 
 Each target's `initial.tree.json` and every flow's `report.json` are in the run's `ui-*` artifacts. Screenshots are kept as evidence of layout only, never of function.
 
@@ -191,6 +191,9 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
 | [#48](https://github.com/kira-bots/kirabot/issues/48) iOS capitalized model IDs and URLs | `KiraTextField` always used default keyboard options, so iOS applied sentence capitalization and auto-correct | URI/ASCII keyboards with no capitalization or auto-correct on the endpoint, model ID, live-voice model and picker search fields. iOS `picker.yaml` checks the exact lowercase ID. |
 | [#49](https://github.com/kira-bots/kirabot/issues/49) Fast typing lost characters (picker search kept "te" of "kira-fixture") | The picker publishes its query a frame late, and each late echo reset the field | `TextFieldSync` in `KiraTextField` keeps the typed text and treats echoes of its own edits as echoes. `TextFieldSyncTest` and the iOS picker flow. |
+| [#50](https://github.com/kira-bots/kirabot/issues/50) Load sample workspace stayed on an empty chat | A refresh read the active chat, an action chose another one, and the refresh wrote its stale choice back | The refresh writes back only if the active chat did not change meanwhile. `KiraModulesTest.aChosenChatIsNotReplacedByARefreshThatWasAlreadyRunning`, Android `tour.yaml` |
+| [#51](https://github.com/kira-bots/kirabot/issues/51) Diagnostics said "ready (0 chars)" | The status counted only the log text, which is empty on a healthy app | `RedactedDiagnosticsBundle.characters` counts the whole report. `BackupAndDiagnosticsTest`; `workspace.yaml` asserts it is never "0 chars" |
+| Merge with `ui/redesign` | Both branches added `memory_forget_named`; the duplicate key failed every build | One key kept; caught by the first merged run before any result was recorded |
 | Flow schema errors (test-side) | Expectations used states and timeouts the v4.3.2 replay rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):
@@ -219,5 +222,7 @@ Upstream ui-test-actions reports (duplicate check done first):
 | What | Run | Commit | Result |
 | --- | --- | --- | --- |
 | PR gate | [46265644146](https://github.com/kira-bots/kirabot/actions/runs/46265644146) | `cfb0f9d` | 5/5 jobs; 342 JVM tests, 0 failed, 0 skipped |
+| PR gate (final) | [46310740514](https://github.com/kira-bots/kirabot/actions/runs/46310740514) | `d9b2e9d` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
+| UI, all five targets (final) | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) | `d9b2e9d` | 19 of 19 flows passed: Android 9, iOS 3, macOS 2, Windows 2, Linux 3. Every report's step count equals its flow's. Fixture log: the manual request used `kira-fixture-beta` on Android and iOS. |
 | Redesign merge checks | [PR #47](https://github.com/kira-bots/kirabot/pull/47/checks) | See PR head | GitHub Actions build, functional and UI evidence |
 | Live OpenAI (picker included) | [46267364010](https://github.com/kira-bots/kirabot/actions/runs/46267364010) | `074a586` | All checks passed |

@@ -32,7 +32,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: f873dd459db7f7aae30c88108f05c8e70a169e65 # ui-test-actions v4.3.2
+  UI_HARNESS_REF: fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # ui-test-actions v4.4.0
 
 jobs:
   android:
@@ -100,7 +100,7 @@ jobs:
         id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         with:
           target: android
           device: emulator-5554
@@ -235,7 +235,7 @@ jobs:
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -361,13 +361,13 @@ jobs:
         env:
           UI_TARGET: ${{ matrix.target }}
         # smoke.yaml first, then any further flows for this target. macOS reads AX; Windows reads Compose through
-        # the Java Access Bridge (ui-test-actions v4.3.2); Linux uses the ATK Wrapper experiment (issue #36).
+        # the Java Access Bridge (ui-test-actions v4.4.0); Linux uses the ATK Wrapper experiment with AT-SPI Action clicks (issue #36).
         run: |
           flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         env:
           # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
           UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}

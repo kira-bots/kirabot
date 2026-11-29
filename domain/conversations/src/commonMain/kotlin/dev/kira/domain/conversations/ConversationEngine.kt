@@ -19,7 +19,7 @@ import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.memory.HybridRetriever
-import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.ProfileBlockBuilder
 import dev.kira.domain.memory.toDomain
@@ -189,7 +189,6 @@ class ConversationEngine(
     private val checkpointIntervalMillis: Long = DEFAULT_CHECKPOINT_INTERVAL_MS,
     private val io: CoroutineDispatcher = storeDispatcher,
     private val isOnline: () -> Boolean = { true },
-    private val memoryService: MemoryService? = null,
     private val retriever: HybridRetriever? = null,
 ) {
     private val activeLock = SimpleLock()
@@ -386,11 +385,13 @@ class ConversationEngine(
         activeHistory: List<Message>,
         contextWindow: Int,
     ): String {
-        val isolated = memoryService?.isIsolated(spaceId) ?: false
+        // Read the space's scope from the store, not from an optional service, so isolation holds however the
+        // engine is constructed (Issue #35).
+        val isolated = MemoryIsolation.isIsolated(store, spaceId)
         val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
             .map { it.toDomain() }
         val profileBlock = ProfileBlockBuilder.build(activeMemories)
-        val retrieved = retriever?.retrieve(spaceId, userText).orEmpty()
+        val retrieved = retriever?.retrieve(spaceId, userText, matchAnyTerm = true).orEmpty()
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
             profileBlock = profileBlock,

@@ -121,6 +121,18 @@ data class ExportedMemoryRecord(
 )
 
 /**
+ * Space memory isolation, shared by [MemoryService], [HybridRetriever] and the conversation engine (Issue #35).
+ *
+ * Fails closed: a space reads the shared (personal) memory only when its row exists and says `shared`. A missing
+ * space, or any other value, is treated as isolated, so a lookup problem can never leak personal memories into
+ * an isolated space.
+ */
+object MemoryIsolation {
+    fun isIsolated(store: KiraStore, spaceId: SpaceId): Boolean =
+        store.spaces.get(spaceId.value)?.memory_scope != MemoryScope.SHARED.wire
+}
+
+/**
  * Provenance-first memory service with bitemporal supersession, space isolation, and transactional forget
  * (T-R1-MEM-01, AT-AMEM-05/06, AT-MEMORY-02/03).
  */
@@ -130,8 +142,7 @@ class MemoryService(
 ) {
     private val json = Json { prettyPrint = true; encodeDefaults = true }
 
-    fun isIsolated(spaceId: SpaceId): Boolean =
-        store.spaces.get(spaceId.value)?.memory_scope == MemoryScope.ISOLATED.wire
+    fun isIsolated(spaceId: SpaceId): Boolean = MemoryIsolation.isIsolated(store, spaceId)
 
     suspend fun saveExplicit(
         spaceId: SpaceId,

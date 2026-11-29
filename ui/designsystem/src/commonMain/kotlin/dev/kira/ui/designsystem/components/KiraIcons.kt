@@ -18,7 +18,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 
@@ -95,6 +98,7 @@ fun KiraVectorIcon(
     size: Dp = 18.dp,
     modifier: Modifier = Modifier,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -333,7 +337,13 @@ fun KiraVectorIcon(
                     lineTo(w * 0.64f, h * 0.50f)
                     lineTo(w * 0.36f, h * 0.76f)
                 }
-                drawPath(p, color = tint, style = stroke)
+                if (isRtl) {
+                    withTransform({ scale(scaleX = -1f, scaleY = 1f, pivot = Offset(w / 2f, h / 2f)) }) {
+                        drawPath(p, color = tint, style = stroke)
+                    }
+                } else {
+                    drawPath(p, color = tint, style = stroke)
+                }
             }
 
             KiraIconKind.TRANSLATE -> {
@@ -392,7 +402,13 @@ fun KiraVectorIcon(
                     lineTo(w * 0.34f, h * 0.50f)
                     lineTo(w * 0.62f, h * 0.78f)
                 }
-                drawPath(p, color = tint, style = stroke)
+                if (isRtl) {
+                    withTransform({ scale(scaleX = -1f, scaleY = 1f, pivot = Offset(w / 2f, h / 2f)) }) {
+                        drawPath(p, color = tint, style = stroke)
+                    }
+                } else {
+                    drawPath(p, color = tint, style = stroke)
+                }
             }
 
             KiraIconKind.CLOSE -> {

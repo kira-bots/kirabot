@@ -50,7 +50,11 @@
       "expect": {"element": {"selector": {"resource_id": "gallery.dialog.state", "text": "Dialog: confirmed"}, "state": "present"}, "timeout_ms": 5000}
     },
     {
-      "summary": "Bring the sheet trigger into view.",
+      "summary": "Scroll past the bottom sheet section so the trigger is comfortably centered.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.menu.open"}}}
+    },
+    {
+      "summary": "Ensure the sheet trigger is visible.",
       "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "gallery.sheet.open"}}}
     },
     {

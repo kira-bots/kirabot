@@ -536,7 +536,10 @@ class KiraAppController(
                         else -> voiceState.name.lowercase().replaceFirstChar { c -> c.uppercase() }
                     },
                     micActive = rt.audio.micActive.value || prev.voice.micActive,
-                    costFormatted = "$${((costSnap.costMicros / 10_000L) / 100.0)}",
+                    costFormatted = run {
+                        val cents = (costSnap.costMicros / 10_000L).coerceAtLeast(0L)
+                        "$${cents / 100}.${(cents % 100).toString().padStart(2, '0')}"
+                    },
                     softCapWarned = costSnap.softCapReached,
                 ),
                 inbox = InboxScreenState(

@@ -4,11 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
@@ -52,7 +54,7 @@ fun main() {
         val tray = isTraySupported
         if (tray) {
             Tray(
-                icon = remember { ColorPainter(Color(0xFF3D5AFE)) },
+                icon = remember { ColorPainter(Color(0xFFF0A458)) },
                 tooltip = "Kira",
                 onAction = { visible = true },
                 menu = {
@@ -65,7 +67,11 @@ fun main() {
             onCloseRequest = { if (tray) visible = false else exitApplication() },
             visible = visible,
             title = "Kira",
-            state = rememberWindowState(width = 1100.dp, height = 760.dp),
+            state = rememberWindowState(
+                width = 960.dp,
+                height = 680.dp,
+                position = WindowPosition.Aligned(Alignment.Center),
+            ),
         ) {
             KiraApp(showGallery = showGallery)
         }

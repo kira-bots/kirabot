@@ -177,9 +177,9 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     .background(Kira.colors.surface)
                     .safeDrawingPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(KiraSpacing.l)
+                    .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.m, bottom = 80.dp)
                     .testTag("gallery.root"),
-                verticalArrangement = Arrangement.spacedBy(KiraSpacing.l),
+                verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),

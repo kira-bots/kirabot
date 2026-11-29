@@ -231,7 +231,16 @@ jobs:
           cache-read-only: true
       - name: Build the desktop distributable
         run: |
-          ./gradlew :app:desktop:createDistributable
+          for attempt in 1 2 3; do
+            if ./gradlew :app:desktop:createDistributable; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Desktop build attempt $attempt failed (likely transient Maven Central 429); retrying in 20s..."
+            sleep 20
+          done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
       - name: Prepare the session bearer
         id: session

@@ -199,7 +199,7 @@ fun ChatScreen(
             if (noModelConfigured) {
                 Spacer(Modifier.height(8.dp))
                 KiraActionBanner(
-                    text = if (isAr) "اربط مزوّد نموذج لبدء المحادثة" else "Connect a model provider to start chatting",
+                    text = if (isAr) "اربط نموذجاً لبدء المحادثة" else "Connect a model to chat",
                     actionLabel = if (isAr) "إعداد" else "Set up",
                     tone = KiraPillTone.WARNING,
                     onClick = onOpenSettings,

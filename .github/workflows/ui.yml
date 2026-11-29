@@ -82,6 +82,7 @@ jobs:
         run: |
           adb -s emulator-5554 shell wm size 864x1920
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+          adb -s emulator-5554 shell ime list -s
       - name: Start the loopback streaming fixture
         run: |
           nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
@@ -92,7 +93,7 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
         with:

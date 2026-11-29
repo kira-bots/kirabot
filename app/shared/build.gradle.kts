@@ -62,3 +62,10 @@ kotlin {
         }
     }
 }
+
+// `:core:database` builds its iOS cinterop (`sqlite3mc`) and iosMain metadata on macOS hosts only;
+// skip compiling `:app:shared`'s iOS metadata on non-macOS hosts (full iOS compilation, simulator
+// tests, and `KiraShared` framework linking are verified on macOS in `pr.yml`).
+tasks.matching { it.name == "compileIosMainKotlinMetadata" }.configureEach {
+    onlyIf { System.getProperty("os.name").startsWith("Mac") }
+}

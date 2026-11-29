@@ -178,13 +178,6 @@ class KiraAppController(
         return rt
     }
 
-    /** Retries opening the encrypted local vault after a transient keyring/storage issue. */
-    fun retryStorageInit() {
-        scope.launch {
-            start()
-        }
-    }
-
     /**
      * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
      * debug/uiTest visual verification (never exposed in release builds).

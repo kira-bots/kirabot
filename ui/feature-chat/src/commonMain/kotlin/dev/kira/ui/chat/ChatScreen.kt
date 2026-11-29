@@ -60,6 +60,7 @@ import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
 import dev.kira.ui.designsystem.resources.chat_answered_by
 import dev.kira.ui.designsystem.resources.chat_answered_by_removed
@@ -179,8 +180,11 @@ fun ChatScreen(
     showRecentChats: Boolean = true,
     modelPicker: ModelPickerUi = ModelPickerUi(),
     modelActions: ModelPickerActions = ModelPickerActions.None,
+    organize: ChatOrganizeUi = ChatOrganizeUi(),
+    chatActions: ChatActions = ChatActions.None,
     modifier: Modifier = Modifier,
 ) {
+    var showChatActions by remember { mutableStateOf(false) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -232,6 +236,15 @@ fun ChatScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).testTag("chat.space"),
                 )
+                if (state.activeChatId != null && chatActions !== ChatActions.None) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.MORE,
+                        contentDescriptionText = stringResource(Res.string.chat_actions),
+                        onClick = { showChatActions = true },
+                        sizeDp = 30,
+                        modifier = Modifier.testTag("chat.actions"),
+                    )
+                }
                 if (state.messages.isNotEmpty()) {
                     KiraCircleIconButton(
                         icon = KiraIconKind.PLUS,
@@ -434,6 +447,9 @@ fun ChatScreen(
             )
         }
         ChatModelPickerHost(modelPicker, modelActions)
+        if (showChatActions) {
+            ChatActionsSheet(organize = organize, actions = chatActions, onDismiss = { showChatActions = false })
+        }
     }
 }
 

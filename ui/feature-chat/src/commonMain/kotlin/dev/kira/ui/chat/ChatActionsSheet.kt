@@ -1,0 +1,279 @@
+package dev.kira.ui.chat
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.i18n.localizedChatTitle
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_actions
+import dev.kira.ui.designsystem.resources.chat_actions_archive
+import dev.kira.ui.designsystem.resources.chat_actions_archived
+import dev.kira.ui.designsystem.resources.chat_actions_copied_json
+import dev.kira.ui.designsystem.resources.chat_actions_copied_md
+import dev.kira.ui.designsystem.resources.chat_actions_delete
+import dev.kira.ui.designsystem.resources.chat_actions_delete_confirm
+import dev.kira.ui.designsystem.resources.chat_actions_delete_warning
+import dev.kira.ui.designsystem.resources.chat_actions_export_json
+import dev.kira.ui.designsystem.resources.chat_actions_export_md
+import dev.kira.ui.designsystem.resources.chat_actions_failed
+import dev.kira.ui.designsystem.resources.chat_actions_pin
+import dev.kira.ui.designsystem.resources.chat_actions_rename
+import dev.kira.ui.designsystem.resources.chat_actions_restore
+import dev.kira.ui.designsystem.resources.chat_actions_title
+import dev.kira.ui.designsystem.resources.chat_actions_trash
+import dev.kira.ui.designsystem.resources.chat_actions_trash_hint
+import dev.kira.ui.designsystem.resources.chat_actions_trash_title
+import dev.kira.ui.designsystem.resources.chat_actions_unpin
+import dev.kira.ui.designsystem.theme.Kira
+import org.jetbrains.compose.resources.stringResource
+
+/** A chat export ready for the clipboard. */
+@Immutable
+data class ChatExportUi(val markdown: Boolean, val text: String)
+
+/** What the chat options sheet shows (C-04 organize, C-11 export). Titles are data; every label is a resource. */
+@Immutable
+data class ChatOrganizeUi(
+    val title: String = "",
+    val pinned: Boolean = false,
+    val archived: List<ChatListItemUi> = emptyList(),
+    val trashed: List<ChatListItemUi> = emptyList(),
+    val export: ChatExportUi? = null,
+    /** The last organize action failed; nothing was changed. */
+    val failed: Boolean = false,
+)
+
+/** Chat organize and export callbacks; the app controller implements them. */
+interface ChatActions {
+    fun rename(title: String)
+    fun togglePin()
+    fun archive()
+    fun trash()
+    fun restore(chatId: String)
+    fun deleteForever(chatId: String)
+    fun export(markdown: Boolean)
+
+    companion object {
+        val None: ChatActions = object : ChatActions {
+            override fun rename(title: String) = Unit
+            override fun togglePin() = Unit
+            override fun archive() = Unit
+            override fun trash() = Unit
+            override fun restore(chatId: String) = Unit
+            override fun deleteForever(chatId: String) = Unit
+            override fun export(markdown: Boolean) = Unit
+        }
+    }
+}
+
+/** Rename, pin, export, archive and trash the open chat; restore or permanently delete archived and trashed chats. */
+@Composable
+fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: () -> Unit) {
+    var title by remember(organize.title) { mutableStateOf(organize.title) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf<ChatExportUi?>(null) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(organize.export) {
+        organize.export?.let {
+            clipboard.setText(AnnotatedString(it.text))
+            copied = it
+        }
+    }
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(Res.string.chat_actions),
+                style = Kira.typography.title,
+                color = Kira.colors.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (organize.failed) {
+                Text(
+                    text = stringResource(Res.string.chat_actions_failed),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.danger,
+                    modifier = Modifier.testTag("chat.actions.failed"),
+                )
+            }
+            KiraTextField(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = stringResource(Res.string.chat_actions_title),
+                singleLine = true,
+                inputModifier = Modifier.testTag("chat.actions.title"),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_rename),
+                    onClick = { actions.rename(title) },
+                    enabled = title.isNotBlank() && title.trim() != organize.title,
+                    modifier = Modifier.testTag("chat.actions.rename"),
+                )
+                KiraButton(
+                    text = stringResource(if (organize.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                    onClick = actions::togglePin,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.actions.pin"),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_export_md),
+                    onClick = { actions.export(markdown = true) },
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.actions.export.md"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_export_json),
+                    onClick = { actions.export(markdown = false) },
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.actions.export.json"),
+                )
+            }
+            copied?.let {
+                Text(
+                    text = stringResource(
+                        if (it.markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
+                        it.text.length,
+                    ),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                    modifier = Modifier.testTag("chat.actions.copied"),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_archive),
+                    onClick = { actions.archive(); close() },
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.actions.archive"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_trash),
+                    onClick = { actions.trash(); close() },
+                    style = KiraButtonStyle.Destructive,
+                    modifier = Modifier.testTag("chat.actions.trash"),
+                )
+            }
+            if (organize.archived.isNotEmpty()) {
+                SectionTitle(stringResource(Res.string.chat_actions_archived))
+                organize.archived.forEach { chat ->
+                    ChatLine(chat) {
+                        KiraButton(
+                            text = stringResource(Res.string.chat_actions_restore),
+                            onClick = { actions.restore(chat.id) },
+                            style = KiraButtonStyle.Secondary,
+                            modifier = Modifier.testTag("chat.archived.${chat.id}.restore"),
+                        )
+                    }
+                }
+            }
+            if (organize.trashed.isNotEmpty()) {
+                SectionTitle(stringResource(Res.string.chat_actions_trash_title))
+                Text(
+                    text = stringResource(Res.string.chat_actions_trash_hint),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                )
+                organize.trashed.forEach { chat ->
+                    ChatLine(chat) {
+                        KiraButton(
+                            text = stringResource(Res.string.chat_actions_restore),
+                            onClick = { actions.restore(chat.id) },
+                            style = KiraButtonStyle.Secondary,
+                            modifier = Modifier.testTag("chat.trash.${chat.id}.restore"),
+                        )
+                        if (confirmDelete == chat.id) {
+                            KiraButton(
+                                text = stringResource(Res.string.chat_actions_delete_confirm),
+                                onClick = { actions.deleteForever(chat.id); confirmDelete = null },
+                                style = KiraButtonStyle.Destructive,
+                                modifier = Modifier.testTag("chat.trash.${chat.id}.confirm"),
+                            )
+                        } else {
+                            KiraButton(
+                                text = stringResource(Res.string.chat_actions_delete),
+                                onClick = { confirmDelete = chat.id },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("chat.trash.${chat.id}.delete"),
+                            )
+                        }
+                    }
+                    if (confirmDelete == chat.id) {
+                        Text(
+                            text = stringResource(Res.string.chat_actions_delete_warning),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.danger,
+                            modifier = Modifier.testTag("chat.trash.${chat.id}.warning"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
+        color = Kira.colors.onSurface,
+        modifier = Modifier.padding(top = 8.dp).semantics { heading() },
+    )
+}
+
+@Composable
+private fun ChatLine(chat: ChatListItemUi, buttons: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("chat.line.${chat.id}"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = localizedChatTitle(chat.title),
+            style = Kira.typography.body,
+            color = Kira.colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        buttons()
+    }
+}

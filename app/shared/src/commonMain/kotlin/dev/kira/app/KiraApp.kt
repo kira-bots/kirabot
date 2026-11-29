@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.currentKiraKoinOrNull
+import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ModelPickerActions
 import dev.kira.ui.designsystem.components.KiraCard
@@ -199,6 +200,8 @@ fun KiraApp(
                                         showRecentChats = !expanded,
                                         modelPicker = ui.modelPicker,
                                         modelActions = controller?.modelPicker ?: ModelPickerActions.None,
+                                        organize = ui.chatOrganize,
+                                        chatActions = controller?.chatActions ?: ChatActions.None,
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,

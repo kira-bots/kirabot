@@ -12,15 +12,19 @@ import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.ui.chat.ChatActions
+import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatMessageUi
+import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -84,6 +88,8 @@ data class KiraUiSnapshot(
     val modelPicker: ModelPickerUi = ModelPickerUi(),
     /** Set when the picker asked to set up a provider; the app shows the setup form for it. */
     val modelSetupRequest: ModelSetupRequest? = null,
+    /** The open chat's organize state and the archived and trashed chats of the space (C-04, C-11). */
+    val chatOrganize: ChatOrganizeUi = ChatOrganizeUi(),
 )
 
 /**
@@ -505,6 +511,63 @@ class KiraAppController(
         scope.launch { refreshAll() }
     }
 
+    /** Rename, pin, export, archive, trash, restore and permanent delete for chats (C-04, C-11). */
+    val chatActions: ChatActions = object : ChatActions {
+        override fun rename(title: String) = organize { sid, cid -> conversationManagement.renameChat(sid, cid, title) }
+        override fun togglePin() = organize { sid, cid ->
+            conversationManagement.setPinned(sid, cid, !_ui.value.chatOrganize.pinned)
+        }
+        override fun archive() = organize(leaveChat = true) { sid, cid -> conversationManagement.archive(sid, cid) }
+        override fun trash() = organize(leaveChat = true) { sid, cid -> conversationManagement.trash(sid, cid) }
+        override fun restore(chatId: String) = organize(ChatId(chatId)) { sid, cid -> conversationManagement.restore(sid, cid) }
+        override fun deleteForever(chatId: String) =
+            organize(ChatId(chatId)) { sid, cid -> conversationManagement.deleteTrashedNow(sid, cid) }
+        override fun export(markdown: Boolean) {
+            val rt = runtime ?: return
+            val sid = activeSpaceId ?: return
+            val cid = activeChatId ?: return
+            scope.launch {
+                val result = if (markdown) {
+                    rt.conversationManagement.exportMarkdown(sid, cid)
+                } else {
+                    rt.conversationManagement.exportJson(sid, cid)
+                }
+                _ui.update {
+                    it.copy(
+                        chatOrganize = when (result) {
+                            is Outcome.Success -> it.chatOrganize.copy(export = ChatExportUi(markdown, result.value), failed = false)
+                            is Outcome.Failure -> it.chatOrganize.copy(export = null, failed = true)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs one organize action on [chatId] (the open chat by default). A failure changes nothing and is shown in
+     * the sheet. With [leaveChat], the app moves to another active chat, or a new one when none is left.
+     */
+    private fun organize(
+        chatId: ChatId? = activeChatId,
+        leaveChat: Boolean = false,
+        action: suspend KiraRuntime.(SpaceId, ChatId) -> Outcome<*>,
+    ) {
+        val rt = runtime ?: return
+        val sid = activeSpaceId ?: return
+        val cid = chatId ?: return
+        scope.launch {
+            val result = rt.action(sid, cid)
+            val ok = result is Outcome.Success && result.value != false
+            if (ok && leaveChat && cid == activeChatId) {
+                activeChatId = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
+                    ?: ChatId(rt.store.chats.create(sid.value, "New chat").id)
+            }
+            _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
+            refreshAll()
+        }
+    }
+
     /** Sends a user message through [ConversationEngine], persisting to SQLCipher and streaming any configured route. */
     suspend fun sendMessage(text: String) {
         val rt = runtime ?: return
@@ -514,6 +577,7 @@ class KiraAppController(
         when (res) {
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                autoTitle(rt, cid, text)
                 rt.conversationEngine.awaitTurn(cid)
             }
             is Outcome.Failure -> {
@@ -521,6 +585,13 @@ class KiraAppController(
             }
         }
         refreshAll()
+    }
+
+    /** Names an untitled chat after its first prompt (C-04). A name the user gave is never replaced. */
+    private fun autoTitle(rt: KiraRuntime, cid: ChatId, prompt: String) {
+        val chat = rt.store.chats.get(cid.value) ?: return
+        if (chat.title_source != "none" || !(chat.title.isNullOrBlank() || chat.title == "New chat")) return
+        runCatching { TitleService.applyAutoTitle(rt.store, cid, TitleService.heuristicTitle(prompt)) }
     }
 
     fun sendMessageAsync(text: String) {
@@ -920,6 +991,13 @@ class KiraAppController(
             McpServerUi(srv.id, srv.label, srv.transport, srv.endpoint, srv.enabled != 0L, srv.quarantined != 0L, tools)
         }
 
+        val activeChat = cid?.let { id -> chats.firstOrNull { it.id == id.value } }
+        fun listItems(state: String) = rt.store.chats.list(sid.value, state = state, limit = 50).map {
+            ChatListItemUi(it.id, it.title.orEmpty(), activeSpaceName, it.pinned != 0L)
+        }
+        val archivedChats = listItems("archived")
+        val trashedChats = listItems("trashed")
+
         val today = rt.todayBuilder.build(sid)
         val quietPolicy = QuietHoursPolicy.loadFrom(rt.store)
         val appLockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
@@ -951,6 +1029,12 @@ class KiraAppController(
                     modelConfigured = anyRoute,
                     messages = msgUis,
                     streaming = msgUis.any { it.stateLabel == "streaming" },
+                ),
+                chatOrganize = prev.chatOrganize.copy(
+                    title = activeChat?.title.orEmpty(),
+                    pinned = activeChat?.pinned == 1L,
+                    archived = archivedChats,
+                    trashed = trashedChats,
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),

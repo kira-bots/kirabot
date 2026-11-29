@@ -1,26 +1,11 @@
 package dev.kira.app
 
-import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.isolatedKira
-import dev.kira.core.database.FileBlobStorage
-import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
-import dev.kira.core.model.Outcome
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.notifications.BackgroundJobKind
-import dev.kira.domain.notifications.BackgroundSchedulerPort
-import dev.kira.domain.notifications.CalendarPort
-import dev.kira.domain.notifications.LocalNotifierPort
-import dev.kira.domain.notifications.NotificationPermissionState
-import dev.kira.domain.notifications.ScheduledOsNotification
-import dev.kira.domain.voice.AudioIOPort
-import dev.kira.domain.voice.AudioRoute
-import dev.kira.domain.voice.PcmFrame
 import dev.kira.ui.designsystem.i18n.KiraStrings
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
@@ -44,34 +29,7 @@ class StoreRecoveryTest {
     private val directory = Files.createTempDirectory("kira-recovery").toFile().apply { deleteOnExit() }
     private val dbFile get() = File(directory, "kira.db")
 
-    private fun platform(secrets: InMemorySecretStore) = PlatformServices(
-        driverFactory = JvmEncryptedDriverFactory(directory),
-        secrets = secrets,
-        blobs = FileBlobStorage(File(directory, "blobs")),
-        notifier = object : LocalNotifierPort {
-            override suspend fun permissionState() = NotificationPermissionState.GRANTED
-            override suspend fun replaceScheduled(items: List<ScheduledOsNotification>) = Outcome.Success(items.size)
-            override suspend fun cancelAll() {}
-        },
-        backgroundScheduler = object : BackgroundSchedulerPort {
-            override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
-            override suspend fun cancel(kind: BackgroundJobKind) {}
-        },
-        calendar = object : CalendarPort {
-            override val isSupported = false
-            override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) =
-                Outcome.Failure(KiraError.Policy("unsupported"))
-        },
-        audio = object : AudioIOPort {
-            override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
-            override val micActive = MutableStateFlow(false)
-            override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
-            override suspend fun playPcm(frame: PcmFrame) {}
-            override fun stopPlaybackNow() {}
-            override fun stopCapture() {}
-        },
-        appVersion = "test",
-    )
+    private fun platform(secrets: InMemorySecretStore) = testPlatform(directory, secrets)
 
     private fun assertUserFacing(issue: StoreIssue) {
         for (strings in listOf(KiraStrings.English, KiraStrings.Arabic)) {

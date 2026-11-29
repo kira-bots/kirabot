@@ -1,0 +1,242 @@
+{
+  "version": 1,
+  "target": "windows",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The chat header shows the model chip.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Change model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the model picker from the chip.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Kira picks the route"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Auto is offered with its explanation.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Auto."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Unconfigured providers offer setup from the picker.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Set up provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The OpenAI-compatible and local section is listed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "OpenAI-compatible & local"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the picker on this desktop platform.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Search for a provider family.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "claude",
+          "replace": true,
+          "selector": {
+            "label_contains": "Search models or providers"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Claude"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the filtered picker.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Set up a provider from the picker; the setup form opens.",
+      "action": {
+        "selector": {
+          "label": "Set up provider",
+          "index": 0,
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the provider setup form opened from the picker.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the setup form.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the chat options.",
+      "action": {
+        "selector": {
+          "label": "Chat options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Rename"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Copy the chat as JSON.",
+      "action": {
+        "selector": {
+          "label": "Copy as JSON",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Copied the chat as JSON"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Pin or unpin is offered.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "in chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the chat options with the export confirmation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the chat options.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Rename"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

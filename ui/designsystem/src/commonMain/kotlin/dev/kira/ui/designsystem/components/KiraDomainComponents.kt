@@ -483,6 +483,7 @@ fun KiraTextField(
     password: Boolean = false,
     inputModifier: Modifier = Modifier,
     textDirection: TextDirection = TextDirection.Content,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
     Row(
@@ -516,7 +517,7 @@ fun KiraTextField(
                 maxLines = maxLines,
                 textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
                 cursorBrush = SolidColor(Kira.colors.primary),
-                keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = inputModifier.fillMaxWidth().semantics { contentDescription = placeholder },
             )

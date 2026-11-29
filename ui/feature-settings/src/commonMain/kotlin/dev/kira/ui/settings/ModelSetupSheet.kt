@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -16,6 +17,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
@@ -53,6 +56,12 @@ class ModelSetupInput(
     val apiKey: String,
     val modelId: String,
     val liveModelId: String,
+)
+
+private val modelIdKeyboard = KeyboardOptions(
+    capitalization = KeyboardCapitalization.None,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Ascii,
 )
 
 /** Provider setup form. The chat model picker opens it with the provider the user wants to set up. */
@@ -114,6 +123,7 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.endpoint"),
+                    keyboardOptions = modelIdKeyboard.copy(keyboardType = KeyboardType.Uri),
                     textDirection = TextDirection.Ltr,
                 )
             }
@@ -138,6 +148,7 @@ fun ModelSetupSheet(
                 singleLine = true,
                 enabled = !saving,
                 inputModifier = Modifier.testTag("model.id"),
+                keyboardOptions = modelIdKeyboard,
                 textDirection = TextDirection.Ltr,
             )
             if (provider.supportsLiveVoice) {
@@ -148,6 +159,7 @@ fun ModelSetupSheet(
                     singleLine = true,
                     enabled = !saving,
                     inputModifier = Modifier.testTag("model.voice"),
+                    keyboardOptions = modelIdKeyboard,
                     textDirection = TextDirection.Ltr,
                 )
             }

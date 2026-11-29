@@ -158,11 +158,33 @@
       }
     },
     {
+      "summary": "Wait for the Save provider button after the keyboard closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Save provider",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
       "summary": "Save the provider and confirm Settings lists its model.",
       "action": {
-        "selector": {
-          "resource_id": "model.save",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "role": "button",
+            "label": "Save provider",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {

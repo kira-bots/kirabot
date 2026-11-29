@@ -662,7 +662,10 @@ data class RedactedDiagnosticsBundle(
     val manifestJson: String,
     val redactedLogs: String,
     val recentEgressCsv: String,
-)
+) {
+    /** Size of the whole report. The log part is often empty: Kira only logs warnings and failures. */
+    val characters: Int get() = manifestJson.length + redactedLogs.length + recentEgressCsv.length
+}
 
 /**
  * Diagnostics health checks & redacted support bundle exporter (T-R1-CORE-06, AT-DIAG-02).

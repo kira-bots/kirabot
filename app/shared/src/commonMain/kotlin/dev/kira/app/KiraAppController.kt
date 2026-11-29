@@ -117,9 +117,13 @@ class KiraAppController(
     private val refreshMutex = Mutex()
     private var seedRequested = false
     private var appLock: AppLockController? = null
-    private var activeSpaceId: SpaceId? = null
-    private var activeChatId: ChatId? = null
-    private var selectedBranch: Pair<ChatId, MessageId>? = null
+    private data class ConversationSelection(
+        val spaceId: SpaceId? = null,
+        val chatId: ChatId? = null,
+        val branch: MessageId? = null,
+    )
+
+    private val conversationSelection = MutableStateFlow(ConversationSelection())
     private val liveVoice = KiraLiveVoice(koin, scope) { update ->
         _ui.update { it.copy(voice = update(it.voice)) }
     }
@@ -184,11 +188,11 @@ class KiraAppController(
 
         val spaces = rt.store.spaces.list()
         val initialSpace = spaces.firstOrNull()?.let { SpaceId(it.id) }
-        activeSpaceId = initialSpace
         if (initialSpace != null) {
             val existingChats = rt.store.chats.list(initialSpace.value, state = "active", limit = 50)
-            activeChatId = existingChats.firstOrNull()?.let { ChatId(it.id) }
+            val initialChat = existingChats.firstOrNull()?.let { ChatId(it.id) }
                 ?: ChatId(rt.store.chats.create(initialSpace.value, "General").id)
+            conversationSelection.value = ConversationSelection(initialSpace, initialChat)
         }
 
         _ui.update {
@@ -221,7 +225,7 @@ class KiraAppController(
      */
     fun seedPopulatedWorkspace() {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             val now = rt.clock.nowMillis()
             val existingChats = rt.store.chats.list(sid.value, state = "active", limit = 50)
@@ -317,7 +321,11 @@ class KiraAppController(
             // Loading the sample always opens its main chat, also when an earlier run already wrote it.
             rt.store.chats.list(sid.value, state = "active", limit = 200)
                 .firstOrNull { it.title == "KMP Architecture Review" }
-                ?.let { activeChatId = ChatId(it.id) }
+                ?.let { sample ->
+                    conversationSelection.update { current ->
+                        if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
+                    }
+                }
 
             if (rt.memoryService.listActive(sid).isEmpty()) {
                 rt.store.memories.create(
@@ -505,28 +513,27 @@ class KiraAppController(
     fun selectSpace(spaceName: String) {
         val rt = runtime ?: return
         val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
-        activeSpaceId = SpaceId(match.id)
-        selectedBranch = null
         val chats = rt.store.chats.list(match.id, state = "active", limit = 50)
-        activeChatId = chats.firstOrNull()?.let { ChatId(it.id) }
+        val cid = chats.firstOrNull()?.let { ChatId(it.id) }
             ?: ChatId(rt.store.chats.create(match.id, "General").id)
+        conversationSelection.value = ConversationSelection(SpaceId(match.id), cid)
         scope.launch { refreshAll() }
     }
 
     fun selectChat(chatId: String, focusMessageId: String? = null) {
         val cid = ChatId(chatId)
-        activeChatId = cid
-        selectedBranch = focusMessageId?.let { cid to MessageId(it) }
+        conversationSelection.update { it.copy(chatId = cid, branch = focusMessageId?.let(::MessageId)) }
         scope.launch { refreshAll() }
     }
 
     fun createNewChat() {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
         val created = rt.store.chats.create(sid.value)
-        activeChatId = ChatId(created.id)
-        selectedBranch = null
+        conversationSelection.update { current ->
+            if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
+        }
         scope.launch { refreshAll() }
     }
 
@@ -546,8 +553,9 @@ class KiraAppController(
         }
         override fun export(markdown: Boolean, space: Boolean) {
             val rt = runtime ?: return
-            val sid = activeSpaceId ?: return
-            val cid = activeChatId ?: return
+            val selection = conversationSelection.value
+            val sid = selection.spaceId ?: return
+            val cid = selection.chatId ?: return
             scope.launch {
                 val result = when {
                     space -> rt.conversationManagement.exportSpace(sid, markdown)
@@ -577,19 +585,22 @@ class KiraAppController(
      * the sheet. With [leaveChat], the app moves to another active chat, or a new one when none is left.
      */
     private fun organize(
-        chatId: ChatId? = activeChatId,
+        chatId: ChatId? = null,
         leaveChat: Boolean = false,
         action: suspend KiraRuntime.(SpaceId, ChatId) -> Outcome<*>,
     ) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val cid = chatId ?: return
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = chatId ?: selection.chatId ?: return
         scope.launch {
             val result = chatMutation.withLock { rt.action(sid, cid) }
             val ok = result is Outcome.Success && result.value != false
-            if (ok && leaveChat && cid == activeChatId) {
-                activeChatId = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
+            val current = conversationSelection.value
+            if (ok && leaveChat && current.spaceId == sid && current.chatId == cid) {
+                val next = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
                     ?: ChatId(rt.store.chats.create(sid.value).id)
+                conversationSelection.compareAndSet(current, ConversationSelection(sid, next))
             }
             _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
             refreshAll()
@@ -599,10 +610,13 @@ class KiraAppController(
     /** Sends a user message through [ConversationEngine], persisting to SQLCipher and streaming any configured route. */
     suspend fun sendMessage(text: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value).id).also { activeChatId = it }
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = selection.chatId ?: ChatId(rt.store.chats.create(sid.value).id).also {
+            conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
+        }
         val res = chatMutation.withLock {
-            val parentId = selectedBranch?.takeIf { it.first == cid }?.let {
+            val parentId = selection.branch?.takeIf { _ui.value.chat.activeChatId == cid.value }?.let {
                 _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
             }
             rt.conversationEngine.send(
@@ -639,7 +653,7 @@ class KiraAppController(
 
     fun stopActiveTurn() {
         val rt = runtime ?: return
-        val cid = activeChatId ?: return
+        val cid = conversationSelection.value.chatId ?: return
         scope.launch {
             rt.conversationEngine.cancel(cid)
             refreshAll()
@@ -648,17 +662,18 @@ class KiraAppController(
 
     fun retryLastTurn() {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val cid = activeChatId ?: return
-        val lastUser = _ui.value.chat.messages.lastOrNull { it.isUser } ?: return
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = selection.chatId ?: return
+        val currentChat = _ui.value.chat.takeIf { it.activeChatId == cid.value } ?: return
+        val lastUser = currentChat.messages.lastOrNull { it.isUser } ?: return
         scope.launch {
             val result = chatMutation.withLock {
                 rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), modelPicker?.explicitRoute(cid.value))
             }
             when (result) {
                 is Outcome.Success -> {
-                    if (cid == activeChatId) {
-                        selectedBranch = cid to result.value.id
+                    if (conversationSelection.compareAndSet(selection, selection.copy(branch = result.value.id))) {
                         _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                     }
                     rt.conversationEngine.awaitTurn(cid)
@@ -670,9 +685,10 @@ class KiraAppController(
     }
 
     fun showMessageVersion(messageId: String) {
-        val cid = activeChatId ?: return
+        val selection = conversationSelection.value
+        if (selection.chatId == null) return
         if (_ui.value.chat.streaming) return
-        selectedBranch = cid to MessageId(messageId)
+        conversationSelection.compareAndSet(selection, selection.copy(branch = MessageId(messageId)))
         scope.launch { refreshAll() }
     }
 
@@ -690,16 +706,17 @@ class KiraAppController(
 
     private fun changeMessage(change: suspend (ChatId, SpaceId, KiraRuntime) -> Outcome<MessageId>) {
         val rt = runtime ?: return
-        val cid = activeChatId ?: return
-        val sid = activeSpaceId ?: return
+        val selection = conversationSelection.value
+        val cid = selection.chatId ?: return
+        val sid = selection.spaceId ?: return
         if (_ui.value.chat.streaming) return
         scope.launch {
             val result = chatMutation.withLock {
                 if (cid in rt.conversationEngine.streamingChats.value) return@launch
                 change(cid, sid, rt)
             }
-            if (cid == activeChatId) {
-                selectedBranch = (result as? Outcome.Success)?.value?.let { cid to it }
+            val updated = selection.copy(branch = (result as? Outcome.Success)?.value)
+            if (conversationSelection.compareAndSet(selection, updated)) {
                 val issue = (result as? Outcome.Failure)?.error?.let(::chatIssue)
                 _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
             }
@@ -729,7 +746,7 @@ class KiraAppController(
         val nextQuery = query ?: prev.query
         val nextAttach = if (toggleAttachment) !prev.hasAttachmentOnly else prev.hasAttachmentOnly
         val rt = runtime
-        val sid = activeSpaceId
+        val sid = conversationSelection.value.spaceId
         val hits = if (rt != null && sid != null && nextQuery.isNotBlank()) {
             rt.store.search.search(
                 SearchQuery(
@@ -768,7 +785,7 @@ class KiraAppController(
 
     fun forgetMemory(memoryId: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             rt.memoryService.forget(sid, memoryId)
             refreshAll()
@@ -821,7 +838,7 @@ class KiraAppController(
 
     fun setMcpToolPolicy(serverId: String, toolName: String, policyWire: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         val kind = McpToolPolicyKind.entries.firstOrNull { it.wire == policyWire } ?: return
         scope.launch {
             rt.mcpService.setToolPolicy(sid, serverId, toolName, kind)
@@ -847,8 +864,9 @@ class KiraAppController(
 
     fun startVoiceSession(requestMicrophone: suspend () -> Boolean = { true }) {
         val rt = runtime ?: return
-        val spaceId = activeSpaceId ?: return
-        val chatId = activeChatId ?: return
+        val selection = conversationSelection.value
+        val spaceId = selection.spaceId ?: return
+        val chatId = selection.chatId ?: return
         liveVoice.start(rt, spaceId, chatId, requestMicrophone)
     }
 
@@ -865,7 +883,7 @@ class KiraAppController(
     /** Adds a reminder one hour from now; [title] is the localized default title the UI passes. */
     fun createQuickReminder(title: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             val tz = TimeZone.currentSystemDefault()
             val targetMs = rt.clock.nowMillis() + 3_600_000L
@@ -982,7 +1000,7 @@ class KiraAppController(
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
         val status = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.redactedLogs.length)
+            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.characters)
             is Outcome.Failure -> SettingsStatus.DiagnosticsFailed
         }
         _ui.update { it.copy(settings = it.settings.copy(status = status)) }
@@ -1055,22 +1073,23 @@ class KiraAppController(
 
     private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
+        val requested = conversationSelection.value
         val spaces = rt.store.spaces.list()
-        val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return
+        val sid = requested.spaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) } ?: return
         val activeSpaceName = spaces.firstOrNull { it.id == sid.value }?.name ?: "Personal"
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
-        val activeChat = activeChatId?.let { rt.store.chats.get(it.value) }
+        val activeChat = requested.chatId?.let { rt.store.chats.get(it.value) }
             ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
             ?: chats.firstOrNull()
         val cid = activeChat?.let { ChatId(it.id) }
-        activeChatId = cid
+        val resolved = if (requested.spaceId == sid && requested.chatId == cid) requested else ConversationSelection(sid, cid)
+        if (!conversationSelection.compareAndSet(requested, resolved)) return
 
         val msgUis = if (cid != null) {
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
             val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
             val versions = ActiveBranchResolver.versions(messages)
-            val selected = selectedBranch?.takeIf { it.first == cid }?.second
-            ActiveBranchResolver.visible(messages, selected).map { m ->
+            ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
@@ -1156,6 +1175,7 @@ class KiraAppController(
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
         _ui.update { prev ->
+            if (conversationSelection.value != resolved) return@update prev
             prev.copy(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },

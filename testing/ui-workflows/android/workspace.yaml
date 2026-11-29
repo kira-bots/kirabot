@@ -1347,6 +1347,18 @@
       }
     },
     {
+      "summary": "The diagnostics size includes the report manifest and network activity.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "ready (0 chars)"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Capture Settings with the diagnostics status.",
       "action": {
         "command": "screenshot.capture",

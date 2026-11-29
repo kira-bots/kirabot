@@ -191,6 +191,8 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
 | [#48](https://github.com/kira-bots/kirabot/issues/48) iOS changed model IDs and URLs | System capitalization and correction were active in technical fields | The iOS picker workflow types and verifies the lowercase model ID. |
 | [#49](https://github.com/kira-bots/kirabot/issues/49) Fast typing skipped letters | The picker field used the query echoed back by the controller | The field keeps the current input as the controller publishes filtered results. The iOS picker workflow types the query natively. |
+| [#50](https://github.com/kira-bots/kirabot/issues/50) Refresh replaced the chosen chat | A store refresh could publish a selection superseded by a user action | The space, chat, and branch are updated together; a refresh can only replace the snapshot it read. Covered by `KiraModulesTest` and the Android populated workspace flow. |
+| [#51](https://github.com/kira-bots/kirabot/issues/51) Diagnostics showed 0 characters | The status counted only log text | The result counts the manifest, logs, and egress table. Covered by the diagnostics JVM test and Android workspace flow. |
 | Flow schema errors (test-side) | Expectations used states and timeouts the replay schema rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):

@@ -205,6 +205,31 @@ class AccountSetupService(
         }
     }
 
+    /**
+     * Validates that [modelId] is available on [accountId] via `listModels` before saving a route (Issue #34).
+     * Returns an actionable `model_not_found` error when the account's key does not have access to [modelId].
+     */
+    suspend fun validateRouteModel(
+        accountId: ProviderAccountId,
+        modelId: String,
+    ): Outcome<RemoteModel> {
+        val account = accounts.getCached(accountId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown provider account $accountId"))
+        val port = when (val p = dialects.requirePort(account.dialect)) {
+            is Outcome.Failure -> return p
+            is Outcome.Success -> p.value
+        }
+        val models = when (val m = port.listModels(account)) {
+            is Outcome.Failure -> return m
+            is Outcome.Success -> m.value
+        }
+        val match = models.firstOrNull { it.id == modelId }
+            ?: return Outcome.Failure(
+                KiraError.InvalidRequest("model_not_found: model '$modelId' is not available for this account"),
+            )
+        return Outcome.Success(match)
+    }
+
     suspend fun remove(
         id: ProviderAccountId,
         extraAllowedDestinations: Collection<AllowedDestination> = emptyList(),

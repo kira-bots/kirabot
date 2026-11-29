@@ -297,14 +297,17 @@ class OpenAiResponsesAdapter(
             request.temperature?.let { put("temperature", it) }
         } else {
             val effort = request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull
+            val skipSummary = request.options["skip_reasoning_summary"]?.jsonPrimitive?.contentOrNull == "true"
             put(
                 "reasoning",
                 buildJsonObject {
-                    put("summary", "auto")
+                    if (!skipSummary) put("summary", "auto")
                     if (!effort.isNullOrBlank()) put("effort", effort)
                 },
             )
-            put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
+            if (!skipSummary) {
+                put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
+            }
         }
         put("input", buildInputItems(request))
 

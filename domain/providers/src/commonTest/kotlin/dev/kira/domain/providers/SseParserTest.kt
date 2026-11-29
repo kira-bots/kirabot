@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class SseParserTest {
     @Test fun parsesMultiEventAndMultiLineSseFrames() = runTest {
@@ -43,5 +45,30 @@ class SseParserTest {
         assertEquals(12_000L, rl.retryAfterMillis)
         assertIs<KiraError.ProviderUnavailable>(ProviderHttp.mapHttpError(529, "overloaded_error"))
         assertIs<KiraError.InvalidRequest>(ProviderHttp.mapHttpError(400, "bad request"))
+
+        // Issue #34: preserve structured provider error codes/types and redact embedded credentials.
+        val missingModel = ProviderHttp.mapHttpError(
+            404,
+            """{"error":{"message":"The model `gpt-4.1-nano` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}""",
+        )
+        assertIs<KiraError.InvalidRequest>(missingModel)
+        assertTrue("model_not_found" in missingModel.detail)
+        assertTrue("model not available for this account" in missingModel.detail)
+
+        val anthropicErr = ProviderHttp.mapHttpError(
+            400,
+            """{"type":"error","error":{"type":"invalid_request_error","message":"messages: invalid schema for Bearer sk-proj-secret1234567890abcd"}}""",
+        )
+        assertIs<KiraError.InvalidRequest>(anthropicErr)
+        assertTrue("invalid_request_error" in anthropicErr.detail)
+        assertFalse("sk-proj-secret1234567890abcd" in anthropicErr.detail)
+        assertTrue("[REDACTED]" in anthropicErr.detail)
+
+        val geminiErr = ProviderHttp.mapHttpError(
+            404,
+            """{"error":{"code":404,"message":"models/gemini-bad is not found","status":"NOT_FOUND"}}""",
+        )
+        assertIs<KiraError.InvalidRequest>(geminiErr)
+        assertTrue("NOT_FOUND" in geminiErr.detail)
     }
 }

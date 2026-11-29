@@ -444,4 +444,62 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun contextPlannerUsesMinimalEffortOnReasoningFastRouteAndRecordsFallbackReasons() = runTest {
+        val dir = Files.createTempDirectory("kira-planner-reasoning-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-5-nano", "GPT-5 Nano", ModelRole.FAST)
+            val selector = RouteSelector(accounts, routes, catalog)
+
+            val fallbacks = mutableListOf<PlannerFallbackEvent>()
+            val port = StepScriptedPort(
+                listOf(
+                    // First call: simulates MAX_TOKENS with blank text (Issue #34)
+                    listOf(InferenceEvent.Completed(StopReason.MAX_TOKENS)),
+                    // Second call: returns valid strict JSON plan
+                    listOf(
+                        InferenceEvent.TextDelta(
+                            """{"retrieveMemory":true,"retrieveHistory":false,"memoryQueries":["coffee"],"historyQueries":[],"t3Machines":[],"mcpServers":[],"enableWeb":false,"enableCalendar":false}""",
+                        ),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val planner = ContextPlanner(
+                routeSelector = selector,
+                dialects = DialectRegistry(listOf(port)),
+                onFallback = { fallbacks += it },
+            )
+            val fallbackPlan = RetrievalPlan(retrieveMemory = false)
+            val chatId = ChatId("c-plan-1")
+
+            val first = planner.plan(chatId, "What is my preferred coffee drink?", fallbackPlan)
+            assertEquals(fallbackPlan, first)
+            assertEquals(1, fallbacks.size)
+            assertEquals(PlannerFallbackReason.TRUNCATED_MAX_TOKENS, fallbacks.single().reason)
+            assertEquals("gpt-5-nano", fallbacks.single().modelId)
+
+            val req = port.capturedRequests.first()
+            assertEquals(ContextPlanner.REASONING_PLANNER_MAX_TOKENS, req.maxOutputTokens)
+            assertEquals(null, req.temperature)
+            assertEquals("minimal", req.options["reasoning_effort"]?.jsonPrimitive?.content)
+            assertEquals("true", req.options["skip_reasoning_summary"]?.jsonPrimitive?.content)
+
+            val second = planner.plan(ChatId("c-plan-2"), "What is my preferred coffee drink?", fallbackPlan)
+            assertTrue(second.retrieveMemory)
+            assertEquals(listOf("coffee"), second.memoryQueries)
+            assertEquals(null, planner.lastFallback)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

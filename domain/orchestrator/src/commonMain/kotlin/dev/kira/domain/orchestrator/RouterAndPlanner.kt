@@ -4,6 +4,7 @@ import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.RouteId
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -12,8 +13,10 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.StopReason
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -136,16 +139,57 @@ object ToolSubsetter {
     }
 }
 
+/** Diagnostic reason emitted whenever [ContextPlanner] falls back to the heuristic plan (Issue #34). */
+enum class PlannerFallbackReason {
+    DISABLED,
+    NO_FAST_ROUTE,
+    NO_DIALECT_PORT,
+    STREAM_FAILED,
+    TRUNCATED_MAX_TOKENS,
+    EMPTY_OUTPUT,
+    INVALID_JSON,
+}
+
+data class PlannerFallbackEvent(
+    val chatId: ChatId,
+    val routeId: RouteId?,
+    val modelId: String?,
+    val reason: PlannerFallbackReason,
+    val detail: String? = null,
+)
+
 /**
- * T1 Context Planner: calls the Fast route with a strict JSON schema (≤ 300 tokens, no tools) to decide
- * what retrieval should run. Falls back cleanly to [fallback] if no Fast route exists or parsing fails.
+ * T1 Context Planner: calls the Fast route with a strict JSON schema (no tools) to decide
+ * what retrieval should run.
+ * - On reasoning Fast routes (`gpt-5*`, `o1*`, `o3*`, `o4*`, etc.), uses minimal/low reasoning effort,
+ *   skips reasoning summaries, and raises `maxOutputTokens` to 1,024 so internal reasoning does not
+ *   exhaust the cap before JSON output (Issue #34).
+ * - Records every fallback with a typed [PlannerFallbackReason] for diagnostics and usage visibility.
  */
 class ContextPlanner(
     private val routeSelector: RouteSelector,
     private val dialects: DialectRegistry,
     private val topicCache: TopicHashCache = TopicHashCache(),
+    private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Most recent fallback recorded by [plan], or null if the last call succeeded or hit cache. */
+    var lastFallback: PlannerFallbackEvent? = null
+        private set
+
+    private fun recordFallback(
+        chatId: ChatId,
+        routeId: RouteId?,
+        modelId: String?,
+        reason: PlannerFallbackReason,
+        detail: String? = null,
+    ): RetrievalPlan? {
+        val event = PlannerFallbackEvent(chatId, routeId, modelId, reason, detail)
+        lastFallback = event
+        onFallback?.invoke(event)
+        return null
+    }
 
     suspend fun plan(
         chatId: ChatId,
@@ -153,17 +197,40 @@ class ContextPlanner(
         fallback: RetrievalPlan,
         plannerEnabled: Boolean = true,
     ): RetrievalPlan {
-        if (!plannerEnabled) return fallback
+        if (!plannerEnabled) {
+            recordFallback(chatId, null, null, PlannerFallbackReason.DISABLED)
+            return fallback
+        }
         val norm = ArabicNormalizer.normalizeText(userMessage)
-        topicCache.lookup(chatId, norm)?.let { return it }
+        topicCache.lookup(chatId, norm)?.let {
+            lastFallback = null
+            return it
+        }
 
         val fastRoute = when (val r = routeSelector.select(ModelRole.FAST)) {
-            is Outcome.Failure -> return fallback
+            is Outcome.Failure -> {
+                recordFallback(chatId, null, null, PlannerFallbackReason.NO_FAST_ROUTE, r.error.detail)
+                return fallback
+            }
             is Outcome.Success -> r.value
         }
         val port = when (val p = dialects.requirePort(fastRoute.account.dialect)) {
-            is Outcome.Failure -> return fallback
+            is Outcome.Failure -> {
+                recordFallback(chatId, fastRoute.route.id, fastRoute.route.modelId, PlannerFallbackReason.NO_DIALECT_PORT, p.error.detail)
+                return fallback
+            }
             is Outcome.Success -> p.value
+        }
+        val modelId = fastRoute.route.modelId
+        val isReasoning = fastRoute.capabilities.reasoning || isReasoningModelId(modelId)
+        val plannerOptions = if (isReasoning) {
+            val effort = if (modelId.lowercase().startsWith("gpt-5")) "minimal" else "low"
+            buildJsonObject {
+                put("reasoning_effort", effort)
+                put("skip_reasoning_summary", true)
+            }
+        } else {
+            JsonObject(emptyMap())
         }
         val req = InferenceRequest(
             route = fastRoute.route,
@@ -171,26 +238,60 @@ class ContextPlanner(
             systemPrompt = PLANNER_SYSTEM_PROMPT,
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userMessage)))),
             tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
-            maxOutputTokens = 300,
-            temperature = if (fastRoute.capabilities.reasoning) null else 0.0,
+            maxOutputTokens = if (isReasoning) REASONING_PLANNER_MAX_TOKENS else STANDARD_PLANNER_MAX_TOKENS,
+            temperature = if (isReasoning) null else 0.0,
             responseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
+            options = plannerOptions,
         )
         val out = StringBuilder()
-        var failed = false
+        var failureDetail: String? = null
+        var stopReason: StopReason? = null
         port.stream(req).collect { ev ->
             when (ev) {
                 is InferenceEvent.TextDelta -> out.append(ev.text)
-                is InferenceEvent.Failed -> failed = true
+                is InferenceEvent.Failed -> failureDetail = ev.error.detail
+                is InferenceEvent.Completed -> stopReason = ev.stopReason
                 else -> Unit
             }
         }
-        if (failed || out.isBlank()) return fallback
-        val parsed = runCatching { json.decodeFromString<RetrievalPlan>(out.toString().trim()) }.getOrNull() ?: return fallback
+        if (failureDetail != null) {
+            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.STREAM_FAILED, failureDetail)
+            return fallback
+        }
+        if (out.isBlank()) {
+            val reason = if (stopReason == StopReason.MAX_TOKENS) {
+                PlannerFallbackReason.TRUNCATED_MAX_TOKENS
+            } else {
+                PlannerFallbackReason.EMPTY_OUTPUT
+            }
+            recordFallback(chatId, fastRoute.route.id, modelId, reason, stopReason?.name)
+            return fallback
+        }
+        val parsed = runCatching { json.decodeFromString<RetrievalPlan>(out.toString().trim()) }.getOrNull()
+        if (parsed == null) {
+            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.INVALID_JSON, stopReason?.name)
+            return fallback
+        }
+        lastFallback = null
         topicCache.put(chatId, norm, parsed)
         return parsed
     }
 
     companion object {
+        const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
+        const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
+
+        internal fun isReasoningModelId(modelId: String): Boolean {
+            val id = modelId.lowercase()
+            return id.startsWith("o1") ||
+                id.startsWith("o3") ||
+                id.startsWith("o4") ||
+                id.startsWith("gpt-5") ||
+                id.contains("deepseek-r1") ||
+                id.contains("qwq") ||
+                id.contains("thinking")
+        }
+
         private const val PLANNER_SYSTEM_PROMPT =
             "Decide what personal memory, chat history, T3 machines, MCP servers, web or calendar context " +
                 "is needed to answer the user message. Return JSON matching the schema only."

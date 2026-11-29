@@ -5,6 +5,7 @@ import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.EffectId
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -14,6 +15,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.voice.LiveVoiceState
 import dev.kira.domain.voice.VoiceCostMeter
 import dev.kira.ui.chat.ChatListItemUi
+import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -93,7 +95,13 @@ class KiraAppController(
         val session = koin.get<StoreSession>()
         val opened = session.open()
         if (opened !is StoreSession.State.Ready) {
-            _ui.update { it.copy(chat = it.chat.copy(errorBanner = friendlyStorageError(opened.toString()))) }
+            val issue = when (opened) {
+                StoreSession.State.KeyLost -> ChatIssue.STORE_KEY_MISSING
+                is StoreSession.State.NewerSchema -> ChatIssue.STORE_UPDATE_REQUIRED
+                is StoreSession.State.MigrationFailed -> ChatIssue.STORE_MIGRATION_FAILED
+                else -> ChatIssue.STORE_UNAVAILABLE
+            }
+            _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
             return null
         }
         val rt = KiraRuntime.create(koin, opened.data.store, scope)
@@ -121,7 +129,7 @@ class KiraAppController(
                 locked = lock.locked.value,
                 darkTheme = dark,
                 language = lang,
-                chat = it.chat.copy(errorBanner = null),
+                chat = it.chat.copy(issue = null),
             )
         }
         if (seedPopulated) {
@@ -142,18 +150,8 @@ class KiraAppController(
     /** Retries opening the encrypted local vault after a transient keyring/storage issue. */
     fun retryStorageInit() {
         scope.launch {
-            _ui.update { it.copy(chat = it.chat.copy(errorBanner = null)) }
             start()
         }
-    }
-
-    private fun friendlyStorageError(raw: String): String = when {
-        raw.contains("UNAVAILABLE", ignoreCase = true) || raw.contains("keystore", ignoreCase = true) || raw.contains("secret store", ignoreCase = true) ->
-            "Your system keychain isn't unlocked yet. Unlock your device keyring and tap Retry."
-        raw.contains("permission", ignoreCase = true) ->
-            "Kira needs permission to access local secure storage. Check permissions and tap Retry."
-        else ->
-            "Unable to open your encrypted local vault right now. Tap Retry to try again."
     }
 
     /**
@@ -466,11 +464,11 @@ class KiraAppController(
         val res = rt.conversationEngine.send(sid, cid, text)
         when (res) {
             is Outcome.Success -> {
-                _ui.update { it.copy(chat = it.chat.copy(errorBanner = null)) }
+                _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
             }
             is Outcome.Failure -> {
-                _ui.update { it.copy(chat = it.chat.copy(errorBanner = res.error.detail ?: res.error.toString())) }
+                _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
             }
         }
         refreshAll()
@@ -495,10 +493,24 @@ class KiraAppController(
         val cid = activeChatId ?: return
         val lastUser = rt.store.messages.list(cid.value).lastOrNull { it.role == "user" } ?: return
         scope.launch {
-            rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id))
-            rt.conversationEngine.awaitTurn(cid)
+            when (val result = rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id))) {
+                is Outcome.Success -> {
+                    _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                    rt.conversationEngine.awaitTurn(cid)
+                }
+                is Outcome.Failure -> _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(result.error))) }
+            }
             refreshAll()
         }
+    }
+
+    private fun chatIssue(error: KiraError): ChatIssue? = when (error) {
+        KiraError.Cancelled -> null
+        is KiraError.Network -> ChatIssue.NETWORK
+        is KiraError.RateLimit -> ChatIssue.RATE_LIMIT
+        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy, is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_SETTINGS
+        is KiraError.Storage -> ChatIssue.STORE_UNAVAILABLE
+        else -> ChatIssue.SEND_FAILED
     }
 
     fun updateSearch(query: String? = null, roleFilter: String? = _ui.value.search.roleFilter, toggleAttachment: Boolean = false) {
@@ -723,7 +735,11 @@ class KiraAppController(
         val rt = runtime ?: return
         val msg = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
             is Outcome.Success -> "Redacted diagnostics ready (${res.value.redactedLogs.length} chars)"
-            is Outcome.Failure -> "Diagnostics export failed: ${res.error.detail}"
+            is Outcome.Failure -> if (_ui.value.language == KiraLanguage.AR) {
+                "تعذّر تجهيز التشخيصات. حاول مجدداً."
+            } else {
+                "Couldn't prepare diagnostics. Try again."
+            }
         }
         _ui.update { it.copy(settings = it.settings.copy(statusMessage = msg)) }
     }
@@ -821,7 +837,8 @@ class KiraAppController(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
                     activeSpace = activeSpaceName,
                     chats = chats.map { c ->
-                        val lastPreview = rt.store.messages.list(c.id).lastOrNull()?.let { lastMsg ->
+                        val lastMessage = rt.store.messages.list(c.id).lastOrNull()
+                        val lastPreview = lastMessage?.let { lastMsg ->
                             rt.store.messages.parts(lastMsg.id)
                                 .firstOrNull { it.kind == "text" }
                                 ?.body
@@ -832,7 +849,7 @@ class KiraAppController(
                                 ?.trim()
                                 ?.take(72)
                         }.orEmpty()
-                        ChatListItemUi(c.id, c.title ?: "Untitled", activeSpaceName, c.pinned != 0L, preview = lastPreview)
+                        ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
                     },
                     activeChatId = cid?.value,
                     activeRouteLabel = activeRouteLabel,

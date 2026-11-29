@@ -51,7 +51,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -501,12 +503,13 @@ fun KiraTextField(
  */
 @Composable
 fun KiraComposerBox(
-    value: String,
-    onValueChange: (String) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
     placeholder: String,
     sendLabel: String,
     stopLabel: String,
     attachLabel: String,
+    voiceLabel: String,
     webSearchEnabled: Boolean,
     onToggleWebSearch: () -> Unit,
     onOpenVoice: () -> Unit,
@@ -515,11 +518,12 @@ fun KiraComposerBox(
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    inputModifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(24.dp)
     val borderColor by animateColorAsState(
-        targetValue = if (value.isNotBlank()) colors.navPill.copy(alpha = 0.55f) else colors.borderSubtle,
+        targetValue = if (value.text.isNotBlank()) colors.navPill.copy(alpha = 0.55f) else colors.borderSubtle,
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "composer-border",
     )
@@ -555,7 +559,7 @@ fun KiraComposerBox(
                 .padding(horizontal = 4.dp, vertical = 7.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (value.isEmpty()) {
+            if (value.text.isEmpty()) {
                 Text(
                     text = placeholder,
                     style = Kira.typography.body,
@@ -567,10 +571,10 @@ fun KiraComposerBox(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                textStyle = Kira.typography.body.copy(color = colors.onSurface),
+                textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = 5,
-                modifier = Modifier.fillMaxWidth().testTag("chat.composer.input"),
+                modifier = inputModifier.fillMaxWidth().testTag("chat.composer.input"),
             )
         }
         when {
@@ -582,7 +586,7 @@ fun KiraComposerBox(
                 sizeDp = 34,
                 modifier = Modifier.testTag("chat.composer.stop"),
             )
-            value.isNotBlank() -> KiraCircleIconButton(
+            value.text.isNotBlank() -> KiraCircleIconButton(
                 icon = KiraIconKind.ARROW_UP,
                 contentDescriptionText = sendLabel,
                 onClick = onSend,
@@ -593,7 +597,7 @@ fun KiraComposerBox(
             )
             else -> KiraCircleIconButton(
                 icon = KiraIconKind.VOICE,
-                contentDescriptionText = "Start voice",
+                contentDescriptionText = voiceLabel,
                 onClick = onOpenVoice,
                 filledPrimary = true,
                 enabled = true,

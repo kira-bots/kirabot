@@ -144,7 +144,7 @@ fun KiraApp(
                                         onSend = { text -> controller?.sendMessageAsync(text) },
                                         onStop = { controller?.stopActiveTurn() },
                                         onRetry = {
-                                            if (ui.chat.errorBanner != null && ui.chat.messages.isEmpty()) {
+                                            if (!ui.ready) {
                                                 controller?.retryStorageInit()
                                             } else {
                                                 controller?.retryLastTurn()

@@ -116,6 +116,7 @@
     <string name="live_voice">Live voice</string>
     <string name="live_voice_model_id_optional">Live voice model ID (optional)</string>
     <string name="load_sample_workspace">Load sample workspace</string>
+    <string name="lock_unlock_reason">Unlock Kira</string>
     <string name="lock_unlock_to_continue">Unlock to continue</string>
     <string name="locked_title">Kira is locked</string>
     <string name="low_glare_charcoal_theme_for_comfortable">Low-glare charcoal theme for comfortable reading</string>
@@ -236,6 +237,7 @@
     <string name="recent_conversations">Recent conversations</string>
     <string name="reconnecting">Reconnecting…</string>
     <string name="refresh">Refresh</string>
+    <string name="reminder_follow_up">Follow up</string>
     <string name="reminders">Reminders</string>
     <string name="remote_coding_computers_and_active_agent">Remote coding computers and active agent threads</string>
     <string name="remove">Remove</string>

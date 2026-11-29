@@ -116,6 +116,7 @@
     <string name="live_voice">المحادثة الصوتية</string>
     <string name="live_voice_model_id_optional">معرّف نموذج الصوت المباشر (اختياري)</string>
     <string name="load_sample_workspace">بيانات تجريبية للمعاينة</string>
+    <string name="lock_unlock_reason">افتح قفل كيرا</string>
     <string name="lock_unlock_to_continue">افتح القفل للمتابعة</string>
     <string name="locked_title">كيرا مقفل</string>
     <string name="low_glare_charcoal_theme_for_comfortable">ألوان داكنة مريحة للعين أثناء القراءة</string>
@@ -236,6 +237,7 @@
     <string name="recent_conversations">المحادثات الأخيرة</string>
     <string name="reconnecting">إعادة الاتصال…</string>
     <string name="refresh">تحديث</string>
+    <string name="reminder_follow_up">متابعة</string>
     <string name="reminders">التذكيرات</string>
     <string name="remote_coding_computers_and_active_agent">أجهزة البرمجة البعيدة ومهام الوكلاء النشطة</string>
     <string name="remove">إزالة</string>

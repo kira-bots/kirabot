@@ -76,10 +76,12 @@ import dev.kira.ui.designsystem.resources.inspector_memory_count
 import dev.kira.ui.designsystem.resources.inspector_today_count
 import dev.kira.ui.designsystem.resources.light_mode
 import dev.kira.ui.designsystem.resources.load_sample_workspace
+import dev.kira.ui.designsystem.resources.lock_unlock_reason
 import dev.kira.ui.designsystem.resources.more_options
 import dev.kira.ui.designsystem.resources.needs_setup
 import dev.kira.ui.designsystem.resources.no_conversations_yet
 import dev.kira.ui.designsystem.resources.recent_conversations
+import dev.kira.ui.designsystem.resources.reminder_follow_up
 import dev.kira.ui.designsystem.resources.tab_memory
 import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.toggle_context_panel
@@ -159,13 +161,17 @@ fun KiraApp(
                 }
             }
             when {
-                ui.locked -> KiraLockScreen(onUnlock = { controller?.unlockApp() })
+                ui.locked -> {
+                    val reason = stringResource(Res.string.lock_unlock_reason)
+                    KiraLockScreen(onUnlock = { controller?.unlockApp(reason) })
+                }
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = { route = KiraRoute.Chat() })
                 route is KiraRoute.Onboarding -> OnboardingScreen(
                     onSelectLanguage = { controller?.setLanguage(it) },
                     onComplete = { route = KiraRoute.Chat() },
                 )
                 else -> {
+                    val followUpTitle = stringResource(Res.string.reminder_follow_up)
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
@@ -273,7 +279,7 @@ fun KiraApp(
                                     )
                                     is KiraRoute.Inbox -> InboxScreen(
                                         state = ui.inbox,
-                                        onNewReminder = { controller?.createQuickReminder() },
+                                        onNewReminder = { controller?.createQuickReminder(followUpTitle) },
                                         onSnoozeReminder = { controller?.snoozeReminder(it) },
                                         onDoneReminder = { controller?.markReminderDone(it) },
                                         onDismissInbox = { controller?.dismissInboxItem(it) },

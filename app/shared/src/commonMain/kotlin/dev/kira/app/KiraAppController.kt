@@ -482,10 +482,10 @@ class KiraAppController(
     }
 
     /** Unlocks the app lock gate using the platform [BiometricAuthenticator]. */
-    fun unlockApp() {
+    fun unlockApp(reason: String) {
         val rt = runtime ?: return
         val lock = appLock ?: return
-        scope.launch { lock.unlock(rt.biometricAuthenticator) }
+        scope.launch { lock.unlock(rt.biometricAuthenticator, reason) }
     }
 
     fun selectSpace(spaceName: String) {
@@ -777,14 +777,15 @@ class KiraAppController(
     }
 
     @OptIn(ExperimentalTime::class)
-    fun createQuickReminder() {
+    /** Adds a reminder one hour from now; [title] is the localized default title the UI passes. */
+    fun createQuickReminder(title: String) {
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
         scope.launch {
             val tz = TimeZone.currentSystemDefault()
             val targetMs = rt.clock.nowMillis() + 3_600_000L
             val iso = Instant.fromEpochMilliseconds(targetMs).toLocalDateTime(tz).toString()
-            rt.reminderService.create(sid, "Follow up", iso, tz.id)
+            rt.reminderService.create(sid, title, iso, tz.id)
             refreshAll()
         }
     }

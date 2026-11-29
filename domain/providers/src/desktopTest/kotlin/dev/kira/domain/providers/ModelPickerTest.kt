@@ -1,0 +1,215 @@
+package dev.kira.domain.providers
+
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStore
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
+import dev.kira.core.testing.InMemorySecretStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The in-chat model picker: provider sections, availability, discovery, persistence and strict manual choice. */
+class ModelPickerTest {
+    private class FakePort(override val dialect: Dialect, var result: Outcome<List<RemoteModel>>) : InferencePort {
+        var calls = 0
+        override suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>> {
+            calls++
+            return result
+        }
+        override fun stream(request: InferenceRequest): Flow<InferenceEvent> = emptyFlow()
+        override suspend fun embed(request: EmbedRequest): Outcome<EmbedResult> = Outcome.Failure(KiraError.InvalidRequest("unused"))
+    }
+
+    private class Fixture(val store: KiraStore, val secrets: InMemorySecretStore) {
+        val accounts = AccountRepository(store, secrets)
+        val routes = RouteRepository(store)
+        val catalog = CatalogService(pinnedPublicKey = null)
+        val selector = RouteSelector(accounts, routes, catalog)
+        val compatPort = FakePort(Dialect.OPENAI_CHAT_COMPAT, Outcome.Success(emptyList()))
+        val blocked = mutableSetOf<ProviderAccountId>()
+        val picker = ModelPickerService(accounts, routes, catalog, selector, DialectRegistry(listOf(compatPort))) { it in blocked }
+        val selections = ModelSelectionStore(store)
+    }
+
+    private suspend fun withFixture(block: suspend Fixture.() -> Unit) {
+        val dir = Files.createTempDirectory("kira-picker-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opened = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened
+        try {
+            Fixture(opened.store, secrets).block()
+        } finally {
+            opened.store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun <T> Outcome<T>.ok(): T = (this as Outcome.Success).value
+
+    @Test fun everyProviderFamilyHasItsOwnSectionAndUnconfiguredOnesOfferCatalogModels() = runTest {
+        withFixture {
+            val sections = picker.sections()
+            assertEquals(ProviderFamily.entries.toList(), sections.map { it.family })
+            assertTrue(sections.none { it.configured })
+            val anthropic = sections.single { it.family == ProviderFamily.ANTHROPIC }
+            assertTrue(anthropic.models.isNotEmpty(), "catalog models are listed before the provider is set up")
+            assertTrue(anthropic.models.all { it.availability == ModelAvailability.PROVIDER_NOT_CONFIGURED && it.source == ModelSource.CATALOG })
+            // The catalog drives the list: every catalog chat model for the dialect appears, none is invented.
+            val catalogIds = catalog.current.models.filter { it.dialect == Dialect.ANTHROPIC_MESSAGES.wire && !it.capabilities.embeddings }.map { it.id }.toSet()
+            assertEquals(catalogIds, anthropic.models.map { it.modelId }.toSet())
+            // Embedding and transcription models are not offered as chat models.
+            val openai = sections.single { it.family == ProviderFamily.OPENAI }
+            assertTrue(openai.models.none { "embedding" in it.modelId || "transcribe" in it.modelId || "realtime" in it.modelId })
+            // Compatible servers have no catalog: their section stays empty until an account lists models.
+            assertTrue(sections.single { it.family == ProviderFamily.COMPATIBLE }.models.isEmpty())
+        }
+    }
+
+    @Test fun accountsLandInTheirFamilyAndAvailabilityExplainsWhyAModelCantAnswer() = runTest {
+        withFixture {
+            val openai = accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "k").ok()
+            val router = accounts.addAccount("OpenRouter", Dialect.OPENAI_CHAT_COMPAT, AuthKind.API_KEY, "https://openrouter.ai/api/v1", "k").ok()
+            val local = accounts.addAccount("Ollama", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:11434", allowCleartext = true).ok()
+            assertEquals(ProviderFamily.OPENAI, ProviderFamily.of(openai))
+            assertEquals(ProviderFamily.OPENROUTER, ProviderFamily.of(router))
+            assertEquals(ProviderFamily.COMPATIBLE, ProviderFamily.of(local))
+
+            val main = routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN).ok()
+            val mini = routes.addRoute(openai.id, "gpt-4.1-mini", "GPT-4.1 mini", ModelRole.FAST).ok()
+            routes.addRoute(local.id, "qwen3", "Qwen 3", ModelRole.MAIN, priority = 5).ok()
+
+            fun model(routeId: RouteId) = assertNotNull(picker.modelForRoute(routeId))
+            assertEquals(ModelAvailability.READY, model(main.id).availability)
+            assertEquals(PriceTier.MEDIUM, model(main.id).priceTier)
+            assertEquals(PriceTier.LOW, model(mini.id).priceTier)
+            assertTrue(model(main.id).capabilities!!.tools)
+
+            routes.setEnabled(mini.id, false)
+            assertEquals(ModelAvailability.ROUTE_DISABLED, model(mini.id).availability)
+            blocked += openai.id
+            assertEquals(ModelAvailability.BUDGET_BLOCKED, model(main.id).availability)
+            blocked.clear()
+            accounts.setEnabled(openai.id, false)
+            assertEquals(ModelAvailability.ACCOUNT_DISABLED, model(main.id).availability)
+
+            val openaiSection = picker.sections().single { it.family == ProviderFamily.OPENAI }
+            assertTrue(openaiSection.configured)
+            assertEquals(listOf("OpenAI"), openaiSection.accountLabels)
+            // Configured routes come first, and a model already routed isn't listed twice from the catalog.
+            assertEquals(ModelSource.ROUTE, openaiSection.models.first().source)
+            assertEquals(1, openaiSection.models.count { it.modelId == "gpt-4.1" })
+        }
+    }
+
+    @Test fun searchAndFiltersNarrowEverySection() = runTest {
+        withFixture {
+            val openai = accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "k").ok()
+            routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN).ok()
+            val byName = picker.sections(query = "sonnet").flatMap { it.models }
+            assertTrue(byName.isNotEmpty() && byName.all { "sonnet" in it.modelId.lowercase() || "sonnet" in it.displayName.lowercase() })
+            val byFamily = picker.sections(query = "gemini").flatMap { it.models }
+            assertTrue(byFamily.isNotEmpty() && byFamily.all { it.family == ProviderFamily.GEMINI })
+            val available = picker.sections(filters = setOf(ModelFilter.AVAILABLE)).flatMap { it.models }
+            assertEquals(listOf("gpt-4.1"), available.map { it.modelId })
+            val vision = picker.sections(filters = setOf(ModelFilter.VISION)).flatMap { it.models }
+            assertTrue(vision.isNotEmpty() && vision.all { it.capabilities?.vision == true })
+            assertTrue(picker.sections(query = "no-such-model").all { it.models.isEmpty() })
+        }
+    }
+
+    @Test fun discoveryAddsLiveModelsAndReportsFailuresWithoutChangingRoutes() = runTest {
+        withFixture {
+            val local = accounts.addAccount("LM Studio", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:1234/v1", allowCleartext = true).ok()
+            compatPort.result = Outcome.Success(listOf(RemoteModel("qwen3-8b"), RemoteModel("text-embedding-nomic"), RemoteModel("llama-3.3-70b")))
+            val refreshed = picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
+            assertEquals(2, refreshed.getValue(local.id).ok())
+            val section = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
+            assertEquals(setOf("qwen3-8b", "llama-3.3-70b"), section.models.map { it.modelId }.toSet())
+            assertTrue(section.models.all { it.source == ModelSource.DISCOVERED && it.availability == ModelAvailability.NOT_ADDED })
+            assertTrue(routes.listCached().isEmpty(), "listing models never adds routes")
+
+            compatPort.result = Outcome.Failure(KiraError.Network("refused"))
+            picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
+            val failed = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
+            assertEquals("Couldn't reach the provider.", failed.discoveryError)
+            assertEquals(2, failed.models.size, "the last good list stays visible")
+        }
+    }
+
+    @Test fun pickingAListedModelAddsARouteThatNeverChangesAuto() = runTest {
+        withFixture {
+            val openai = accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "k").ok()
+            accounts.addAccount("Anthropic", Dialect.ANTHROPIC_MESSAGES, AuthKind.API_KEY, "https://api.anthropic.com/v1", "k").ok()
+            val main = routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN).ok()
+            val candidate = picker.sections().single { it.family == ProviderFamily.ANTHROPIC }.models
+                .first { it.source == ModelSource.CATALOG }
+            assertEquals(ModelAvailability.NOT_ADDED, candidate.availability)
+            val routeId = picker.ensureRoute(candidate).ok()
+            assertEquals(routeId, picker.ensureRoute(candidate.copy(routeId = null)).ok(), "picking twice reuses the route")
+            val added = assertNotNull(routes.getCached(routeId))
+            assertNull(added.role)
+            assertEquals(main.id, assertNotNull(picker.autoPick(null)).route.route.id)
+            assertEquals(AutoReason.ROLE_DEFAULT, picker.autoPick(null)!!.reason)
+            assertEquals(AutoReason.SPACE_DEFAULT, picker.autoPick(routeId)!!.reason)
+
+            val unconfigured = picker.sections().single { it.family == ProviderFamily.GEMINI }.models.first()
+            assertEquals(ModelAvailability.PROVIDER_NOT_CONFIGURED, unconfigured.availability)
+            assertIs<Outcome.Failure>(picker.ensureRoute(unconfigured))
+        }
+    }
+
+    @Test fun manualChoiceIsPersistedPerChatAndNewChatsStartFromTheLastChoice() = runTest {
+        withFixture {
+            assertEquals(ModelSelection.Auto, selections.forChat("chat-a"))
+            selections.set("chat-a", ModelSelection.Manual(RouteId("r1")))
+            assertEquals(ModelSelection.Manual(RouteId("r1")), selections.forChat("chat-a"))
+            assertEquals(ModelSelection.Manual(RouteId("r1")), selections.forChat("chat-new"), "new chats inherit the last pick")
+            selections.set("chat-b", ModelSelection.Auto)
+            assertEquals(ModelSelection.Manual(RouteId("r1")), selections.forChat("chat-a"), "other chats keep their choice")
+            assertEquals(ModelSelection.Auto, selections.forChat("chat-b"))
+            selections.clearChat("chat-a")
+            assertEquals(ModelSelection.Auto, selections.forChat("chat-a"))
+            assertNull(ModelSelection.parse("route:"))
+            assertNull(ModelSelection.parse("garbage"))
+        }
+    }
+
+    @Test fun anUnusableManualChoiceFailsLoudlyInsteadOfRerouting() = runTest {
+        withFixture {
+            val openai = accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "k").ok()
+            val anthropic = accounts.addAccount("Anthropic", Dialect.ANTHROPIC_MESSAGES, AuthKind.API_KEY, "https://api.anthropic.com/v1", "k").ok()
+            routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN).ok()
+            val claude = routes.addRoute(anthropic.id, "claude-sonnet-4-5", "Claude Sonnet", role = null, priority = 9).ok()
+
+            assertEquals(claude.id, (selector.select(ModelRole.MAIN, explicitRouteId = claude.id) as Outcome.Success).value.route.id)
+            accounts.setEnabled(anthropic.id, false)
+            val failed = selector.select(ModelRole.MAIN, explicitRouteId = claude.id)
+            assertIs<Outcome.Failure>(failed)
+            assertTrue(RouteSelector.isSelectedRouteUnavailable(failed.error))
+            assertTrue(failed.error.detail!!.endsWith("account disabled"))
+            val effective = assertIs<EffectiveModel.Manual>(picker.effective(ModelSelection.Manual(claude.id), null))
+            assertFalse(effective.usable)
+            assertEquals(ModelAvailability.ACCOUNT_DISABLED, effective.model?.availability)
+
+            routes.removeRoute(claude.id)
+            val removed = selector.select(ModelRole.MAIN, explicitRouteId = claude.id)
+            assertIs<Outcome.Failure>(removed)
+            assertTrue(removed.error.detail!!.endsWith("route removed"))
+            // Auto still works and says what it picked.
+            assertIs<EffectiveModel.Auto>(picker.effective(ModelSelection.Auto, null)).also { assertNotNull(it.pick) }
+        }
+    }
+}

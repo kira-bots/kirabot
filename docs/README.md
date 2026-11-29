@@ -24,6 +24,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - [Store schema v1 reference](dev/schema-v1.md): generated from a real store by CI (T-R1-DATA-02).
 - [Effects, approvals and the CEO schema](dev/effects.md) (T-R1-SEC-04).
 - [Key hierarchy](dev/key-hierarchy.md): R1 keys, platform secret stores and the store-key lifecycle (T-R1-SEC-01).
+- Qualification: [R1 end-to-end qualification report](qualification/r1-e2e-qualification-report.md) (UI-driven evidence per feature and platform), [release qualification report](qualification/r1-report.md) and [physical-device matrix](qualification/r1-device-matrix.md).
 
 The documents below remain the specification of record for their subjects, as amended by those ADRs.
 

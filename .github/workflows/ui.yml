@@ -39,7 +39,7 @@ jobs:
     name: Android app (emulator, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_android }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,12 +88,17 @@ jobs:
           nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
           adb -s emulator-5554 reverse tcp:8765 tcp:8765
+      - name: Start the model picker provider fixture
+        run: |
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
+          adb -s emulator-5554 reverse tcp:8766 tcp:8766
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
         with:
@@ -102,7 +107,7 @@ jobs:
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "28"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           launch: |
@@ -112,6 +117,9 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |
@@ -129,6 +137,8 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-streaming-fixture.log
+            ${{ runner.temp }}/kira-provider-fixture.log
+            ${{ runner.temp }}/kira-provider-requests.jsonl
             ${{ runner.temp }}/kira-android-build.log
           retention-days: 14
 
@@ -161,6 +171,9 @@ jobs:
           cache-read-only: true
       - name: Generate the Xcode project
         run: testing/ci/xcodegen.sh
+      # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and
+      # Kira's encrypted store cannot open. Ad-hoc sign with CI-only simulator entitlements (same approach as
+      # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
       - name: Build the simulator app (UITest configuration)
         run: |
           # Give the simulator-only app its own Keychain group so the encrypted vault can open.
@@ -185,24 +198,34 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           # Keep the first-run QuickPath tutorial out of interaction evidence.
           xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+          # The keyboard's one-time "slide to type" sheet covers the bottom of the app; mark it as already shown.
+          xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
           open -a Simulator --args -CurrentDeviceUDID "$udid"
           echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
-      - name: Install the pinned iOS accessibility adapter
+      # AXe gives ui-test-actions native iOS semantics (tree.snapshot, element.*, ui.windows, alert.*).
+      # Without it the iOS driver only has pointer, keyboard and screenshot commands. Pinned release and
+      # checksum match upstream's own ios-ax.yml workflow.
+      - name: Install the pinned AXe driver
         run: |
-          mkdir -p "$RUNNER_TEMP/axe"
+          work="$RUNNER_TEMP/axe"
+          mkdir -p "$work/bin"
           asset=AXe-macOS-v2.1.1-universal.tar.gz
-          archive="$RUNNER_TEMP/$asset"
-          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$archive"
-          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$archive" | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$RUNNER_TEMP/axe"
-          axe=$(find "$RUNNER_TEMP/axe" -name axe -type f -print -quit)
+          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$work/$asset"
+          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$work/$asset" | shasum -a 256 -c -
+          tar -xzf "$work/$asset" -C "$work/bin"
+          axe=$(find "$work/bin" -name axe -type f -print -quit)
           test -x "$axe"
           echo "UI_AXE=$axe" >> "$GITHUB_ENV"
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
+      - name: Start the model picker provider fixture
+        run: |
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml
+        id: ios_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
         with:
@@ -211,7 +234,7 @@ jobs:
           ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "15"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
@@ -220,10 +243,15 @@ jobs:
               > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
             sleep 3
             open -a Simulator || true
-          ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
+          ready: >-
+            xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest' &&
+            "$UI_AXE" describe-ui --udid "$UI_DEVICE" | python3 -c 'import json, sys; assert json.load(sys.stdin)[0]["children"]'
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}
         run: |
@@ -248,6 +276,8 @@ jobs:
             ${{ runner.temp }}/ios-keychain.log
             ${{ runner.temp }}/kira-ios-console.log
             ${{ runner.temp }}/kira-ios-crashes/
+            ${{ runner.temp }}/kira-provider-fixture.log
+            ${{ runner.temp }}/kira-provider-requests.jsonl
           retention-days: 14
 
   desktop:
@@ -289,9 +319,12 @@ jobs:
         with:
           cache-read-only: true
       - name: Build the desktop distributable
+        env:
+          # The Linux ATK Wrapper experiment (issue #36) needs java.management; shipped builds don't include it.
+          EXTRA_MODULES: ${{ matrix.target == 'linux' && 'java.management' || '' }}
         run: |
           for attempt in 1 2 3; do
-            if ./gradlew :app:desktop:createDistributable; then
+            if ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -301,10 +334,27 @@ jobs:
             sleep 20
           done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
-      - name: Enable Java Access Bridge
-        if: matrix.target == 'windows'
-        shell: pwsh
-        run: '& "$env:JAVA_HOME\bin\jabswitch.exe" -enable'
+      - name: Check the packaged Java Access Bridge (Windows)
+        if: ${{ matrix.target == 'windows' }}
+        # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,
+        # or Windows assistive technology sees an empty window. No global jabswitch step is run here.
+        run: |
+          app=app/desktop/build/compose/binaries/main/app/Kira
+          grep MODULES "$app/runtime/release"
+          grep -q 'jdk.accessibility' "$app/runtime/release"
+          for f in "$app"/runtime/bin/*ccess*ridge*; do echo "$f"; done
+          test -f "$app/runtime/bin/WindowsAccessBridge-64.dll"
+          grep -n 'assistive_technologies' "$app/app/Kira.cfg"
+          if [[ -f "$USERPROFILE/.accessibility.properties" ]]; then cat "$USERPROFILE/.accessibility.properties"; else echo "no global Access Bridge setting"; fi
+      - name: Install the Java ATK Wrapper (Linux experiment)
+        if: ${{ matrix.target == 'linux' }}
+        # Issue #36: Compose doesn't support Linux accessibility. This checks whether the distro's AT-SPI bridge for
+        # javax.accessibility exposes Kira to AT-SPI anyway; the evidence's initial.tree.json shows the result.
+        continue-on-error: true
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
+          dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
       - name: Install the Linux Secret Service
         if: matrix.target == 'linux'
         run: |
@@ -314,9 +364,19 @@ jobs:
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe "testing/ui-workflows/${{ matrix.target }}/smoke.yaml"
+        env:
+          UI_TARGET: ${{ matrix.target }}
+        # smoke.yaml first, then any further flows for this target. macOS reads AX; Windows reads Compose through
+        # the Java Access Bridge (ui-test-actions v4.3.2); Linux uses the ATK Wrapper experiment (issue #36).
+        run: |
+          flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
+          for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
+          testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
+        env:
+          # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
+          UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}
         with:
           target: ${{ matrix.target }}
           transport: local
@@ -326,6 +386,12 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the Java Access Bridge tree (Windows)
+        if: ${{ !cancelled() && matrix.target == 'windows' }}
+        run: |
+          jab="$RUNNER_TEMP/kira-jab"
+          cat "$jab/probe.log" || true
+          test "$(cat "$jab/exit" 2>/dev/null)" = 0
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -337,6 +403,8 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-desktop.log
+            ${{ runner.temp }}/kira-desktop.log*
+            ${{ runner.temp }}/kira-jab/
+            ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/
           retention-days: 14

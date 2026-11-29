@@ -1,5 +1,6 @@
 package dev.kira.app.di
 
+import dev.kira.app.LocalBackupVault
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.AttachmentStore
@@ -27,6 +28,7 @@ import dev.kira.core.secrets.SecretStore
 import dev.kira.domain.backup.BackupService
 import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
+import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.memory.AutomaticMemoryExtractor
@@ -176,7 +178,14 @@ class KiraRuntime(
     val backgroundScheduler: BackgroundSchedulerPort,
     val shareIntake: ShareIntakeBridge,
     val biometricAuthenticator: BiometricAuthenticator,
+    val blobs: BlobStorage,
 ) {
+    /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
+    val backupVault: LocalBackupVault by lazy { LocalBackupVault(blobs, backupService, store) }
+
+    /** Chat rename, pin, archive, trash, restore, permanent delete and export (C-04, C-11). */
+    val conversationManagement: ConversationManagementService by lazy { ConversationManagementService(store, clock) }
+
     /** Recomputes egress allowlist across enabled providers, MCP servers, and T3 machines. */
     fun syncAllDestinations() {
         syncProviderDestinations(policy, accounts)
@@ -190,6 +199,8 @@ class KiraRuntime(
         runCatching { catalog.restorePersisted() }
         runCatching { effectDispatcher.startupSweep() }
         runCatching { notificationReconciler.reconcile() }
+        // No outbox worker runs in the app yet, so the 30-day trash purge (C-04) runs at each start.
+        runCatching { conversationManagement.purgeExpiredTrash() }
     }
 
     /** Creates an [AutomaticMemoryExtractor] for the given inference dialect. */
@@ -358,6 +369,8 @@ class KiraRuntime(
                 usageService = usageService,
                 budgetGuard = budgetGuard,
                 scope = scope,
+                // Without the retriever the engine never adds relevant memories to the prompt (Issue #35).
+                retriever = hybridRetriever,
             )
 
             val masterKey = (koin.get<StoreKeySource>().obtain(storeFileExists = true) as StoreKeyResult.Ready).key
@@ -417,6 +430,7 @@ class KiraRuntime(
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
                 biometricAuthenticator = platform.biometricAuthenticator,
+                blobs = platform.blobs,
             )
         }
     }

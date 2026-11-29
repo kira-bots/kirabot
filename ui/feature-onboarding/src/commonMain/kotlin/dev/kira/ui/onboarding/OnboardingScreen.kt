@@ -35,8 +35,21 @@ import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.language_arabic
+import dev.kira.ui.designsystem.resources.language_english
+import dev.kira.ui.designsystem.resources.onboarding_choose_language
+import dev.kira.ui.designsystem.resources.onboarding_get_started
+import dev.kira.ui.designsystem.resources.onboarding_meet_kira
+import dev.kira.ui.designsystem.resources.onboarding_models_body
+import dev.kira.ui.designsystem.resources.onboarding_models_subtitle
+import dev.kira.ui.designsystem.resources.onboarding_models_title
+import dev.kira.ui.designsystem.resources.onboarding_private_body
+import dev.kira.ui.designsystem.resources.onboarding_private_subtitle
+import dev.kira.ui.designsystem.resources.onboarding_private_title
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * Calm, refined skippable onboarding experience on a neutral surface (T-R1-UI-11).
@@ -68,14 +81,14 @@ fun OnboardingScreen(
             KiraLogoMark(size = 44.dp)
 
             val headline = when (step) {
-                0 -> "Meet Kira"
-                1 -> "Private by default"
-                else -> "Bring your models"
+                0 -> stringResource(Res.string.onboarding_meet_kira)
+                1 -> stringResource(Res.string.onboarding_private_title)
+                else -> stringResource(Res.string.onboarding_models_title)
             }
             val subline = when (step) {
                 0 -> strings.onboardingWelcome
-                1 -> "Everything stays encrypted on your device."
-                else -> "Connect cloud providers or a local server."
+                1 -> stringResource(Res.string.onboarding_private_subtitle)
+                else -> stringResource(Res.string.onboarding_models_subtitle)
             }
 
             Column(
@@ -115,12 +128,12 @@ fun OnboardingScreen(
                 when (step) {
                     0 -> {
                         Text(
-                            text = "Choose your language / اختر لغتك",
+                            text = stringResource(Res.string.onboarding_choose_language),
                             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                             color = colors.onSurfaceVariant,
                         )
                         KiraSegmentedControl(
-                            options = listOf("English", "العربية"),
+                            options = listOf(stringResource(Res.string.language_english), stringResource(Res.string.language_arabic)),
                             selectedIndex = if (currentLang == KiraLanguage.EN) 0 else 1,
                             onSelect = { idx -> onSelectLanguage(if (idx == 0) KiraLanguage.EN else KiraLanguage.AR) },
                             modifier = Modifier.fillMaxWidth(),
@@ -128,12 +141,12 @@ fun OnboardingScreen(
                         )
                     }
                     1 -> Text(
-                        text = "Your chats, saved memories, and attachments stay encrypted on your device. Kira only connects to providers, tools, and workspaces you explicitly add.",
+                        text = stringResource(Res.string.onboarding_private_body),
                         style = Kira.typography.body,
                         color = colors.onSurface,
                     )
                     else -> Text(
-                        text = "Use OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama / llama.cpp server. You can skip this now and set up models anytime in Settings.",
+                        text = stringResource(Res.string.onboarding_models_body),
                         style = Kira.typography.body,
                         color = colors.onSurface,
                     )
@@ -148,7 +161,7 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 KiraPrimaryPillButton(
-                    text = if (step < 2) strings.onboardingContinue else "Get started",
+                    text = if (step < 2) strings.onboardingContinue else stringResource(Res.string.onboarding_get_started),
                     onClick = { if (step < 2) step++ else onComplete() },
                     modifier = Modifier.fillMaxWidth().testTag(if (step < 2) "onboarding.next" else "onboarding.finish"),
                 )

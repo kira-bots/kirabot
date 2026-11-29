@@ -1,0 +1,591 @@
+package dev.kira.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.picker_auto
+import dev.kira.ui.designsystem.resources.picker_auto_hint
+import dev.kira.ui.designsystem.resources.picker_auto_none
+import dev.kira.ui.designsystem.resources.picker_auto_uses
+import dev.kira.ui.designsystem.resources.picker_badge_audio
+import dev.kira.ui.designsystem.resources.picker_badge_reasoning
+import dev.kira.ui.designsystem.resources.picker_badge_tools
+import dev.kira.ui.designsystem.resources.picker_badge_vision
+import dev.kira.ui.designsystem.resources.picker_cant_use
+import dev.kira.ui.designsystem.resources.picker_chip_auto
+import dev.kira.ui.designsystem.resources.picker_chip_description
+import dev.kira.ui.designsystem.resources.picker_chip_unavailable
+import dev.kira.ui.designsystem.resources.picker_compatible_section
+import dev.kira.ui.designsystem.resources.picker_configure
+import dev.kira.ui.designsystem.resources.picker_context_k
+import dev.kira.ui.designsystem.resources.picker_context_m
+import dev.kira.ui.designsystem.resources.picker_discovery_auth
+import dev.kira.ui.designsystem.resources.picker_discovery_network
+import dev.kira.ui.designsystem.resources.picker_discovery_other
+import dev.kira.ui.designsystem.resources.picker_discovery_policy
+import dev.kira.ui.designsystem.resources.picker_discovery_rate_limit
+import dev.kira.ui.designsystem.resources.picker_empty
+import dev.kira.ui.designsystem.resources.picker_filter_audio
+import dev.kira.ui.designsystem.resources.picker_filter_long_context
+import dev.kira.ui.designsystem.resources.picker_filter_ready
+import dev.kira.ui.designsystem.resources.picker_filter_reasoning
+import dev.kira.ui.designsystem.resources.picker_filter_tools
+import dev.kira.ui.designsystem.resources.picker_filter_vision
+import dev.kira.ui.designsystem.resources.picker_manual_hint
+import dev.kira.ui.designsystem.resources.picker_manual_problem
+import dev.kira.ui.designsystem.resources.picker_no_model
+import dev.kira.ui.designsystem.resources.picker_none_configured
+import dev.kira.ui.designsystem.resources.picker_not_set_up
+import dev.kira.ui.designsystem.resources.picker_price
+import dev.kira.ui.designsystem.resources.picker_prices_from
+import dev.kira.ui.designsystem.resources.picker_prices_stale
+import dev.kira.ui.designsystem.resources.picker_reason_account_off
+import dev.kira.ui.designsystem.resources.picker_reason_budget
+import dev.kira.ui.designsystem.resources.picker_reason_cheapest
+import dev.kira.ui.designsystem.resources.picker_reason_first_available
+import dev.kira.ui.designsystem.resources.picker_reason_key_missing
+import dev.kira.ui.designsystem.resources.picker_reason_main_role
+import dev.kira.ui.designsystem.resources.picker_reason_other
+import dev.kira.ui.designsystem.resources.picker_reason_provider_not_set_up
+import dev.kira.ui.designsystem.resources.picker_reason_removed
+import dev.kira.ui.designsystem.resources.picker_reason_route_off
+import dev.kira.ui.designsystem.resources.picker_reason_space_default
+import dev.kira.ui.designsystem.resources.picker_refresh
+import dev.kira.ui.designsystem.resources.picker_refreshing
+import dev.kira.ui.designsystem.resources.picker_removed_model
+import dev.kira.ui.designsystem.resources.picker_role_fast
+import dev.kira.ui.designsystem.resources.picker_role_main
+import dev.kira.ui.designsystem.resources.picker_search
+import dev.kira.ui.designsystem.resources.picker_status_account_off
+import dev.kira.ui.designsystem.resources.picker_status_add
+import dev.kira.ui.designsystem.resources.picker_status_budget
+import dev.kira.ui.designsystem.resources.picker_status_deprecated
+import dev.kira.ui.designsystem.resources.picker_status_key_missing
+import dev.kira.ui.designsystem.resources.picker_status_route_off
+import dev.kira.ui.designsystem.resources.picker_status_set_up
+import dev.kira.ui.designsystem.resources.picker_title
+import dev.kira.ui.designsystem.theme.Kira
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
+
+/** Why a model row can't be used as is. */
+enum class ModelStatusUi { DEPRECATED, ADD, SET_UP, ACCOUNT_OFF, ROUTE_OFF, KEY_MISSING, BUDGET_REACHED }
+
+enum class ModelBadgeUi { VISION, TOOLS, REASONING, AUDIO }
+
+enum class ModelRoleUi { MAIN, FAST }
+
+/** Why Auto chose its route (architecture §7.4 order). */
+enum class AutoReasonUi { SPACE_DEFAULT, MAIN_ROLE, FIRST_AVAILABLE, CHEAPEST }
+
+/** Why a manual model can't answer. */
+enum class UnavailableReasonUi { REMOVED, ACCOUNT_OFF, ROUTE_OFF, KEY_MISSING, BUDGET_REACHED, PROVIDER_NOT_SET_UP, OTHER }
+
+enum class DiscoveryErrorUi { AUTH, NETWORK, RATE_LIMIT, POLICY, OTHER }
+
+/** Picker filters; [READY] keeps only models that can answer now. */
+enum class ModelFilterId { VISION, TOOLS, REASONING, AUDIO, LONG_CONTEXT, READY }
+
+@Immutable
+data class ModelProblemUi(val modelName: String?, val reason: UnavailableReasonUi)
+
+/** Catalog price per million tokens, in micro-dollars, with a 1–3 tier. */
+@Immutable
+data class ModelPriceUi(val tier: Int, val inputMicrosPerMillion: Long, val outputMicrosPerMillion: Long)
+
+/** One model row. Names and IDs are data; every word around them comes from the string resources. */
+@Immutable
+data class ModelOptionUi(
+    val key: String,
+    val title: String,
+    val modelId: String,
+    val accountLabel: String?,
+    val role: ModelRoleUi? = null,
+    val selected: Boolean = false,
+    val status: ModelStatusUi? = null,
+    val selectable: Boolean = true,
+    val badges: List<ModelBadgeUi> = emptyList(),
+    val contextTokens: Int? = null,
+    val price: ModelPriceUi? = null,
+)
+
+/** A provider family section. [providerName] is the brand name; null means the OpenAI-compatible & local section. */
+@Immutable
+data class ModelSectionUi(
+    val id: String,
+    val providerName: String?,
+    val configured: Boolean,
+    val accountsLabel: String? = null,
+    val error: DiscoveryErrorUi? = null,
+    val models: List<ModelOptionUi> = emptyList(),
+)
+
+@Immutable
+data class ModelFilterUi(val id: ModelFilterId, val selected: Boolean)
+
+/** Everything the chat shows about model choice: the header chip and, when open, the picker sheet. */
+@Immutable
+data class ModelPickerUi(
+    val auto: Boolean = true,
+    /** The model Auto would use now ("OpenAI · GPT-4.1"), or null when none can answer. */
+    val autoModel: String? = null,
+    /** Just the model name of [autoModel], for the chip. */
+    val autoModelName: String? = null,
+    val autoReason: AutoReasonUi? = null,
+    /** The chat's manual model name, when [auto] is false. */
+    val manualModel: String? = null,
+    /** Set when the chat's manual model can't answer; the chip turns into a warning. */
+    val problem: ModelProblemUi? = null,
+    val open: Boolean = false,
+    val query: String = "",
+    val filters: List<ModelFilterUi> = emptyList(),
+    val sections: List<ModelSectionUi> = emptyList(),
+    val refreshing: Boolean = false,
+    /** A model the user tried to pick that can't be used. */
+    val notice: ModelProblemUi? = null,
+    val catalogDate: String? = null,
+    val pricesStale: Boolean = false,
+)
+
+/** Callbacks for [ModelPickerSheet]; the app controller implements them. */
+interface ModelPickerActions {
+    fun open()
+    fun dismiss()
+    fun chooseAuto()
+    fun choose(key: String)
+    fun search(query: String)
+    fun toggleFilter(id: ModelFilterId)
+    fun refresh()
+    fun configure(sectionId: String)
+
+    companion object {
+        val None: ModelPickerActions = object : ModelPickerActions {
+            override fun open() = Unit
+            override fun dismiss() = Unit
+            override fun chooseAuto() = Unit
+            override fun choose(key: String) = Unit
+            override fun search(query: String) = Unit
+            override fun toggleFilter(id: ModelFilterId) = Unit
+            override fun refresh() = Unit
+            override fun configure(sectionId: String) = Unit
+        }
+    }
+}
+
+@Composable
+private fun ModelPickerUi.chipLabel(): String = when {
+    auto -> stringResource(Res.string.picker_chip_auto, autoModelName ?: stringResource(Res.string.picker_no_model))
+    problem != null -> stringResource(Res.string.picker_chip_unavailable, manualModel ?: stringResource(Res.string.picker_removed_model))
+    else -> manualModel ?: stringResource(Res.string.picker_removed_model)
+}
+
+@Composable
+private fun reasonText(reason: UnavailableReasonUi): String = stringResource(
+    when (reason) {
+        UnavailableReasonUi.REMOVED -> Res.string.picker_reason_removed
+        UnavailableReasonUi.ACCOUNT_OFF -> Res.string.picker_reason_account_off
+        UnavailableReasonUi.ROUTE_OFF -> Res.string.picker_reason_route_off
+        UnavailableReasonUi.KEY_MISSING -> Res.string.picker_reason_key_missing
+        UnavailableReasonUi.BUDGET_REACHED -> Res.string.picker_reason_budget
+        UnavailableReasonUi.PROVIDER_NOT_SET_UP -> Res.string.picker_reason_provider_not_set_up
+        UnavailableReasonUi.OTHER -> Res.string.picker_reason_other
+    },
+)
+
+@Composable
+private fun autoSummary(picker: ModelPickerUi): String {
+    val model = picker.autoModel ?: return stringResource(Res.string.picker_auto_none)
+    val why = stringResource(
+        when (picker.autoReason ?: AutoReasonUi.FIRST_AVAILABLE) {
+            AutoReasonUi.SPACE_DEFAULT -> Res.string.picker_reason_space_default
+            AutoReasonUi.MAIN_ROLE -> Res.string.picker_reason_main_role
+            AutoReasonUi.FIRST_AVAILABLE -> Res.string.picker_reason_first_available
+            AutoReasonUi.CHEAPEST -> Res.string.picker_reason_cheapest
+        },
+    )
+    return stringResource(Res.string.picker_auto_uses, model, why)
+}
+
+private fun filterLabel(id: ModelFilterId): StringResource = when (id) {
+    ModelFilterId.VISION -> Res.string.picker_filter_vision
+    ModelFilterId.TOOLS -> Res.string.picker_filter_tools
+    ModelFilterId.REASONING -> Res.string.picker_filter_reasoning
+    ModelFilterId.AUDIO -> Res.string.picker_filter_audio
+    ModelFilterId.LONG_CONTEXT -> Res.string.picker_filter_long_context
+    ModelFilterId.READY -> Res.string.picker_filter_ready
+}
+
+private fun badgeLabel(badge: ModelBadgeUi): StringResource = when (badge) {
+    ModelBadgeUi.VISION -> Res.string.picker_badge_vision
+    ModelBadgeUi.TOOLS -> Res.string.picker_badge_tools
+    ModelBadgeUi.REASONING -> Res.string.picker_badge_reasoning
+    ModelBadgeUi.AUDIO -> Res.string.picker_badge_audio
+}
+
+private fun statusLabel(status: ModelStatusUi): Pair<StringResource, KiraPillTone> = when (status) {
+    ModelStatusUi.DEPRECATED -> Res.string.picker_status_deprecated to KiraPillTone.WARNING
+    ModelStatusUi.ADD -> Res.string.picker_status_add to KiraPillTone.NEUTRAL
+    ModelStatusUi.SET_UP -> Res.string.picker_status_set_up to KiraPillTone.WARNING
+    ModelStatusUi.ACCOUNT_OFF -> Res.string.picker_status_account_off to KiraPillTone.DANGER
+    ModelStatusUi.ROUTE_OFF -> Res.string.picker_status_route_off to KiraPillTone.DANGER
+    ModelStatusUi.KEY_MISSING -> Res.string.picker_status_key_missing to KiraPillTone.DANGER
+    ModelStatusUi.BUDGET_REACHED -> Res.string.picker_status_budget to KiraPillTone.DANGER
+}
+
+private fun discoveryLabel(error: DiscoveryErrorUi): StringResource = when (error) {
+    DiscoveryErrorUi.AUTH -> Res.string.picker_discovery_auth
+    DiscoveryErrorUi.NETWORK -> Res.string.picker_discovery_network
+    DiscoveryErrorUi.RATE_LIMIT -> Res.string.picker_discovery_rate_limit
+    DiscoveryErrorUi.POLICY -> Res.string.picker_discovery_policy
+    DiscoveryErrorUi.OTHER -> Res.string.picker_discovery_other
+}
+
+private fun usd(micros: Long): String {
+    val cents = (micros + 5_000) / 10_000
+    return "$" + (cents / 100) + "." + (cents % 100).toString().padStart(2, '0')
+}
+
+/** The header chip that shows the current model and opens the picker. */
+@Composable
+fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val warn = picker.problem != null
+    val shape = RoundedCornerShape(999.dp)
+    val label = picker.chipLabel()
+    Row(
+        modifier = modifier
+            .kiraClickable(
+                shape = shape,
+                role = Role.Button,
+                contentDescriptionText = stringResource(Res.string.picker_chip_description, label),
+                onClick = onClick,
+            )
+            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant)
+            .border(1.dp, if (warn) Kira.colors.warning else Kira.colors.borderSubtle, shape)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .testTag("chat.model"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = if (warn) Kira.colors.warning else Kira.colors.accent, size = 13.dp)
+        Text(
+            text = label,
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = Kira.colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("chat.route"),
+        )
+        KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 12.dp)
+    }
+}
+
+/** The in-chat model picker: Auto or one model, grouped by provider, searchable and filterable. */
+@Composable
+fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
+    KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { _ ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(Res.string.picker_title),
+                style = Kira.typography.title,
+                color = Kira.colors.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            AutoRow(picker, onClick = actions::chooseAuto)
+            Text(
+                text = stringResource(if (picker.auto) Res.string.picker_auto_hint else Res.string.picker_manual_hint),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            picker.problem?.let { problem ->
+                KiraStatusPill(
+                    text = stringResource(
+                        Res.string.picker_manual_problem,
+                        problem.modelName ?: stringResource(Res.string.picker_removed_model),
+                        reasonText(problem.reason),
+                    ),
+                    tone = KiraPillTone.WARNING,
+                    showDot = true,
+                    modifier = Modifier.testTag("picker.problem"),
+                )
+            }
+            picker.notice?.let { notice ->
+                Text(
+                    text = stringResource(Res.string.picker_cant_use, notice.modelName.orEmpty(), reasonText(notice.reason)),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                    modifier = Modifier.testTag("picker.notice"),
+                )
+            }
+            KiraTextField(
+                value = picker.query,
+                onValueChange = actions::search,
+                placeholder = stringResource(Res.string.picker_search),
+                leadingIcon = KiraIconKind.SEARCH,
+                singleLine = true,
+                inputModifier = Modifier.testTag("picker.search"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                picker.filters.forEach { filter ->
+                    KiraChip(
+                        label = stringResource(filterLabel(filter.id)),
+                        selected = filter.selected,
+                        onClick = { actions.toggleFilter(filter.id) },
+                        modifier = Modifier.testTag("picker.filter.${filter.id.name.lowercase()}"),
+                    )
+                }
+                KiraChip(
+                    label = stringResource(if (picker.refreshing) Res.string.picker_refreshing else Res.string.picker_refresh),
+                    selected = false,
+                    onClick = actions::refresh,
+                    modifier = Modifier.testTag("picker.refresh"),
+                )
+            }
+            val listState = rememberLazyListState()
+            // The picker opens on the current manual choice, which can sit far down a long catalog. Once only, so
+            // scrolling by hand or searching isn't overridden.
+            var shownSelection by remember { mutableStateOf(picker.auto) }
+            LaunchedEffect(picker.sections) {
+                if (shownSelection) return@LaunchedEffect
+                selectedModelIndex(picker.sections)?.let {
+                    listState.scrollToItem(it)
+                    shownSelection = true
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).testTag("picker.list"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (picker.sections.isEmpty()) {
+                    // A search or filter matched no provider and no model.
+                    item(key = "no-match") {
+                        Text(
+                            text = stringResource(Res.string.picker_empty),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                            modifier = Modifier.padding(4.dp).testTag("picker.empty"),
+                        )
+                    }
+                }
+                picker.sections.forEach { section ->
+                    item(key = "section:${section.id}") { SectionHeader(section, onConfigure = { actions.configure(section.id) }) }
+                    if (section.models.isEmpty()) {
+                        item(key = "empty:${section.id}") {
+                            Text(
+                                text = stringResource(if (section.configured) Res.string.picker_empty else Res.string.picker_none_configured),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                            )
+                        }
+                    }
+                    items(section.models, key = { "model:${it.key}" }) { model ->
+                        ModelRow(model, onClick = { actions.choose(model.key) })
+                    }
+                }
+            }
+            picker.catalogDate?.let { date ->
+                Text(
+                    text = stringResource(if (picker.pricesStale) Res.string.picker_prices_stale else Res.string.picker_prices_from, date),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                    modifier = Modifier.testTag("picker.price-note"),
+                )
+            }
+        }
+    }
+}
+
+/** The lazy-list index of the selected model: each section is a header, then its models or one empty line. */
+internal fun selectedModelIndex(sections: List<ModelSectionUi>): Int? {
+    var index = 0
+    for (section in sections) {
+        index += 1
+        val position = section.models.indexOfFirst { it.selected }
+        if (position >= 0) return index + position
+        index += section.models.size.coerceAtLeast(1)
+    }
+    return null
+}
+
+@Composable
+private fun AutoRow(picker: ModelPickerUi, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    val autoLabel = stringResource(Res.string.picker_auto)
+    val summary = autoSummary(picker)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .kiraClickable(shape = shape, role = Role.RadioButton, contentDescriptionText = "$autoLabel. $summary", selectedState = picker.auto, onClick = onClick)
+            .background(if (picker.auto) Kira.colors.accent.copy(alpha = 0.12f) else Kira.colors.surfaceVariant)
+            .border(1.dp, if (picker.auto) Kira.colors.accent else Kira.colors.borderSubtle, shape)
+            .padding(12.dp)
+            .testTag("picker.auto"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = Kira.colors.accent, size = 18.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(autoLabel, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
+            Text(summary, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant, modifier = Modifier.testTag("picker.auto.summary"))
+        }
+        if (picker.auto) KiraVectorIcon(kind = KiraIconKind.CHECK, tint = Kira.colors.accent, size = 16.dp)
+    }
+}
+
+@Composable
+private fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp).testTag("picker.section.${section.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
+                style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
+                color = Kira.colors.onSurface,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            if (!section.configured) {
+                KiraStatusPill(text = stringResource(Res.string.picker_not_set_up), tone = KiraPillTone.NEUTRAL)
+            }
+        }
+        section.accountsLabel?.let { Text(it, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant) }
+        section.error?.let {
+            KiraStatusPill(
+                text = stringResource(discoveryLabel(it)),
+                tone = KiraPillTone.WARNING,
+                showDot = true,
+                modifier = Modifier.testTag("picker.section.${section.id}.error"),
+            )
+        }
+        if (!section.configured) {
+            KiraButton(
+                text = stringResource(Res.string.picker_configure),
+                onClick = onConfigure,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("picker.configure.${section.id}"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    val role = model.role?.let { stringResource(if (it == ModelRoleUi.MAIN) Res.string.picker_role_main else Res.string.picker_role_fast) }
+    val subtitle = listOfNotNull(model.modelId, model.accountLabel, role).joinToString(" · ")
+    val status = model.status?.let(::statusLabel)
+    val statusText = status?.let { stringResource(it.first) }
+    val badges = model.badges.map { stringResource(badgeLabel(it)) } + listOfNotNull(
+        model.contextTokens?.let { tokens ->
+            when {
+                tokens >= 1_000_000 -> stringResource(Res.string.picker_context_m, tokens / 1_000_000)
+                else -> stringResource(Res.string.picker_context_k, tokens / 1_000)
+            }
+        },
+    )
+    val price = model.price?.let { stringResource(Res.string.picker_price, "$".repeat(it.tier), usd(it.inputMicrosPerMillion), usd(it.outputMicrosPerMillion)) }
+    val description = listOfNotNull(model.title, subtitle, statusText, badges.joinToString(", ").ifEmpty { null }, price).joinToString(". ")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .kiraClickable(
+                shape = shape,
+                role = Role.RadioButton,
+                contentDescriptionText = description,
+                selectedState = model.selected,
+                enabled = model.selectable,
+                onClick = onClick,
+            )
+            .background(if (model.selected) Kira.colors.accent.copy(alpha = 0.12f) else Kira.colors.surface)
+            .border(1.dp, if (model.selected) Kira.colors.accent else Kira.colors.borderSubtle, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .semantics { contentDescription = description }
+            .testTag("picker.model.${model.modelId}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = model.title,
+                style = Kira.typography.label.copy(fontWeight = if (model.selected) FontWeight.SemiBold else FontWeight.Medium),
+                color = if (model.selectable) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(subtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (badges.isNotEmpty() || price != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    badges.take(5).forEach { Badge(it) }
+                    price?.let { Badge(it) }
+                }
+            }
+        }
+        if (status != null && statusText != null) KiraStatusPill(text = statusText, tone = status.second)
+        if (model.selected) {
+            Spacer(Modifier.width(2.dp))
+            KiraVectorIcon(kind = KiraIconKind.CHECK, tint = Kira.colors.accent, size = 16.dp)
+        }
+    }
+}
+
+@Composable
+private fun Badge(label: String) {
+    Text(
+        text = label,
+        style = Kira.typography.caption,
+        color = Kira.colors.onSurfaceVariant,
+        modifier = Modifier
+            .background(Kira.colors.surfaceVariant, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}

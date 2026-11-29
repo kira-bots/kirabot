@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "target": "linux",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Linux is read-only (issue #36): AT-SPI places centre-pane controls about one pane-width too far right under the Java ATK Wrapper, so coordinate clicks miss. The model chip is exposed with its spoken label.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "push button",
+            "label_contains": "Change model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chip names the current mode (Auto) and what it resolves to.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: Auto"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The missing-model state is explained with a setup action.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model to chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Chat management is reachable: the chat options button is exposed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "push button",
+            "label": "Chat options"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "New chat is exposed as a button.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "push button",
+            "label": "New chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the Linux chat header.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

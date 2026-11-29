@@ -145,6 +145,14 @@ class ConversationManagementService(
         }
     }
 
+    /** Permanently deletes one trashed chat after the user confirmed it (C-04). Active or archived chats are refused. */
+    suspend fun deleteTrashedNow(spaceId: SpaceId, chatId: ChatId): Outcome<Boolean> = withContext(io) {
+        runCatchingOutcome {
+            requireChatInSpace(spaceId, chatId)
+            store.chats.deleteTrashedNow(chatId.value)
+        }
+    }
+
     /** Purges trashed chats older than [retentionMillis] (default 30 days) including messages, runs and FTS rows. */
     suspend fun purgeExpiredTrash(retentionMillis: Long = TRASH_RETENTION_MILLIS): Outcome<Int> = withContext(io) {
         runCatchingOutcome { store.chats.purgeTrashed(clock.nowMillis() - retentionMillis) }

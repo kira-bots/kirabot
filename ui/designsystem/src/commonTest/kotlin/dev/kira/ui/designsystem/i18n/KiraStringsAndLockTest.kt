@@ -8,14 +8,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class KiraStringsAndLockTest {
-    @Test fun englishAndArabicCatalogsHaveZeroBlankOrMissingKeys() {
-        val en = KiraStrings.English.allValues()
-        val ar = KiraStrings.Arabic.allValues()
-        assertEquals(en.keys, ar.keys)
-        en.forEach { (k, v) -> assertTrue(v.isNotBlank(), "EN key $k is blank") }
-        ar.forEach { (k, v) -> assertTrue(v.isNotBlank(), "AR key $k is blank") }
+    @Test fun languagesDeclareTheirDirection() {
         assertTrue(KiraLanguage.AR.isRtl)
         assertFalse(KiraLanguage.EN.isRtl)
+        assertEquals(listOf("en", "ar"), KiraLanguage.entries.map { it.tag })
     }
 
     @Test fun appLockLocksAfterTimeoutAndUnlocksViaAuthenticator() = runTest {

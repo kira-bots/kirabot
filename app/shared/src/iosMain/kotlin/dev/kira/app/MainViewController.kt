@@ -25,7 +25,9 @@ import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioSession
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
@@ -46,6 +48,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             appVersion = "0.1.0",
         ),
     )
+    registerResumeObservers()
     return ComposeUIViewController {
         val host = LocalUIViewController.current
         var foreground by remember { mutableStateOf(true) }
@@ -87,5 +90,20 @@ private suspend fun requestMicrophonePermission(): Boolean = withContext(Dispatc
         AVAudioSession.sharedInstance().requestRecordPermission { granted ->
             if (continuation.isActive) continuation.resume(granted)
         }
+    }
+}
+
+private var resumeObserversRegistered = false
+
+/**
+ * A launch before the device's first unlock finds the Keychain locked (`errSecInteractionNotAllowed`), so the
+ * store can't open. Retry when the app becomes active or protected data becomes available (Issue #37).
+ */
+private fun registerResumeObservers() {
+    if (resumeObserversRegistered) return
+    resumeObserversRegistered = true
+    val center = NSNotificationCenter.defaultCenter
+    listOf(UIApplicationDidBecomeActiveNotification, UIApplicationProtectedDataDidBecomeAvailable).forEach { name ->
+        center.addObserverForName(name, null, NSOperationQueue.mainQueue) { _ -> KiraAppEvents.notifyResumed() }
     }
 }

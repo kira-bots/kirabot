@@ -12,7 +12,7 @@ class SettingsScreenStateTest {
             appLockEnabled = true,
             quietHoursEnabled = true,
             egressLog = listOf(EgressRowUi("https://api.openai.com", "PROVIDER", "ALLOWED", 200)),
-            statusMessage = "Redacted diagnostics ready",
+            status = SettingsStatus.DiagnosticsReady(120),
         )
         assertTrue(state.appLockEnabled)
         assertTrue(state.quietHoursEnabled)

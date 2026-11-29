@@ -63,10 +63,20 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.approval_always_allow
+import dev.kira.ui.designsystem.resources.approval_approve_once
+import dev.kira.ui.designsystem.resources.approval_deny
+import dev.kira.ui.designsystem.resources.approval_expired
+import dev.kira.ui.designsystem.resources.approval_hide_details
+import dev.kira.ui.designsystem.resources.approval_required
+import dev.kira.ui.designsystem.resources.approval_untrusted
+import dev.kira.ui.designsystem.resources.approval_view_details
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraMotion
 import dev.kira.ui.designsystem.theme.KiraRadius
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * Restrained tonal surface group (borderless by default — surface step provides clean separation).
@@ -1016,11 +1026,11 @@ fun KiraApprovalCard(
         ) {
             Text(kind, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
             if (tainted) {
-                KiraStatusPill("Untrusted context", tone = KiraPillTone.DANGER, showDot = true)
+                KiraStatusPill(stringResource(Res.string.approval_untrusted), tone = KiraPillTone.DANGER, showDot = true)
             } else if (expired) {
-                KiraStatusPill("Expired", tone = KiraPillTone.WARNING, showDot = true)
+                KiraStatusPill(stringResource(Res.string.approval_expired), tone = KiraPillTone.WARNING, showDot = true)
             } else {
-                KiraStatusPill("Approval required", tone = KiraPillTone.WARNING, showDot = true)
+                KiraStatusPill(stringResource(Res.string.approval_required), tone = KiraPillTone.WARNING, showDot = true)
             }
         }
         Text(target, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
@@ -1038,28 +1048,28 @@ fun KiraApprovalCard(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
             KiraButton(
-                text = "Approve once",
+                text = stringResource(Res.string.approval_approve_once),
                 onClick = onApprove,
                 enabled = !expired,
                 modifier = Modifier.testTag("approval.$effectId.approve"),
             )
             if (!tainted && onApproveAlways != null) {
                 KiraButton(
-                    text = "Always allow",
+                    text = stringResource(Res.string.approval_always_allow),
                     onClick = onApproveAlways,
                     enabled = !expired,
                     style = KiraButtonStyle.Secondary,
                 )
             }
             KiraButton(
-                text = "Deny",
+                text = stringResource(Res.string.approval_deny),
                 onClick = onDeny,
                 style = KiraButtonStyle.Destructive,
                 modifier = Modifier.testTag("approval.$effectId.deny"),
             )
         }
         Text(
-            text = if (showRaw) "Hide details" else "View request details",
+            text = if (showRaw) stringResource(Res.string.approval_hide_details) else stringResource(Res.string.approval_view_details),
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = Kira.colors.primary,
             modifier = Modifier

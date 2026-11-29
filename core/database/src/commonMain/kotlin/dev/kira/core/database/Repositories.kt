@@ -107,15 +107,21 @@ class ChatRepository internal constructor(private val store: KiraStore) {
 
     fun restore(id: String) = setState(id, "active")
 
+    /** Permanently deletes one chat now, only if it is already in the trash; returns whether it was deleted. */
+    fun deleteTrashedNow(id: String): Boolean = purgeTrashed(Long.MAX_VALUE, onlyId = id) == 1
+
     private fun setState(id: String, state: String) = store.write {
         val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
         db.chatQueries.setChatState(state = state, trashed_at = if (state == "trashed") now else null, now = now, id = id)
         event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", state) })
     }
 
-    /** Permanently deletes chats trashed before [cutoff], with their messages, parts, runs, and event log entries (Issue #29). */
-    fun purgeTrashed(cutoff: Long): Int = store.write {
-        val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList()
+    /**
+     * Permanently deletes chats trashed before [cutoff], with their messages, parts, runs, and event log entries
+     * (Issue #29). [onlyId] limits the purge to one trashed chat, for "Delete permanently" in the trash (C-04).
+     */
+    fun purgeTrashed(cutoff: Long, onlyId: String? = null): Int = store.write {
+        val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList().filter { onlyId == null || it.id == onlyId }
         doomed.forEach { chat ->
             // Purge event_log rows referencing this chat's entities BEFORE deleting the entities themselves.
             db.eventLogQueries.deleteEventsForToolCallsInChat(chat.id)

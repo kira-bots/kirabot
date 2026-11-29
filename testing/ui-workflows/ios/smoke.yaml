@@ -4,49 +4,201 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "The Kira shell is in the foreground (T-R1-PLAT-02 smoke launch).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat composer is reachable through the semantic tree.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The encrypted store opened: no error banner is shown (keychain entitlement present; issue #37 replaced the raw store status with localized copy, so this checks the banner itself).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Capture the populated chat and floating navigation on iPhone.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open Memory using its accessible tab label.",
-      "action": {"selector": {"label": "Memory", "visible": true}},
-      "expect": {"element": {"selector": {"label_contains": "Prefers Arabic summaries", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "selector": {
+          "label": "Memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Prefers Arabic summaries",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Capture the selected Memory pill and its content.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open the native iOS alert for a memory awaiting review.",
-      "action": {"command": "element.perform_action", "params": {"action": "click", "selector": {"role": "button", "label": "Forget", "visible": true, "enabled": true}, "index": 0}},
-      "expect": {"element": {"selector": {"label_contains": "Forget this memory?", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "role": "button",
+            "label": "Forget",
+            "visible": true,
+            "enabled": true
+          },
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Forget this memory?",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Capture the UIKit alert.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Cancel the native alert and verify it closes.",
-      "action": {"command": "element.perform_action", "params": {"action": "click", "selector": {"role": "button", "label": "Cancel", "visible": true, "enabled": true}, "index": 0}},
-      "expect": {"element": {"selector": {"label_contains": "Forget this memory?"}, "state": "absent"}, "timeout_ms": 10000}
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "role": "button",
+            "label": "Cancel",
+            "visible": true,
+            "enabled": true
+          },
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Forget this memory?"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Verify the pending memory remains after cancelling.",
-      "expect": {"element": {"selector": {"label_contains": "Prefers Arabic summaries", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Prefers Arabic summaries",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Return to Chats and verify the composer is reachable.",
-      "action": {"selector": {"label": "Chats", "visible": true}},
-      "expect": {"element": {"selector": {"label": "Voice", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "selector": {
+          "label": "Chats",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Open idle Live Voice from the composer.",
-      "action": {"selector": {"label": "Voice", "visible": true}},
-      "expect": {"element": {"selector": {"label": "Start voice", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "selector": {
+          "label": "Voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Start voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Capture the iPhone idle voice layout.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     }
   ]
 }

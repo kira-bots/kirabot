@@ -60,6 +60,11 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(projects.core.testing)
         }
+        getByName("desktopTest").dependencies {
+            // Compose UI tests of the real app shell (Issue #37).
+            implementation(libs.compose.ui.test)
+            implementation(compose.desktop.currentOs)
+        }
     }
 }
 

@@ -1,0 +1,590 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the chat organize workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Start the chat organize workflow from a fresh app shell.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type the first prompt.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Plan the organize test",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send it and wait for the assistant reply row.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Send it and wait for the assistant reply row.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Wait for the reply to finish.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 25000
+        }
+      }
+    },
+    {
+      "summary": "Open the chat options.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The untitled chat was named after its first prompt.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.title",
+            "text": "Plan the organize test"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type a new name.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Organize evidence",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.actions.title"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.rename",
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.rename"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Rename the chat; the button disables once the name is saved.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.rename",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.rename",
+            "enabled": false
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Pin the chat.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.pin",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Unpin chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Copy the chat as Markdown.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.export.md",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.copied",
+            "text_contains": "Markdown"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Copy the chat as JSON.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.export.json",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.copied",
+            "text_contains": "JSON"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the chat options after rename, pin and export.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the options sheet.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "back"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart the app.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Restart the app.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the chat options after the restart.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The new name survived the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.title",
+            "text": "Organize evidence"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The pin survived the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Unpin chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Move the chat to the trash; the sheet closes.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.trash",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the chat options for the next chat.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The trashed chat is listed in the trash.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Organize evidence",
+            "within": {
+              "resource_id": "chat.actions.sheet"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask to delete it permanently.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.trash.0.delete",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.trash.0.warning"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the permanent-delete warning.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Confirm the permanent delete; the chat is gone from the trash.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.trash.0.confirm",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Organize evidence",
+            "within": {
+              "resource_id": "chat.actions.sheet"
+            }
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Archive the open chat; the sheet closes.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions.archive",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the chat options again.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.actions",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The archived chat offers Restore.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.archived.0.restore"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restore it; the archive is empty again.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.archived.0.restore",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.archived.0.restore"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the options after restore.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

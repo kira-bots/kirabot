@@ -23,10 +23,19 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
-import dev.kira.ui.designsystem.i18n.KiraLanguage
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.all
+import dev.kira.ui.designsystem.resources.chat_role_kira
+import dev.kira.ui.designsystem.resources.chat_role_you
+import dev.kira.ui.designsystem.resources.clear
+import dev.kira.ui.designsystem.resources.conversation
+import dev.kira.ui.designsystem.resources.find_past_messages_and_attachments_in
+import dev.kira.ui.designsystem.resources.search_your_history
+import dev.kira.ui.designsystem.resources.try_another_keyword_or_clear_the
+import dev.kira.ui.designsystem.resources.with_files
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class SearchHitUi(
@@ -56,7 +65,6 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
-    val isAr = LocalKiraLanguage.current == KiraLanguage.AR
     Box(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
@@ -78,7 +86,7 @@ fun SearchScreen(
                     {
                         KiraCircleIconButton(
                             icon = KiraIconKind.CLOSE,
-                            contentDescriptionText = if (isAr) "مسح" else "Clear",
+                            contentDescriptionText = stringResource(Res.string.clear),
                             onClick = { onQueryChange("") },
                             sizeDp = 28,
                             modifier = Modifier.testTag("search.clear"),
@@ -91,27 +99,23 @@ fun SearchScreen(
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { KiraChip(if (isAr) "الكل" else "All", state.roleFilter == null, { onRoleFilterChange(null) }) }
-                item { KiraChip(if (isAr) "أنت" else "You", state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                item { KiraChip(if (isAr) "كيرا" else "Kira", state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
-                item { KiraChip(if (isAr) "بمرفقات" else "With files", state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
+                item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
+                item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
             }
 
             if (state.hits.isEmpty()) {
                 KiraEmptyState(
                     title = if (state.query.isBlank()) {
-                        if (isAr) "ابحث في سجل محادثاتك" else "Search your history"
+                        stringResource(Res.string.search_your_history)
                     } else {
                         strings.noResults
                     },
                     subtitle = if (state.query.isBlank()) {
-                        if (isAr) {
-                            "ابحث في الرسائل والمرفقات بالعربية أو الإنجليزية — يعمل محلياً بخصوصية تامة."
-                        } else {
-                            "Find past messages and attachments in English or Arabic — runs privately on your device."
-                        }
+                        stringResource(Res.string.find_past_messages_and_attachments_in)
                     } else {
-                        if (isAr) "جرّب كلمة أخرى أو أزل الفلتر النشط." else "Try another keyword or clear the active filter."
+                        stringResource(Res.string.try_another_keyword_or_clear_the)
                     },
                     icon = KiraIconKind.SEARCH,
                     modifier = Modifier.testTag("search.empty"),
@@ -122,7 +126,7 @@ fun SearchScreen(
                 ) {
                     itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
                         KiraListRow(
-                            title = hit.chatTitle.ifBlank { if (isAr) "محادثة" else "Conversation" },
+                            title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
                             subtitle = hit.snippet,
                             leadingIcon = KiraIconKind.CHAT,
                             trailingText = hit.roleLabel,

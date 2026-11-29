@@ -1,0 +1,710 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the model picker workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider setup form.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider list. iOS shows it as a native menu, so items are matched by their labels.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "OpenAI-compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose an OpenAI-compatible provider.",
+      "action": {
+        "selector": {
+          "label": "OpenAI-compatible"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Point the provider at the picker fixture.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:8766/v1",
+          "replace": false,
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Use the fixture's first chat model as the account's main model.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-fixture-alpha",
+          "replace": false,
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Save the provider and confirm Settings lists its model.",
+      "action": {
+        "selector": {
+          "resource_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "kira-fixture-alpha",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Chats menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "New chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "label": "New chat"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The chat header shows the model chip in Auto mode.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: Auto"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The unconfigured OpenAI section offers provider setup.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.configure.openai"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the picker with provider sections.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Search the picker for the fixture models.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-fixture",
+          "replace": false,
+          "selector": {
+            "resource_id": "picker.search"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Discovery lists the fixture's second chat model.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-beta",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-beta",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      }
+    },
+    {
+      "summary": "The configured main model is listed too.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-alpha",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "While searching, unrelated provider sections with no match are hidden.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.section.openai"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 3000
+      }
+    },
+    {
+      "summary": "The embedding model from the same list is filtered out.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "text-embedding-fixture",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "summary": "Search hides other providers' catalog models.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "gpt-",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "summary": "Capture the search results.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing a model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.kira-fixture-beta",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose the discovered model for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.kira-fixture-beta",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat header now names the manual model.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: kira-fixture-beta"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask a question in this chat.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Which model answers this chat?",
+          "replace": false,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send it and wait for the manual model's reply.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Send it and wait for the manual model's reply.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Reply from kira-fixture-beta"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reply from kira-fixture-beta"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The reply says which route answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the manual reply with its route label.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Visit Settings to leave the chat. iOS shows it as a native menu, so items are matched by their labels.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The manual choice survives navigation.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: kira-fixture-beta"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart the app.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Wait: Restart the app.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Change model"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Change model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The manual choice survives a restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: kira-fixture-beta"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The earlier reply is still in the restored chat.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reply from kira-fixture-beta"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the picker again.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch this chat back to Auto.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.auto",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The chat header shows Auto again.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: Auto"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the chat back in Auto mode.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

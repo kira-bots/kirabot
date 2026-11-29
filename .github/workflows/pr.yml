@@ -32,6 +32,8 @@ jobs:
           persist-credentials: false
       - name: Workflow policy
         run: python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
+      - name: UI flow schema (ui-test-actions v4.3.2 replay rules)
+        run: python3 testing/ci/check-ui-flows.py --self-test && python3 testing/ci/check-ui-flows.py
       - name: actionlint
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
@@ -84,6 +86,14 @@ jobs:
           cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - name: Build and check
         run: ./gradlew build checkAll --continue
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        # JUnit XML per test class, so a green run can be checked for which tests ran.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jvm-test-results
+          path: "**/build/test-results/**/*.xml"
+          retention-days: 14
       - name: Upload reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

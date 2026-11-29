@@ -16,8 +16,8 @@ class ChatScreenStateTest {
             chats = listOf(ChatListItemUi("c1", "Cairo trip", "Personal", pinned = true)),
             activeChatId = "c1",
             messages = listOf(
-                ChatMessageUi("m1", "You", isUser = true, text = "Hello"),
-                ChatMessageUi("m2", "Kira", isUser = false, text = "Hi!", citations = listOf("[m:1]")),
+                ChatMessageUi("m1", isUser = true, text = "Hello"),
+                ChatMessageUi("m2", isUser = false, text = "Hi!", citations = listOf("[m:1]")),
             ),
             streaming = true,
         )

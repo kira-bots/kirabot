@@ -53,6 +53,15 @@ class ConversationManagementTest {
             assertTrue("# SQLite notes" in mdExport)
             assertTrue("SQLite WAL checkpoints are durable" in mdExport)
 
+            // Delete-permanently only works from the trash and removes just that chat (C-04).
+            val other = (mgmt.createChat(spaceId, "Scratch") as Outcome.Success).value
+            store.messages.insertUserMessage(other.id.value, "c2", "scratch note about durable caches")
+            assertEquals(false, (mgmt.deleteTrashedNow(spaceId, other.id) as Outcome.Success).value, "an active chat is not deleted")
+            assertIs<Outcome.Success<Unit>>(mgmt.trash(spaceId, other.id))
+            assertEquals(true, (mgmt.deleteTrashedNow(spaceId, other.id) as Outcome.Success).value)
+            assertEquals(null, store.chats.get(other.id.value))
+            assertEquals(1, store.search.search(SearchQuery(spaceId.value, "durable")).size, "the other chat is untouched")
+
             // Trash -> advance 31 days -> purge removes chat, messages and FTS index rows
             assertIs<Outcome.Success<Unit>>(mgmt.trash(spaceId, chat.id))
             now += 31L * 86_400_000L

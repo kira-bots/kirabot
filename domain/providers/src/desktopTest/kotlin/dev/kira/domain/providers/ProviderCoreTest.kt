@@ -151,10 +151,12 @@ class ProviderCoreTest {
             assertIs<Outcome.Success<ResolvedRoute>>(explicit)
             assertEquals(rFast.id, explicit.value.route.id)
 
-            // 2. Explicit choice skipped if it lacks required capabilities (local has tools=false)
-            val fallbackFromExplicit = selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true), explicitRouteId = rLocal.id)
-            assertIs<Outcome.Success<ResolvedRoute>>(fallbackFromExplicit)
-            assertEquals(rMain.id, fallbackFromExplicit.value.route.id)
+            // 2. An explicit choice that lacks required capabilities is never silently replaced (local has tools=false)
+            val noSilentReroute = selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true), explicitRouteId = rLocal.id)
+            assertIs<Outcome.Failure>(noSilentReroute)
+            assertTrue(RouteSelector.isSelectedRouteUnavailable(noSilentReroute.error))
+            // Without the explicit choice, routing still picks the main route.
+            assertEquals(rMain.id, (selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true)) as Outcome.Success).value.route.id)
 
             // 3. Audio-in requirement filters out gpt-4.1 (audioIn=false) and picks gemini-2.5-flash (audioIn=true)
             val audioRoute = selector.select(ModelRole.MAIN, CapabilityRequirements(audioIn = true))

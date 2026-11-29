@@ -24,7 +24,7 @@
       }
     },
     {
-      "summary": "Open the app menu.",
+      "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
           "resource_id": "shell.more",
@@ -34,7 +34,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.settings"
+            "label": "Settings"
           },
           "state": "present"
         },
@@ -45,8 +45,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "resource_id": "nav.settings",
-          "visible": true
+          "label": "Settings"
         }
       },
       "expect": {
@@ -195,7 +194,7 @@
       }
     },
     {
-      "summary": "Open the Chats menu.",
+      "summary": "Open the Chats menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
           "resource_id": "shell.more",
@@ -205,7 +204,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "menu.new-chat"
+            "label": "New chat"
           },
           "state": "present"
         },
@@ -216,8 +215,7 @@
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "resource_id": "menu.new-chat",
-          "visible": true
+          "label": "New chat"
         }
       },
       "expect": {
@@ -516,7 +514,7 @@
       }
     },
     {
-      "summary": "Visit Settings to leave the chat.",
+      "summary": "Visit Settings to leave the chat. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
           "resource_id": "shell.more",
@@ -526,7 +524,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.settings"
+            "label": "Settings"
           },
           "state": "present"
         },
@@ -537,8 +535,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "resource_id": "nav.settings",
-          "visible": true
+          "label": "Settings"
         }
       },
       "expect": {

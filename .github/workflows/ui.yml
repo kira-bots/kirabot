@@ -32,7 +32,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 92b60e169c5a5b4919c57cc5f83b00e5992e9167 # ui-test-actions v4.2.0
+  UI_HARNESS_REF: adf005cbd7adb3c150e1eaa326b145e4aa85d939 # ui-test-actions v4.3.0
 
 jobs:
   android:
@@ -75,7 +75,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@92b60e169c5a5b4919c57cc5f83b00e5992e9167 # v4.2.0
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
           target: android
           device: emulator-5554
@@ -92,6 +92,11 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Capture Android crash diagnostics
+        if: ${{ failure() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
+          adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -162,7 +167,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@92b60e169c5a5b4919c57cc5f83b00e5992e9167 # v4.2.0
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -175,11 +180,6 @@ jobs:
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
             xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
             sleep 3
-            osascript -e 'tell application "System Events" to if exists process "UserNotificationCenter" then tell process "UserNotificationCenter" to repeat with w in windows
-              try
-                click button "Allow" of w
-              end try
-            end repeat' 2>/dev/null || true
             open -a Simulator || true
           ready: xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest'
       - name: Check the observer result
@@ -255,7 +255,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe "testing/ui-workflows/${{ matrix.target }}/smoke.yaml"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@92b60e169c5a5b4919c57cc5f83b00e5992e9167 # v4.2.0
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
           target: ${{ matrix.target }}
           transport: local

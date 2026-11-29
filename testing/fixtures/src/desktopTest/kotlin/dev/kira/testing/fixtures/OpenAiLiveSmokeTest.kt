@@ -174,17 +174,13 @@ class OpenAiLiveSmokeTest {
                         }
                     }
 
-                    // 4. The app's real context-planner schema (Issue #19), with the planner's own limits
-                    // (ContextPlanner: 300 output tokens, temperature 0 unless the route is a reasoning model).
+                    // 4. The app's real context-planner request (Issues #19 & #34).
                     val plan = adapter.stream(
-                        InferenceRequest(
+                        ContextPlanner.buildRequest(
                             route = route,
                             account = account,
-                            systemPrompt = "Decide what context is needed to answer the user message. Return JSON matching the schema only.",
-                            messages = userText("What did I tell you about my sister's birthday last week?"),
-                            maxOutputTokens = 300,
-                            temperature = if (reasoning) null else 0.0,
-                            responseSchema = ResponseSchema(name = "retrieval_plan", schema = ContextPlanner.PLANNER_SCHEMA, strict = true),
+                            userMessage = "What did I tell you about my sister's birthday last week?",
+                            capabilitiesReasoning = reasoning,
                         ),
                     ).toList()
                     report.section("4. Planner structured output", plan)

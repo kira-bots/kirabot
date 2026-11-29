@@ -222,26 +222,11 @@ class ContextPlanner(
             is Outcome.Success -> p.value
         }
         val modelId = fastRoute.route.modelId
-        val isReasoning = fastRoute.capabilities.reasoning || isReasoningModelId(modelId)
-        val plannerOptions = if (isReasoning) {
-            val effort = if (modelId.lowercase().startsWith("gpt-5")) "minimal" else "low"
-            buildJsonObject {
-                put("reasoning_effort", effort)
-                put("skip_reasoning_summary", true)
-            }
-        } else {
-            JsonObject(emptyMap())
-        }
-        val req = InferenceRequest(
+        val req = buildRequest(
             route = fastRoute.route,
             account = fastRoute.account,
-            systemPrompt = PLANNER_SYSTEM_PROMPT,
-            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userMessage)))),
-            tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
-            maxOutputTokens = if (isReasoning) REASONING_PLANNER_MAX_TOKENS else STANDARD_PLANNER_MAX_TOKENS,
-            temperature = if (isReasoning) null else 0.0,
-            responseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
-            options = plannerOptions,
+            userMessage = userMessage,
+            capabilitiesReasoning = fastRoute.capabilities.reasoning,
         )
         val out = StringBuilder()
         var failureDetail: String? = null
@@ -280,6 +265,36 @@ class ContextPlanner(
     companion object {
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
+
+        /** Builds the exact [InferenceRequest] used by [ContextPlanner] (shared by live smoke probes, Issue #34). */
+        fun buildRequest(
+            route: dev.kira.domain.providers.ProviderRoute,
+            account: dev.kira.domain.providers.ProviderAccount,
+            userMessage: String,
+            capabilitiesReasoning: Boolean = false,
+        ): InferenceRequest {
+            val isReasoning = capabilitiesReasoning || isReasoningModelId(route.modelId)
+            val plannerOptions = if (isReasoning) {
+                val effort = if (route.modelId.lowercase().startsWith("gpt-5")) "minimal" else "low"
+                buildJsonObject {
+                    put("reasoning_effort", effort)
+                    put("skip_reasoning_summary", true)
+                }
+            } else {
+                JsonObject(emptyMap())
+            }
+            return InferenceRequest(
+                route = route,
+                account = account,
+                systemPrompt = PLANNER_SYSTEM_PROMPT,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userMessage)))),
+                tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
+                maxOutputTokens = if (isReasoning) REASONING_PLANNER_MAX_TOKENS else STANDARD_PLANNER_MAX_TOKENS,
+                temperature = if (isReasoning) null else 0.0,
+                responseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
+                options = plannerOptions,
+            )
+        }
 
         internal fun isReasoningModelId(modelId: String): Boolean {
             val id = modelId.lowercase()

@@ -235,8 +235,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "label_contains": "Auto"
+            "label_contains": "Model: Auto"
           },
           "state": "present"
         },
@@ -247,8 +246,7 @@
       "summary": "Open the model picker from the chat header.",
       "action": {
         "selector": {
-          "resource_id": "chat.model",
-          "visible": true
+          "label_contains": "Change model"
         }
       },
       "expect": {
@@ -438,8 +436,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "label_contains": "kira-fixture-beta"
+            "label_contains": "Model: kira-fixture-beta"
           },
           "state": "present"
         },
@@ -592,8 +589,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "label_contains": "kira-fixture-beta"
+            "label_contains": "Model: kira-fixture-beta"
           },
           "state": "present"
         },
@@ -616,8 +612,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.model",
-            "visible": true
+            "label_contains": "Change model"
           },
           "state": "present",
           "timeout_ms": 15000
@@ -626,8 +621,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "visible": true
+            "label_contains": "Change model"
           },
           "state": "present"
         },
@@ -639,8 +633,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "label_contains": "kira-fixture-beta"
+            "label_contains": "Model: kira-fixture-beta"
           },
           "state": "present"
         },
@@ -663,8 +656,7 @@
       "summary": "Open the picker again.",
       "action": {
         "selector": {
-          "resource_id": "chat.model",
-          "visible": true
+          "label_contains": "Change model"
         }
       },
       "expect": {
@@ -718,8 +710,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.model",
-            "label_contains": "Auto"
+            "label_contains": "Model: Auto"
           },
           "state": "present"
         },

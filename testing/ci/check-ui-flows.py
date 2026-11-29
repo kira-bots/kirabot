@@ -10,6 +10,8 @@ simulator run. This mirrors the rules of the pinned release (workflow.py and exp
   `element.assert` command, not expectation states.
 - A step without an action needs an expectation.
 - `element.wait` command timeouts are 100..30000.
+- A replayed selector click must not use `index`: replay requires exactly one match and ignores it
+  (ui-test-actions#39). Use an `element.click` command step, which honours `index`.
 
 Run with --self-test to check the checker.
 """
@@ -100,6 +102,9 @@ def flow_errors(flow, name):
             continue
         if "selector" in action and set(action) == {"selector"}:
             errors += selector_errors(action["selector"], f"{where}.action.selector")
+            if "index" in action["selector"]:
+                errors.append(f"{where}.action.selector: replayed clicks ignore 'index' (ui-test-actions#39); "
+                              "use a command element.click step instead")
         elif "command" in action:
             params = action.get("params", {})
             for key in ("selector", "container_selector"):
@@ -126,9 +131,10 @@ def self_test():
         {"expect": {"element": {"selector": {"resource_id": "a"}, "state": "selected"}, "timeout_ms": 15000}},
         {"summary": "no expect"},
         {"action": {"selector": {"color": "red"}}},
+        {"action": {"selector": {"label": "Set up", "index": 0}}},
     ]}
     errs = flow_errors(bad, "bad")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "ui-test-actions#39"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

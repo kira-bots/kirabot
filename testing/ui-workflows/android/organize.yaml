@@ -229,9 +229,10 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename"
+            "resource_id": "chat.actions.rename",
+            "enabled": false
           },
-          "state": "disabled"
+          "state": "present"
         },
         "timeout_ms": 8000
       }

@@ -41,6 +41,16 @@
       }
     },
     {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
       "action": {
         "selector": {
@@ -197,6 +207,16 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -615,6 +635,16 @@
       }
     },
     {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -820,6 +850,16 @@
       }
     },
     {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1020,6 +1060,16 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {

@@ -56,6 +56,16 @@
       }
     },
     {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {

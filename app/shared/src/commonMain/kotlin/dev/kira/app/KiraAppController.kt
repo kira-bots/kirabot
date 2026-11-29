@@ -304,8 +304,11 @@ class KiraAppController(
                 }
                 rt.store.messages.transition(aruId, "sending", "complete")
 
-                activeChatId = ChatId(archChat.id)
             }
+            // Loading the sample always opens its main chat, also when an earlier run already wrote it.
+            rt.store.chats.list(sid.value, state = "active", limit = 200)
+                .firstOrNull { it.title == "KMP Architecture Review" }
+                ?.let { activeChatId = ChatId(it.id) }
 
             if (rt.memoryService.listActive(sid).isEmpty()) {
                 rt.store.memories.create(

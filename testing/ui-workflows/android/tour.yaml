@@ -5,228 +5,771 @@
   "steps": [
     {
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
-      "action": {"selector": {"resource_id": "nav.memory", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "memory.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Memory with floating blue pill active on Memory.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Select Agents in the floating cobalt pill navigation bar.",
-      "action": {"selector": {"resource_id": "nav.machines", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "machines.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.machines",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Agents Workspaces with floating blue pill active on Agents.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Select Inbox in the floating cobalt pill navigation bar.",
-      "action": {"selector": {"resource_id": "nav.inbox", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "inbox.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Inbox with floating blue pill active on Inbox.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Return to Chats via the floating navigation bar.",
-      "action": {"selector": {"resource_id": "nav.chat", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Launch Idle Live Voice from the compact composer.",
-      "action": {"selector": {"resource_id": "chat.composer.voice", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "voice.orb"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.orb"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture compact Idle Live Voice screen (no oversized empty transcript panel).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Starting Voice without a live model offers model setup.",
-      "action": {"selector": {"resource_id": "voice.start", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "voice.setup", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "voice.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.setup",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Close Idle Live Voice back to Chat Home.",
-      "action": {"selector": {"resource_id": "voice.close", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Open Search from the simplified 2-icon top bar.",
-      "action": {"selector": {"resource_id": "nav.search", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "search.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.search",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Search screen.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Return from Search to Chat Home.",
-      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Open NativeCmpKit overflow menu to access Settings.",
-      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "nav.settings"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
     },
     {
       "summary": "Open Settings from the overflow menu.",
-      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Settings screen.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Switch language to Arabic (RTL).",
-      "action": {"selector": {"resource_id": "settings.lang.1", "visible": true}}
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.1",
+          "visible": true
+        }
+      }
     },
     {
       "summary": "Return to Chat Home in Arabic RTL.",
-      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Arabic RTL Chat Home with floating cobalt pill in RTL.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Test floating nav selection in Arabic RTL by selecting Memory.",
-      "action": {"selector": {"resource_id": "nav.memory", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "memory.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Dark Arabic RTL Memory screen.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open overflow menu in Arabic RTL to restore English.",
-      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "nav.settings"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
     },
     {
       "summary": "Open Settings in Arabic RTL.",
-      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Switch language back to English.",
-      "action": {"selector": {"resource_id": "settings.lang.0", "visible": true}}
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.0",
+          "visible": true
+        }
+      }
     },
     {
       "summary": "Return to Chat Home in English.",
-      "action": {"selector": {"resource_id": "shell.back", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Open overflow menu and switch to Light mode.",
-      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "shell.theme"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.theme"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
     },
     {
       "summary": "Toggle Light theme.",
-      "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
+      "action": {
+        "selector": {
+          "resource_id": "shell.theme",
+          "visible": true
+        }
+      }
     },
     {
       "summary": "Capture Light Chat Home (Porcelain Light + Floating Cobalt Pill Nav + Dark Status Bar).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 600, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Tap first prompt shortcut chip and verify compact composer switches to Send.",
-      "action": {"selector": {"resource_id": "chat.shortcut.0", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.composer.send"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "chat.shortcut.0",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Dismiss the keyboard and verify that the navigation returns.",
-      "action": {"command": "keyboard.dismiss", "params": {}},
-      "expect": {"element": {"selector": {"resource_id": "nav.chat", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Open overflow menu and load real populated workspace data into KiraStore.",
-      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "debug.seed-populated"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "debug.seed-populated"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
     },
     {
       "summary": "Populate real encrypted KiraStore rows for populated-state verification.",
-      "action": {"selector": {"resource_id": "debug.seed-populated", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.messages"}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "selector": {
+          "resource_id": "debug.seed-populated",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Capture Populated Light Chat Thread (Markdown, Kotlin code block, attachment, citations, Arabic).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 600, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open overflow menu to switch back to Dark theme for populated Dark tour.",
-      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "shell.theme"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.theme"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
     },
     {
       "summary": "Switch to Dark theme.",
-      "action": {"selector": {"resource_id": "shell.theme", "visible": true}}
+      "action": {
+        "selector": {
+          "resource_id": "shell.theme",
+          "visible": true
+        }
+      }
     },
     {
       "summary": "Capture Populated Dark Chat Thread (Markdown + Kotlin code block + citations).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 600, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open Populated Memory screen.",
-      "action": {"selector": {"resource_id": "nav.memory", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "memory.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Populated Dark Memory screen (saved memories + pending confirmation).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open Populated Agents Workspaces screen.",
-      "action": {"selector": {"resource_id": "nav.machines", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "machines.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.machines",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Populated Dark Agents Workspaces (2 machines + 2 active threads with cited deltas).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Switch Agents sub-tab to Populated MCP Tools.",
-      "action": {"selector": {"resource_id": "agents.tab.1", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "mcp.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "agents.tab.1",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Populated Dark Agents Tools (GitHub Workspace + Allow/Ask/Deny policy chips).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Open Populated Inbox screen.",
-      "action": {"selector": {"resource_id": "nav.inbox", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "inbox.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Populated Dark Inbox (Today + reminders + activity items).",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Return to Populated Chat and open Live Voice with transcript.",
-      "action": {"selector": {"resource_id": "nav.chat", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Open Live Voice to verify expanded transcript layout when captions exist.",
-      "action": {"selector": {"resource_id": "chat.composer.voice", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "voice.captions"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.captions"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture Live Voice with populated expanded transcript.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
     },
     {
       "summary": "Close Live Voice back to Chat before Gallery workflow.",
-      "action": {"selector": {"resource_id": "voice.close", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     }
   ]
 }

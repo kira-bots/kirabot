@@ -4,7 +4,27 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Open Memory tab and verify its screen.",
+      "summary": "Start the tour from a fresh launch of the Kira shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 15000
+      }
+    },
+    {
+      "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
           "resource_id": "nav.memory",
@@ -22,7 +42,7 @@
       }
     },
     {
-      "summary": "Capture Memory screen.",
+      "summary": "Capture Dark Memory with floating blue pill active on Memory.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -32,7 +52,7 @@
       }
     },
     {
-      "summary": "Open T3 Machines tab and verify its screen.",
+      "summary": "Select Agents in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
           "resource_id": "nav.machines",
@@ -50,7 +70,7 @@
       }
     },
     {
-      "summary": "Capture T3 Machines screen.",
+      "summary": "Capture Dark Agents Workspaces with floating blue pill active on Agents.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -60,17 +80,17 @@
       }
     },
     {
-      "summary": "Open Live Voice tab and verify its orb.",
+      "summary": "Select Inbox in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.voice",
+          "resource_id": "nav.inbox",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "voice.orb"
+            "resource_id": "inbox.root"
           },
           "state": "present"
         },
@@ -78,7 +98,7 @@
       }
     },
     {
-      "summary": "Capture Live Voice screen.",
+      "summary": "Capture Dark Inbox with floating blue pill active on Inbox.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -88,7 +108,7 @@
       }
     },
     {
-      "summary": "Return to Chat tab and switch to Light mode.",
+      "summary": "Return to Chats via the floating navigation bar.",
       "action": {
         "selector": {
           "resource_id": "nav.chat",
@@ -106,16 +126,25 @@
       }
     },
     {
-      "summary": "Toggle Light theme.",
+      "summary": "Launch Idle Live Voice from the compact composer.",
       "action": {
         "selector": {
-          "resource_id": "shell.theme",
+          "resource_id": "chat.composer.voice",
           "visible": true
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.orb"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
-      "summary": "Capture Light theme Chat screen.",
+      "summary": "Capture compact Idle Live Voice screen (no oversized empty transcript panel).",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -125,12 +154,86 @@
       }
     },
     {
-      "summary": "Toggle back to Dark theme.",
+      "summary": "Starting Voice without a live model offers model setup.",
       "action": {
         "selector": {
-          "resource_id": "shell.theme",
+          "resource_id": "voice.start",
           "visible": true
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.setup",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close Idle Live Voice back to Chat Home.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Search from the simplified 2-icon top bar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.search",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture Dark Search screen.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return from Search to Chat Home.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     }
   ]

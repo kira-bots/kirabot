@@ -254,7 +254,6 @@
     <string name="server_base_url">Server base URL</string>
     <string name="session_ended">Session ended</string>
     <string name="set_up_live_voice">Set up live voice</string>
-    <string name="settings_backup_ready">Backup ready: %1$d chats, %2$d memories, %3$d notes</string>
     <string name="settings_connect_a_model_provider">Connect a model provider</string>
     <string name="settings_diagnostics_failed">Couldn't prepare diagnostics. Try again.</string>
     <string name="settings_diagnostics_ready">Redacted diagnostics ready (%1$d chars)</string>
@@ -314,4 +313,15 @@
     <string name="workspace_overview">Workspace overview</string>
     <string name="your_api_key_is_stored_in">Your API key is stored in the device keychain.</string>
     <string name="your_schedule_is_clear_today">Your schedule is clear today.</string>
+    <string name="settings_backup_exported">Encrypted backup saved on this device: %1$d chats, %2$d memories, %3$d notes (%4$d KB)</string>
+    <string name="settings_backup_restored">Backup restored: %1$d chats, %2$d memories, %3$d notes. %4$d connections must sign in again.</string>
+    <string name="settings_backup_short_passphrase">Use a passphrase of at least 8 characters.</string>
+    <string name="settings_backup_wrong_passphrase">Wrong passphrase or damaged backup. Nothing was changed.</string>
+    <string name="settings_backup_none">There is no backup on this device yet.</string>
+    <string name="settings_backup_failed">The backup didn't complete. Nothing was changed.</string>
+    <string name="backup_sheet_body">Kira encrypts the backup with your passphrase and keeps it on this device. The passphrase can't be recovered, so keep it safe.</string>
+    <string name="backup_passphrase_hint">Passphrase (8 characters or more)</string>
+    <string name="backup_export">Make encrypted backup</string>
+    <string name="backup_restore">Restore this device's backup</string>
+    <string name="backup_restore_note">Restoring adds the backup's records and keeps what is already here. Restored MCP servers and T3 machines stay off until you sign in again.</string>
 </resources>

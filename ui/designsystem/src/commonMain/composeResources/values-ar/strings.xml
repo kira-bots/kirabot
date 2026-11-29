@@ -254,7 +254,6 @@
     <string name="server_base_url">عنوان الخادم الأساسي</string>
     <string name="session_ended">انتهت الجلسة</string>
     <string name="set_up_live_voice">إعداد الصوت المباشر</string>
-    <string name="settings_backup_ready">النسخة الاحتياطية جاهزة: %1$d محادثات، %2$d ذكريات، %3$d ملاحظات</string>
     <string name="settings_connect_a_model_provider">اربط مزوّد نموذج</string>
     <string name="settings_diagnostics_failed">تعذّر تجهيز التشخيصات. حاول مجدداً.</string>
     <string name="settings_diagnostics_ready">التشخيصات المنقّحة جاهزة (%1$d حرفاً)</string>
@@ -314,4 +313,15 @@
     <string name="workspace_overview">مساحة العمل</string>
     <string name="your_api_key_is_stored_in">يُحفظ مفتاح الواجهة في مخزن مفاتيح الجهاز.</string>
     <string name="your_schedule_is_clear_today">جدولك فارغ اليوم.</string>
+    <string name="settings_backup_exported">حُفظت نسخة احتياطية مشفّرة على هذا الجهاز: %1$d محادثة، %2$d ذكرى، %3$d ملاحظة (%4$d ك.ب)</string>
+    <string name="settings_backup_restored">استُعيدت النسخة الاحتياطية: %1$d محادثة، %2$d ذكرى، %3$d ملاحظة. يجب إعادة تسجيل الدخول في %4$d اتصال.</string>
+    <string name="settings_backup_short_passphrase">استخدم عبارة مرور من 8 أحرف على الأقل.</string>
+    <string name="settings_backup_wrong_passphrase">عبارة المرور غير صحيحة أو النسخة الاحتياطية تالفة. لم يتغيّر شيء.</string>
+    <string name="settings_backup_none">لا توجد نسخة احتياطية على هذا الجهاز بعد.</string>
+    <string name="settings_backup_failed">لم تكتمل النسخة الاحتياطية. لم يتغيّر شيء.</string>
+    <string name="backup_sheet_body">يشفّر Kira النسخة الاحتياطية بعبارة المرور ويحفظها على هذا الجهاز. لا يمكن استرجاع عبارة المرور، فاحتفظ بها في مكان آمن.</string>
+    <string name="backup_passphrase_hint">عبارة المرور (8 أحرف أو أكثر)</string>
+    <string name="backup_export">إنشاء نسخة احتياطية مشفّرة</string>
+    <string name="backup_restore">استعادة النسخة الاحتياطية لهذا الجهاز</string>
+    <string name="backup_restore_note">تضيف الاستعادة سجلات النسخة الاحتياطية وتُبقي ما هو موجود. تبقى خوادم MCP وأجهزة T3 المستعادة متوقفة حتى تسجّل الدخول من جديد.</string>
 </resources>

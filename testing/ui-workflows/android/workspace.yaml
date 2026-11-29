@@ -182,6 +182,165 @@
       }
     },
     {
+      "summary": "Open the app menu (make a backup).",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the backup action into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.backup"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open the encrypted backup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup.passphrase"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type the backup passphrase.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-ui-backup-2026",
+          "replace": true,
+          "selector": {
+            "resource_id": "settings.backup.passphrase"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Make the encrypted backup (Argon2id key derivation can take a few seconds on the emulator).",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.export"
+        }
+      }
+    },
+    {
+      "summary": "The sheet reports the encrypted backup saved on this device.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Encrypted backup saved on this device"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Encrypted backup saved on this device"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the backup result.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the backup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.close"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
@@ -424,7 +583,7 @@
       }
     },
     {
-      "summary": "Open the app menu.",
+      "summary": "Open the app menu (wrong passphrase).",
       "action": {
         "selector": {
           "resource_id": "shell.more",
@@ -471,7 +630,7 @@
       }
     },
     {
-      "summary": "Take a backup snapshot; the status reports the stored chats, memories and notes.",
+      "summary": "Open the encrypted backup sheet.",
       "action": {
         "selector": {
           "resource_id": "settings.backup"
@@ -480,11 +639,363 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Backup ready:"
+            "resource_id": "settings.backup.passphrase"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type the backup passphrase.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "not-the-passphrase",
+          "replace": true,
+          "selector": {
+            "resource_id": "settings.backup.passphrase"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Restore with a wrong passphrase.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.restore"
+        }
+      }
+    },
+    {
+      "summary": "The restore is refused with a clear reason, never shown as success.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Wrong passphrase or damaged backup"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Wrong passphrase or damaged backup"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "No success message is shown.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Backup restored:"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the backup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.close"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory after the refused restore.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The refused restore changed nothing: the forgotten memory is still gone.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the app menu (restore).",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the backup action into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.backup"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open the encrypted backup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup.passphrase"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type the backup passphrase.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-ui-backup-2026",
+          "replace": true,
+          "selector": {
+            "resource_id": "settings.backup.passphrase"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Restore with the right passphrase.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.restore"
+        }
+      }
+    },
+    {
+      "summary": "The sheet reports what was restored.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Backup restored:"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Backup restored:"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Close the backup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.backup.close"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory after the restore.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The restore brought the forgotten memory back from the encrypted backup.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture Memory after the restore.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open the app menu (diagnostics).",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {

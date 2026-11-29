@@ -43,7 +43,9 @@ import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
+import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.EgressRowUi
+import dev.kira.ui.settings.MIN_BACKUP_PASSPHRASE
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
@@ -903,13 +905,52 @@ class KiraAppController(
         _ui.update { it.copy(settings = it.settings.copy(status = status)) }
     }
 
-    fun exportBackupNotice() {
+    /** Encrypts the store with [passphrase] and keeps the archive on this device (AT-BACKUP-01). */
+    fun exportEncryptedBackup(passphrase: String) {
         val rt = runtime ?: return
         scope.launch {
-            val snap = rt.store.backups.captureSnapshot()
-            val status = SettingsStatus.BackupReady(snap.chats.size, snap.memories.size, snap.notes.size)
+            val status = when (val out = rt.backupVault.export(passphrase)) {
+                is Outcome.Success -> SettingsStatus.BackupExported(
+                    chats = out.value.chats,
+                    memories = out.value.memories,
+                    notes = out.value.notes,
+                    kilobytes = (out.value.bytes + 1023) / 1024,
+                )
+                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+            }
+            _ui.update { it.copy(settings = it.settings.copy(status = status, backupAvailable = rt.backupVault.hasBackup())) }
+        }
+    }
+
+    /**
+     * Restores the device's backup. A wrong passphrase or damaged archive fails before any write, so the store is
+     * unchanged and the reason is shown, never a success (#37).
+     */
+    fun restoreEncryptedBackup(passphrase: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            val status = when (val out = rt.backupVault.restore(passphrase)) {
+                is Outcome.Success -> SettingsStatus.BackupRestored(
+                    chats = out.value.chatsRestored,
+                    memories = out.value.memoriesRestored,
+                    notes = out.value.notesRestored,
+                    quarantined = out.value.mcpServersQuarantined + out.value.t3MachinesQuarantined,
+                )
+                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+            }
+            if (status is SettingsStatus.BackupRestored) {
+                rt.syncAllDestinations()
+                refreshAll()
+            }
             _ui.update { it.copy(settings = it.settings.copy(status = status)) }
         }
+    }
+
+    private fun backupFailure(error: KiraError, passphrase: String): BackupFailure = when {
+        error is KiraError.Storage && error.detail == LocalBackupVault.NO_BACKUP -> BackupFailure.NO_BACKUP
+        error is KiraError.InvalidRequest && passphrase.length < MIN_BACKUP_PASSPHRASE -> BackupFailure.SHORT_PASSPHRASE
+        error is KiraError.Auth -> BackupFailure.WRONG_PASSPHRASE
+        else -> BackupFailure.FAILED
     }
 
     suspend fun refreshAll() {
@@ -1056,6 +1097,7 @@ class KiraAppController(
                     appLockEnabled = appLockEnabled,
                     quietHoursEnabled = quietPolicy.enabled,
                     egressLog = egressRows,
+                    backupAvailable = rt.backupVault.hasBackup(),
                 ),
             )
         }

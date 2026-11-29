@@ -38,9 +38,6 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
-import dev.kira.ui.designsystem.resources.settings_backup_ready
-import dev.kira.ui.designsystem.resources.settings_diagnostics_failed
-import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
 import dev.kira.ui.designsystem.resources.app_lock
 import dev.kira.ui.designsystem.resources.create_a_redacted_troubleshooting_report_wit
 import dev.kira.ui.designsystem.resources.dark_appearance
@@ -79,7 +76,11 @@ sealed interface SettingsStatus {
 
     data object DiagnosticsFailed : SettingsStatus
 
-    data class BackupReady(val chats: Int, val memories: Int, val notes: Int) : SettingsStatus
+    data class BackupExported(val chats: Int, val memories: Int, val notes: Int, val kilobytes: Int) : SettingsStatus
+
+    data class BackupRestored(val chats: Int, val memories: Int, val notes: Int, val quarantined: Int) : SettingsStatus
+
+    data class BackupFailed(val reason: BackupFailure) : SettingsStatus
 }
 
 @Immutable
@@ -91,6 +92,8 @@ data class SettingsScreenState(
     val egressLog: List<EgressRowUi> = emptyList(),
     val status: SettingsStatus? = null,
     val activeModel: String? = null,
+    /** True once this device holds an encrypted backup that can be restored. */
+    val backupAvailable: Boolean = false,
 )
 
 /**
@@ -103,7 +106,8 @@ fun SettingsScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleQuietHours: (Boolean) -> Unit,
-    onExportBackup: () -> Unit,
+    onExportBackup: (passphrase: String) -> Unit,
+    onRestoreBackup: (passphrase: String) -> Unit,
     onExportDiagnostics: () -> Unit,
     onOpenMcp: () -> Unit,
     onOpenGallery: () -> Unit,
@@ -115,6 +119,7 @@ fun SettingsScreen(
     val lang = LocalKiraLanguage.current
     val colors = Kira.colors
     var showModelSetup by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize().testTag("settings.root"),
@@ -136,14 +141,7 @@ fun SettingsScreen(
 
             state.status?.let { status ->
                 item {
-                    val (text, tone) = when (status) {
-                        is SettingsStatus.DiagnosticsReady ->
-                            stringResource(Res.string.settings_diagnostics_ready, status.characters) to KiraPillTone.SUCCESS
-                        SettingsStatus.DiagnosticsFailed -> stringResource(Res.string.settings_diagnostics_failed) to KiraPillTone.DANGER
-                        is SettingsStatus.BackupReady ->
-                            stringResource(Res.string.settings_backup_ready, status.chats, status.memories, status.notes) to KiraPillTone.SUCCESS
-                    }
-                    KiraStatusPill(text, tone = tone, showDot = true, modifier = Modifier.testTag("settings.status"))
+                    SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
                 }
             }
 
@@ -229,7 +227,7 @@ fun SettingsScreen(
                             subtitle = stringResource(Res.string.export_an_encrypted_snapshot_of_your),
                             leadingIcon = KiraIconKind.LOCK,
                             showChevron = true,
-                            onClick = onExportBackup,
+                            onClick = { showBackup = true },
                             modifier = Modifier.testTag("settings.backup"),
                         )
                         KiraDivider()
@@ -307,6 +305,15 @@ fun SettingsScreen(
     }
     if (showModelSetup) {
         ModelSetupSheet(onSave = onSaveModel, onDismiss = { showModelSetup = false })
+    }
+    if (showBackup) {
+        BackupSheet(
+            status = state.status,
+            backupAvailable = state.backupAvailable,
+            onExport = onExportBackup,
+            onRestore = onRestoreBackup,
+            onDismiss = { showBackup = false },
+        )
     }
 }
 

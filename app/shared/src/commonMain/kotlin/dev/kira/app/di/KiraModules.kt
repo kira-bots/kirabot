@@ -1,5 +1,6 @@
 package dev.kira.app.di
 
+import dev.kira.app.LocalBackupVault
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.AttachmentStore
@@ -177,7 +178,11 @@ class KiraRuntime(
     val backgroundScheduler: BackgroundSchedulerPort,
     val shareIntake: ShareIntakeBridge,
     val biometricAuthenticator: BiometricAuthenticator,
+    val blobs: BlobStorage,
 ) {
+    /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
+    val backupVault: LocalBackupVault by lazy { LocalBackupVault(blobs, backupService, store) }
+
     /** Chat rename, pin, archive, trash, restore, permanent delete and export (C-04, C-11). */
     val conversationManagement: ConversationManagementService by lazy { ConversationManagementService(store, clock) }
 
@@ -425,6 +430,7 @@ class KiraRuntime(
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
                 biometricAuthenticator = platform.biometricAuthenticator,
+                blobs = platform.blobs,
             )
         }
     }

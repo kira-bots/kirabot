@@ -290,7 +290,8 @@ fun KiraApp(
                                         onToggleDarkTheme = { controller?.setDarkTheme(it) },
                                         onToggleAppLock = { controller?.setAppLockEnabled(it) },
                                         onToggleQuietHours = { controller?.setQuietHoursEnabled(it) },
-                                        onExportBackup = { controller?.exportBackupNotice() },
+                                        onExportBackup = { controller?.exportEncryptedBackup(it) },
+                                        onRestoreBackup = { controller?.restoreEncryptedBackup(it) },
                                         onExportDiagnostics = { controller?.exportDiagnosticsSummary() },
                                         onOpenMcp = {
                                             agentsSubTab = 1

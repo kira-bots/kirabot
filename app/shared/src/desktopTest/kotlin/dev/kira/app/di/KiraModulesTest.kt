@@ -20,6 +20,7 @@ import dev.kira.domain.notifications.CalendarPort
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
 import dev.kira.domain.notifications.ScheduledOsNotification
+import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.EmbedRequest

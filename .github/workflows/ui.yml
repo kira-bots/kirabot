@@ -32,7 +32,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: ba613cfd496c4bac706ce012fa6f0672e6cb7890 # ui-test-actions v4.2.4
+  UI_HARNESS_REF: adf005cbd7adb3c150e1eaa326b145e4aa85d939 # ui-test-actions v4.3.0
 
 jobs:
   android:
@@ -75,7 +75,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@ba613cfd496c4bac706ce012fa6f0672e6cb7890 # v4.2.4
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
           target: android
           device: emulator-5554
@@ -191,7 +191,7 @@ jobs:
       - name: Start the observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@ba613cfd496c4bac706ce012fa6f0672e6cb7890 # v4.2.4
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -262,23 +262,50 @@ jobs:
         with:
           cache-read-only: true
       - name: Build the desktop distributable
+        env:
+          # The Linux ATK Wrapper experiment (issue #36) needs java.management; shipped builds don't include it.
+          EXTRA_MODULES: ${{ matrix.target == 'linux' && 'java.management' || '' }}
         run: |
-          ./gradlew :app:desktop:createDistributable
+          ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
+      - name: Check the packaged Java Access Bridge (Windows)
+        if: ${{ matrix.target == 'windows' }}
+        # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,
+        # or Windows assistive technology sees an empty window. No global jabswitch step is run here.
+        run: |
+          app=app/desktop/build/compose/binaries/main/app/Kira
+          grep MODULES "$app/runtime/release"
+          grep -q 'jdk.accessibility' "$app/runtime/release"
+          for f in "$app"/runtime/bin/*ccess*ridge*; do echo "$f"; done
+          test -f "$app/runtime/bin/WindowsAccessBridge-64.dll"
+          grep -n 'assistive_technologies' "$app/app/Kira.cfg"
+          if [[ -f "$USERPROFILE/.accessibility.properties" ]]; then cat "$USERPROFILE/.accessibility.properties"; else echo "no global Access Bridge setting"; fi
+      - name: Install the Java ATK Wrapper (Linux experiment)
+        if: ${{ matrix.target == 'linux' }}
+        # Issue #36: Compose doesn't support Linux accessibility. This checks whether the distro's AT-SPI bridge for
+        # javax.accessibility exposes Kira to AT-SPI anyway; the evidence's initial.tree.json shows the result.
+        continue-on-error: true
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
+          dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         env:
           UI_TARGET: ${{ matrix.target }}
-        # smoke.yaml first, then any further flows for this target (macOS has a semantic tour; Windows and
-        # Linux expose no Compose content to UIA/AT-SPI, see issue #36).
+        # smoke.yaml first, then any further flows for this target. macOS reads AX; Windows reads Compose through
+        # the Java Access Bridge (ui-test-actions v4.3.0); Linux uses the ATK Wrapper experiment (issue #36).
         run: |
           flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@ba613cfd496c4bac706ce012fa6f0672e6cb7890 # v4.2.4
+        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
+        env:
+          # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
+          UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}
         with:
           target: ${{ matrix.target }}
           transport: local
@@ -288,6 +315,12 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the Java Access Bridge tree (Windows)
+        if: ${{ !cancelled() && matrix.target == 'windows' }}
+        run: |
+          jab="$RUNNER_TEMP/kira-jab"
+          cat "$jab/probe.log" || true
+          test "$(cat "$jab/exit" 2>/dev/null)" = 0
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -299,6 +332,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-desktop.log
+            ${{ runner.temp }}/kira-desktop.log*
+            ${{ runner.temp }}/kira-jab/
             app/desktop/build/compose/logs/
           retention-days: 14

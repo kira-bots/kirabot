@@ -62,6 +62,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Lets the app retry a store open that failed while the keystore was unavailable (Issue #37).
+        KiraAppEvents.notifyResumed()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val bridge = dev.kira.app.di.currentKiraKoinOrNull()?.get<ShareIntakeBridge>() ?: return

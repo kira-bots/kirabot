@@ -23,6 +23,11 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "dev.kira.desktop.MainKt"
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            // Windows screen readers read Compose only through the Java Access Bridge, which is off by default.
+            // Turning it on for Kira's own JVM saves users a global `jabswitch -enable` step (Issue #36).
+            jvmArgs("-Djavax.accessibility.assistive_technologies=com.sun.java.accessibility.AccessBridge")
+        }
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Kira"
@@ -30,7 +35,13 @@ compose.desktop {
             description = "Kira personal assistant"
             vendor = "Kira"
             // jlink keeps only the modules Kira needs, plus what the JNA keystore and JDBC store use.
-            modules("java.sql", "jdk.unsupported", "java.naming")
+            // jdk.accessibility is the Java Access Bridge, the only way Windows screen readers can read Compose
+            // Desktop (Issue #36). The Windows build turns it on for Kira's JVM (jvmArgs above).
+            modules("java.sql", "jdk.unsupported", "java.naming", "jdk.accessibility")
+            // CI experiments only (Issue #36, Linux ATK Wrapper): extra jlink modules, comma-separated.
+            providers.gradleProperty("kira.desktop.extraModules").orNull
+                ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+                ?.let { modules(*it.toTypedArray()) }
             macOS {
                 // Placeholder identifier until the user confirms it (production-plan README, decision 7).
                 bundleID = "dev.kira.app"

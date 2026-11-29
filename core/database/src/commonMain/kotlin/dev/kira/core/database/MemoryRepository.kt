@@ -246,10 +246,19 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         query: String,
         includeSuperseded: Boolean = false,
         limit: Int = 30,
+        matchAnyTerm: Boolean = false,
     ): List<MemoryFtsHit> {
-        val tokens = SearchService.tokens(query)
-        if (tokens.isEmpty()) return emptyList()
-        val match = tokens.mapIndexed { i, t -> "\"$t\"" + if (i == tokens.lastIndex) "*" else "" }.joinToString(" ")
+        val match = if (matchAnyTerm) {
+            // Conversation retrieval (Issue #35): a natural-language message rarely contains every word of a memory,
+            // so any meaningful term may match and bm25 ranks the hits. Very short words are dropped as noise.
+            val terms = SearchService.tokens(query).filter { it.length >= MIN_ANY_TERM_LENGTH }.distinct()
+            if (terms.isEmpty()) return emptyList()
+            terms.joinToString(" OR ") { "\"$it\"" }
+        } else {
+            val tokens = SearchService.tokens(query)
+            if (tokens.isEmpty()) return emptyList()
+            tokens.mapIndexed { i, t -> "\"$t\"" + if (i == tokens.lastIndex) "*" else "" }.joinToString(" ")
+        }
         val sql = if (isolatedSpace) SEARCH_ISOLATED_SQL else SEARCH_SHARED_SQL
         return store.read {
             store.rawDriver().executeQuery(
@@ -313,6 +322,8 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
     }
 
     companion object {
+        private const val MIN_ANY_TERM_LENGTH = 3
+
         private val SEARCH_SHARED_SQL = """
             SELECT s.memory_id, bm25(memory_fts) AS score
             FROM memory_fts

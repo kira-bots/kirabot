@@ -32,9 +32,10 @@ class HybridRetriever(
         includeSuperseded: Boolean = false,
         boostTypes: Set<MemoryType> = emptySet(),
         maxResults: Int = DEFAULT_MAX_RESULTS,
+        matchAnyTerm: Boolean = false,
     ): List<RetrievedMemory> {
         val isolated = memoryService.isIsolated(spaceId)
-        val ftsHits = store.memories.searchFts(spaceId.value, isolated, query, includeSuperseded, limit = 30)
+        val ftsHits = store.memories.searchFts(spaceId.value, isolated, query, includeSuperseded, limit = 30, matchAnyTerm = matchAnyTerm)
         val visibleIds = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
             .mapTo(mutableSetOf()) { it.id }
             .apply {

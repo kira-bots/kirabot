@@ -1,5 +1,6 @@
 package dev.kira.desktop
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -13,6 +14,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
 import dev.kira.app.KiraApp
+import dev.kira.app.KiraAppEvents
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
@@ -22,6 +24,8 @@ import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
 import dev.kira.platform.keystore.DesktopSecretStores
 import dev.kira.platform.notifications.DesktopLocalNotifier
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 
 /**
@@ -67,6 +71,14 @@ fun main() {
             title = "Kira",
             state = rememberWindowState(width = 1100.dp, height = 760.dp),
         ) {
+            // Retry a store open that failed while the OS secret service was locked (Issue #37).
+            DisposableEffect(window) {
+                val focus = object : WindowAdapter() {
+                    override fun windowGainedFocus(e: WindowEvent?) = KiraAppEvents.notifyResumed()
+                }
+                window.addWindowFocusListener(focus)
+                onDispose { window.removeWindowFocusListener(focus) }
+            }
             KiraApp(showGallery = showGallery)
         }
     }

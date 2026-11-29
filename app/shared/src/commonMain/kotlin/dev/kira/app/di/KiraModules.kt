@@ -358,6 +358,8 @@ class KiraRuntime(
                 usageService = usageService,
                 budgetGuard = budgetGuard,
                 scope = scope,
+                // Without the retriever the engine never adds relevant memories to the prompt (Issue #35).
+                retriever = hybridRetriever,
             )
 
             val masterKey = (koin.get<StoreKeySource>().obtain(storeFileExists = true) as StoreKeyResult.Ready).key

@@ -28,11 +28,11 @@
       }
     },
     {
-      "summary": "The encrypted store opened: no store-failure banner is shown (keychain entitlement present).",
+      "summary": "The encrypted store opened: no error banner is shown (keychain entitlement present; issue #37 replaced the raw store status with localized copy, so this checks the banner itself).",
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Encrypted store status"
+            "resource_id": "chat.error"
           },
           "state": "absent"
         },

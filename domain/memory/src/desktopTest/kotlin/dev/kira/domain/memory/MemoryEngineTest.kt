@@ -143,6 +143,37 @@ class MemoryEngineTest {
         }
     }
 
+    @Test fun isolationFailsClosedAndRetrievalNeverCrossesIntoIsolatedSpaces() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-failclosed").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val sharedSpace = SpaceId(store.spaces.list().first().id)
+            val isolatedSpace = SpaceId(store.spaces.create("Clinic", MemoryScope.ISOLATED.wire).id)
+            val service = MemoryService(store)
+
+            // Issue #35: only a space row that says "shared" reads personal memory; unknown spaces fail closed.
+            assertFalse(MemoryIsolation.isIsolated(store, sharedSpace))
+            assertTrue(MemoryIsolation.isIsolated(store, isolatedSpace))
+            assertTrue(MemoryIsolation.isIsolated(store, SpaceId("no-such-space")))
+            assertTrue(service.isIsolated(SpaceId("no-such-space")))
+
+            val personal = (service.saveExplicit(sharedSpace, MemoryType.CONTEXT, "user", "trip", "Aswan in March", "Planning a trip to Aswan in March") as Outcome.Success).value
+            val retriever = HybridRetriever(store, service, VectorIndex(store))
+
+            val question = "When is my Aswan trip?"
+            // A full sentence needs any-term matching; the default (all terms) stays strict for the search UI.
+            assertTrue(retriever.retrieve(sharedSpace, question).isEmpty())
+            assertEquals(listOf(personal.id), retriever.retrieve(sharedSpace, question, matchAnyTerm = true).map { it.item.id })
+            assertTrue(retriever.retrieve(isolatedSpace, question, matchAnyTerm = true).isEmpty())
+            assertTrue(retriever.retrieve(SpaceId("no-such-space"), question, matchAnyTerm = true).isEmpty())
+            assertTrue(store.memories.listVisible(isolatedSpace.value, service.isIsolated(isolatedSpace), MemoryStatus.ACTIVE.wire).isEmpty())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun automaticExtractorRejectsUngroundedQuotesEscalatesSensitivityAndCanonicalizesPredicates() = runTest {
         val dir = Files.createTempDirectory("kira-mem-auto-test").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

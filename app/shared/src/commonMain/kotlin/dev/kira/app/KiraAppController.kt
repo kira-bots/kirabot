@@ -3,6 +3,8 @@ package dev.kira.app
 import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreSession
+import dev.kira.core.logging.LogLevel
+import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.EffectId
 import dev.kira.core.model.MessageId
@@ -37,6 +39,7 @@ import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +47,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
@@ -63,6 +68,8 @@ data class KiraUiSnapshot(
     val voice: VoiceScreenState = VoiceScreenState(),
     val inbox: InboxScreenState = InboxScreenState(),
     val settings: SettingsScreenState = SettingsScreenState(),
+    /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
+    val storeIssue: StoreIssue? = null,
 )
 
 /**
@@ -77,6 +84,7 @@ class KiraAppController(
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
     private var runtime: KiraRuntime? = null
+    private val startMutex = Mutex()
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
     private var activeChatId: ChatId? = null
@@ -84,15 +92,32 @@ class KiraAppController(
 
     val currentRuntime: KiraRuntime? get() = runtime
 
-    /** Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits. */
-    suspend fun start(): KiraRuntime? {
+    /**
+     * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
+     * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later
+     * successful call builds the runtime exactly once (Issue #37).
+     */
+    suspend fun start(): KiraRuntime? = startMutex.withLock { startLocked() }
+
+    /** Retries opening the store, for the Retry action on the store banner. */
+    fun retryStart(): Job = scope.launch { start() }
+
+    /** Called when the app returns to the foreground: retries a store open that failed earlier. */
+    fun onAppResumed() {
+        if (runtime == null && _ui.value.storeIssue != null) retryStart()
+    }
+
+    private suspend fun startLocked(): KiraRuntime? {
         runtime?.let { return it }
         val session = koin.get<StoreSession>()
         val opened = session.open()
         if (opened !is StoreSession.State.Ready) {
-            _ui.update { it.copy(chat = it.chat.copy(errorBanner = "Encrypted store status: $opened")) }
+            val issue = StoreIssue.from(opened) ?: StoreIssue.FAILED
+            koin.getOrNull<LogRingBuffer>()?.log(LogLevel.WARN, "store", "open failed: ${StoreIssue.diagnostic(opened)}")
+            _ui.update { it.copy(storeIssue = issue) }
             return null
         }
+        _ui.update { it.copy(storeIssue = null) }
         val rt = KiraRuntime.create(koin, opened.data.store, scope)
         runtime = rt
         rt.startup()

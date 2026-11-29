@@ -27,7 +27,7 @@
     },
     {
       "summary": "Open the native iOS alert for a memory awaiting review.",
-      "action": {"selector": {"label": "Forget", "visible": true}},
+      "action": {"selector": {"label": "Forget", "visible": true, "index": 0}},
       "expect": {"element": {"selector": {"label": "Forget this memory?", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {

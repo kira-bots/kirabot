@@ -114,8 +114,9 @@
     {
       "summary": "Set up a provider from the picker; the setup form opens.",
       "action": {
-        "command": "element.click",
+        "command": "element.perform_action",
         "params": {
+          "action": "click",
           "selector": {
             "label": "Set up provider",
             "index": 0

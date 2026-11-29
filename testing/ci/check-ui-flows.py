@@ -11,7 +11,8 @@ simulator run. This mirrors the rules of the pinned release (workflow.py and exp
 - A step without an action needs an expectation.
 - `element.wait` command timeouts are 100..30000.
 - A replayed selector click must not use `index`: replay requires exactly one match and ignores it
-  (ui-test-actions#39). Use an `element.click` command step, which honours `index`.
+  (ui-test-actions#39). Replay also refuses `element.click` commands; use `element.perform_action`
+  with `action: click`, which honours `index`.
 
 Run with --self-test to check the checker.
 """
@@ -104,12 +105,14 @@ def flow_errors(flow, name):
             errors += selector_errors(action["selector"], f"{where}.action.selector")
             if "index" in action["selector"]:
                 errors.append(f"{where}.action.selector: replayed clicks ignore 'index' (ui-test-actions#39); "
-                              "use a command element.click step instead")
+                              "use an element.perform_action click step instead")
         elif "command" in action:
             params = action.get("params", {})
             for key in ("selector", "container_selector"):
                 if key in params:
                     errors += selector_errors(params[key], f"{where}.action.params.{key}")
+            if action["command"] == "element.click":
+                errors.append(f"{where}: replay refuses element.click commands; use element.perform_action with action click")
             if action["command"] == "element.wait":
                 t = params.get("timeout_ms")
                 if t is not None and not (isinstance(t, int) and 100 <= t <= 30000):
@@ -132,9 +135,10 @@ def self_test():
         {"summary": "no expect"},
         {"action": {"selector": {"color": "red"}}},
         {"action": {"selector": {"label": "Set up", "index": 0}}},
+        {"action": {"command": "element.click", "params": {"selector": {"label": "Set up", "index": 0}}}},
     ]}
     errs = flow_errors(bad, "bad")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "ui-test-actions#39"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "ui-test-actions#39", "replay refuses element.click"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

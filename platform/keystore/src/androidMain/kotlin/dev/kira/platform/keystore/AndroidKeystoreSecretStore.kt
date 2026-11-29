@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -41,9 +42,11 @@ class AndroidKeystoreSecretStore(
     context: Context,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : SecretStore {
+    private class CachedEntry(val ciphertextSha256: ByteArray, val plaintext: ByteArray)
+
     private val directory = File(context.noBackupFilesDir, "kira-secrets")
     private val mutex = Mutex()
-    private val sessionCache = mutableMapOf<SecretRef, ByteArray>()
+    private val sessionCache = mutableMapOf<SecretRef, CachedEntry>()
 
     /** True when the wrapping key is StrongBox-backed; populated accurately on generate AND existing-key load. */
     var strongBoxBacked: Boolean = false
@@ -55,26 +58,40 @@ class AndroidKeystoreSecretStore(
         cipher.updateAAD(ref.value.encodeToByteArray())
         val sealed = cipher.doFinal(value)
         val iv = cipher.iv
+        val payload = ByteArray(2 + iv.size + sealed.size).apply {
+            this[0] = FORMAT_VERSION
+            this[1] = iv.size.toByte()
+            iv.copyInto(this, destinationOffset = 2)
+            sealed.copyInto(this, destinationOffset = 2 + iv.size)
+        }
         val file = AtomicFile(fileFor(ref))
         val out = file.startWrite()
         try {
-            out.write(byteArrayOf(FORMAT_VERSION, iv.size.toByte()))
-            out.write(iv)
-            out.write(sealed)
+            out.write(payload)
             file.finishWrite(out)
         } catch (t: Throwable) {
             file.failWrite(out)
             throw SecretStoreException(Kind.PLATFORM, "could not write secret", t)
         }
-        sessionCache.put(ref, value.copyOf())?.fill(0)
+        sessionCache.put(ref, CachedEntry(sha256(payload), value.copyOf()))?.plaintext?.fill(0)
         Unit
     }
 
     override suspend fun get(ref: SecretRef): ByteArray? = locked {
-        sessionCache[ref]?.let { return@locked it.copyOf() }
         val file = fileFor(ref)
-        if (!file.exists()) return@locked null
+        if (!file.exists()) {
+            sessionCache.remove(ref)?.plaintext?.fill(0)
+            return@locked null
+        }
         val bytes = AtomicFile(file).readFully()
+        val digest = sha256(bytes)
+        sessionCache[ref]?.let { cached ->
+            if (cached.ciphertextSha256.contentEquals(digest)) {
+                return@locked cached.plaintext.copyOf()
+            }
+            cached.plaintext.fill(0)
+            sessionCache.remove(ref)
+        }
         if (bytes.size < 2 || bytes[0] != FORMAT_VERSION) throw SecretStoreException(Kind.CORRUPTED, "unknown secret format")
         val ivLength = bytes[1].toInt()
         if (bytes.size < 2 + ivLength + TAG_BYTES) throw SecretStoreException(Kind.CORRUPTED, "truncated secret")
@@ -87,20 +104,22 @@ class AndroidKeystoreSecretStore(
         } catch (e: AEADBadTagException) {
             throw SecretStoreException(Kind.CORRUPTED, "secret failed authentication", e)
         }
-        sessionCache[ref] = plain.copyOf()
+        sessionCache[ref] = CachedEntry(digest, plain.copyOf())
         plain
     }
 
     override suspend fun delete(ref: SecretRef) = locked {
-        sessionCache.remove(ref)?.fill(0)
+        sessionCache.remove(ref)?.plaintext?.fill(0)
         AtomicFile(fileFor(ref)).delete()
     }
 
     /** Zeroes and clears all session-cached decrypted secrets (e.g. when app lock engages). */
     suspend fun clearCache() = locked {
-        sessionCache.values.forEach { it.fill(0) }
+        sessionCache.values.forEach { it.plaintext.fill(0) }
         sessionCache.clear()
     }
+
+    private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
     override suspend fun list(prefix: String): List<SecretRef> = locked {
         directory.listFiles().orEmpty()

@@ -145,7 +145,7 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
     val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { onDismiss() } }
     AdaptiveBottomSheet(
         onDismissRequest = onDismiss,
-        modifier = modifier,
+        modifier = modifier.kiraWindowSemantics(),
         adaptiveSheetState = state,
         containerColor = Kira.colors.surface,
     ) { content(close) }

@@ -43,6 +43,7 @@ import dev.kira.ui.designsystem.components.KiraSlider
 import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTimePicker
 import dev.kira.ui.designsystem.components.KiraTopBar
+import dev.kira.ui.designsystem.components.kiraWindowSemantics
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import dev.kira.ui.designsystem.theme.KiraTheme
@@ -114,7 +115,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         KiraButton("Show sheet", onClick = { open = true }, modifier = Modifier.testTag("gallery.sheet.open"))
         if (open) {
             KiraSheet(onDismiss = { open = false }, modifier = Modifier.testTag("gallery.sheet.sheet")) { close ->
-                Column(Modifier.padding(KiraSpacing.l), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                Column(Modifier.kiraWindowSemantics().padding(KiraSpacing.l), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
                     BasicText("Approve this action?", style = Kira.typography.title.copy(color = Kira.colors.onSurface))
                     KiraButton("Close", onClick = close, modifier = Modifier.testTag("gallery.sheet.close"))
                 }

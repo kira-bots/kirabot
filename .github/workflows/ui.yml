@@ -77,8 +77,9 @@ jobs:
           echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
       - name: Boot the emulator
         timeout-minutes: 12
+        run: testing/ci/android-emulator.sh 36 5554
+      - name: Configure a compact display and software keyboard
         run: |
-          testing/ci/android-emulator.sh 36 5554
           adb -s emulator-5554 shell wm size 864x1920
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
       - name: Start the loopback streaming fixture

@@ -225,7 +225,7 @@ jobs:
         if: ${{ failure() && env.UI_DEVICE != '' }}
         run: |
           xcrun simctl spawn "$UI_DEVICE" log show --last 20m --style compact \
-            --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "dev.kira.app.uitest" OR eventMessage CONTAINS[c] "missing entitlement")' \
+            --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "missing entitlement" OR eventMessage CONTAINS[c] "has neither application-identifier nor keychain-access-groups")' \
             > "$RUNNER_TEMP/ios-keychain.log" || true
       - name: Remove the bearer
         if: always()

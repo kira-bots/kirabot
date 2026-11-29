@@ -19,7 +19,7 @@
     {
       "summary": "Open Memory using its accessible tab label.",
       "action": {"selector": {"label": "Memory", "visible": true}},
-      "expect": {"element": {"selector": {"label_contains": "Prefers Arabic summaries", "visible": true}, "state": "present"}, "timeout_ms": 15000}
+      "expect": {"element": {"selector": {"label_contains": "Prefers Arabic summaries", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Capture the selected Memory pill and its content.",

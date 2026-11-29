@@ -17,7 +17,7 @@ This report records what the R1 app was shown to do through its real UI, driven 
 
 A green CI run is not, by itself, evidence that a feature works. Each claim below names the flow or test, the commit and the run.
 
-All work is on branch `e2e/r1-qualification`. It was merged with the redesign branch `ui/redesign` at `f191786` and again at `7abe1ee`, so the final runs test the redesigned app with the qualification fixes. The final evidence is from commit `d9b2e9d`: every flow on all five targets passed in UI run [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590).
+All work is on branch `e2e/r1-qualification`. It was merged with the redesign branch `ui/redesign` at `f191786`, `7abe1ee` and `a15c279`, so the final runs test the redesigned app with the qualification fixes. The final evidence is from commit `67bd138`: every flow on all five targets passed in UI run [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) (iOS on its second attempt, see §5).
 
 ## 1. How it was tested
 
@@ -44,11 +44,11 @@ Classification:
 
 | Target | Engine | Flows (steps) | Classification | Run |
 | --- | --- | --- | --- | --- |
-| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (60), gallery (28), streaming (20), picker (50), organize (35), turns (23), workspace (94) | Interactive | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
-| iOS simulator | AXe | smoke (13), tour (16), picker (46) | Interactive, except that selection state isn't exposed (see §6) | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
-| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
-| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
-| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) |
+| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (60), gallery (28), streaming (20), picker (50), organize (35), turns (23), workspace (93) | Interactive | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| iOS simulator | AXe | smoke (13), tour (16), picker (46) | Interactive, except that selection state isn't exposed (see §6) | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
 
 Each target's `initial.tree.json` and every flow's `report.json` are in the run's `ui-*` artifacts. Screenshots are kept as evidence of layout only, never of function.
 
@@ -199,6 +199,7 @@ The key never appears in logs or artifacts: the report holds model output and to
 Upstream ui-test-actions reports (duplicate check done first):
 - [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks, and refuses `element.click` command steps. Workaround (passed on macOS and Windows): an `element.perform_action` step with `action: click`, commented on the issue.
 - [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): feature request for a Linux click through the AT-SPI `Action` interface, because extents from the Java ATK Wrapper are unreliable.
+- [#50](https://github.com/ui-test-actions/ui-test-actions/issues/50): on iOS a lost command response kept the session lock, so the next two workflows failed with 429 `session_busy` before running a step (run 46313968076, attempt 1). The rerun passed. Reported rather than retried silently.
 - Both #39 and #42 were fixed in **v4.4.0**, which this report now uses. On Linux the AT-SPI click is turned on with `UI_TEST_LINUX_ATSPI_ACTION_CLICK=1`, because toolkit detection did not pick the Java ATK Wrapper path. Text focus there still uses coordinates, so the Linux flow focuses fields with a click action and then types.
 
 ## 6. Known limitations and open items
@@ -222,7 +223,9 @@ Upstream ui-test-actions reports (duplicate check done first):
 | What | Run | Commit | Result |
 | --- | --- | --- | --- |
 | PR gate | [46265644146](https://github.com/kira-bots/kirabot/actions/runs/46265644146) | `cfb0f9d` | 5/5 jobs; 342 JVM tests, 0 failed, 0 skipped |
-| PR gate (final) | [46310740514](https://github.com/kira-bots/kirabot/actions/runs/46310740514) | `d9b2e9d` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
-| UI, all five targets (final) | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) | `d9b2e9d` | 19 of 19 flows passed: Android 9, iOS 3, macOS 2, Windows 2, Linux 3. Every report's step count equals its flow's. Fixture log: the manual request used `kira-fixture-beta` on Android and iOS. |
+| PR gate | [46310740514](https://github.com/kira-bots/kirabot/actions/runs/46310740514) | `d9b2e9d` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
+| UI, all five targets | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) | `d9b2e9d` | 19 of 19 flows passed |
+| PR gate (final) | [46313971408](https://github.com/kira-bots/kirabot/actions/runs/46313971408) | `67bd138` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
+| UI, all five targets (final) | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) | `67bd138` | 19 of 19 flows passed: Android 9, iOS 3, macOS 2, Windows 2, Linux 3. Every report's step count equals its flow's. Fixture log: the manual request used `kira-fixture-beta` on Android and iOS. iOS passed on attempt 2 (upstream #50). |
 | Redesign merge checks | [PR #47](https://github.com/kira-bots/kirabot/pull/47/checks) | See PR head | GitHub Actions build, functional and UI evidence |
 | Live OpenAI (picker included) | [46267364010](https://github.com/kira-bots/kirabot/actions/runs/46267364010) | `074a586` | All checks passed |

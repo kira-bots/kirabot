@@ -45,6 +45,11 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     },
     {
+      "summary": "Starting Voice without a live model offers model setup.",
+      "action": {"selector": {"resource_id": "voice.start", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "voice.setup", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
       "summary": "Close Idle Live Voice back to Chat Home.",
       "action": {"selector": {"resource_id": "voice.close", "visible": true}},
       "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
@@ -138,12 +143,13 @@
     },
     {
       "summary": "Enter a multiline draft while the keyboard is open.",
-      "action": {"command": "text.insert", "params": {"text": "Release checklist\nKeep the keyboard and composer visible.", "selector": {"resource_id": "chat.composer.input"}}},
-      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "text_contains": "Keep the keyboard and composer visible."}, "state": "present"}, "timeout_ms": 8000}
+      "action": {"command": "text.insert", "params": {"text": "Release checklist\nCheck the iOS and Android layouts.", "replace": true, "selector": {"resource_id": "chat.composer.input"}}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "text_contains": "Check the iOS and Android layouts."}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Capture the multiline composer and keyboard.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}},
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "absent"}, "timeout_ms": 8000}
     },
     {
       "summary": "Dismiss the keyboard and verify that the navigation returns.",

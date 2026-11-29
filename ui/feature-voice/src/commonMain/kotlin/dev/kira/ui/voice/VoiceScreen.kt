@@ -49,7 +49,28 @@ data class VoiceScreenState(
     val captionsText: String = "",
     val costFormatted: String = "$0.00",
     val softCapWarned: Boolean = false,
+    val micMuted: Boolean = false,
+    val issue: VoiceIssue? = null,
 )
+
+enum class VoiceIssue(val english: String, val arabic: String) {
+    NEEDS_SETUP(
+        "Add a live voice model in Settings to start a session.",
+        "أضف نموذجاً للصوت المباشر من الإعدادات لبدء الجلسة.",
+    ),
+    MICROPHONE(
+        "Allow microphone access in your device settings, then try again.",
+        "اسمح بالوصول إلى الميكروفون من إعدادات الجهاز ثم أعد المحاولة.",
+    ),
+    CONNECTION(
+        "Check your connection and voice provider, then try again.",
+        "تحقّق من الاتصال ومزوّد الصوت ثم أعد المحاولة.",
+    ),
+    SESSION_LIMIT(
+        "The session ended when it reached the time or cost limit.",
+        "انتهت الجلسة عند بلوغ الحد الزمني أو حدّ التكلفة.",
+    ),
+}
 
 /**
  * State-responsive Live Voice experience (T-R1-UI-08):
@@ -65,6 +86,8 @@ fun VoiceScreen(
     onEndSession: () -> Unit,
     onBargeIn: () -> Unit,
     onClose: () -> Unit = {},
+    onToggleMicrophone: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -72,9 +95,20 @@ fun VoiceScreen(
     val colors = Kira.colors
     val normalizedState = state.sessionState.trim().lowercase()
     val isSpeaking = state.active && normalizedState.contains("speak")
-    val showExpandedTranscript = state.active || state.captionsText.isNotBlank()
+    val connecting = normalizedState.contains("connect")
+    val showExpandedTranscript = state.captionsText.isNotBlank() || (state.active && !connecting)
 
     val (headline, guidance, statusTone) = when {
+        state.issue != null -> Triple(
+            when (state.issue) {
+                VoiceIssue.NEEDS_SETUP -> if (isAr) "إعداد الصوت المباشر" else "Set up live voice"
+                VoiceIssue.MICROPHONE -> if (isAr) "الميكروفون غير متاح" else "Microphone unavailable"
+                VoiceIssue.CONNECTION -> if (isAr) "مشكلة في الاتصال" else "Connection issue"
+                VoiceIssue.SESSION_LIMIT -> if (isAr) "انتهت الجلسة" else "Session ended"
+            },
+            if (isAr) state.issue.arabic else state.issue.english,
+            if (state.issue == VoiceIssue.SESSION_LIMIT) KiraPillTone.NEUTRAL else KiraPillTone.WARNING,
+        )
         normalizedState.contains("error") || normalizedState.contains("fail") -> Triple(
             if (isAr) "مشكلة في الاتصال" else "Connection issue",
             if (isAr) "تحقّق من مزوّد الصوت في الإعدادات وحاول مجدداً." else "Check your voice provider in Settings and try again.",
@@ -171,11 +205,13 @@ fun VoiceScreen(
                         showDot = true,
                     )
                 }
-                KiraStatusPill(
-                    text = state.costFormatted,
-                    tone = if (state.softCapWarned) KiraPillTone.WARNING else KiraPillTone.NEUTRAL,
-                    modifier = Modifier.testTag("voice.cost"),
-                )
+                if (state.active || state.captionsText.isNotBlank()) {
+                    KiraStatusPill(
+                        text = state.costFormatted,
+                        tone = if (state.softCapWarned) KiraPillTone.WARNING else KiraPillTone.NEUTRAL,
+                        modifier = Modifier.testTag("voice.cost"),
+                    )
+                }
             }
         }
         KiraDivider()
@@ -279,7 +315,7 @@ fun VoiceScreen(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     KiraVoiceVisualizer(
-                        active = false,
+                        active = state.active,
                         speaking = false,
                         size = 112.dp,
                         modifier = Modifier.testTag("voice.orb"),
@@ -299,18 +335,6 @@ fun VoiceScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.widthIn(max = 320.dp),
                     )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = if (isAr) {
-                            "تتطلب الإجراءات الخارجية موافقتك الصريحة دائماً."
-                        } else {
-                            "Live transcript appears automatically once you start. External actions still require approval."
-                        },
-                        style = Kira.typography.caption,
-                        color = colors.onSurfaceVariant.copy(alpha = 0.8f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.widthIn(max = 300.dp).testTag("voice.captions"),
-                    )
                 }
             }
 
@@ -322,6 +346,18 @@ fun VoiceScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    KiraCircleIconButton(
+                        icon = if (state.micMuted) KiraIconKind.MUTE else KiraIconKind.MIC,
+                        contentDescriptionText = if (state.micMuted) {
+                            if (isAr) "تشغيل الميكروفون" else "Unmute microphone"
+                        } else {
+                            if (isAr) "كتم الميكروفون" else "Mute microphone"
+                        },
+                        onClick = onToggleMicrophone,
+                        enabled = !connecting,
+                        sizeDp = 48,
+                        modifier = Modifier.testTag("voice.mic"),
+                    )
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -329,11 +365,12 @@ fun VoiceScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 role = Role.Button,
                                 contentDescriptionText = if (isAr) "مقاطعة" else "Interrupt",
+                                enabled = isSpeaking,
                                 onClick = onBargeIn,
                             )
                             .background(colors.surfaceElevated)
                             .testTag("voice.bargein")
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -355,7 +392,7 @@ fun VoiceScreen(
                             )
                             .background(colors.danger)
                             .testTag("voice.end")
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -367,6 +404,12 @@ fun VoiceScreen(
                         )
                     }
                 }
+            } else if (state.issue == VoiceIssue.NEEDS_SETUP) {
+                KiraPrimaryPillButton(
+                    text = strings.settingsTitle,
+                    onClick = onOpenSettings,
+                    modifier = Modifier.fillMaxWidth().testTag("voice.setup"),
+                )
             } else {
                 KiraPrimaryPillButton(
                     text = strings.startVoice,

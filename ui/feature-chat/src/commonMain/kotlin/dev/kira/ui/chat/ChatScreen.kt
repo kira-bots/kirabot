@@ -146,7 +146,7 @@ fun ChatScreen(
     onOpenVoice: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
-    onAttach: () -> Unit = {},
+    onAttach: (() -> Unit)? = null,
     showRecentChats: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -155,7 +155,6 @@ fun ChatScreen(
     val isAr = lang == KiraLanguage.AR
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    var webSearchEnabled by rememberSaveable { mutableStateOf(false) }
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -393,8 +392,6 @@ fun ChatScreen(
                 attachLabel = strings.attach,
                 voiceLabel = strings.tabVoice,
                 inputModifier = Modifier.focusRequester(composerFocus),
-                webSearchEnabled = webSearchEnabled,
-                onToggleWebSearch = { webSearchEnabled = !webSearchEnabled },
                 onOpenVoice = onOpenVoice,
                 onAttach = onAttach,
                 streaming = state.streaming,

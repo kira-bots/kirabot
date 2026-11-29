@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -90,6 +91,7 @@ fun KiraApp(
     showGallery: Boolean = false,
     seedPopulated: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
+    requestMicrophone: suspend () -> Boolean = { true },
 ) {
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
@@ -102,6 +104,12 @@ fun KiraApp(
     }
     LaunchedEffect(ui.darkTheme) {
         onDarkThemeChanged?.invoke(ui.darkTheme)
+    }
+    LaunchedEffect(route, ui.locked) {
+        if (route != KiraRoute.Voice || ui.locked) controller?.endVoiceSession()
+    }
+    DisposableEffect(controller) {
+        onDispose { controller?.endVoiceSession() }
     }
 
     KiraTheme(dark = ui.darkTheme) {
@@ -216,9 +224,11 @@ fun KiraApp(
                                     }
                                     KiraRoute.Voice -> VoiceScreen(
                                         state = ui.voice,
-                                        onStartSession = { controller?.startVoiceSession() },
+                                        onStartSession = { controller?.startVoiceSession(requestMicrophone) },
                                         onEndSession = { controller?.endVoiceSession() },
                                         onBargeIn = { controller?.triggerVoiceBargeIn() },
+                                        onToggleMicrophone = { controller?.toggleVoiceMicrophone() },
+                                        onOpenSettings = { route = KiraRoute.Settings },
                                         onClose = { route = KiraRoute.Chat() },
                                     )
                                     is KiraRoute.Inbox -> InboxScreen(
@@ -241,6 +251,7 @@ fun KiraApp(
                                             route = KiraRoute.Mcp
                                         },
                                         onOpenGallery = { if (showGallery) route = KiraRoute.Gallery },
+                                        onSaveModel = { controller?.configureModel(it) == true },
                                         showGallery = showGallery,
                                     )
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit
@@ -793,7 +804,7 @@ private fun localizeChatTitle(title: String, isAr: Boolean): String = if (!isAr)
     title.ifBlank { "Untitled" }
 } else {
     when (title.trim().lowercase()) {
-        "", "untitled" -> "محادثة جديدة"
+        "", "untitled", "new chat" -> "محادثة جديدة"
         "general" -> "عام"
         else -> title
     }

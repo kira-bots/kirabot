@@ -30,6 +30,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +52,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -464,6 +468,8 @@ fun KiraTextField(
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else 6,
     enabled: Boolean = true,
+    password: Boolean = false,
+    inputModifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
     Row(
@@ -490,7 +496,9 @@ fun KiraTextField(
                 maxLines = maxLines,
                 textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface),
                 cursorBrush = SolidColor(Kira.colors.primary),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = inputModifier.fillMaxWidth(),
             )
         }
         trailingAction?.invoke()
@@ -508,17 +516,15 @@ fun KiraComposerBox(
     placeholder: String,
     sendLabel: String,
     stopLabel: String,
-    attachLabel: String,
     voiceLabel: String,
-    webSearchEnabled: Boolean,
-    onToggleWebSearch: () -> Unit,
     onOpenVoice: () -> Unit,
-    onAttach: () -> Unit,
     streaming: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     inputModifier: Modifier = Modifier,
+    attachLabel: String = "",
+    onAttach: (() -> Unit)? = null,
 ) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(24.dp)
@@ -537,26 +543,20 @@ fun KiraComposerBox(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        KiraCircleIconButton(
-            icon = KiraIconKind.PLUS,
-            contentDescriptionText = attachLabel,
-            onClick = onAttach,
-            sizeDp = 34,
-            modifier = Modifier.testTag("chat.composer.attach"),
-        )
-        KiraCircleIconButton(
-            icon = KiraIconKind.GLOBE,
-            contentDescriptionText = "Web search",
-            onClick = onToggleWebSearch,
-            active = webSearchEnabled,
-            sizeDp = 34,
-            modifier = Modifier.testTag("chat.composer.web"),
-        )
+        if (onAttach != null) {
+            KiraCircleIconButton(
+                icon = KiraIconKind.PLUS,
+                contentDescriptionText = attachLabel,
+                onClick = onAttach,
+                sizeDp = 34,
+                modifier = Modifier.testTag("chat.composer.attach"),
+            )
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = 34.dp, max = 128.dp)
-                .padding(horizontal = 4.dp, vertical = 7.dp),
+                .padding(horizontal = 7.dp, vertical = 7.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (value.text.isEmpty()) {

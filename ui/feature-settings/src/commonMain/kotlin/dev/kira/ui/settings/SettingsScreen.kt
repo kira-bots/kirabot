@@ -15,6 +15,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -52,6 +56,7 @@ data class SettingsScreenState(
     val quietHoursEnabled: Boolean = false,
     val egressLog: List<EgressRowUi> = emptyList(),
     val statusMessage: String? = null,
+    val activeModel: String? = null,
 )
 
 /**
@@ -68,6 +73,7 @@ fun SettingsScreen(
     onExportDiagnostics: () -> Unit,
     onOpenMcp: () -> Unit,
     onOpenGallery: () -> Unit,
+    onSaveModel: suspend (ModelSetupInput) -> Boolean,
     showGallery: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +81,7 @@ fun SettingsScreen(
     val lang = LocalKiraLanguage.current
     val isAr = lang == KiraLanguage.AR
     val colors = Kira.colors
+    var showModelSetup by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize().testTag("settings.root"),
@@ -102,6 +109,14 @@ fun SettingsScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KiraListRow(
+                        title = if (isAr) "إعداد النماذج" else "Model setup",
+                        subtitle = state.activeModel ?: if (isAr) "اربط مزوّد نموذج" else "Connect a model provider",
+                        leadingIcon = KiraIconKind.SPARKLES,
+                        showChevron = true,
+                        onClick = { showModelSetup = true },
+                        modifier = Modifier.testTag("settings.models"),
+                    )
                     Text(
                         text = if (isAr) "التفضيلات" else "Preferences",
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -253,6 +268,9 @@ fun SettingsScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    if (showModelSetup) {
+        ModelSetupSheet(onSave = onSaveModel, onDismiss = { showModelSetup = false })
     }
 }
 

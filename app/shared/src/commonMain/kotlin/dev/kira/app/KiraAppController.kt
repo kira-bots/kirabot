@@ -11,9 +11,9 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
-import dev.kira.domain.voice.LiveVoiceState
-import dev.kira.domain.voice.VoiceCostMeter
 import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.ChatMessageUi
@@ -35,10 +35,13 @@ import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
 import dev.kira.ui.settings.EgressRowUi
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
@@ -82,7 +86,9 @@ class KiraAppController(
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
     private var activeChatId: ChatId? = null
-    private val voiceMeter = VoiceCostMeter()
+    private val liveVoice = KiraLiveVoice(koin, scope) { update ->
+        _ui.update { it.copy(voice = update(it.voice)) }
+    }
 
     val currentRuntime: KiraRuntime? get() = runtime
 
@@ -396,24 +402,22 @@ class KiraAppController(
                 rt.store.notifications.createReminder(sid.value, "Sync with design on v1.0 ship list", "", due2, tz.id, iso2)
             }
 
-            if (rt.store.notifications.listActiveInbox().isEmpty()) {
-                rt.store.notifications.postInboxItem(
-                    spaceId = sid.value,
-                    kind = "t3_milestone",
-                    title = "Cross-platform UI suite passed",
-                    body = "Android, iOS, macOS, Windows, and Linux workflows completed with zero regressions.",
-                    dedupeKey = "seed:t3:passed",
-                    priority = "normal",
-                )
-                rt.store.notifications.postInboxItem(
-                    spaceId = sid.value,
-                    kind = "reminder",
-                    title = "Release notes due before 5 PM",
-                    body = "Draft is ready in Q4 Release Checklist.",
-                    dedupeKey = "seed:rem:release",
-                    priority = "high",
-                )
-            }
+            rt.store.notifications.postInboxItem(
+                spaceId = sid.value,
+                kind = "t3_milestone",
+                title = "Cross-platform UI review ready",
+                body = "The latest app screenshots are ready for review.",
+                dedupeKey = "seed:t3:passed:${sid.value}",
+                priority = "normal",
+            )
+            rt.store.notifications.postInboxItem(
+                spaceId = sid.value,
+                kind = "reminder_due",
+                title = "Release notes due before 5 PM",
+                body = "Draft is ready in Q4 Release Checklist.",
+                dedupeKey = "seed:rem:release:${sid.value}",
+                priority = "high",
+            )
 
             _ui.update { prev ->
                 prev.copy(
@@ -634,39 +638,20 @@ class KiraAppController(
         }
     }
 
-    fun startVoiceSession() {
+    fun startVoiceSession(requestMicrophone: suspend () -> Boolean = { true }) {
         val rt = runtime ?: return
-        val routeOutcome = rt.routeSelector.select(ModelRole.VOICE_LIVE)
-        if (routeOutcome is Outcome.Failure) {
-            _ui.update {
-                it.copy(voice = it.voice.copy(sessionState = "Configure a live voice route in Settings", active = false))
-            }
-            return
-        }
-        val resolved = (routeOutcome as Outcome.Success).value
-        _ui.update {
-            it.copy(
-                voice = it.voice.copy(
-                    sessionState = "Listening",
-                    active = true,
-                    micActive = true,
-                    routeLabel = "${resolved.account.label} · ${resolved.route.displayName}",
-                ),
-            )
-        }
+        val spaceId = activeSpaceId ?: return
+        val chatId = activeChatId ?: return
+        liveVoice.start(rt, spaceId, chatId, requestMicrophone)
     }
 
-    fun endVoiceSession() {
-        val rt = runtime ?: return
-        rt.audio.stopPlaybackNow()
-        rt.audio.stopCapture()
-        _ui.update { it.copy(voice = it.voice.copy(sessionState = "Idle", active = false, micActive = false)) }
-    }
+    fun endVoiceSession() = liveVoice.stop()
+
+    fun toggleVoiceMicrophone() = liveVoice.toggleMicrophone()
 
     fun triggerVoiceBargeIn() {
         val rt = runtime ?: return
-        rt.audio.stopPlaybackNow()
-        _ui.update { it.copy(voice = it.voice.copy(sessionState = "Listening")) }
+        liveVoice.interrupt(rt)
     }
 
     @OptIn(ExperimentalTime::class)
@@ -731,6 +716,56 @@ class KiraAppController(
         }
     }
 
+    suspend fun configureModel(input: ModelSetupInput): Boolean {
+        val rt = runtime ?: return false
+        val (dialect, endpoint) = when (input.provider) {
+            ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
+            ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
+            ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
+            ModelProvider.COMPATIBLE -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
+        }
+        val compatible = input.provider == ModelProvider.COMPATIBLE
+        if (input.modelId.isBlank() || (input.liveModelId.isNotBlank() && !input.provider.supportsLiveVoice)) return false
+        val account = (rt.accounts.addAccount(
+            label = input.provider.label,
+            dialect = dialect,
+            authKind = if (compatible && input.apiKey.isBlank()) AuthKind.LOCAL_NONE else AuthKind.API_KEY,
+            baseUrl = endpoint,
+            apiKey = input.apiKey.takeUnless(String::isBlank),
+            allowCleartext = compatible && endpoint.startsWith("http://", ignoreCase = true),
+        ) as? Outcome.Success)?.value ?: return false
+
+        fun nextPriority(role: ModelRole): Int {
+            val current = rt.routes.listCached().filter { it.role == role }.minOfOrNull { it.priority }
+            return (current ?: 1).coerceAtLeast(Int.MIN_VALUE + 1) - 1
+        }
+        var saved = false
+        try {
+            if (rt.routes.addRoute(account.id, input.modelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
+                return false
+            }
+            if (input.liveModelId.isNotBlank() && rt.routes.addRoute(
+                    account.id,
+                    input.liveModelId,
+                    role = ModelRole.VOICE_LIVE,
+                    priority = nextPriority(ModelRole.VOICE_LIVE),
+                ) !is Outcome.Success
+            ) {
+                return false
+            }
+            saved = true
+            rt.syncAllDestinations()
+            _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+            refreshAll()
+            return true
+        } finally {
+            if (!saved) withContext(NonCancellable) {
+                rt.accounts.removeAccount(account.id)
+                rt.syncAllDestinations()
+            }
+        }
+    }
+
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
         val msg = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
@@ -783,7 +818,6 @@ class KiraAppController(
         }
         val activeRouteLabel = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)
             ?.value?.let { "${it.account.label} · ${it.route.displayName}" }
-            ?: "No model route configured"
 
         val activeMems = rt.memoryService.listActive(sid).map {
             MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive")
@@ -828,9 +862,6 @@ class KiraAppController(
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
-        val voiceState = rt.voiceSessionManager.state.value
-        val costSnap = voiceMeter.snapshot.value
-
         _ui.update { prev ->
             prev.copy(
                 chat = prev.chat.copy(
@@ -852,25 +883,13 @@ class KiraAppController(
                         ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
                     },
                     activeChatId = cid?.value,
-                    activeRouteLabel = activeRouteLabel,
+                    activeRouteLabel = activeRouteLabel ?: "No model route configured",
                     messages = msgUis,
                     streaming = msgUis.any { it.stateLabel == "streaming" },
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = false),
-                voice = prev.voice.copy(
-                    sessionState = when (voiceState) {
-                        LiveVoiceState.IDLE -> if (prev.voice.active) "Listening" else "Idle"
-                        else -> voiceState.name.lowercase().replaceFirstChar { c -> c.uppercase() }
-                    },
-                    micActive = rt.audio.micActive.value || prev.voice.micActive,
-                    costFormatted = run {
-                        val cents = (costSnap.costMicros / 10_000L).coerceAtLeast(0L)
-                        "$${cents / 100}.${(cents % 100).toString().padStart(2, '0')}"
-                    },
-                    softCapWarned = costSnap.softCapReached,
-                ),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
                     reminders = rt.store.notifications.listReminders(sid.value).map {
@@ -882,6 +901,7 @@ class KiraAppController(
                 ),
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,
+                    activeModel = activeRouteLabel,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,
                     quietHoursEnabled = quietPolicy.enabled,

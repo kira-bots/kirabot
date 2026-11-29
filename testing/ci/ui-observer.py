@@ -43,6 +43,22 @@ def best_effort_command(client, command: str, params: dict) -> dict:
         return {"ok": False, "command": command, "error": f"{type(error).__name__}: {error}"}
 
 
+def dismiss_macos_runner_prompt(client, target: str) -> None:
+    if sys.platform != "darwin" or target not in {"macos", "ios"}:
+        return
+    # The host prompt can appear after the action's startup check, when this observer connects.
+    from desktop_driver import dismiss_macos_host_network_prompt
+
+    if dismiss_macos_host_network_prompt():
+        print("Dismissed the runner's Python local-network prompt.", flush=True)
+        return
+    if target == "macos":
+        result = best_effort_command(client, "alert.present", {}).get("result", {})
+        prompt = " ".join(str(result.get(key) or "") for key in ("title", "message", "text")).lower()
+        if "python" in prompt and "find devices on local networks" in prompt:
+            client.command("alert.deny", {"label": "Don’t Allow"})
+
+
 def save_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -98,6 +114,7 @@ def main() -> int:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
         best_effort_command(client, "ui.settle", {"mode": "fast"})
+        dismiss_macos_runner_prompt(client, summary["target"])
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
         last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
         for workflow in args.workflow:

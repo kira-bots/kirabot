@@ -265,18 +265,18 @@ jobs:
         run: |
           ./gradlew :app:desktop:createDistributable
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
-      - name: Enable the Java Access Bridge (Windows)
+      - name: Check the packaged Java Access Bridge (Windows)
         if: ${{ matrix.target == 'windows' }}
-        # Issue #36: the packaged runtime must contain jdk.accessibility, and the bridge must be on before the
-        # app starts, or Windows assistive technology sees an empty window.
+        # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,
+        # or Windows assistive technology sees an empty window. No global jabswitch step is run here.
         run: |
-          rt=app/desktop/build/compose/binaries/main/app/Kira/runtime
-          grep MODULES "$rt/release"
-          grep -q 'jdk.accessibility' "$rt/release"
-          for f in "$rt"/bin/*ccess*ridge* "$rt"/bin/jabswitch*; do echo "$f"; done
-          test -f "$rt/bin/WindowsAccessBridge-64.dll"
-          "$rt/bin/jabswitch.exe" -enable
-          cat "$USERPROFILE/.accessibility.properties"
+          app=app/desktop/build/compose/binaries/main/app/Kira
+          grep MODULES "$app/runtime/release"
+          grep -q 'jdk.accessibility' "$app/runtime/release"
+          for f in "$app"/runtime/bin/*ccess*ridge*; do echo "$f"; done
+          test -f "$app/runtime/bin/WindowsAccessBridge-64.dll"
+          grep -n 'assistive_technologies' "$app/app/Kira.cfg"
+          if [[ -f "$USERPROFILE/.accessibility.properties" ]]; then cat "$USERPROFILE/.accessibility.properties"; else echo "no global Access Bridge setting"; fi
       - name: Install the Java ATK Wrapper (Linux experiment)
         if: ${{ matrix.target == 'linux' }}
         # Issue #36: Compose doesn't support Linux accessibility. This checks whether the distro's AT-SPI bridge for

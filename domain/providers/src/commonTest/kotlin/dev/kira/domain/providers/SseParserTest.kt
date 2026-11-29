@@ -52,23 +52,25 @@ class SseParserTest {
             """{"error":{"message":"The model `gpt-4.1-nano` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}""",
         )
         assertIs<KiraError.InvalidRequest>(missingModel)
-        assertTrue("model_not_found" in missingModel.detail)
-        assertTrue("model not available for this account" in missingModel.detail)
+        val missingDetail = missingModel.detail.orEmpty()
+        assertTrue("model_not_found" in missingDetail)
+        assertTrue("model not available for this account" in missingDetail)
 
         val anthropicErr = ProviderHttp.mapHttpError(
             400,
             """{"type":"error","error":{"type":"invalid_request_error","message":"messages: invalid schema for Bearer sk-proj-secret1234567890abcd"}}""",
         )
         assertIs<KiraError.InvalidRequest>(anthropicErr)
-        assertTrue("invalid_request_error" in anthropicErr.detail)
-        assertFalse("sk-proj-secret1234567890abcd" in anthropicErr.detail)
-        assertTrue("[REDACTED]" in anthropicErr.detail)
+        val anthropicDetail = anthropicErr.detail.orEmpty()
+        assertTrue("invalid_request_error" in anthropicDetail)
+        assertFalse("sk-proj-secret1234567890abcd" in anthropicDetail)
+        assertTrue("[REDACTED]" in anthropicDetail)
 
         val geminiErr = ProviderHttp.mapHttpError(
             404,
             """{"error":{"code":404,"message":"models/gemini-bad is not found","status":"NOT_FOUND"}}""",
         )
         assertIs<KiraError.InvalidRequest>(geminiErr)
-        assertTrue("NOT_FOUND" in geminiErr.detail)
+        assertTrue("NOT_FOUND" in geminiErr.detail.orEmpty())
     }
 }

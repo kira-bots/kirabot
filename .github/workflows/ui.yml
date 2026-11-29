@@ -371,6 +371,8 @@ jobs:
         env:
           # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
           UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}
+          # Linux: the Java ATK Wrapper reports shifted extents, so click through AT-SPI Action.doAction (ui-test-actions#42).
+          UI_TEST_LINUX_ATSPI_ACTION_CLICK: ${{ matrix.target == 'linux' && '1' || '' }}
         with:
           target: ${{ matrix.target }}
           transport: local

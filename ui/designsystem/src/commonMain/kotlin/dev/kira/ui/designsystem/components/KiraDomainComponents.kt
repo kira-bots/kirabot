@@ -483,6 +483,9 @@ fun KiraTextField(
     keyboardOptions: KeyboardOptions? = null,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
+    // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
+    val sync = remember { TextFieldSync(value) }
+    val shown = sync.shown(value)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -496,12 +499,15 @@ fun KiraTextField(
             KiraVectorIcon(kind = leadingIcon, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
         }
         Box(modifier = Modifier.weight(1f)) {
-            if (value.isEmpty()) {
+            if (shown.isEmpty()) {
                 Text(placeholder, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                value = shown,
+                onValueChange = {
+                    sync.edit(it)
+                    onValueChange(it)
+                },
                 enabled = enabled,
                 singleLine = singleLine,
                 maxLines = maxLines,

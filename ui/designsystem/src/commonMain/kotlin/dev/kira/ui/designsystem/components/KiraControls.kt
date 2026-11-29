@@ -280,6 +280,11 @@ fun KiraDialog(
         } else {
             null
         },
+        materialDismissButton = if (destructive && dismissText != null) {
+            { KiraButton(dismissText, onClick = onDismiss, style = KiraButtonStyle.Secondary) }
+        } else {
+            null
+        },
         shape = RoundedCornerShape(KiraRadius.l),
         containerColor = Kira.colors.surfaceElevated,
         titleContentColor = Kira.colors.onSurface,

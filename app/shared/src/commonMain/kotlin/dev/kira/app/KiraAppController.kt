@@ -9,6 +9,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.core.secrets.SecretRef
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.providers.AuthKind
@@ -310,7 +311,7 @@ class KiraAppController(
                     environmentId = "env-mbp-m3",
                     oauthClientId = "kira-mobile",
                     modeLimit = "supervised",
-                    secretRef = "t3:mac-studio-1",
+                    secretRef = SecretRef.t3Machine("mac-studio-1").value,
                     status = "connected",
                 )
                 rt.store.t3.addMachine(
@@ -320,7 +321,7 @@ class KiraAppController(
                     environmentId = "env-linux-1",
                     oauthClientId = "kira-mobile",
                     modeLimit = "read_only",
-                    secretRef = "t3:linux-builder-1",
+                    secretRef = SecretRef.t3Machine("linux-builder-1").value,
                     status = "connected",
                 )
                 rt.store.t3.upsertThread(

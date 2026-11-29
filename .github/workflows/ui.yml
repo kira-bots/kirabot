@@ -397,5 +397,6 @@ jobs:
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-desktop.log*
             ${{ runner.temp }}/kira-jab/
+            ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/
           retention-days: 14

@@ -51,6 +51,13 @@ if [[ "$target" != macos ]] && ! alive "$pid"; then
   cat "$log" >&2 || true
   exit 1
 fi
+if [[ "$target" == linux && -x /usr/bin/python3 ]]; then
+  # Issue #36 experiment: record where AT-SPI places Kira's controls next to the X11 window geometry, so a coordinate
+  # click that misses can be traced to the bridge's extents. Diagnostic only; it never fails the launch.
+  atspi="${RUNNER_TEMP:-/tmp}/kira-atspi"
+  mkdir -p "$atspi"
+  /usr/bin/python3 testing/ci/atspi-probe.py --out "$atspi/probe.json" --timeout 30 >"$atspi/probe.log" 2>&1 || true
+fi
 if [[ "$target" == windows ]]; then
   # UI Automation can't see Compose content (issue #36, ui-test-actions#31), so read the window the way NVDA and
   # JAWS do, through the Java Access Bridge. It runs before the session starts, while the app is idle, and the

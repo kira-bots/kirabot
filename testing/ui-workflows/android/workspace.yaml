@@ -259,10 +259,26 @@
       }
     },
     {
+      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open the encrypted backup sheet.",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -296,10 +312,26 @@
       }
     },
     {
+      "summary": "Wait for the backup sheet to settle after the keyboard closes.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Make the encrypted backup (Argon2id key derivation can take a few seconds on the emulator).",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup.export"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup.export",
+            "visible": true,
+            "enabled": true
+          }
         }
       }
     },
@@ -755,10 +787,26 @@
       }
     },
     {
+      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open the encrypted backup sheet.",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -792,10 +840,26 @@
       }
     },
     {
+      "summary": "Wait for the backup sheet to settle after the keyboard closes.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Restore with a wrong passphrase.",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup.restore"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup.restore",
+            "visible": true,
+            "enabled": true
+          }
         }
       }
     },
@@ -987,10 +1051,26 @@
       }
     },
     {
+      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Open the encrypted backup sheet.",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -1024,10 +1104,26 @@
       }
     },
     {
+      "summary": "Wait for the backup sheet to settle after the keyboard closes.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Restore with the right passphrase.",
       "action": {
-        "selector": {
-          "resource_id": "settings.backup.restore"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.backup.restore",
+            "visible": true,
+            "enabled": true
+          }
         }
       }
     },
@@ -1217,10 +1313,26 @@
       }
     },
     {
+      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Prepare redacted diagnostics; the status says it is ready, not failed.",
       "action": {
-        "selector": {
-          "resource_id": "settings.diagnostics"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "settings.diagnostics",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {

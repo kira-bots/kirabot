@@ -1,57 +1,104 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraActionBanner
+import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraComposerBox
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraErrorBanner
 import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
-import dev.kira.ui.designsystem.components.KiraStatusPill
-import dev.kira.ui.designsystem.components.KiraVectorIcon
-import dev.kira.ui.designsystem.i18n.KiraLanguage
-import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.i18n.localizedChatTitle
+import dev.kira.ui.designsystem.i18n.localizedSpaceName
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_actions
+import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
+import dev.kira.ui.designsystem.resources.chat_answered_by
+import dev.kira.ui.designsystem.resources.chat_answered_by_removed
+import dev.kira.ui.designsystem.resources.chat_choose_model
+import dev.kira.ui.designsystem.resources.chat_connect_model
+import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
+import dev.kira.ui.designsystem.resources.chat_issue_network
+import dev.kira.ui.designsystem.resources.chat_issue_provider_settings
+import dev.kira.ui.designsystem.resources.chat_issue_rate_limit
+import dev.kira.ui.designsystem.resources.chat_issue_send_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_key_missing
+import dev.kira.ui.designsystem.resources.chat_issue_store_key_unreadable
+import dev.kira.ui.designsystem.resources.chat_issue_store_migration_failed
+import dev.kira.ui.designsystem.resources.chat_issue_store_unavailable
+import dev.kira.ui.designsystem.resources.chat_issue_store_update_required
+import dev.kira.ui.designsystem.resources.chat_role_kira
+import dev.kira.ui.designsystem.resources.chat_role_you
+import dev.kira.ui.designsystem.resources.chat_set_up
+import dev.kira.ui.designsystem.resources.recent
+import dev.kira.ui.designsystem.resources.search_all
+import dev.kira.ui.designsystem.resources.shortcut_agents
+import dev.kira.ui.designsystem.resources.shortcut_agents_prompt
+import dev.kira.ui.designsystem.resources.shortcut_summarize
+import dev.kira.ui.designsystem.resources.shortcut_summarize_prompt
+import dev.kira.ui.designsystem.resources.shortcut_today
+import dev.kira.ui.designsystem.resources.shortcut_today_prompt
+import dev.kira.ui.designsystem.resources.shortcut_translate
+import dev.kira.ui.designsystem.resources.shortcut_translate_prompt
+import dev.kira.ui.designsystem.resources.space_personal
+import dev.kira.ui.designsystem.resources.untitled_conversation
+import dev.kira.ui.designsystem.resources.what_can_i_help_with
 import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraRadius
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class ChatListItemUi(
@@ -60,24 +107,23 @@ data class ChatListItemUi(
     val spaceName: String,
     val pinned: Boolean = false,
     val preview: String = "",
+    val hasMessages: Boolean = preview.isNotBlank(),
 )
 
 @Immutable
 data class ChatMessageUi(
     val id: String,
-    val roleLabel: String,
     val isUser: Boolean,
     val text: String,
     val stateLabel: String? = null,
     val citations: List<String> = emptyList(),
-)
-
-@Immutable
-data class ChatStarterCardUi(
-    val title: String,
-    val subtitle: String,
-    val prompt: String,
-    val icon: KiraIconKind,
+    val attachments: List<String> = emptyList(),
+    /** The route that answered this message ("OpenAI · GPT-4.1"), shown under assistant replies. */
+    val routeLabel: String? = null,
+    /** True when the route that answered has since been removed. */
+    val routeRemoved: Boolean = false,
+    val versions: List<String> = emptyList(),
+    val canModify: Boolean = false,
 )
 
 @Immutable
@@ -87,18 +133,40 @@ data class ChatScreenState(
     val chats: List<ChatListItemUi> = emptyList(),
     val activeChatId: String? = null,
     val activeRouteLabel: String = "Auto · Main",
+    /** False when no configured route can answer, so the chat asks the user to set up a provider. */
+    val modelConfigured: Boolean = true,
     val messages: List<ChatMessageUi> = emptyList(),
     val streaming: Boolean = false,
-    val errorBanner: String? = null,
-    val quickTemplates: List<String> = listOf("Summarize", "Translate AR/EN", "Draft reply"),
+    val issue: ChatIssue? = null,
+)
+
+enum class ChatIssue(val message: StringResource) {
+    STORE_UNAVAILABLE(Res.string.chat_issue_store_unavailable),
+    STORE_KEY_MISSING(Res.string.chat_issue_store_key_missing),
+    STORE_UPDATE_REQUIRED(Res.string.chat_issue_store_update_required),
+    STORE_MIGRATION_FAILED(Res.string.chat_issue_store_migration_failed),
+    STORE_KEY_UNREADABLE(Res.string.chat_issue_store_key_unreadable),
+    STORE_FAILED(Res.string.chat_issue_store_failed),
+    PROVIDER_SETTINGS(Res.string.chat_issue_provider_settings),
+    NETWORK(Res.string.chat_issue_network),
+    RATE_LIMIT(Res.string.chat_issue_rate_limit),
+    SEND_FAILED(Res.string.chat_issue_send_failed),
+
+    /** The chat's manual model can't answer; Kira never switches it silently (architecture §7.4). */
+    MODEL_UNAVAILABLE(Res.string.chat_issue_model_unavailable),
+}
+
+private data class PromptShortcut(
+    val label: String,
+    val prompt: String,
+    val icon: KiraIconKind,
 )
 
 /**
- * Flagship production agentic Chat canvas (T-R1-UI-04, T-R1-UI-05):
- * - Slim model/route status bar (centered reading width <= 780dp on wide screens).
- * - Editorial hero welcome canvas with 2x2 agentic capability cards when empty.
- * - Clean editorial conversation thread with user pill bubbles + assistant logo/citations.
- * - Floating unified pill composer with Attach, Web search toggle, Voice trigger, and Send/Stop.
+ * Balanced, conversation-first Chat experience (T-R1-UI-04, T-R1-UI-05):
+ * - Vertically balanced empty state that adapts cleanly to first launch vs. populated history.
+ * - Full Markdown, code blocks, citations, attachments, and streaming support in active threads.
+ * - Sleek single-row pill composer anchored cleanly above the floating navigation bar.
  */
 @Composable
 fun ChatScreen(
@@ -110,268 +178,336 @@ fun ChatScreen(
     onStop: () -> Unit,
     onRetry: () -> Unit,
     onOpenVoice: () -> Unit = {},
-    onAttach: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onAttach: (() -> Unit)? = null,
+    showRecentChats: Boolean = true,
+    modelPicker: ModelPickerUi = ModelPickerUi(),
+    modelActions: ModelPickerActions = ModelPickerActions.None,
+    organize: ChatOrganizeUi = ChatOrganizeUi(),
+    chatActions: ChatActions = ChatActions.None,
+    focusMessageId: String? = null,
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
+    onRegenerate: (String) -> Unit = {},
+    onSelectVersion: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var showChatActions by remember { mutableStateOf(false) }
+    var showSpaces by remember { mutableStateOf(false) }
+    var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
-    val lang = LocalKiraLanguage.current
-    var draft by rememberSaveable { mutableStateOf("") }
-    var webSearchEnabled by rememberSaveable { mutableStateOf(false) }
+    val colors = Kira.colors
+    var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val composerFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
 
-    val starterCards = if (lang == KiraLanguage.AR) {
-        listOf(
-            ChatStarterCardUi("تلخيص واستخلاص", "لخّص مستنداتك أو ملاحظاتك بدقة", "لخّص النقاط الرئيسية في: ", KiraIconKind.SPARKLES),
-            ChatStarterCardUi("فحص أجهزة T3", "استعرض المهام الجارية وما تغيّر", "ما الذي تغيّر في خيوط T3 النشطة؟", KiraIconKind.TERMINAL),
-            ChatStarterCardUi("ترجمة عربية / إنجليزية", "صياغة طبيعية ثنائية اللغة", "ترجم بصياغة احترافية: ", KiraIconKind.TRANSLATE),
-            ChatStarterCardUi("تنظيم يومي", "التقويم والتذكيرات والالتزامات", "رتّب جدول اليوم والتذكيرات القادمة", KiraIconKind.CLOCK),
-        )
-    } else {
-        listOf(
-            ChatStarterCardUi("Summarize & distill", "Extract decisions from notes or PDFs", "Summarize the key points from: ", KiraIconKind.SPARKLES),
-            ChatStarterCardUi("Check T3 machines", "Inspect running agent threads & deltas", "What changed across my active T3 threads?", KiraIconKind.TERMINAL),
-            ChatStarterCardUi("Translate AR / EN", "Natural bilingual Arabic & English", "Translate naturally between English and Arabic: ", KiraIconKind.TRANSLATE),
-            ChatStarterCardUi("Plan my day", "Review calendar, reminders & nudges", "What is on my schedule and reminders today?", KiraIconKind.CLOCK),
-        )
-    }
+    val noModelConfigured = !state.modelConfigured
 
-    Column(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("chat.root"),
+    val shortcuts = listOf(
+        PromptShortcut(stringResource(Res.string.shortcut_summarize), stringResource(Res.string.shortcut_summarize_prompt), KiraIconKind.SPARKLES),
+        PromptShortcut(stringResource(Res.string.shortcut_translate), stringResource(Res.string.shortcut_translate_prompt), KiraIconKind.TRANSLATE),
+        PromptShortcut(stringResource(Res.string.shortcut_agents), stringResource(Res.string.shortcut_agents_prompt), KiraIconKind.TERMINAL),
+        PromptShortcut(stringResource(Res.string.shortcut_today), stringResource(Res.string.shortcut_today_prompt), KiraIconKind.CLOCK),
+    )
+
+    Box(
+        modifier = modifier.fillMaxSize().testTag("chat.root"),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        // Slim editorial header strip: model route pill + space status + new chat
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = KiraSpacing.l, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .widthIn(max = 780.dp)
+                .padding(horizontal = KiraSpacing.l),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KiraStatusPill(
-                    text = state.activeRouteLabel,
-                    tone = KiraPillTone.ACCENT,
-                    showDot = true,
-                    modifier = Modifier.testTag("chat.route"),
-                )
-                KiraStatusPill(
-                    text = state.activeSpace,
-                    tone = KiraPillTone.NEUTRAL,
-                    modifier = Modifier.testTag("chat.space.${state.activeSpace}"),
+            // Honest warning banner when no model is configured (never a green pill)
+            if (noModelConfigured) {
+                Spacer(Modifier.height(8.dp))
+                KiraActionBanner(
+                    text = stringResource(Res.string.chat_connect_model),
+                    actionLabel = stringResource(Res.string.chat_set_up),
+                    tone = KiraPillTone.WARNING,
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("chat.setup"),
                 )
             }
+            // The model chip is always reachable, so the user can see and change what answers (C-08).
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(KiraRadius.xl))
-                        .clickable(onClick = onNewChat)
-                        .testTag("chat.new"),
-                    shape = RoundedCornerShape(KiraRadius.xl),
-                    color = Kira.colors.surfaceElevated,
-                    border = BorderStroke(1.dp, Kira.colors.borderSubtle),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        KiraVectorIcon(kind = KiraIconKind.PLUS, tint = Kira.colors.onSurface, size = 14.dp)
-                        Text(
-                            text = strings.newChat,
-                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = Kira.colors.onSurface,
+                ModelChip(picker = modelPicker, onClick = modelActions::open)
+                Box(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = localizedSpaceName(state.activeSpace),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("chat.space").then(
+                            if (state.spaceNames.size > 1) {
+                                Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
+                                    .padding(vertical = 10.dp)
+                            } else Modifier,
+                        ),
+                    )
+                    if (state.spaceNames.size > 1) {
+                        KiraMenu(
+                            expanded = showSpaces,
+                            onDismiss = { showSpaces = false },
+                            items = state.spaceNames.map { space ->
+                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                            },
                         )
                     }
                 }
-            }
-        }
-
-        // Subtle divider below header
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
-
-        // Centered reading & composer column (max 780dp on wide desktop monitors)
-        Box(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 780.dp)
-                    .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
-                verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
-            ) {
-                state.errorBanner?.let { err ->
-                    KiraErrorBanner(err, retryLabel = strings.retry, onRetry = onRetry, modifier = Modifier.testTag("chat.error"))
+                if (state.activeChatId != null && chatActions !== ChatActions.None) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.MORE,
+                        contentDescriptionText = stringResource(Res.string.chat_actions),
+                        onClick = { showChatActions = true },
+                        sizeDp = 30,
+                        modifier = Modifier.testTag("chat.actions"),
+                    )
                 }
+                if (state.messages.isNotEmpty()) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.PLUS,
+                        contentDescriptionText = strings.newChat,
+                        onClick = onNewChat,
+                        sizeDp = 30,
+                        modifier = Modifier.testTag("chat.new"),
+                    )
+                }
+            }
 
-                if (state.messages.isEmpty()) {
-                    // Centered flagship agentic hero welcome canvas
-                    BoxWithConstraints(
-                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat.empty"),
-                        contentAlignment = Alignment.Center,
+            state.issue?.let { issue ->
+                Spacer(Modifier.height(8.dp))
+                val action = when (issue) {
+                    ChatIssue.STORE_UPDATE_REQUIRED -> null
+                    ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
+                    ChatIssue.MODEL_UNAVAILABLE -> stringResource(Res.string.chat_choose_model) to modelActions::open
+                    else -> strings.retry to onRetry
+                }
+                KiraErrorBanner(
+                    message = stringResource(issue.message),
+                    retryLabel = action?.first,
+                    onRetry = action?.second,
+                    modifier = Modifier.testTag("chat.error"),
+                )
+            }
+
+            if (state.messages.isEmpty()) {
+                val visibleRecents = if (showRecentChats) {
+                    state.chats.filter { it.hasMessages || it.pinned }.take(5)
+                } else {
+                    emptyList()
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("chat.empty"),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    val viewportHeight = maxHeight
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = viewportHeight)
+                            .padding(vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterVertically),
                     ) {
-                        val compact = maxWidth < 500.dp
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 22.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            KiraLogoMark(size = if (compact) 46.dp else 54.dp)
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            KiraLogoMark(size = 36.dp)
+                            Text(
+                                text = stringResource(Res.string.what_can_i_help_with),
+                                style = Kira.typography.display,
+                                color = colors.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = stringResource(Res.string.ask_anything_summarize_notes_or_check),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.widthIn(max = 320.dp),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(top = 6.dp),
                             ) {
-                                Text(
-                                    text = if (lang == KiraLanguage.AR) "كيف يمكنني مساعدتك اليوم؟" else "How can I help you today?",
-                                    style = Kira.typography.display,
-                                    color = Kira.colors.onSurface,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Text(
-                                    text = if (lang == KiraLanguage.AR) {
-                                        "مساعدك الشخصي المشفّر محلياً · الذاكرة · أجهزة T3 · الصوت المباشر"
-                                    } else {
-                                        "Private local-first agent · Memory · T3 Machines · Live Voice"
-                                    },
-                                    style = Kira.typography.label,
-                                    color = Kira.colors.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
+                                shortcuts.forEachIndexed { idx, item ->
+                                    KiraChip(
+                                        label = item.label,
+                                        selected = draft.text == item.prompt,
+                                        onClick = {
+                                            draft = TextFieldValue(item.prompt, TextRange(item.prompt.length))
+                                            composerFocus.requestFocus()
+                                            keyboard?.show()
+                                        },
+                                        icon = item.icon,
+                                        modifier = Modifier.testTag("chat.shortcut.$idx"),
+                                    )
+                                }
                             }
+                        }
 
-                            // 2x2 interactive agentic starter cards
+                        if (visibleRecents.isNotEmpty()) {
                             Column(
-                                modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                starterCards.chunked(2).forEach { pair ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        pair.forEach { card ->
-                                            StarterActionCard(
-                                                card = card,
-                                                onClick = { draft = card.prompt },
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = stringResource(Res.string.recent),
+                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = stringResource(Res.string.search_all),
+                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .kiraClickable(shape = RoundedCornerShape(6.dp), onClick = onOpenSearch)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                KiraDivider()
+                                visibleRecents.forEachIndexed { idx, chat ->
+                                    val displayTitle = localizedChatTitle(chat.title)
+                                    val displaySub = chat.preview.ifBlank { localizedSpaceName(chat.spaceName) }
+                                    KiraListRow(
+                                        title = displayTitle,
+                                        subtitle = displaySub,
+                                        leadingIcon = KiraIconKind.CHAT,
+                                        showChevron = true,
+                                        onClick = { onSelectChat(chat.id) },
+                                        modifier = Modifier.testTag("chat.recent.${chat.id}"),
+                                    )
+                                    if (idx < visibleRecents.lastIndex) {
+                                        KiraDivider()
                                     }
                                 }
                             }
                         }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat.messages"),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        items(state.messages, key = { it.id }) { msg ->
+                }
+            } else {
+                val listState = rememberLazyListState()
+                // A search hit opens its chat at the matching message, once that chat's messages have loaded.
+                var focused by remember(focusMessageId) { mutableStateOf(false) }
+                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                    if (focusMessageId != null && !focused) {
+                        val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
+                        if (index >= 0) {
+                            listState.scrollToItem(index)
+                            focused = true
+                        }
+                    } else if (listState.firstVisibleItemIndex <= 1) {
+                        listState.scrollToItem(0)
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("chat.messages"),
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(state.messages.asReversed(), key = { it.id }) { msg ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             KiraMessageBubble(
-                                roleLabel = msg.roleLabel,
+                                roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
                                 text = msg.text,
                                 isUser = msg.isUser,
                                 stateLabel = msg.stateLabel,
                                 citations = msg.citations,
+                                attachments = msg.attachments,
                                 modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                            )
+                            if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
+                                Text(
+                                    text = if (msg.routeLabel != null) {
+                                        stringResource(Res.string.chat_answered_by, msg.routeLabel)
+                                    } else {
+                                        stringResource(Res.string.chat_answered_by_removed)
+                                    },
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
+                                )
+                            }
+                            MessageActions(
+                                message = msg,
+                                enabled = !state.streaming,
+                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                onSelectVersion = onSelectVersion,
                             )
                         }
                     }
                 }
-
-                // Floating unified pill composer
-                KiraComposerBox(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = strings.composerPlaceholder,
-                    sendLabel = strings.send,
-                    stopLabel = strings.stop,
-                    attachLabel = strings.attach,
-                    webSearchEnabled = webSearchEnabled,
-                    onToggleWebSearch = { webSearchEnabled = !webSearchEnabled },
-                    onOpenVoice = onOpenVoice,
-                    onAttach = onAttach,
-                    streaming = state.streaming,
-                    onSend = {
-                        val text = draft.trim()
-                        if (text.isNotEmpty()) {
-                            draft = ""
-                            onSend(text)
-                        }
-                    },
-                    onStop = onStop,
-                )
-
-                // Subtle local-first encryption footer note (desktop & spacious mobile)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    KiraVectorIcon(kind = KiraIconKind.SHIELD, tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.7f), size = 12.dp)
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        text = if (lang == KiraLanguage.AR) "تخزين مشفّر محلياً · اتصال مباشر فقط بالوجهات المعتمدة" else "Encrypted local store · Egress restricted to approved destinations",
-                        style = Kira.typography.caption,
-                        color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
+
+            // Sleek single-row pill composer
+            KiraComposerBox(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = strings.composerPlaceholder,
+                sendLabel = strings.send,
+                stopLabel = strings.stop,
+                attachLabel = strings.attach,
+                voiceLabel = strings.tabVoice,
+                inputModifier = Modifier.focusRequester(composerFocus),
+                onOpenVoice = onOpenVoice,
+                onAttach = onAttach,
+                streaming = state.streaming,
+                onSend = {
+                    val text = draft.text.trim()
+                    if (text.isNotEmpty()) {
+                        draft = TextFieldValue()
+                        onSend(text)
+                    }
+                },
+                onStop = onStop,
+                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+            )
+        }
+        ChatModelPickerHost(modelPicker, modelActions)
+        if (showChatActions) {
+            ChatActionsSheet(
+                organize = organize,
+                actions = chatActions,
+                streaming = state.streaming,
+                onDismiss = { showChatActions = false },
+            )
+        }
+        editing?.let { message ->
+            EditMessageSheet(
+                message = message,
+                onDismiss = { editing = null },
+                onSubmit = { text -> onEditMessage(message.id, text) },
+            )
         }
     }
 }
 
 @Composable
-private fun StarterActionCard(
-    card: ChatStarterCardUi,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(KiraRadius.l)
-    Surface(
-        modifier = modifier
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button },
-        shape = shape,
-        color = Kira.colors.surfaceVariant,
-        border = BorderStroke(1.dp, Kira.colors.borderSubtle),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Kira.colors.primary.copy(alpha = if (Kira.colors.isDark) 0.16f else 0.10f))
-                    .border(1.dp, Kira.colors.primary.copy(alpha = 0.25f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                KiraVectorIcon(kind = card.icon, tint = Kira.colors.primary, size = 15.dp)
-            }
-            Text(
-                text = card.title,
-                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                color = Kira.colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = card.subtitle,
-                style = Kira.typography.caption,
-                color = Kira.colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+private fun ChatModelPickerHost(picker: ModelPickerUi, actions: ModelPickerActions) {
+    if (picker.open) ModelPickerSheet(picker = picker, actions = actions)
 }

@@ -1,6 +1,7 @@
 package dev.kira.core.database
 
 import dev.kira.core.database.db.Approval
+import dev.kira.core.database.db.Attachment
 import dev.kira.core.database.db.Chat
 import dev.kira.core.database.db.Effect
 import dev.kira.core.database.db.Event_log
@@ -85,6 +86,31 @@ class ChatRepository internal constructor(private val store: KiraStore) {
     fun list(spaceId: String, state: String = "active", limit: Long = 200): List<Chat> =
         store.db.chatQueries.listChats(space_id = spaceId, state = state, limit = limit).executeAsList()
 
+    fun listForExport(spaceId: String): List<Chat> =
+        store.db.chatQueries.chatsForExport(spaceId).executeAsList()
+
+    /** Moves conversation-owned data atomically. Space memory and historical usage stay in the source space. */
+    fun move(id: String, source: String, target: String): Boolean = store.write {
+        val chat = db.chatQueries.getChat(id).executeAsOneOrNull() ?: return@write false
+        val destination = db.spaceQueries.getSpace(target).executeAsOneOrNull()
+        if (chat.space_id != source || chat.state != "active" || source == target || destination?.archived != 0L) {
+            return@write false
+        }
+        if (db.messageQueries.hasPendingChatMessages(id).executeAsOne() != 0L ||
+            db.runQueries.hasPendingChatRuns(id).executeAsOne() != 0L
+        ) return@write false
+        // The cipher is keyed by attachment hash. Giving the target space access needs only its own metadata row.
+        db.messageQueries.grantChatAttachments(target = target, source = source, chat = id)
+        db.messageQueries.moveParts(target = target, chat = id)
+        db.messageQueries.moveMessages(target = target, chat = id)
+        db.runQueries.moveToolCalls(target = target, chat = id)
+        db.runQueries.moveRuns(target = target, chat = id)
+        db.searchQueries.moveSearchDocs(target = target, chat = id)
+        db.chatQueries.moveChat(target = target, now = now, chat = id)
+        event(target, "chat", id, "move", buildJsonObject { put("source_space_id", source) })
+        true
+    }
+
     /** [source] is `auto` for generated titles and `user` for edits; an auto title never replaces a user title. */
     fun rename(id: String, title: String, source: String = "user"): Boolean = store.write {
         require(source == "auto" || source == "user") { "title source is auto or user" }
@@ -107,15 +133,21 @@ class ChatRepository internal constructor(private val store: KiraStore) {
 
     fun restore(id: String) = setState(id, "active")
 
+    /** Permanently deletes one chat now, only if it is already in the trash; returns whether it was deleted. */
+    fun deleteTrashedNow(id: String): Boolean = purgeTrashed(Long.MAX_VALUE, onlyId = id) == 1
+
     private fun setState(id: String, state: String) = store.write {
         val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
         db.chatQueries.setChatState(state = state, trashed_at = if (state == "trashed") now else null, now = now, id = id)
         event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", state) })
     }
 
-    /** Permanently deletes chats trashed before [cutoff], with their messages, parts, runs, and event log entries (Issue #29). */
-    fun purgeTrashed(cutoff: Long): Int = store.write {
-        val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList()
+    /**
+     * Permanently deletes chats trashed before [cutoff], with their messages, parts, runs, and event log entries
+     * (Issue #29). [onlyId] limits the purge to one trashed chat, for "Delete permanently" in the trash (C-04).
+     */
+    fun purgeTrashed(cutoff: Long, onlyId: String? = null): Int = store.write {
+        val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList().filter { onlyId == null || it.id == onlyId }
         doomed.forEach { chat ->
             // Purge event_log rows referencing this chat's entities BEFORE deleting the entities themselves.
             db.eventLogQueries.deleteEventsForToolCallsInChat(chat.id)
@@ -253,6 +285,9 @@ class MessageRepository internal constructor(private val store: KiraStore) {
 
     /** Every part of every message in [chatId], ordered by message id and index. */
     fun partsForChat(chatId: String): List<Message_part> = store.db.messageQueries.partsForChat(chatId).executeAsList()
+
+    fun attachmentsForChat(spaceId: String, chatId: String): List<Attachment> =
+        store.db.messageQueries.attachmentsForChat(space = spaceId, chat = chatId).executeAsList()
 
     private fun WriteScope.insert(
         chat: Chat,

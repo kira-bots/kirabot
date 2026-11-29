@@ -23,6 +23,8 @@ class FileBlobStorage(private val rootDir: File) : BlobStorage {
         return if (target.isFile) target.readBytes() else null
     }
 
+    override fun exists(relativePath: String): Boolean = resolveSafe(relativePath).isFile
+
     override fun delete(relativePath: String): Boolean = resolveSafe(relativePath).delete()
 
     private fun resolveSafe(relativePath: String): File {

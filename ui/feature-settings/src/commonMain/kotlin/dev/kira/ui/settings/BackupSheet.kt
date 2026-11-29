@@ -1,0 +1,151 @@
+package dev.kira.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.components.KiraSectionHeader
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.backup_export
+import dev.kira.ui.designsystem.resources.backup_passphrase_hint
+import dev.kira.ui.designsystem.resources.backup_restore
+import dev.kira.ui.designsystem.resources.backup_restore_note
+import dev.kira.ui.designsystem.resources.backup_sheet_body
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.settings_backup_exported
+import dev.kira.ui.designsystem.resources.settings_backup_failed
+import dev.kira.ui.designsystem.resources.settings_backup_none
+import dev.kira.ui.designsystem.resources.settings_backup_restored
+import dev.kira.ui.designsystem.resources.settings_backup_short_passphrase
+import dev.kira.ui.designsystem.resources.settings_backup_wrong_passphrase
+import dev.kira.ui.designsystem.resources.settings_diagnostics_failed
+import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
+import dev.kira.ui.designsystem.theme.Kira
+import org.jetbrains.compose.resources.stringResource
+
+/** Backup passphrases shorter than this are refused by the backup service. */
+const val MIN_BACKUP_PASSPHRASE: Int = 8
+
+/** Why a backup export or restore did not complete. Each maps to its own localized message. */
+enum class BackupFailure { SHORT_PASSPHRASE, WRONG_PASSPHRASE, NO_BACKUP, FAILED }
+
+/** The result line for diagnostics, backup and restore. Failures use the danger tone, never the success one. */
+@Composable
+internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Modifier) {
+    val (text, tone) = when (status) {
+        is SettingsStatus.DiagnosticsReady ->
+            stringResource(Res.string.settings_diagnostics_ready, status.characters) to KiraPillTone.SUCCESS
+        SettingsStatus.DiagnosticsFailed -> stringResource(Res.string.settings_diagnostics_failed) to KiraPillTone.DANGER
+        is SettingsStatus.BackupExported -> stringResource(
+            Res.string.settings_backup_exported,
+            status.chats,
+            status.memories,
+            status.notes,
+            status.kilobytes,
+        ) to KiraPillTone.SUCCESS
+        is SettingsStatus.BackupRestored -> stringResource(
+            Res.string.settings_backup_restored,
+            status.chats,
+            status.memories,
+            status.notes,
+            status.quarantined,
+        ) to KiraPillTone.SUCCESS
+        is SettingsStatus.BackupFailed -> stringResource(
+            when (status.reason) {
+                BackupFailure.SHORT_PASSPHRASE -> Res.string.settings_backup_short_passphrase
+                BackupFailure.WRONG_PASSPHRASE -> Res.string.settings_backup_wrong_passphrase
+                BackupFailure.NO_BACKUP -> Res.string.settings_backup_none
+                BackupFailure.FAILED -> Res.string.settings_backup_failed
+            },
+        ) to KiraPillTone.DANGER
+    }
+    KiraStatusPill(text, tone = tone, showDot = true, modifier = modifier)
+}
+
+/**
+ * Makes or restores the device's encrypted backup (AT-BACKUP-01). The passphrase lives only in this sheet's state
+ * and is cleared when the sheet closes.
+ */
+@Composable
+internal fun BackupSheet(
+    status: SettingsStatus?,
+    backupAvailable: Boolean,
+    busy: Boolean,
+    onExport: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalKiraStrings.current
+    var passphrase by remember { mutableStateOf("") }
+    val backupStatus = status?.takeIf {
+        it is SettingsStatus.BackupExported || it is SettingsStatus.BackupRestored || it is SettingsStatus.BackupFailed
+    }
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.backup.sheet")) { close ->
+        Column(
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            KiraSectionHeader(title = strings.backupTitle, subtitle = stringResource(Res.string.backup_sheet_body))
+            KiraTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                placeholder = stringResource(Res.string.backup_passphrase_hint),
+                leadingIcon = KiraIconKind.LOCK,
+                singleLine = true,
+                password = true,
+                enabled = !busy,
+                inputModifier = Modifier.testTag("settings.backup.passphrase"),
+            )
+            backupStatus?.let { SettingsStatusPill(it, modifier = Modifier.testTag("settings.backup.status")) }
+            if (busy) KiraProgress()
+            KiraButton(
+                text = stringResource(Res.string.backup_export),
+                onClick = { onExport(passphrase) },
+                enabled = passphrase.isNotEmpty() && !busy,
+                modifier = Modifier.fillMaxWidth().testTag("settings.backup.export"),
+            )
+            KiraButton(
+                text = stringResource(Res.string.backup_restore),
+                onClick = { onRestore(passphrase) },
+                enabled = passphrase.isNotEmpty() && backupAvailable && !busy,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore"),
+            )
+            Text(
+                text = stringResource(Res.string.backup_restore_note),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            KiraButton(
+                text = stringResource(Res.string.done),
+                onClick = {
+                    passphrase = ""
+                    close()
+                },
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.fillMaxWidth().testTag("settings.backup.close"),
+            )
+        }
+    }
+}

@@ -50,6 +50,15 @@ DELETE FROM run WHERE chat_id = :chat_id;
 runsForChat:
 SELECT * FROM run WHERE chat_id = :chat_id ORDER BY created_at, id;
 
+hasPendingChatRuns:
+SELECT count(*) FROM run WHERE chat_id = :chat AND state IN ('running', 'waiting_approval');
+
+moveRuns:
+UPDATE run SET space_id = :target WHERE chat_id = :chat;
+
+moveToolCalls:
+UPDATE tool_call SET space_id = :target WHERE run_id IN (SELECT id FROM run WHERE chat_id = :chat);
+
 setRunStateIf:
 UPDATE run SET state = :state, updated_at = :now WHERE id = :id AND state = :expected;
 

@@ -141,6 +141,13 @@ class BackupAndDiagnosticsTest {
             ).value
             assertFalse(LogRedactor.containsSensitivePattern(diag.redactedLogs))
             assertTrue("ok" in diag.manifestJson)
+            assertEquals(diag.manifestJson.length + diag.redactedLogs.length + diag.recentEgressCsv.length, diag.characters)
+            // With no warnings logged the report still has its manifest and egress table, so it is never "0 chars".
+            val quiet = assertIs<Outcome.Success<RedactedDiagnosticsBundle>>(
+                DiagnosticsService(srcStore, LogRingBuffer(releaseMode = true), "0.1.0").exportRedactedBundle(),
+            ).value
+            assertEquals("", quiet.redactedLogs)
+            assertTrue(quiet.characters > 0)
         } finally {
             srcStore.close(); dstStore.close()
             srcDir.deleteRecursively(); dstDir.deleteRecursively()

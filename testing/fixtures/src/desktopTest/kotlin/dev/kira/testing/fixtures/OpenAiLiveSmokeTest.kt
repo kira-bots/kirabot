@@ -1,5 +1,9 @@
 package dev.kira.testing.fixtures
 
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
@@ -13,7 +17,16 @@ import dev.kira.core.net.Origin
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.CatalogService
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.ModelPickerService
+import dev.kira.domain.providers.ModelSelection
+import dev.kira.domain.providers.ModelSelectionStore
+import dev.kira.domain.providers.ProviderFamily
+import dev.kira.domain.providers.RouteRepository
+import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.CredentialResolver
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceEvent
@@ -39,6 +52,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.fail
 
@@ -48,7 +62,7 @@ import kotlin.test.fail
  * It runs only when `KIRA_LIVE_OPENAI_KEY` is set, which only the dispatch-only `live-openai.yml` workflow does.
  * In every other run (PR, push, local) it returns at once and makes no network call.
  *
- * To keep spend tiny it makes one free `/models` call and three short generations on a cheap model
+ * To keep spend tiny it makes two free `/models` calls and four short generations on a cheap model
  * (`KIRA_LIVE_OPENAI_MODEL`, default `gpt-4.1-nano`) with small `max_output_tokens`. It never prints the key.
  * It writes a Markdown report (model output, stop reasons, token usage) to `KIRA_LIVE_REPORT` when that is set.
  */
@@ -192,6 +206,11 @@ class OpenAiLiveSmokeTest {
                     } else if (!planObj.keys.containsAll(expected)) {
                         failures += "planner output missing keys: ${expected - planObj.keys}"
                     }
+
+                    // 5. The in-chat model picker against the live account (Issue #40): discovery lists the model,
+                    // a manual choice persists in the encrypted store, the selector resolves exactly that route
+                    // (not the Auto route) and a real request is answered by it. Disabling it fails, never reroutes.
+                    pickerProbe(key, broker, model, report, failures, probeOptions, textCap)
                 } finally {
                     broker.close()
                 }
@@ -206,6 +225,95 @@ class OpenAiLiveSmokeTest {
 
     private companion object {
         val NON_TEXT = listOf("audio", "realtime", "tts", "transcribe", "search", "image", "embedding", "moderation", "codex", "computer")
+    }
+
+    private suspend fun pickerProbe(
+        key: String,
+        broker: EgressBroker,
+        model: String,
+        report: StringBuilder,
+        failures: MutableList<String>,
+        probeOptions: JsonObject,
+        textCap: Int,
+    ) {
+        report.append("### 5. In-chat model picker (manual choice, live)\n\n")
+        val dir = Files.createTempDirectory("kira-live-picker").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-live")
+        fun fail5(why: String) {
+            failures += "picker: $why"
+            report.append("- FAILED: $why\n")
+        }
+        try {
+            val store = (opener.open() as? StoreOpenResult.Opened)?.store ?: return fail5("encrypted store did not open")
+            val adapter = OpenAiResponsesAdapter(broker, CredentialResolver(secrets))
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val catalog = CatalogService(pinnedPublicKey = null)
+            val selector = RouteSelector(accounts, routes, catalog)
+            val picker = ModelPickerService(accounts, routes, catalog, selector, DialectRegistry(listOf(adapter)))
+            val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", key) as? Outcome.Success)?.value
+                ?: return fail5("account was not added")
+            // An Auto (MAIN) route on another model, so a silent fallback would be visible.
+            val autoModel = if (model == "gpt-4o-mini") "gpt-4.1-nano" else "gpt-4o-mini"
+            val autoRoute = (routes.addRoute(account.id, autoModel, autoModel, ModelRole.MAIN) as? Outcome.Success)?.value
+                ?: return fail5("auto route was not added")
+
+            val discovered = picker.refreshDiscovery(ProviderFamily.OPENAI)[account.id]
+            val count = (discovered as? Outcome.Success)?.value
+            report.append("- Discovery: ${count?.let { "$it chat models listed" } ?: "FAILED"}\n")
+            if (count == null || count == 0) return fail5("discovery listed no models")
+            val section = picker.sections().single { it.family == ProviderFamily.OPENAI }
+            val listed = section.models.firstOrNull { it.modelId == model } ?: return fail5("$model not in the OpenAI section")
+            report.append("- Picker row: `${listed.modelId}`, source ${listed.source}, availability ${listed.availability}, price tier ${listed.priceTier}\n")
+            val routeId = (picker.ensureRoute(listed) as? Outcome.Success)?.value ?: return fail5("ensureRoute failed")
+            val selections = ModelSelectionStore(store)
+            selections.set("live-chat", ModelSelection.Manual(routeId))
+            store.close()
+
+            // Reopen the encrypted store: the manual choice must survive a restart.
+            val reopened = (opener.open() as? StoreOpenResult.Opened)?.store ?: return fail5("store did not reopen")
+            try {
+                val accounts2 = AccountRepository(reopened, secrets)
+                val routes2 = RouteRepository(reopened)
+                val selector2 = RouteSelector(accounts2, routes2, catalog)
+                val picker2 = ModelPickerService(accounts2, routes2, catalog, selector2, DialectRegistry(listOf(adapter)))
+                val persisted = ModelSelectionStore(reopened).forChat("live-chat")
+                report.append("- Selection after reopening the store: `$persisted`\n")
+                if (persisted != ModelSelection.Manual(routeId)) return fail5("manual selection did not persist")
+                val autoPick = picker2.autoPick(null)?.route?.route?.modelId
+                report.append("- Auto would pick: `$autoPick`\n")
+                if (autoPick != autoModel) fail5("auto pick was $autoPick, expected $autoModel")
+                val resolved = (selector2.select(ModelRole.MAIN, explicitRouteId = routeId) as? Outcome.Success)?.value
+                    ?: return fail5("selector did not resolve the manual route")
+                report.append("- Selector resolved manual choice to: `${resolved.route.modelId}`\n")
+                if (resolved.route.modelId != model) return fail5("selector resolved ${resolved.route.modelId}, expected $model")
+                val answer = adapter.stream(
+                    InferenceRequest(
+                        route = resolved.route,
+                        account = resolved.account,
+                        systemPrompt = "You are a test probe. Follow the instruction exactly.",
+                        messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Reply with exactly the single word: picked")))),
+                        maxOutputTokens = textCap,
+                        temperature = 0.0,
+                        options = probeOptions,
+                    ),
+                ).toList()
+                report.section("5a. Request through the manual route", answer)
+                val out = answer.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text }
+                if (answer.any { it is InferenceEvent.Failed } || out.isBlank()) fail5("manual route returned no text")
+
+                routes2.setEnabled(routeId, false)
+                val strict = selector2.select(ModelRole.MAIN, explicitRouteId = routeId)
+                val strictOk = strict is Outcome.Failure && RouteSelector.isSelectedRouteUnavailable(strict.error)
+                report.append("- Manual route disabled: ${if (strictOk) "selector refused (`selected_route_unavailable`), no fallback to `$autoModel`" else "UNEXPECTED `$strict`"}\n\n")
+                if (!strictOk) fail5("disabled manual route was not refused")
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     /** Provider error bodies can echo a masked key prefix; strip anything key-shaped before it reaches a log. */

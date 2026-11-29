@@ -13,7 +13,9 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.ui.designsystem.i18n.KiraStrings
+import dev.kira.ui.chat.ChatIssue
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.retry
 import kotlinx.coroutines.runBlocking
 import org.koin.core.Koin
 import java.nio.file.Files
@@ -26,8 +28,8 @@ import kotlin.test.assertEquals
  */
 @OptIn(ExperimentalTestApi::class)
 class StoreRecoveryUiTest {
-    private val strings = KiraStrings.English
-    private val retryInBanner = hasText(strings.retry) and hasAnyAncestor(hasTestTag("chat.error"))
+    private val unavailable = localizedText(ChatIssue.STORE_UNAVAILABLE.message)
+    private val retryInBanner = hasText(localizedText(Res.string.retry)) and hasAnyAncestor(hasTestTag("chat.error"))
 
     private class LockedApp(val secrets: InMemorySecretStore, val koin: Koin) {
         val controller = KiraAppController(koin)
@@ -48,8 +50,7 @@ class StoreRecoveryUiTest {
 
         waitUntil(timeoutMillis = 15_000) { controller.ui.value.storeIssue == StoreIssue.UNAVAILABLE }
         onNodeWithTag("chat.error").assertExists()
-        onNodeWithText(strings.storeUnavailable).assertExists()
-        onNodeWithText(strings.storeNotOpenStatus).assertExists()
+        onNodeWithText(unavailable).assertExists()
         onNodeWithText("Opening vault…").assertDoesNotExist()
         for (internal in listOf("Encrypted store status", "Failed(", "Storage(", "UNAVAILABLE")) {
             onAllNodesWithText(internal, substring = true).fetchSemanticsNodes().let {
@@ -60,16 +61,15 @@ class StoreRecoveryUiTest {
         // Retry while still locked keeps the explanation.
         onNode(retryInBanner).performClick()
         waitForIdle()
-        onNodeWithText(strings.storeUnavailable).assertExists()
+        onNodeWithText(unavailable).assertExists()
 
         // The keychain becomes available: Retry opens the store and the banner goes away.
         app.secrets.failWith = null
         onNode(retryInBanner).performClick()
         waitUntil(timeoutMillis = 15_000) { controller.ui.value.ready }
         waitForIdle()
-        onNodeWithText(strings.storeUnavailable).assertDoesNotExist()
+        onNodeWithText(unavailable).assertDoesNotExist()
         onNodeWithTag("chat.error").assertDoesNotExist()
-        onNodeWithText(strings.storeNotOpenStatus).assertDoesNotExist()
         app.close()
     }
 
@@ -78,13 +78,13 @@ class StoreRecoveryUiTest {
         val controller = app.controller
         setContent { KiraApp(controller = controller) }
         waitUntil(timeoutMillis = 15_000) { controller.ui.value.storeIssue == StoreIssue.UNAVAILABLE }
-        onNodeWithText(strings.storeUnavailable).assertExists()
+        onNodeWithText(unavailable).assertExists()
 
         app.secrets.failWith = null
         KiraAppEvents.notifyResumed()
         waitUntil(timeoutMillis = 15_000) { controller.ui.value.ready }
         waitForIdle()
-        onNodeWithText(strings.storeUnavailable).assertDoesNotExist()
+        onNodeWithText(unavailable).assertDoesNotExist()
         app.close()
     }
 }

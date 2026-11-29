@@ -43,26 +43,63 @@ def best_effort_command(client, command: str, params: dict) -> dict:
         return {"ok": False, "command": command, "error": f"{type(error).__name__}: {error}"}
 
 
-def dismiss_runner_network_prompt(client, path: Path) -> None:
-    """Denies the hosted macOS runner's own "Allow Python to find devices on local networks?" prompt.
-
-    The prompt belongs to the runner's Python, not to Kira, and covers the app window (ui-test-actions
-    docs/mobile-lan.md). It is denied only when its text names local networks, so a Kira dialog is never touched.
-    """
-    # alert.present reports this host prompt with an empty title and message, so identify it by the tree text.
-    record = {
-        "present": best_effort_command(client, "alert.present", {}),
-        "tree": best_effort_command(client, "tree.snapshot", {"format": "compact"}),
-    }
-    tree_text = json.dumps(record["tree"], ensure_ascii=False).lower()
-    if '"present": true' in json.dumps(record["present"]).lower() and "devices on local networks" in tree_text:
-        record["deny"] = best_effort_command(client, "alert.deny", {})
-        best_effort_command(client, "ui.settle", {"mode": "fast"})
-    save_json(path, record)
+def dismiss_macos_runner_prompt(client, target: str, harness: Path) -> None:
+    if sys.platform != "darwin" or target not in {"macos", "ios"}:
+        return
+    # The host prompt can appear after the action's startup check. Isolate the native accessibility
+    # probe so a crash inside it cannot end the observer or leave the driver session open.
+    command = [
+        sys.executable, "-X", "faulthandler", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from desktop_driver import dismiss_macos_host_network_prompt; "
+        "print('dismissed' if dismiss_macos_host_network_prompt() else 'no prompt')",
+        str(harness.resolve()),
+    ]
+    try:
+        probe = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        if probe.returncode == 0 and probe.stdout.strip() == "dismissed":
+            print("Dismissed the runner's Python local-network prompt.", flush=True)
+            return
+        if probe.returncode != 0:
+            print(f"macOS network prompt probe exited {probe.returncode}: {probe.stderr}", flush=True)
+    except subprocess.TimeoutExpired:
+        print("macOS network prompt probe timed out.", flush=True)
+    if target == "macos":
+        result = best_effort_command(client, "alert.present", {}).get("result", {})
+        prompt = " ".join(str(result.get(key) or "") for key in ("title", "message", "text")).lower()
+        if "python" in prompt and "find devices on local networks" in prompt:
+            client.command("alert.deny", {"label": "Don’t Allow"})
 
 
 def save_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def exercise_desktop_resize(client, evidence: Path) -> None:
+    def find_kira_window(window_id: str | None = None) -> dict:
+        windows = client.command("windows.list", {})["result"]["windows"]
+        for window in windows:
+            if window["title"] == "Kira" and (window_id is None or window["id"] == window_id):
+                return window
+        raise RuntimeError("Kira's desktop window was not found")
+
+    window = find_kira_window()
+    window_id = window["id"]
+    bounds = window["bounds"]
+    initial = {key: int(bounds[key]) for key in ("x", "y", "width", "height")}
+    client.command("windows.focus", {"id": window_id})
+    try:
+        narrow = {**initial, "id": window_id, "width": min(640, initial["width"] - 150)}
+        client.command("windows.move_resize", narrow)
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
+        after = find_kira_window(window_id)["bounds"]
+        save_json(evidence / "desktop-resize.json", {"before": initial, "after": after})
+        if int(after["width"]) >= initial["width"] - 100:
+            raise RuntimeError("Kira's desktop window did not become narrower")
+        (evidence / "desktop-compact.png").write_bytes(client.fetch("/v1/screenshot"))
+    finally:
+        client.command("windows.move_resize", {**initial, "id": window_id})
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
 
 
 def save_compact_tree(client, path: Path) -> str | None:
@@ -116,10 +153,11 @@ def main() -> int:
         (args.evidence / "capabilities.json").write_text(client.fetch("/v2/capabilities").decode("utf-8"), encoding="utf-8")
         summary["health"] = client.health()
         best_effort_command(client, "ui.settle", {"mode": "fast"})
-        if connection.get("target") == "macos":
-            dismiss_runner_network_prompt(client, args.evidence / "host-alert.json")
+        dismiss_macos_runner_prompt(client, summary["target"], args.harness)
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
         last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
+        if summary["target"] in {"macos", "linux", "windows"}:
+            exercise_desktop_resize(client, args.evidence)
         for workflow in args.workflow:
             out = args.evidence / workflow.stem
             command = [
@@ -130,10 +168,20 @@ def main() -> int:
                 command += ["--inputs", str(args.inputs)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1200)
             (args.evidence / f"{workflow.stem}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-            summary["workflows"].append({"workflow": workflow.name, "exit": result.returncode})
-            last_snapshot_id = save_tree_diff(client, args.evidence / f"{workflow.stem}.diff.json", last_snapshot_id)
+            workflow_result = {"workflow": workflow.name, "exit": result.returncode}
             if result.returncode != 0:
+                try:
+                    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                    steps = report.get("steps") or []
+                    if steps:
+                        workflow_result["last_step"] = steps[-1].get("step")
+                        workflow_result["stage"] = steps[-1].get("stage")
+                    workflow_result["driver_error"] = report.get("driver_error")
+                except (OSError, ValueError):
+                    pass
                 failures += 1
+            summary["workflows"].append(workflow_result)
+            last_snapshot_id = save_tree_diff(client, args.evidence / f"{workflow.stem}.diff.json", last_snapshot_id)
         best_effort_command(client, "ui.settle", {"mode": "fast"})
         (args.evidence / "final.png").write_bytes(client.fetch("/v1/screenshot"))
     except Exception as error:  # record the failure, then still close the session

@@ -2,21 +2,33 @@ package dev.kira.ui.designsystem.security
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import dev.kira.ui.designsystem.components.KiraButton
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.lock_unlock_to_continue
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.jetbrains.compose.resources.stringResource
 
 /** Platform biometric / device-credential authenticator SPI (T-R1-SEC-02). */
 fun interface BiometricAuthenticator {
@@ -69,11 +81,27 @@ fun KiraLockScreen(
 ) {
     val strings = LocalKiraStrings.current
     Column(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).padding(KiraSpacing.xl).testTag("kira.lockscreen"),
-        verticalArrangement = Arrangement.spacedBy(KiraSpacing.l, Alignment.CenterVertically),
+        modifier = modifier
+            .fillMaxSize()
+            .background(Kira.colors.surface)
+            .padding(KiraSpacing.xl)
+            .testTag("kira.lockscreen"),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier = Modifier.size(48.dp).clip(CircleShape).background(Kira.colors.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            KiraVectorIcon(kind = KiraIconKind.LOCK, tint = Kira.colors.primary, size = 22.dp)
+        }
         Text(strings.lockedTitle, style = Kira.typography.display, color = Kira.colors.onSurface)
-        KiraButton(strings.unlock, onClick = onUnlock, modifier = Modifier.testTag("kira.unlock"))
+        Text(stringResource(Res.string.lock_unlock_to_continue), style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        KiraPrimaryPillButton(
+            text = strings.unlock,
+            onClick = onUnlock,
+            modifier = Modifier.testTag("kira.unlock"),
+        )
     }
 }

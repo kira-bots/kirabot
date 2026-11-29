@@ -1,15 +1,23 @@
 package dev.kira.app
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -25,13 +33,16 @@ import dev.kira.platform.notifications.AndroidLocalNotifier
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private var foreground by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-        )
+        applySystemBars(dark = true)
         super.onCreate(savedInstanceState)
 
         val appCtx = applicationContext
@@ -55,17 +66,60 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent, koin.get())
 
         setContent {
+            var microphoneResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                microphoneResult?.invoke(granted)
+                microphoneResult = null
+            }
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                KiraApp(showGallery = isDebuggable)
+                KiraApp(
+                    showGallery = isDebuggable,
+                    seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
+                    onDarkThemeChanged = ::applySystemBars,
+                    voiceForeground = foreground,
+                    requestMicrophone = {
+                        withContext(Dispatchers.Main) {
+                            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                true
+                            } else {
+                                suspendCancellableCoroutine { continuation ->
+                                    microphoneResult = { granted ->
+                                        if (continuation.isActive) continuation.resume(granted)
+                                    }
+                                    microphone.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        }
+                    },
+                )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+    }
+
+    override fun onStop() {
+        foreground = false
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         // Lets the app retry a store open that failed while the keystore was unavailable (Issue #37).
         KiraAppEvents.notifyResumed()
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        val style = if (dark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
     override fun onNewIntent(intent: Intent) {

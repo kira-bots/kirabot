@@ -3,21 +3,36 @@ package dev.kira.app
 import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreSession
+import dev.kira.core.database.toModel
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.EffectId
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
+import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.core.model.map
+import dev.kira.core.secrets.SecretRef
+import dev.kira.domain.conversations.ActiveBranchResolver
+import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
-import dev.kira.domain.voice.LiveVoiceState
-import dev.kira.domain.voice.VoiceCostMeter
+import dev.kira.domain.providers.RouteSelector
+import dev.kira.ui.chat.ChatActions
+import dev.kira.ui.chat.ChatExportUi
+import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatMessageUi
+import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
+import dev.kira.ui.chat.ChatSpaceUi
+import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.inbox.InboxItemUi
@@ -34,12 +49,18 @@ import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
+import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.EgressRowUi
+import dev.kira.ui.settings.MIN_BACKUP_PASSPHRASE
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
+import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +70,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
@@ -70,6 +92,12 @@ data class KiraUiSnapshot(
     val settings: SettingsScreenState = SettingsScreenState(),
     /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
     val storeIssue: StoreIssue? = null,
+    /** The in-chat model picker (C-08): the chip in the chat header and, when open, the picker sheet. */
+    val modelPicker: ModelPickerUi = ModelPickerUi(),
+    /** Set when the picker asked to set up a provider; the app shows the setup form for it. */
+    val modelSetupRequest: ModelSetupRequest? = null,
+    /** The open chat's organize state and the archived and trashed chats of the space (C-04, C-11). */
+    val chatOrganize: ChatOrganizeUi = ChatOrganizeUi(),
 )
 
 /**
@@ -85,42 +113,72 @@ class KiraAppController(
 
     private var runtime: KiraRuntime? = null
     private val startMutex = Mutex()
+    private val chatMutation = Mutex()
+    private val refreshMutex = Mutex()
+    private var seedRequested = false
     private var appLock: AppLockController? = null
-    private var activeSpaceId: SpaceId? = null
-    private var activeChatId: ChatId? = null
-    private val voiceMeter = VoiceCostMeter()
+    private data class ConversationSelection(
+        val spaceId: SpaceId? = null,
+        val chatId: ChatId? = null,
+        val branch: MessageId? = null,
+    )
+
+    private val conversationSelection = MutableStateFlow(ConversationSelection())
+    private val liveVoice = KiraLiveVoice(koin, scope) { update ->
+        _ui.update { it.copy(voice = update(it.voice)) }
+    }
 
     val currentRuntime: KiraRuntime? get() = runtime
+
+    /** The model picker for the active chat; null until the store is open. */
+    var modelPicker: ChatModelPicker? = null
+        private set
 
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
      * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later
      * successful call builds the runtime exactly once (Issue #37).
      */
-    suspend fun start(): KiraRuntime? = startMutex.withLock { startLocked() }
+    suspend fun start(seedPopulated: Boolean = false): KiraRuntime? =
+        startMutex.withLock { startLocked(seedPopulated) }
 
     /** Retries opening the store, for the Retry action on the store banner. */
-    fun retryStart(): Job = scope.launch { start() }
+    fun retryStart(): Job = scope.launch { start(seedRequested) }
+
+    /** Retries opening the encrypted local vault after a transient keyring/storage issue. */
+    fun retryStorageInit(): Job = retryStart()
 
     /** Called when the app returns to the foreground: retries a store open that failed earlier. */
     fun onAppResumed() {
         if (runtime == null && _ui.value.storeIssue != null) retryStart()
     }
 
-    private suspend fun startLocked(): KiraRuntime? {
-        runtime?.let { return it }
+    private suspend fun startLocked(seedPopulated: Boolean): KiraRuntime? {
+        if (seedPopulated) seedRequested = true
+        runtime?.let {
+            if (seedPopulated) seedPopulatedWorkspace()
+            return it
+        }
         val session = koin.get<StoreSession>()
         val opened = session.open()
         if (opened !is StoreSession.State.Ready) {
             val issue = StoreIssue.from(opened) ?: StoreIssue.FAILED
             koin.getOrNull<LogRingBuffer>()?.log(LogLevel.WARN, "store", "open failed: ${StoreIssue.diagnostic(opened)}")
-            _ui.update { it.copy(storeIssue = issue) }
+            _ui.update { it.copy(storeIssue = issue, chat = it.chat.copy(issue = issue.chatIssue())) }
             return null
         }
         _ui.update { it.copy(storeIssue = null) }
         val rt = KiraRuntime.create(koin, opened.data.store, scope)
         runtime = rt
         rt.startup()
+        val picker = ChatModelPicker(
+            rt = rt,
+            scope = scope,
+            onSelectionChanged = { refreshAll() },
+            onSetupRequested = { request -> _ui.update { it.copy(modelSetupRequest = request) } },
+        )
+        modelPicker = picker
+        scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
         val lockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
         val dark = rt.store.settings.get("ui.theme.dark")?.toBooleanStrictOrNull() ?: true
@@ -130,11 +188,11 @@ class KiraAppController(
 
         val spaces = rt.store.spaces.list()
         val initialSpace = spaces.firstOrNull()?.let { SpaceId(it.id) }
-        activeSpaceId = initialSpace
         if (initialSpace != null) {
             val existingChats = rt.store.chats.list(initialSpace.value, state = "active", limit = 50)
-            activeChatId = existingChats.firstOrNull()?.let { ChatId(it.id) }
+            val initialChat = existingChats.firstOrNull()?.let { ChatId(it.id) }
                 ?: ChatId(rt.store.chats.create(initialSpace.value, "General").id)
+            conversationSelection.value = ConversationSelection(initialSpace, initialChat)
         }
 
         _ui.update {
@@ -143,9 +201,14 @@ class KiraAppController(
                 locked = lock.locked.value,
                 darkTheme = dark,
                 language = lang,
+                chat = it.chat.copy(issue = null),
             )
         }
-        refreshAll()
+        if (seedPopulated) {
+            seedPopulatedWorkspace()
+        } else {
+            refreshAll()
+        }
 
         scope.launch {
             rt.store.changes.collect { refreshAll() }
@@ -156,52 +219,432 @@ class KiraAppController(
         return rt
     }
 
+    /**
+     * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
+     * debug/uiTest visual verification (never exposed in release builds).
+     */
+    fun seedPopulatedWorkspace() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            val now = rt.clock.nowMillis()
+            val existingChats = rt.store.chats.list(sid.value, state = "active", limit = 50)
+            if (existingChats.none { it.title == "KMP Architecture Review" }) {
+                val archChat = rt.store.chats.create(sid.value, "KMP Architecture Review")
+                val u1 = rt.store.messages.insertUserMessage(
+                    chatId = archChat.id,
+                    clientMsgId = "seed-u1",
+                    text = "Can you review how Kira separates NativeCmpKit from feature screens and show a clean wrapper example?",
+                )
+                val u1Id = when (u1) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> u1.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u1.message.id
+                }
+                val attachment = rt.attachmentStore.put(
+                    spaceId = sid.value,
+                    mimeType = "text/markdown",
+                    rawBytes = "# Architecture notes\nKeep the vendor UI APIs in the design system module.".encodeToByteArray(),
+                )
+                if (attachment is Outcome.Success) {
+                    rt.store.messages.attachPart(u1Id, "attachment", "architecture-notes.md", attachment.value.sha256)
+                }
+                rt.store.messages.transition(u1Id, "sending", "complete")
+
+                val a1 = rt.store.messages.startAssistant(archChat.id, u1Id, null, "seed-a1")
+                rt.store.messages.checkpoint(
+                    a1.id,
+                    0,
+                    "text",
+                    """
+                    ## NativeCmpKit Boundary
+                    Kira keeps all NativeCmpKit imports inside `:ui:designsystem` so feature modules stay clean and portable:
+                    - Use **`Modifier.kiraClickable`** for native haptics and press feedback across iOS, Android, and Desktop.
+                    - Wrap **`AdaptiveButton`**, **`AdaptiveDropDown`**, and **`AdaptiveBottomSheet`** once inside `KiraControls.kt`.
+
+                    ```kotlin
+                    @Composable
+                    fun KiraPrimaryPillButton(text: String, onClick: () -> Unit) {
+                        AdaptiveButton(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(text, style = Kira.typography.label)
+                        }
+                    }
+                    ```
+
+                    Both light and dark themes share the same **`#165DFC`** cobalt accent while maintaining WCAG AA contrast.
+                    """.trimIndent(),
+                )
+                rt.store.messages.attachPart(a1.id, "citation", "ADR-020", "ADR-020 · NativeCmpKit")
+                rt.store.messages.attachPart(a1.id, "citation", "KiraControls.kt", "KiraControls.kt")
+                rt.store.messages.transition(a1.id, "streaming", "complete")
+
+                val u2 = rt.store.messages.insertUserMessage(
+                    chatId = archChat.id,
+                    clientMsgId = "seed-u2",
+                    text = "ممتاز! هل يعمل شريط التنقل العائم بنفس السلاسة في اتجاه العربية RTL؟",
+                    parentId = a1.id,
+                )
+                val u2Id = when (u2) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> u2.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u2.message.id
+                }
+                rt.store.messages.transition(u2Id, "sending", "complete")
+
+                val a2 = rt.store.messages.startAssistant(archChat.id, u2Id, null, "seed-a2")
+                rt.store.messages.checkpoint(
+                    a2.id,
+                    0,
+                    "text",
+                    "نعم — يتم عكس ترتيب الوجهات وأيقونات الاتجاه تلقائياً مع **`LayoutDirection.Rtl`** وتوسيع الكبسولة الزرقاء بسلاسة.",
+                )
+                rt.store.messages.transition(a2.id, "streaming", "complete")
+
+                val relChat = rt.store.chats.create(sid.value, "Q4 Release Checklist")
+                val ru = rt.store.messages.insertUserMessage(relChat.id, "seed-rel-u1", "Draft the pre-release QA checklist for Android, iOS, and Desktop.")
+                val ruId = when (ru) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> ru.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> ru.message.id
+                }
+                rt.store.messages.transition(ruId, "sending", "complete")
+
+                val arChat = rt.store.chats.create(sid.value, "ملاحظات اجتماع التصميم")
+                val aru = rt.store.messages.insertUserMessage(arChat.id, "seed-ar-u1", "لخّص أهم ملاحظات مراجعة واجهة المستخدم.")
+                val aruId = when (aru) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> aru.message.id
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> aru.message.id
+                }
+                rt.store.messages.transition(aruId, "sending", "complete")
+
+            }
+            // Loading the sample always opens its main chat, also when an earlier run already wrote it.
+            rt.store.chats.list(sid.value, state = "active", limit = 200)
+                .firstOrNull { it.title == "KMP Architecture Review" }
+                ?.let { sample ->
+                    conversationSelection.update { current ->
+                        if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
+                    }
+                }
+
+            if (rt.memoryService.listActive(sid).isEmpty()) {
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "preference",
+                    subject = "user",
+                    predicate = "response_style",
+                    valueText = "Concise answers with runnable Kotlin examples",
+                    displayText = "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "fact",
+                    subject = "user",
+                    predicate = "workstation",
+                    valueText = "macOS 15 + Android Studio + Xcode",
+                    displayText = "Primary development workstation runs macOS 15 with Android Studio and Xcode.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "commitment",
+                    subject = "user",
+                    predicate = "deadline",
+                    valueText = "Share Q4 release notes by Friday 5 PM",
+                    displayText = "Share the Q4 release summary and screenshots with the team before Friday 5 PM.",
+                )
+                rt.store.memories.create(
+                    spaceId = sid.value,
+                    scope = "space",
+                    type = "preference",
+                    subject = "user",
+                    predicate = "language_personal",
+                    valueText = "Arabic for personal notes",
+                    displayText = "Prefers Arabic summaries for personal notes and reminders.",
+                    sensitivity = "sensitive",
+                    status = "pending_confirmation",
+                )
+            }
+
+            if (rt.store.t3.listMachines().isEmpty()) {
+                rt.store.t3.addMachine(
+                    id = "mac-studio-1",
+                    label = "MacBook Pro M3",
+                    endpointUrl = "https://mbp-m3.tailnet.ts.net:8443",
+                    environmentId = "env-mbp-m3",
+                    oauthClientId = "kira-mobile",
+                    modeLimit = "supervised",
+                    secretRef = SecretRef.t3Machine("mac-studio-1").value,
+                    status = "connected",
+                )
+                rt.store.t3.addMachine(
+                    id = "linux-builder-1",
+                    label = "Linux Build Box",
+                    endpointUrl = "https://builder.tailnet.ts.net:8443",
+                    environmentId = "env-linux-1",
+                    oauthClientId = "kira-mobile",
+                    modeLimit = "read_only",
+                    secretRef = SecretRef.t3Machine("linux-builder-1").value,
+                    status = "connected",
+                )
+                rt.store.t3.upsertThread(
+                    machineId = "mac-studio-1",
+                    threadId = "thr-ui-polish",
+                    projectId = "kirabot",
+                    title = "Floating cobalt nav bar & NativeCmpKit polish",
+                    status = "running",
+                    lastPosition = 18L,
+                    lastSeenPosition = 12L,
+                )
+                rt.store.t3.upsertCheckpoint(
+                    machineId = "mac-studio-1",
+                    threadId = "thr-ui-polish",
+                    upToPosition = 18L,
+                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nAdded floating cobalt-pill bottom navigation with RTL mirroring",
+                    citationsJson = "[]",
+                )
+                rt.store.t3.upsertThread(
+                    machineId = "linux-builder-1",
+                    threadId = "thr-ci-verify",
+                    projectId = "kirabot",
+                    title = "Cross-platform UI regression suite",
+                    status = "completed",
+                    lastPosition = 9L,
+                    lastSeenPosition = 9L,
+                )
+            }
+
+            if (rt.store.mcp.listServers().isEmpty()) {
+                rt.store.mcp.addServer(
+                    id = "mcp-github",
+                    label = "GitHub Workspace",
+                    transport = "http",
+                    endpoint = "https://mcp.github.example/v1",
+                    authKind = "oauth",
+                    enabled = true,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "list_pull_requests",
+                    description = "Read open pull requests and CI check statuses.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:aaa",
+                    pinnedDigestSha256 = "sha256:aaa",
+                    digestChanged = false,
+                    writeLike = false,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "create_issue",
+                    description = "Open a new issue in a repository after your approval.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:bbb",
+                    pinnedDigestSha256 = "sha256:bbb",
+                    digestChanged = false,
+                    writeLike = true,
+                )
+                rt.store.mcp.upsertTool(
+                    serverId = "mcp-github",
+                    toolName = "delete_branch",
+                    description = "Permanently delete a remote git branch.",
+                    inputSchemaJson = "{}",
+                    annotationsJson = "{}",
+                    digestSha256 = "sha256:ccc",
+                    pinnedDigestSha256 = "sha256:ccc",
+                    digestChanged = false,
+                    writeLike = true,
+                )
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "list_pull_requests", "allow")
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "create_issue", "ask")
+                rt.store.mcp.setPolicy(sid.value, "mcp-github", "delete_branch", "deny")
+            }
+
+            if (rt.store.notifications.listReminders(sid.value).isEmpty()) {
+                val tz = TimeZone.currentSystemDefault()
+                val due1 = now + 45 * 60_000L
+                val due2 = now + 3 * 3_600_000L
+                @OptIn(ExperimentalTime::class)
+                val iso1 = Instant.fromEpochMilliseconds(due1).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
+                @OptIn(ExperimentalTime::class)
+                val iso2 = Instant.fromEpochMilliseconds(due2).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
+                rt.store.notifications.createReminder(sid.value, "Review Android & Desktop screenshots", "", due1, tz.id, iso1)
+                rt.store.notifications.createReminder(sid.value, "Sync with design on v1.0 ship list", "", due2, tz.id, iso2)
+            }
+
+            rt.store.notifications.postInboxItem(
+                spaceId = sid.value,
+                kind = "t3_milestone",
+                title = "Cross-platform UI review ready",
+                body = "The latest app screenshots are ready for review.",
+                dedupeKey = "seed:t3:passed:${sid.value}",
+                priority = "normal",
+            )
+            rt.store.notifications.postInboxItem(
+                spaceId = sid.value,
+                kind = "reminder_due",
+                title = "Release notes due before 5 PM",
+                body = "Draft is ready in Q4 Release Checklist.",
+                dedupeKey = "seed:rem:release:${sid.value}",
+                priority = "high",
+            )
+
+            _ui.update { prev ->
+                prev.copy(
+                    voice = prev.voice.copy(
+                        captionsText = "You: Summarize what changed in the navigation redesign.\n\nKira: The bottom navigation is now a compact floating charcoal dock with an electric-cobalt active pill, outline inactive icons, smooth spring transitions, and full Arabic RTL mirroring.",
+                    ),
+                )
+            }
+            refreshAll()
+        }
+    }
+
     /** Unlocks the app lock gate using the platform [BiometricAuthenticator]. */
-    fun unlockApp() {
+    fun unlockApp(reason: String) {
         val rt = runtime ?: return
         val lock = appLock ?: return
-        scope.launch { lock.unlock(rt.biometricAuthenticator) }
+        scope.launch { lock.unlock(rt.biometricAuthenticator, reason) }
     }
 
     fun selectSpace(spaceName: String) {
         val rt = runtime ?: return
         val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
-        activeSpaceId = SpaceId(match.id)
         val chats = rt.store.chats.list(match.id, state = "active", limit = 50)
-        activeChatId = chats.firstOrNull()?.let { ChatId(it.id) }
+        val cid = chats.firstOrNull()?.let { ChatId(it.id) }
             ?: ChatId(rt.store.chats.create(match.id, "General").id)
+        conversationSelection.value = ConversationSelection(SpaceId(match.id), cid)
         scope.launch { refreshAll() }
     }
 
-    fun selectChat(chatId: String) {
-        activeChatId = ChatId(chatId)
+    fun selectChat(chatId: String, focusMessageId: String? = null) {
+        val cid = ChatId(chatId)
+        conversationSelection.update { it.copy(chatId = cid, branch = focusMessageId?.let(::MessageId)) }
         scope.launch { refreshAll() }
     }
 
     fun createNewChat() {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val created = rt.store.chats.create(sid.value, "New chat")
-        activeChatId = ChatId(created.id)
+        val sid = conversationSelection.value.spaceId ?: return
+        // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
+        val created = rt.store.chats.create(sid.value)
+        conversationSelection.update { current ->
+            if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
+        }
         scope.launch { refreshAll() }
+    }
+
+    /** Rename, pin, export, archive, trash, restore and permanent delete for chats (C-04, C-11). */
+    val chatActions: ChatActions = object : ChatActions {
+        override fun rename(title: String) = organize { sid, cid -> conversationManagement.renameChat(sid, cid, title) }
+        override fun togglePin() = organize { sid, cid ->
+            conversationManagement.setPinned(sid, cid, !_ui.value.chatOrganize.pinned)
+        }
+        override fun archive() = organize(leaveChat = true) { sid, cid -> conversationManagement.archive(sid, cid) }
+        override fun trash() = organize(leaveChat = true) { sid, cid -> conversationManagement.trash(sid, cid) }
+        override fun restore(chatId: String) = organize(ChatId(chatId)) { sid, cid -> conversationManagement.restore(sid, cid) }
+        override fun deleteForever(chatId: String) =
+            organize(ChatId(chatId)) { sid, cid -> conversationManagement.deleteTrashedNow(sid, cid) }
+        override fun move(spaceId: String) = organize(leaveChat = true) { sid, cid ->
+            conversationManagement.move(sid, cid, SpaceId(spaceId))
+        }
+        override fun export(markdown: Boolean, space: Boolean) {
+            val rt = runtime ?: return
+            val selection = conversationSelection.value
+            val sid = selection.spaceId ?: return
+            val cid = selection.chatId ?: return
+            scope.launch {
+                val result = when {
+                    space -> rt.conversationManagement.exportSpace(sid, markdown)
+                    markdown -> rt.conversationManagement.exportMarkdown(sid, cid)
+                    else -> rt.conversationManagement.exportJson(sid, cid)
+                }
+                _ui.update {
+                    it.copy(
+                        chatOrganize = when (result) {
+                            is Outcome.Success -> it.chatOrganize.copy(export = ChatExportUi(markdown, result.value), failed = false)
+                            is Outcome.Failure -> it.chatOrganize.copy(export = null, failed = true)
+                        },
+                    )
+                }
+            }
+        }
+        override fun consumeExport(export: ChatExportUi) {
+            _ui.update {
+                val organize = it.chatOrganize
+                if (organize.export === export) it.copy(chatOrganize = organize.copy(export = null)) else it
+            }
+        }
+    }
+
+    /**
+     * Runs one organize action on [chatId] (the open chat by default). A failure changes nothing and is shown in
+     * the sheet. With [leaveChat], the app moves to another active chat, or a new one when none is left.
+     */
+    private fun organize(
+        chatId: ChatId? = null,
+        leaveChat: Boolean = false,
+        action: suspend KiraRuntime.(SpaceId, ChatId) -> Outcome<*>,
+    ) {
+        val rt = runtime ?: return
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = chatId ?: selection.chatId ?: return
+        scope.launch {
+            val result = chatMutation.withLock { rt.action(sid, cid) }
+            val ok = result is Outcome.Success && result.value != false
+            val current = conversationSelection.value
+            if (ok && leaveChat && current.spaceId == sid && current.chatId == cid) {
+                val next = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
+                    ?: ChatId(rt.store.chats.create(sid.value).id)
+                conversationSelection.compareAndSet(current, ConversationSelection(sid, next))
+            }
+            _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
+            refreshAll()
+        }
     }
 
     /** Sends a user message through [ConversationEngine], persisting to SQLCipher and streaming any configured route. */
     suspend fun sendMessage(text: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value, text.take(40)).id).also { activeChatId = it }
-        val res = rt.conversationEngine.send(sid, cid, text)
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = selection.chatId ?: ChatId(rt.store.chats.create(sid.value).id).also {
+            conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
+        }
+        val res = chatMutation.withLock {
+            val parentId = selection.branch?.takeIf { _ui.value.chat.activeChatId == cid.value }?.let {
+                _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
+            }
+            rt.conversationEngine.send(
+                sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
+            )
+        }
+        // A provider failure can still leave the first prompt safely persisted.
+        val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
+        if (firstPrompt != null) {
+            autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
+        }
         when (res) {
             is Outcome.Success -> {
-                _ui.update { it.copy(chat = it.chat.copy(errorBanner = null)) }
+                _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
             }
             is Outcome.Failure -> {
-                _ui.update { it.copy(chat = it.chat.copy(errorBanner = res.error.detail ?: res.error.toString())) }
+                _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
             }
         }
         refreshAll()
+    }
+
+    /** Names an untitled chat after its first prompt (C-04). A name the user gave is never replaced. */
+    private fun autoTitle(rt: KiraRuntime, cid: ChatId, prompt: String) {
+        val chat = rt.store.chats.get(cid.value) ?: return
+        if (chat.title_source != "none" || !chat.title.isNullOrBlank()) return
+        runCatching { TitleService.applyAutoTitle(rt.store, cid, TitleService.heuristicTitle(prompt)) }
     }
 
     fun sendMessageAsync(text: String) {
@@ -210,7 +653,7 @@ class KiraAppController(
 
     fun stopActiveTurn() {
         val rt = runtime ?: return
-        val cid = activeChatId ?: return
+        val cid = conversationSelection.value.chatId ?: return
         scope.launch {
             rt.conversationEngine.cancel(cid)
             refreshAll()
@@ -219,14 +662,83 @@ class KiraAppController(
 
     fun retryLastTurn() {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
-        val cid = activeChatId ?: return
-        val lastUser = rt.store.messages.list(cid.value).lastOrNull { it.role == "user" } ?: return
+        val selection = conversationSelection.value
+        val sid = selection.spaceId ?: return
+        val cid = selection.chatId ?: return
+        val currentChat = _ui.value.chat.takeIf { it.activeChatId == cid.value } ?: return
+        val lastUser = currentChat.messages.lastOrNull { it.isUser } ?: return
         scope.launch {
-            rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id))
-            rt.conversationEngine.awaitTurn(cid)
+            val result = chatMutation.withLock {
+                rt.conversationEngine.retry(sid, cid, MessageId(lastUser.id), modelPicker?.explicitRoute(cid.value))
+            }
+            when (result) {
+                is Outcome.Success -> {
+                    if (conversationSelection.compareAndSet(selection, selection.copy(branch = result.value.id))) {
+                        _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                    }
+                    rt.conversationEngine.awaitTurn(cid)
+                }
+                is Outcome.Failure -> _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(result.error))) }
+            }
             refreshAll()
         }
+    }
+
+    fun showMessageVersion(messageId: String) {
+        val selection = conversationSelection.value
+        if (selection.chatId == null) return
+        if (_ui.value.chat.streaming) return
+        conversationSelection.compareAndSet(selection, selection.copy(branch = MessageId(messageId)))
+        scope.launch { refreshAll() }
+    }
+
+    fun regenerateReply(messageId: String) = changeMessage { cid, sid, rt ->
+        val parent = rt.store.messages.get(messageId)?.takeIf { it.chat_id == cid.value && it.role == "assistant" }?.parent_id
+            ?: return@changeMessage Outcome.Failure(KiraError.InvalidRequest("reply not found"))
+        rt.conversationEngine.retry(sid, cid, MessageId(parent), modelPicker?.explicitRoute(cid.value))
+            .map { it.id }
+    }
+
+    fun editMessage(messageId: String, text: String) = changeMessage { cid, sid, rt ->
+        rt.conversationEngine.edit(sid, cid, MessageId(messageId), text, modelPicker?.explicitRoute(cid.value))
+            .map { it.userMessage.id }
+    }
+
+    private fun changeMessage(change: suspend (ChatId, SpaceId, KiraRuntime) -> Outcome<MessageId>) {
+        val rt = runtime ?: return
+        val selection = conversationSelection.value
+        val cid = selection.chatId ?: return
+        val sid = selection.spaceId ?: return
+        if (_ui.value.chat.streaming) return
+        scope.launch {
+            val result = chatMutation.withLock {
+                if (cid in rt.conversationEngine.streamingChats.value) return@launch
+                change(cid, sid, rt)
+            }
+            val updated = selection.copy(branch = (result as? Outcome.Success)?.value)
+            if (conversationSelection.compareAndSet(selection, updated)) {
+                val issue = (result as? Outcome.Failure)?.error?.let(::chatIssue)
+                _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
+            }
+            refreshAll()
+            if (result is Outcome.Success) rt.conversationEngine.awaitTurn(cid)
+            refreshAll()
+        }
+    }
+
+    private fun chatIssue(error: KiraError): ChatIssue? = when {
+        error == KiraError.Cancelled -> null
+        // A manual model that can't answer is reported as such; Kira never reroutes it silently (§7.4).
+        RouteSelector.isSelectedRouteUnavailable(error) -> ChatIssue.MODEL_UNAVAILABLE
+        else -> genericChatIssue(error)
+    }
+
+    private fun genericChatIssue(error: KiraError): ChatIssue = when (error) {
+        is KiraError.Network -> ChatIssue.NETWORK
+        is KiraError.RateLimit -> ChatIssue.RATE_LIMIT
+        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy, is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_SETTINGS
+        is KiraError.Storage -> ChatIssue.STORE_UNAVAILABLE
+        else -> ChatIssue.SEND_FAILED
     }
 
     fun updateSearch(query: String? = null, roleFilter: String? = _ui.value.search.roleFilter, toggleAttachment: Boolean = false) {
@@ -234,7 +746,7 @@ class KiraAppController(
         val nextQuery = query ?: prev.query
         val nextAttach = if (toggleAttachment) !prev.hasAttachmentOnly else prev.hasAttachmentOnly
         val rt = runtime
-        val sid = activeSpaceId
+        val sid = conversationSelection.value.spaceId
         val hits = if (rt != null && sid != null && nextQuery.isNotBlank()) {
             rt.store.search.search(
                 SearchQuery(
@@ -245,7 +757,7 @@ class KiraAppController(
                     limit = 50,
                 ),
             ).map { hit ->
-                val chatTitle = rt.store.chats.get(hit.chatId)?.title ?: "Chat"
+                val chatTitle = rt.store.chats.get(hit.chatId)?.title.orEmpty()
                 SearchHitUi(hit.messageId, hit.chatId, chatTitle, hit.role, hit.snippet)
             }
         } else {
@@ -273,7 +785,7 @@ class KiraAppController(
 
     fun forgetMemory(memoryId: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             rt.memoryService.forget(sid, memoryId)
             refreshAll()
@@ -326,7 +838,7 @@ class KiraAppController(
 
     fun setMcpToolPolicy(serverId: String, toolName: String, policyWire: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         val kind = McpToolPolicyKind.entries.firstOrNull { it.wire == policyWire } ?: return
         scope.launch {
             rt.mcpService.setToolPolicy(sid, serverId, toolName, kind)
@@ -350,50 +862,33 @@ class KiraAppController(
         }
     }
 
-    fun startVoiceSession() {
+    fun startVoiceSession(requestMicrophone: suspend () -> Boolean = { true }) {
         val rt = runtime ?: return
-        val routeOutcome = rt.routeSelector.select(ModelRole.VOICE_LIVE)
-        if (routeOutcome is Outcome.Failure) {
-            _ui.update {
-                it.copy(voice = it.voice.copy(sessionState = "Configure a live voice route in Settings", active = false))
-            }
-            return
-        }
-        val resolved = (routeOutcome as Outcome.Success).value
-        _ui.update {
-            it.copy(
-                voice = it.voice.copy(
-                    sessionState = "Listening",
-                    active = true,
-                    micActive = true,
-                    routeLabel = "${resolved.account.label} · ${resolved.route.displayName}",
-                ),
-            )
-        }
+        val selection = conversationSelection.value
+        val spaceId = selection.spaceId ?: return
+        val chatId = selection.chatId ?: return
+        liveVoice.start(rt, spaceId, chatId, requestMicrophone)
     }
 
-    fun endVoiceSession() {
-        val rt = runtime ?: return
-        rt.audio.stopPlaybackNow()
-        rt.audio.stopCapture()
-        _ui.update { it.copy(voice = it.voice.copy(sessionState = "Idle", active = false, micActive = false)) }
-    }
+    fun endVoiceSession() = liveVoice.stop()
+
+    fun toggleVoiceMicrophone() = liveVoice.toggleMicrophone()
 
     fun triggerVoiceBargeIn() {
         val rt = runtime ?: return
-        rt.audio.stopPlaybackNow()
-        _ui.update { it.copy(voice = it.voice.copy(sessionState = "Listening")) }
+        liveVoice.interrupt(rt)
     }
 
     @OptIn(ExperimentalTime::class)
-    fun createQuickReminder() {
+    /** Adds a reminder one hour from now; [title] is the localized default title the UI passes. */
+    fun createQuickReminder(title: String) {
         val rt = runtime ?: return
-        val sid = activeSpaceId ?: return
+        val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             val tz = TimeZone.currentSystemDefault()
             val targetMs = rt.clock.nowMillis() + 3_600_000L
             val iso = Instant.fromEpochMilliseconds(targetMs).toLocalDateTime(tz).toString()
-            rt.reminderService.create(sid, "Follow up", iso, tz.id)
+            rt.reminderService.create(sid, title, iso, tz.id)
             refreshAll()
         }
     }
@@ -447,53 +942,188 @@ class KiraAppController(
         }
     }
 
+    /** Closes the provider setup form the picker opened. */
+    fun clearModelSetupRequest() {
+        _ui.update { it.copy(modelSetupRequest = null) }
+    }
+
+    suspend fun configureModel(input: ModelSetupInput): Boolean {
+        val rt = runtime ?: return false
+        val (dialect, endpoint) = when (input.provider) {
+            ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
+            ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
+            ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
+            ModelProvider.COMPATIBLE -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
+        }
+        val compatible = input.provider == ModelProvider.COMPATIBLE
+        if (input.modelId.isBlank() || (input.liveModelId.isNotBlank() && !input.provider.supportsLiveVoice)) return false
+        val account = (rt.accounts.addAccount(
+            label = input.provider.label,
+            dialect = dialect,
+            authKind = if (compatible && input.apiKey.isBlank()) AuthKind.LOCAL_NONE else AuthKind.API_KEY,
+            baseUrl = endpoint,
+            apiKey = input.apiKey.takeUnless(String::isBlank),
+            allowCleartext = compatible && endpoint.startsWith("http://", ignoreCase = true),
+        ) as? Outcome.Success)?.value ?: return false
+
+        fun nextPriority(role: ModelRole): Int {
+            val current = rt.routes.listCached().filter { it.role == role }.minOfOrNull { it.priority }
+            return (current ?: 1).coerceAtLeast(Int.MIN_VALUE + 1) - 1
+        }
+        var saved = false
+        try {
+            if (rt.routes.addRoute(account.id, input.modelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
+                return false
+            }
+            if (input.liveModelId.isNotBlank() && rt.routes.addRoute(
+                    account.id,
+                    input.liveModelId,
+                    role = ModelRole.VOICE_LIVE,
+                    priority = nextPriority(ModelRole.VOICE_LIVE),
+                ) !is Outcome.Success
+            ) {
+                return false
+            }
+            saved = true
+            rt.syncAllDestinations()
+            _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+            refreshAll()
+            return true
+        } finally {
+            if (!saved) withContext(NonCancellable) {
+                rt.accounts.removeAccount(account.id)
+                rt.syncAllDestinations()
+            }
+        }
+    }
+
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
-        val msg = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> "Redacted diagnostics ready (${res.value.redactedLogs.length} chars)"
-            is Outcome.Failure -> "Diagnostics export failed: ${res.error.detail}"
+        val status = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
+            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.characters)
+            is Outcome.Failure -> SettingsStatus.DiagnosticsFailed
         }
-        _ui.update { it.copy(settings = it.settings.copy(statusMessage = msg)) }
+        _ui.update { it.copy(settings = it.settings.copy(status = status)) }
     }
 
-    fun exportBackupNotice() {
+    /** Encrypts the store with [passphrase] and keeps the archive on this device (AT-BACKUP-01). */
+    fun exportEncryptedBackup(passphrase: String) {
         val rt = runtime ?: return
+        runBackupOperation(rt) {
+            when (val out = rt.backupVault.export(passphrase)) {
+                is Outcome.Success -> SettingsStatus.BackupExported(
+                    chats = out.value.chats,
+                    memories = out.value.memories,
+                    notes = out.value.notes,
+                    kilobytes = (out.value.bytes + 1023) / 1024,
+                )
+                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+            }
+        }
+    }
+
+    /**
+     * Restores the device's backup. A wrong passphrase or damaged archive fails before any write, so the store is
+     * unchanged and the reason is shown, never a success (#37).
+     */
+    fun restoreEncryptedBackup(passphrase: String) {
+        val rt = runtime ?: return
+        runBackupOperation(rt) {
+            val status = when (val out = rt.backupVault.restore(passphrase)) {
+                is Outcome.Success -> SettingsStatus.BackupRestored(
+                    chats = out.value.chatsRestored,
+                    memories = out.value.memoriesRestored,
+                    notes = out.value.notesRestored,
+                    quarantined = out.value.mcpServersQuarantined + out.value.t3MachinesQuarantined,
+                )
+                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+            }
+            if (status is SettingsStatus.BackupRestored) {
+                rt.syncAllDestinations()
+                refreshAll()
+            }
+            status
+        }
+    }
+
+    private fun runBackupOperation(rt: KiraRuntime, operation: suspend () -> SettingsStatus) {
+        if (_ui.value.settings.backupBusy) return
+        _ui.update { it.copy(settings = it.settings.copy(backupBusy = true, status = null)) }
         scope.launch {
-            val snap = rt.store.backups.captureSnapshot()
-            val msg = "Backup ready: ${snap.chats.size} chats, ${snap.memories.size} memories, ${snap.notes.size} notes"
-            _ui.update { it.copy(settings = it.settings.copy(statusMessage = msg)) }
+            try {
+                val status = operation()
+                _ui.update {
+                    it.copy(settings = it.settings.copy(status = status, backupAvailable = rt.backupVault.hasBackup()))
+                }
+            } finally {
+                _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
+            }
         }
     }
 
-    suspend fun refreshAll() {
+    private fun backupFailure(error: KiraError, passphrase: String): BackupFailure = when {
+        error is KiraError.Storage && error.detail == LocalBackupVault.NO_BACKUP -> BackupFailure.NO_BACKUP
+        error is KiraError.InvalidRequest && passphrase.length < MIN_BACKUP_PASSPHRASE -> BackupFailure.SHORT_PASSPHRASE
+        error is KiraError.Auth -> BackupFailure.WRONG_PASSPHRASE
+        else -> BackupFailure.FAILED
+    }
+
+    // Store notifications and UI actions can both request a refresh while a snapshot is being read.
+    suspend fun refreshAll() = refreshMutex.withLock { refreshAllLocked() }
+
+    private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
+        val requested = conversationSelection.value
         val spaces = rt.store.spaces.list()
-        val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return
+        val sid = requested.spaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) } ?: return
         val activeSpaceName = spaces.firstOrNull { it.id == sid.value }?.name ?: "Personal"
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
-        val cid = activeChatId?.takeIf { id -> chats.any { it.id == id.value } }
-            ?: chats.firstOrNull()?.let { ChatId(it.id) }?.also { activeChatId = it }
+        val activeChat = requested.chatId?.let { rt.store.chats.get(it.value) }
+            ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
+            ?: chats.firstOrNull()
+        val cid = activeChat?.let { ChatId(it.id) }
+        val resolved = if (requested.spaceId == sid && requested.chatId == cid) requested else ConversationSelection(sid, cid)
+        if (!conversationSelection.compareAndSet(requested, resolved)) return
 
         val msgUis = if (cid != null) {
-            rt.store.messages.list(cid.value).map { m ->
-                val parts = rt.store.messages.parts(m.id)
-                val body = parts.filter { it.kind == "text" }.joinToString("\n") { it.body }
-                val citations = parts.filter { it.kind == "citation" }.map { it.ref ?: it.body }
+            val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
+            val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+            val versions = ActiveBranchResolver.versions(messages)
+            ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
+                val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
+                val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 ChatMessageUi(
-                    id = m.id,
-                    roleLabel = if (m.role == "user") "You" else "Kira",
-                    isUser = m.role == "user",
-                    text = body,
-                    stateLabel = m.state.takeIf { it != "complete" },
+                    id = m.id.value,
+                    isUser = m.role.wire == "user",
+                    routeLabel = answered?.label,
+                    routeRemoved = answered?.removed == true,
+                    text = m.text,
+                    stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
+                    attachments = attachments,
+                    versions = versions[m.id].orEmpty().map { it.value },
+                    canModify = m.state == MessageState.COMPLETE && when (m.role.wire) {
+                        "user" -> m.text.isNotBlank()
+                        "assistant" -> m.parentId != null
+                        else -> false
+                    },
                 )
             }
         } else {
             emptyList()
         }
-        val activeRouteLabel = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)
-            ?.value?.let { "${it.account.label} · ${it.route.displayName}" }
-            ?: "No model route configured"
+        val spaceDefault = spaces.firstOrNull { it.id == sid.value }?.default_route_id?.let(::RouteId)
+        modelPicker?.bind(cid?.value, spaceDefault)
+        val activeRouteLabel = (
+            rt.routeSelector.select(
+                ModelRole.MAIN,
+                explicitRouteId = modelPicker?.explicitRoute(cid?.value),
+                spaceDefaultRouteId = spaceDefault,
+            ) as? Outcome.Success
+            )?.value?.let { "${it.account.label} · ${it.route.displayName}" }
+        val anyRoute = activeRouteLabel != null ||
+            (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
         val activeMems = rt.memoryService.listActive(sid).map {
             MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive")
@@ -532,38 +1162,55 @@ class KiraAppController(
             McpServerUi(srv.id, srv.label, srv.transport, srv.endpoint, srv.enabled != 0L, srv.quarantined != 0L, tools)
         }
 
+        fun listItems(state: String) = rt.store.chats.list(sid.value, state = state, limit = 50).map {
+            ChatListItemUi(it.id, it.title.orEmpty(), activeSpaceName, it.pinned != 0L)
+        }
+        val archivedChats = listItems("archived")
+        val trashedChats = listItems("trashed")
+
         val today = rt.todayBuilder.build(sid)
         val quietPolicy = QuietHoursPolicy.loadFrom(rt.store)
         val appLockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
-        val voiceState = rt.voiceSessionManager.state.value
-        val costSnap = voiceMeter.snapshot.value
-
         _ui.update { prev ->
+            if (conversationSelection.value != resolved) return@update prev
             prev.copy(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
                     activeSpace = activeSpaceName,
-                    chats = chats.map { ChatListItemUi(it.id, it.title ?: "Untitled", activeSpaceName, it.pinned != 0L) },
+                    chats = chats.map { c ->
+                        val lastMessage = rt.store.messages.list(c.id).lastOrNull()
+                        val lastPreview = lastMessage?.let { lastMsg ->
+                            rt.store.messages.parts(lastMsg.id)
+                                .firstOrNull { it.kind == "text" }
+                                ?.body
+                                ?.lineSequence()
+                                ?.firstOrNull { it.isNotBlank() }
+                                ?.trim()
+                                ?.removePrefix("#")
+                                ?.trim()
+                                ?.take(72)
+                        }.orEmpty()
+                        ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
+                    },
                     activeChatId = cid?.value,
-                    activeRouteLabel = activeRouteLabel,
+                    activeRouteLabel = activeRouteLabel.orEmpty(),
+                    modelConfigured = anyRoute,
                     messages = msgUis,
-                    streaming = msgUis.any { it.stateLabel == "streaming" },
+                    streaming = cid in rt.conversationEngine.streamingChats.value || msgUis.any { it.stateLabel == "streaming" },
+                ),
+                chatOrganize = prev.chatOrganize.copy(
+                    title = activeChat?.title.orEmpty(),
+                    pinned = activeChat?.pinned == 1L,
+                    archived = archivedChats,
+                    trashed = trashedChats,
+                    otherSpaces = spaces.filter { it.id != sid.value }.map { ChatSpaceUi(it.id, it.name) },
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = false),
-                voice = prev.voice.copy(
-                    sessionState = when (voiceState) {
-                        LiveVoiceState.IDLE -> if (prev.voice.active) "Listening" else "Idle"
-                        else -> voiceState.name.lowercase().replaceFirstChar { c -> c.uppercase() }
-                    },
-                    micActive = rt.audio.micActive.value || prev.voice.micActive,
-                    costFormatted = "$${((costSnap.costMicros / 10_000L) / 100.0)}",
-                    softCapWarned = costSnap.softCapReached,
-                ),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
                     reminders = rt.store.notifications.listReminders(sid.value).map {
@@ -575,10 +1222,12 @@ class KiraAppController(
                 ),
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,
+                    activeModel = activeRouteLabel,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,
                     quietHoursEnabled = quietPolicy.enabled,
                     egressLog = egressRows,
+                    backupAvailable = rt.backupVault.hasBackup(),
                 ),
             )
         }

@@ -18,7 +18,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 
@@ -49,44 +52,42 @@ enum class KiraIconKind {
     TRANSLATE,
     LAYERS,
     LOCK,
+    BACK,
+    CLOSE,
+    MUTE,
+    MORE,
+    PANEL_RIGHT,
 }
 
-/** Kira's luminous 4-point neural spark emblem inside a gradient badge. */
+/** Minimal geometric Kira brand mark: clean cobalt tile with crisp white 4-point spark. */
 @Composable
 fun KiraLogoMark(
-    size: Dp = 32.dp,
+    size: Dp = 26.dp,
     modifier: Modifier = Modifier,
 ) {
-    val primary = Kira.colors.primary
-    val accent = Kira.colors.accent
-    val onMark = if (Kira.colors.isDark) Color(0xFF0A0D18) else Color.White
+    val bg = Kira.colors.navPill
+    val fg = Kira.colors.onNavPill
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.30f))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(primary, accent),
-                    start = Offset(0f, 0f),
-                    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
-                ),
-            ),
+            .background(bg),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(size * 0.58f)) {
+        Canvas(modifier = Modifier.size(size * 0.60f)) {
             val w = this.size.width
             val h = this.size.height
             val cx = w / 2f
             val cy = h / 2f
             val star = Path().apply {
-                moveTo(cx, h * 0.04f)
-                quadraticTo(cx + w * 0.08f, cy - h * 0.08f, w * 0.96f, cy)
-                quadraticTo(cx + w * 0.08f, cy + h * 0.08f, cx, h * 0.96f)
-                quadraticTo(cx - w * 0.08f, cy + h * 0.08f, w * 0.04f, cy)
-                quadraticTo(cx - w * 0.08f, cy - h * 0.08f, cx, h * 0.04f)
+                moveTo(cx, h * 0.06f)
+                quadraticTo(cx + w * 0.08f, cy - h * 0.08f, w * 0.94f, cy)
+                quadraticTo(cx + w * 0.08f, cy + h * 0.08f, cx, h * 0.94f)
+                quadraticTo(cx - w * 0.08f, cy + h * 0.08f, w * 0.06f, cy)
+                quadraticTo(cx - w * 0.08f, cy - h * 0.08f, cx, h * 0.06f)
                 close()
             }
-            drawPath(star, color = onMark)
+            drawPath(star, color = fg)
         }
     }
 }
@@ -99,6 +100,7 @@ fun KiraVectorIcon(
     size: Dp = 18.dp,
     modifier: Modifier = Modifier,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -337,7 +339,13 @@ fun KiraVectorIcon(
                     lineTo(w * 0.64f, h * 0.50f)
                     lineTo(w * 0.36f, h * 0.76f)
                 }
-                drawPath(p, color = tint, style = stroke)
+                if (isRtl) {
+                    withTransform({ scale(scaleX = -1f, scaleY = 1f, pivot = Offset(w / 2f, h / 2f)) }) {
+                        drawPath(p, color = tint, style = stroke)
+                    }
+                } else {
+                    drawPath(p, color = tint, style = stroke)
+                }
             }
 
             KiraIconKind.TRANSLATE -> {
@@ -388,6 +396,55 @@ fun KiraVectorIcon(
                     lineTo(w * 0.68f, h * 0.44f)
                 }
                 drawPath(shackle, color = tint, style = stroke)
+            }
+
+            KiraIconKind.BACK -> {
+                val p = Path().apply {
+                    moveTo(w * 0.62f, h * 0.22f)
+                    lineTo(w * 0.34f, h * 0.50f)
+                    lineTo(w * 0.62f, h * 0.78f)
+                }
+                if (isRtl) {
+                    withTransform({ scale(scaleX = -1f, scaleY = 1f, pivot = Offset(w / 2f, h / 2f)) }) {
+                        drawPath(p, color = tint, style = stroke)
+                    }
+                } else {
+                    drawPath(p, color = tint, style = stroke)
+                }
+            }
+
+            KiraIconKind.CLOSE -> {
+                drawLine(tint, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), stroke.width, StrokeCap.Round)
+            }
+
+            KiraIconKind.MUTE -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.36f, h * 0.14f),
+                    size = Size(w * 0.28f, h * 0.44f),
+                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.18f, h * 0.18f), Offset(w * 0.82f, h * 0.82f), stroke.width, StrokeCap.Round)
+            }
+
+            KiraIconKind.MORE -> {
+                val r = w * 0.075f
+                drawCircle(tint, radius = r, center = Offset(w * 0.22f, h * 0.50f))
+                drawCircle(tint, radius = r, center = Offset(w * 0.50f, h * 0.50f))
+                drawCircle(tint, radius = r, center = Offset(w * 0.78f, h * 0.50f))
+            }
+
+            KiraIconKind.PANEL_RIGHT -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.14f, h * 0.18f),
+                    size = Size(w * 0.72f, h * 0.64f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.62f, h * 0.20f), Offset(w * 0.62f, h * 0.80f), stroke.width, StrokeCap.Round)
             }
         }
     }

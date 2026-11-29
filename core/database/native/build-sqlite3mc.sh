@@ -11,7 +11,8 @@ sqlite="3.54.1"
 asset="sqlite3mc-${version}-sqlite-${sqlite}-amalgamation.zip"
 sha256="d6bc59678e015c5ac6d3ec5d7b657c351230b36c8052b185e446c9d52ba01af0"
 out="$1"
-stamp="$out/.built-${version}"
+build_digest="$(shasum -a 256 "$0" | cut -d' ' -f1)"
+stamp="$out/.built-${version}-${build_digest}"
 [[ -f "$stamp" ]] && exit 0
 
 work="$out/src"
@@ -30,6 +31,8 @@ source_file="$(find "$work/unpacked" -name sqlite3mc_amalgamation.c | head -1)"
 # - SQLCipher scheme by default, matching the JVM driver (cipher=sqlcipher, legacy=4 set per connection too)
 # - FTS5 for search; temp storage in memory so no plaintext temp files reach disk
 # - secure delete overwrites freed pages; no extension loading; double-quoted strings disabled
+# - namespace SQLite3MC's bundled ChaCha20 and Poly1305 symbols so its archive cannot
+#   satisfy libsodium's calls from the app's attachment encryption code
 flags=(
   -O2 -fembed-bitcode-marker -fvisibility=default
   -DCODEC_TYPE=CODEC_TYPE_SQLCIPHER
@@ -41,6 +44,13 @@ flags=(
   -DSQLITE_DQS=0
   -DSQLITE_DEFAULT_FOREIGN_KEYS=1
   -DSQLITE_ENABLE_SNAPSHOT=1
+  -Dcrypto_stream_chacha20_xor_ic=kira_sqlite3mc_chacha20_xor_ic
+  -Dcrypto_stream_chacha20_ietf_ext_xor_ic=kira_sqlite3mc_chacha20_ietf_ext_xor_ic
+  -Dcrypto_stream_chacha20_ietf_xor_ic=kira_sqlite3mc_chacha20_ietf_xor_ic
+  -Dcrypto_stream_chacha20_pick_best_implementation=kira_sqlite3mc_chacha20_pick_best_implementation
+  -Dcrypto_stream_chacha20_ref_implementation=kira_sqlite3mc_chacha20_ref_implementation
+  -Dcrypto_stream_chacha20_dolbeau_neon_implementation=kira_sqlite3mc_chacha20_neon_implementation
+  -Dcrypto_onetimeauth_poly1305_donna_implementation=kira_sqlite3mc_poly1305_donna_implementation
 )
 
 build() {
@@ -49,6 +59,12 @@ build() {
   mkdir -p "$dir"
   xcrun --sdk "$sdk" clang -c "$source_file" -o "$dir/sqlite3mc.o" \
     -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" "${flags[@]}"
+  local unnamespaced
+  unnamespaced="$(xcrun --sdk "$sdk" nm -gUj "$dir/sqlite3mc.o" | awk '/^_+(crypto_|sodium_)/')"
+  if [[ -n "$unnamespaced" ]]; then
+    printf 'Unexpected libsodium symbols in %s: %s\n' "$name" "$unnamespaced" >&2
+    return 1
+  fi
   rm -f "$dir/libsqlite3mc.a"
   xcrun --sdk "$sdk" ar rcs "$dir/libsqlite3mc.a" "$dir/sqlite3mc.o"
   rm -f "$dir/sqlite3mc.o"

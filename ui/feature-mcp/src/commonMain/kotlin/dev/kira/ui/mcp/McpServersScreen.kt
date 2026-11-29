@@ -1,35 +1,61 @@
 package dev.kira.ui.mcp
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraDialog
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.active
+import dev.kira.ui.designsystem.resources.approve_update
+import dev.kira.ui.designsystem.resources.changed
+import dev.kira.ui.designsystem.resources.disconnect
+import dev.kira.ui.designsystem.resources.external_tools_with_per_action_approval
+import dev.kira.ui.designsystem.resources.mcp_connected_count
+import dev.kira.ui.designsystem.resources.mcp_empty_remote
+import dev.kira.ui.designsystem.resources.mcp_empty_remote_local
+import dev.kira.ui.designsystem.resources.mcp_policy_allow
+import dev.kira.ui.designsystem.resources.mcp_policy_ask
+import dev.kira.ui.designsystem.resources.mcp_policy_deny
+import dev.kira.ui.designsystem.resources.no_external_tools_connected
+import dev.kira.ui.designsystem.resources.off
+import dev.kira.ui.designsystem.resources.paused
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class McpToolUi(
@@ -57,7 +83,7 @@ data class McpScreenState(
     val stdioSupported: Boolean = false,
 )
 
-/** MCP servers, per-tool Allow/Ask/Deny policy editor, and SHA-256 digest-change review (T-R1-UI-09). */
+/** Clean connected external tools manager with per-tool Allow / Ask / Deny controls (T-R1-UI-09). */
 @Composable
 fun McpServersScreen(
     state: McpScreenState,
@@ -68,87 +94,169 @@ fun McpServersScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    var serverToDisconnect by remember { mutableStateOf<String?>(null) }
     Box(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("mcp.root"),
+        modifier = modifier.fillMaxSize().testTag("mcp.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().widthIn(max = 820.dp).padding(KiraSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     KiraSectionHeader(
-                        strings.mcpTitle,
-                        subtitle = if (state.stdioSupported) "Streamable HTTP & desktop stdio · SHA-256 pinned" else "Streamable HTTP (OAuth 2.1 / Header) · SHA-256 pinned",
-                        icon = KiraIconKind.MCP,
+                        title = strings.mcpTitle,
+                        subtitle = if (state.servers.isEmpty()) {
+                            stringResource(Res.string.external_tools_with_per_action_approval)
+                        } else {
+                            stringResource(Res.string.mcp_connected_count, state.servers.size)
+                        },
                         modifier = Modifier.weight(1f),
                     )
-                    KiraButton(strings.addMcpServer, onClick = onAddServer, modifier = Modifier.testTag("mcp.add"))
+                    KiraPrimaryPillButton(
+                        text = strings.addMcpServer,
+                        icon = KiraIconKind.PLUS,
+                        onClick = onAddServer,
+                        modifier = Modifier.testTag("mcp.add"),
+                    )
                 }
             }
+
             if (state.servers.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = "No MCP servers connected",
-                        subtitle = "Connect external MCP tool servers with per-tool Allow / Ask / Deny policies, taint isolation, and SHA-256 schema drift protection.",
-                        actionLabel = strings.addMcpServer,
-                        onAction = onAddServer,
+                        title = stringResource(Res.string.no_external_tools_connected),
+                        subtitle = if (state.stdioSupported) {
+                            stringResource(Res.string.mcp_empty_remote_local)
+                        } else {
+                            stringResource(Res.string.mcp_empty_remote)
+                        },
                         icon = KiraIconKind.MCP,
                     )
                 }
             } else {
-                items(state.servers, key = { it.id }) { srv ->
-                    KiraCard(modifier = Modifier.testTag("mcp.server.${srv.id}")) {
+                itemsIndexed(state.servers, key = { _, srv -> srv.id }) { idx, srv ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mcp.server.${srv.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(srv.label, style = Kira.typography.title, color = Kira.colors.onSurface)
-                            Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.xs)) {
+                            Text(
+                                text = srv.label,
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 KiraStatusPill(srv.transport)
                                 when {
-                                    srv.quarantined -> KiraStatusPill("Quarantined", tone = KiraPillTone.DANGER, showDot = true)
-                                    srv.enabled -> KiraStatusPill("Enabled", tone = KiraPillTone.SUCCESS, showDot = true)
-                                    else -> KiraStatusPill("Disabled", tone = KiraPillTone.WARNING)
+                                    srv.quarantined -> KiraStatusPill(stringResource(Res.string.paused), tone = KiraPillTone.DANGER, showDot = true)
+                                    srv.enabled -> KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS, showDot = true)
+                                    else -> KiraStatusPill(stringResource(Res.string.off), tone = KiraPillTone.WARNING)
                                 }
                             }
                         }
                         Text(
-                            srv.endpoint,
+                            text = srv.endpoint,
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
                         )
-                        srv.tools.forEach { t ->
-                            KiraCard(containerColor = Kira.colors.surface) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(t.name, style = Kira.typography.label, color = Kira.colors.onSurface)
-                                    if (t.digestChanged) KiraStatusPill("Definition changed", tone = KiraPillTone.DANGER, showDot = true)
-                                }
-                                Text(t.description, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                                    listOf("allow", "ask", "deny").forEach { pol ->
-                                        KiraChip(pol, selected = t.policy == pol, onClick = { onSetPolicy(srv.id, t.name, pol) })
+                        if (srv.tools.isNotEmpty()) {
+                            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                                srv.tools.forEachIndexed { tIdx, t ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = t.name,
+                                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Kira.colors.onSurface,
+                                            )
+                                            if (t.digestChanged) {
+                                                KiraStatusPill(stringResource(Res.string.changed), tone = KiraPillTone.DANGER, showDot = true)
+                                            }
+                                        }
+                                        if (t.description.isNotBlank()) {
+                                            Text(
+                                                text = t.description,
+                                                style = Kira.typography.caption,
+                                                color = Kira.colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf("allow", "ask", "deny").forEach { pol ->
+                                                val polLabel = when (pol) {
+                                                    "allow" -> stringResource(Res.string.mcp_policy_allow)
+                                                    "ask" -> stringResource(Res.string.mcp_policy_ask)
+                                                    else -> stringResource(Res.string.mcp_policy_deny)
+                                                }
+                                                KiraChip(
+                                                    label = polLabel,
+                                                    selected = t.policy == pol,
+                                                    onClick = { onSetPolicy(srv.id, t.name, pol) },
+                                                )
+                                            }
+                                            if (t.digestChanged) {
+                                                KiraButton(
+                                                    text = stringResource(Res.string.approve_update),
+                                                    onClick = { onApproveDigest(srv.id, t.name) },
+                                                    style = KiraButtonStyle.Secondary,
+                                                )
+                                            }
+                                        }
                                     }
-                                    if (t.digestChanged) {
-                                        KiraButton("Re-pin", onClick = { onApproveDigest(srv.id, t.name) }, style = KiraButtonStyle.Secondary)
+                                    if (tIdx < srv.tools.lastIndex) {
+                                        KiraDivider()
                                     }
                                 }
                             }
                         }
-                        KiraButton("Remove server", onClick = { onRemoveServer(srv.id) }, style = KiraButtonStyle.Destructive)
+                        KiraButton(
+                            text = strings.disconnect,
+                            onClick = { serverToDisconnect = srv.id },
+                            style = KiraButtonStyle.Destructive,
+                            modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
+                        )
+                        if (idx < state.servers.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
                     }
                 }
             }
+
+            item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    serverToDisconnect?.let { serverId ->
+        KiraDialog(
+            title = strings.disconnectServerTitle,
+            text = strings.disconnectServerMessage,
+            confirmText = strings.disconnect,
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { serverToDisconnect = null },
+            onConfirm = {
+                serverToDisconnect = null
+                onRemoveServer(serverId)
+            },
+        )
     }
 }

@@ -189,6 +189,23 @@ class T3ServicesTest {
             assertNull(secrets.get(dev.kira.core.secrets.SecretRef("t3/${machine.id}")))
             assertTrue(store.t3.listThreads(machine.id).isEmpty())
             assertTrue(store.t3.listWatches().isEmpty())
+
+            val legacyId = "sample-machine"
+            store.t3.addMachine(
+                id = legacyId,
+                label = "Sample machine",
+                endpointUrl = "https://sample.example.test",
+                environmentId = "sample-env",
+                oauthClientId = "kira-test",
+                modeLimit = "read_only",
+                secretRef = "t3:$legacyId",
+                status = "connected",
+            )
+            val canonicalRef = dev.kira.core.secrets.SecretRef.t3Machine(legacyId)
+            secrets.put(canonicalRef, byteArrayOf(1))
+            machines.removeMachine(legacyId)
+            assertNull(store.t3.getMachine(legacyId))
+            assertNull(secrets.get(canonicalRef))
         } finally {
             store.close()
             dir.deleteRecursively()

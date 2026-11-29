@@ -1,0 +1,387 @@
+package dev.kira.domain.providers
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.ProviderAccountId
+import dev.kira.core.model.RouteId
+import dev.kira.core.net.Origin
+
+/**
+ * The in-chat model picker (C-08, architecture §7.4): one section per provider family, built from the configured
+ * routes, the signed catalog and each account's live model list. Nothing here is a hardcoded model list.
+ */
+enum class ProviderFamily(val label: String) {
+    OPENAI("OpenAI"),
+    ANTHROPIC("Anthropic"),
+    GEMINI("Google Gemini"),
+    OPENROUTER("OpenRouter"),
+    COMPATIBLE("OpenAI-compatible & local"),
+    ;
+
+    companion object {
+        const val OPENROUTER_HOST: String = "openrouter.ai"
+
+        fun of(account: ProviderAccount): ProviderFamily = when (account.dialect) {
+            Dialect.OPENAI_RESPONSES -> OPENAI
+            Dialect.ANTHROPIC_MESSAGES -> ANTHROPIC
+            Dialect.GEMINI -> GEMINI
+            Dialect.OPENAI_CHAT_COMPAT -> {
+                val host = Origin.parse(account.baseUrl)?.host?.lowercase().orEmpty()
+                if (account.authKind == AuthKind.OPENROUTER_PKCE || host == OPENROUTER_HOST || host.endsWith(".$OPENROUTER_HOST")) {
+                    OPENROUTER
+                } else {
+                    COMPATIBLE
+                }
+            }
+        }
+
+        /** The family whose models the bundled catalog lists under [dialect]; compatible servers have none. */
+        fun catalogFamily(dialect: Dialect): ProviderFamily? = when (dialect) {
+            Dialect.OPENAI_RESPONSES -> OPENAI
+            Dialect.ANTHROPIC_MESSAGES -> ANTHROPIC
+            Dialect.GEMINI -> GEMINI
+            Dialect.OPENAI_CHAT_COMPAT -> null
+        }
+    }
+}
+
+/** What a chat uses for its replies: Kira's routing (Auto) or one route the user picked (Manual). */
+sealed interface ModelSelection {
+    data object Auto : ModelSelection
+
+    data class Manual(val routeId: RouteId) : ModelSelection
+
+    val wire: String get() = when (this) {
+        Auto -> AUTO_WIRE
+        is Manual -> "$ROUTE_PREFIX${routeId.value}"
+    }
+
+    companion object {
+        private const val AUTO_WIRE = "auto"
+        private const val ROUTE_PREFIX = "route:"
+
+        fun parse(value: String?): ModelSelection? = when {
+            value == null -> null
+            value == AUTO_WIRE -> Auto
+            value.startsWith(ROUTE_PREFIX) && value.length > ROUTE_PREFIX.length -> Manual(RouteId(value.removePrefix(ROUTE_PREFIX)))
+            else -> null
+        }
+    }
+}
+
+/**
+ * Persists the picker choice per chat in the encrypted settings table. A chat without its own choice uses the
+ * last choice made in the picker, so a new chat starts with the model the user last picked.
+ */
+class ModelSelectionStore(private val store: KiraStore) {
+    fun forChat(chatId: String?): ModelSelection =
+        chatId?.let { ModelSelection.parse(store.settings.get(chatKey(it))) }
+            ?: ModelSelection.parse(store.settings.get(DEFAULT_KEY))
+            ?: ModelSelection.Auto
+
+    fun set(chatId: String?, selection: ModelSelection) {
+        if (chatId != null) store.settings.put(chatKey(chatId), selection.wire)
+        store.settings.put(DEFAULT_KEY, selection.wire)
+    }
+
+    fun clearChat(chatId: String) = store.settings.delete(chatKey(chatId))
+
+    companion object {
+        const val DEFAULT_KEY: String = "routing.selection.default"
+
+        fun chatKey(chatId: String): String = "routing.selection.chat.$chatId"
+    }
+}
+
+/** Why a model can or can't answer right now. Only [READY] and [DEPRECATED] models can be used as they are. */
+enum class ModelAvailability {
+    READY,
+
+    /** Usable, but the catalog lists a deprecation date. */
+    DEPRECATED,
+
+    /** Listed by the catalog or the provider, not added to Kira yet; picking it adds it. */
+    NOT_ADDED,
+
+    /** No account for this provider family exists. */
+    PROVIDER_NOT_CONFIGURED,
+    ACCOUNT_DISABLED,
+    ROUTE_DISABLED,
+
+    /** The account needs a key and has none stored. */
+    CREDENTIAL_MISSING,
+
+    /** A spending budget that blocks on overrun is already used up for this account. */
+    BUDGET_BLOCKED,
+    ;
+
+    val usable: Boolean get() = this == READY || this == DEPRECATED
+    val selectable: Boolean get() = usable || this == NOT_ADDED
+}
+
+enum class ModelSource { ROUTE, CATALOG, DISCOVERED }
+
+/** Coarse price tier from the catalog's blended price (input weighted 3:1 over output). */
+enum class PriceTier { LOW, MEDIUM, HIGH, UNKNOWN }
+
+data class PickerModel(
+    val key: String,
+    val family: ProviderFamily,
+    val modelId: String,
+    val displayName: String,
+    val accountId: ProviderAccountId?,
+    val accountLabel: String?,
+    val routeId: RouteId?,
+    val role: ModelRole?,
+    val source: ModelSource,
+    val availability: ModelAvailability,
+    val capabilities: CapabilitySet?,
+    val pricing: ModelPricing?,
+    val priceTier: PriceTier,
+    val deprecatedAt: String?,
+)
+
+data class PickerSection(
+    val family: ProviderFamily,
+    val configured: Boolean,
+    val accountLabels: List<String>,
+    val models: List<PickerModel>,
+    /** Set when the last model-list refresh for this family failed; the UI maps it to localized text. */
+    val discoveryError: KiraError? = null,
+)
+
+/** Capability filters offered by the picker. */
+enum class ModelFilter { VISION, TOOLS, REASONING, AUDIO, LONG_CONTEXT, AVAILABLE }
+
+/** Why Auto chose its route, in the order of architecture §7.4. */
+enum class AutoReason { SPACE_DEFAULT, ROLE_DEFAULT, LOWEST_PRIORITY, CHEAPEST }
+
+data class AutoPick(val route: ResolvedRoute, val reason: AutoReason)
+
+/** What the chat will use for its next reply, as the picker and the chat header show it. */
+sealed interface EffectiveModel {
+    data class Auto(val pick: AutoPick?) : EffectiveModel
+
+    data class Manual(val model: PickerModel?, val routeId: RouteId) : EffectiveModel {
+        val usable: Boolean get() = model?.availability?.usable == true
+    }
+}
+
+class ModelPickerService(
+    private val accounts: AccountRepository,
+    private val routes: RouteRepository,
+    private val catalog: CatalogService,
+    private val selector: RouteSelector,
+    private val dialects: DialectRegistry?,
+    private val budgetBlocked: (ProviderAccountId) -> Boolean = { false },
+) {
+    private val lock = SimpleLock()
+    private val discovered = mutableMapOf<ProviderAccountId, List<RemoteModel>>()
+    private val discoveryErrors = mutableMapOf<ProviderAccountId, KiraError>()
+
+    fun availability(account: ProviderAccount, route: ProviderRoute?): ModelAvailability = when {
+        !account.enabled -> ModelAvailability.ACCOUNT_DISABLED
+        route != null && !route.enabled -> ModelAvailability.ROUTE_DISABLED
+        account.secretRef == null && account.authKind != AuthKind.LOCAL_NONE -> ModelAvailability.CREDENTIAL_MISSING
+        budgetBlocked(account.id) -> ModelAvailability.BUDGET_BLOCKED
+        route == null -> ModelAvailability.NOT_ADDED
+        catalog.lookup(account.dialect, route.modelId)?.deprecatedAt != null -> ModelAvailability.DEPRECATED
+        else -> ModelAvailability.READY
+    }
+
+    /**
+     * Provider sections. With no search or filter every family is listed, so unconfigured providers can be set up from
+     * the picker. While searching or filtering, only sections with a matching model, or whose provider name matches the
+     * query, are kept, so the matches aren't pushed below unrelated empty sections.
+     */
+    fun sections(query: String = "", filters: Set<ModelFilter> = emptySet()): List<PickerSection> {
+        val all = allSections(query, filters)
+        val needle = query.trim()
+        if (needle.isEmpty() && filters.isEmpty()) return all
+        return all.filter { it.models.isNotEmpty() || (needle.isNotEmpty() && it.family.label.contains(needle, ignoreCase = true)) }
+    }
+
+    private fun allSections(query: String, filters: Set<ModelFilter>): List<PickerSection> {
+        val allAccounts = accounts.listCached()
+        val allRoutes = routes.listCached()
+        val (found, errors) = lock.withLock { discovered.toMap() to discoveryErrors.toMap() }
+        return ProviderFamily.entries.map { family ->
+            val familyAccounts = allAccounts.filter { ProviderFamily.of(it) == family }
+            val models = mutableListOf<PickerModel>()
+            val seen = mutableSetOf<String>()
+            for (account in familyAccounts) {
+                for (route in allRoutes.filter { it.accountId == account.id && it.role.isChatRole() }) {
+                    val entry = catalog.lookup(account.dialect, route.modelId)
+                    seen += "${account.id.value}/${route.modelId}"
+                    models += PickerModel(
+                        key = "route:${route.id.value}",
+                        family = family,
+                        modelId = route.modelId,
+                        displayName = route.displayName.ifBlank { entry?.displayName ?: route.modelId },
+                        accountId = account.id,
+                        accountLabel = account.label,
+                        routeId = route.id,
+                        role = route.role,
+                        source = ModelSource.ROUTE,
+                        availability = availability(account, route),
+                        capabilities = (entry?.capabilities ?: CapabilitySet()).withOverrides(route.capabilityOverrides),
+                        pricing = entry?.pricing,
+                        priceTier = tierOf(entry?.pricing),
+                        deprecatedAt = entry?.deprecatedAt,
+                    )
+                }
+                for (remote in found[account.id].orEmpty()) {
+                    if (!seen.add("${account.id.value}/${remote.id}")) continue
+                    val entry = catalog.lookup(account.dialect, remote.id)
+                    models += PickerModel(
+                        key = "discovered:${account.id.value}:${remote.id}",
+                        family = family,
+                        modelId = remote.id,
+                        displayName = entry?.displayName ?: remote.displayName ?: remote.id,
+                        accountId = account.id,
+                        accountLabel = account.label,
+                        routeId = null,
+                        role = null,
+                        source = ModelSource.DISCOVERED,
+                        availability = availability(account, null),
+                        capabilities = entry?.capabilities ?: remote.capabilities,
+                        pricing = entry?.pricing,
+                        priceTier = tierOf(entry?.pricing),
+                        deprecatedAt = entry?.deprecatedAt,
+                    )
+                }
+            }
+            // Catalog models for this family that no account lists yet: picking one adds it to the first account.
+            val catalogAccount = familyAccounts.firstOrNull()
+            for (entry in catalog.current.models) {
+                val dialect = Dialect.entries.firstOrNull { it.wire == entry.dialect } ?: continue
+                if (ProviderFamily.catalogFamily(dialect) != family || !entry.isChatModel()) continue
+                if (familyAccounts.any { "${it.id.value}/${entry.id}" in seen }) continue
+                models += PickerModel(
+                    key = "catalog:${family.name}:${entry.id}",
+                    family = family,
+                    modelId = entry.id,
+                    displayName = entry.displayName,
+                    accountId = catalogAccount?.id,
+                    accountLabel = catalogAccount?.label,
+                    routeId = null,
+                    role = null,
+                    source = ModelSource.CATALOG,
+                    availability = catalogAccount?.let { availability(it, null) } ?: ModelAvailability.PROVIDER_NOT_CONFIGURED,
+                    capabilities = entry.capabilities,
+                    pricing = entry.pricing,
+                    priceTier = tierOf(entry.pricing),
+                    deprecatedAt = entry.deprecatedAt,
+                )
+            }
+            val error = familyAccounts.firstNotNullOfOrNull { errors[it.id] }
+            PickerSection(
+                family = family,
+                configured = familyAccounts.isNotEmpty(),
+                accountLabels = familyAccounts.map { it.label },
+                models = models.filter { it.matches(query, filters) }
+                    .sortedWith(compareBy<PickerModel> { it.source.ordinal }.thenBy { !it.availability.usable }.thenBy { it.displayName.lowercase() }),
+                discoveryError = error,
+            )
+        }
+    }
+
+    /** What Auto would use right now for the main chat role, and why. */
+    fun autoPick(spaceDefaultRouteId: RouteId?): AutoPick? {
+        val resolved = (selector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefaultRouteId) as? Outcome.Success)?.value
+            ?: return null
+        val reason = when {
+            spaceDefaultRouteId != null && resolved.route.id == spaceDefaultRouteId -> AutoReason.SPACE_DEFAULT
+            resolved.route.role == ModelRole.MAIN -> AutoReason.ROLE_DEFAULT
+            else -> AutoReason.LOWEST_PRIORITY
+        }
+        return AutoPick(resolved, reason)
+    }
+
+    fun effective(selection: ModelSelection, spaceDefaultRouteId: RouteId?): EffectiveModel = when (selection) {
+        ModelSelection.Auto -> EffectiveModel.Auto(autoPick(spaceDefaultRouteId))
+        is ModelSelection.Manual -> EffectiveModel.Manual(modelForRoute(selection.routeId), selection.routeId)
+    }
+
+    fun modelForRoute(routeId: RouteId): PickerModel? =
+        sections().asSequence().flatMap { it.models }.firstOrNull { it.routeId == routeId }
+
+    /** Fetches each enabled account's live model list (through the egress broker inside the adapters). */
+    suspend fun refreshDiscovery(family: ProviderFamily? = null): Map<ProviderAccountId, Outcome<Int>> {
+        val registry = dialects ?: return emptyMap()
+        val results = mutableMapOf<ProviderAccountId, Outcome<Int>>()
+        for (account in accounts.listCached().filter { it.enabled && (family == null || ProviderFamily.of(it) == family) }) {
+            val port = registry.port(account.dialect) ?: continue
+            when (val listed = port.listModels(account)) {
+                is Outcome.Success -> {
+                    val chat = listed.value.filter { it.id.isNotBlank() && !it.id.looksNonChat() }
+                    lock.withLock {
+                        discovered[account.id] = chat
+                        discoveryErrors.remove(account.id)
+                    }
+                    results[account.id] = Outcome.Success(chat.size)
+                }
+                is Outcome.Failure -> {
+                    lock.withLock { discoveryErrors[account.id] = listed.error }
+                    results[account.id] = listed
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * Makes [model] usable as a manual choice: an existing route is returned as is, a catalog or discovered model
+     * gets a route with no role, so it never changes what Auto picks.
+     */
+    suspend fun ensureRoute(model: PickerModel): Outcome<RouteId> {
+        model.routeId?.let { return Outcome.Success(it) }
+        val accountId = model.accountId ?: return Outcome.Failure(KiraError.InvalidRequest("provider not configured"))
+        if (!model.availability.selectable) return Outcome.Failure(KiraError.ProviderUnavailable(model.availability.name.lowercase()))
+        routes.routesForAccount(accountId).firstOrNull { it.modelId == model.modelId }?.let { return Outcome.Success(it.id) }
+        val priority = (routes.listCached().maxOfOrNull { it.priority } ?: 0) + 1
+        return when (val added = routes.addRoute(accountId, model.modelId, model.displayName, role = null, priority = priority)) {
+            is Outcome.Success -> Outcome.Success(added.value.id)
+            is Outcome.Failure -> added
+        }
+    }
+
+    private fun ModelRole?.isChatRole(): Boolean = this == null || this == ModelRole.MAIN || this == ModelRole.FAST
+
+    private fun CatalogModel.isChatModel(): Boolean = !capabilities.embeddings && !id.looksNonChat()
+
+    private fun String.looksNonChat(): Boolean {
+        val id = lowercase()
+        return NON_CHAT_MARKERS.any { it in id }
+    }
+
+    private fun PickerModel.matches(query: String, filters: Set<ModelFilter>): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isNotEmpty() && listOfNotNull(displayName, modelId, accountLabel, family.label).none { q in it.lowercase() }) return false
+        val caps = capabilities
+        return filters.all { filter ->
+            when (filter) {
+                ModelFilter.VISION -> caps?.vision == true
+                ModelFilter.TOOLS -> caps?.tools == true
+                ModelFilter.REASONING -> caps?.reasoning == true
+                ModelFilter.AUDIO -> caps?.audioIn == true || caps?.audioOut == true
+                ModelFilter.LONG_CONTEXT -> (caps?.contextWindow ?: 0) >= LONG_CONTEXT_TOKENS
+                ModelFilter.AVAILABLE -> availability.usable
+            }
+        }
+    }
+
+    companion object {
+        const val LONG_CONTEXT_TOKENS: Int = 200_000
+        private val NON_CHAT_MARKERS = listOf("embedding", "transcribe", "whisper", "tts", "realtime", "moderation", "dall-e", "image")
+
+        fun tierOf(pricing: ModelPricing?): PriceTier = when {
+            pricing == null -> PriceTier.UNKNOWN
+            pricing.rankingScore <= 1_000_000L -> PriceTier.LOW
+            pricing.rankingScore <= 5_000_000L -> PriceTier.MEDIUM
+            else -> PriceTier.HIGH
+        }
+    }
+}

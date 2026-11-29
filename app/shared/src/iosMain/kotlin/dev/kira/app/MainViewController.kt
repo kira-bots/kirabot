@@ -1,5 +1,12 @@
 package dev.kira.app
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -10,15 +17,25 @@ import dev.kira.platform.background.IosBackgroundScheduler
 import dev.kira.platform.calendar.IosCalendarPort
 import dev.kira.platform.keystore.KeychainSecretStore
 import dev.kira.platform.notifications.IosLocalNotifier
+import kotlin.coroutines.resume
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import platform.AVFAudio.AVAudioSession
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
 
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
-fun MainViewController(showGallery: Boolean = false): UIViewController {
+@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
+fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = false): UIViewController {
     startKiraOnce(
         PlatformServices(
             driverFactory = NativeEncryptedDriverFactory(),
@@ -32,7 +49,48 @@ fun MainViewController(showGallery: Boolean = false): UIViewController {
         ),
     )
     registerResumeObservers()
-    return ComposeUIViewController { KiraApp(showGallery = showGallery) }
+    return ComposeUIViewController {
+        val host = LocalUIViewController.current
+        var foreground by remember { mutableStateOf(true) }
+        DisposableEffect(Unit) {
+            val center = NSNotificationCenter.defaultCenter
+            val backgroundObserver = center.addObserverForName(
+                UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue,
+            ) { foreground = false }
+            val foregroundObserver = center.addObserverForName(
+                UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue,
+            ) { foreground = true }
+            onDispose {
+                center.removeObserver(backgroundObserver)
+                center.removeObserver(foregroundObserver)
+            }
+        }
+        KiraApp(
+            showGallery = showGallery,
+            seedPopulated = seedPopulated,
+            onDarkThemeChanged = { dark ->
+                val style = if (dark) {
+                    UIUserInterfaceStyle.UIUserInterfaceStyleDark
+                } else {
+                    UIUserInterfaceStyle.UIUserInterfaceStyleLight
+                }
+                host.overrideUserInterfaceStyle = style
+                host.view.window?.overrideUserInterfaceStyle = style
+            },
+            requestMicrophone = ::requestMicrophonePermission,
+            voiceForeground = foreground,
+        )
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+@Suppress("DEPRECATION")
+private suspend fun requestMicrophonePermission(): Boolean = withContext(Dispatchers.Main) {
+    suspendCancellableCoroutine { continuation ->
+        AVAudioSession.sharedInstance().requestRecordPermission { granted ->
+            if (continuation.isActive) continuation.resume(granted)
+        }
+    }
 }
 
 private var resumeObserversRegistered = false

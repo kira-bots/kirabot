@@ -1,0 +1,293 @@
+package dev.kira.ui.designsystem.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraRadius
+import kotlin.math.PI
+import kotlin.math.sin
+
+/** Ultra-subtle 1.dp hairline divider replacing repeated boxed card outlines. */
+@Composable
+fun KiraDivider(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
+}
+
+/**
+ * Refined Cobalt-Blue Voice Visualizer used selectively for Live Voice (never repeated on empty states).
+ * - Idle: calm matte sphere with subtle cobalt rim and static balanced bars.
+ * - Active (Connecting / Listening / Thinking / Speaking): luminous electric-cobalt radial core,
+ *   restrained acoustic pulse rings, and crisp animated equalizer bars.
+ */
+@Composable
+fun KiraVoiceVisualizer(
+    active: Boolean,
+    speaking: Boolean = false,
+    size: Dp = 104.dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    val infinite = rememberInfiniteTransition(label = "kira-voice")
+    val pulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (active) 1300 else 3600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "voice-pulse",
+    )
+    val wavePhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (speaking) 720 else 1350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voice-wave",
+    )
+
+    val outerSize = size * 1.50f
+    Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            val center = Offset(cx, cy)
+            val baseR = size.toPx() / 2f
+            val coreR = baseR * (1f + if (active) pulse * 0.05f else 0f)
+
+            if (active) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.navPill.copy(alpha = 0.30f), Color.Transparent),
+                        center = center,
+                        radius = coreR * 1.52f,
+                    ),
+                    radius = coreR * 1.52f,
+                    center = center,
+                )
+                listOf(1.22f, 1.42f).forEachIndexed { idx, scale ->
+                    drawCircle(
+                        color = colors.primary.copy(alpha = 0.24f - idx * 0.09f),
+                        radius = coreR * scale,
+                        center = center,
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+                val coreColors = listOf(
+                    Color(0xFF7CB2FF),
+                    colors.navPill,
+                    Color(0xFF0E3EC2),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = coreColors,
+                        center = Offset(cx - coreR * 0.22f, cy - coreR * 0.22f),
+                        radius = coreR * 1.35f,
+                    ),
+                    radius = coreR,
+                    center = center,
+                )
+            } else {
+                drawCircle(
+                    color = colors.surfaceVariant,
+                    radius = coreR,
+                    center = center,
+                )
+                drawCircle(
+                    color = colors.borderSubtle,
+                    radius = coreR * 1.16f,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = colors.navPill.copy(alpha = 0.45f),
+                    radius = coreR,
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
+
+            val barCount = 7
+            val span = coreR * 0.96f
+            val step = span / (barCount - 1)
+            val startX = cx - span / 2f
+            val profile = listOf(0.22f, 0.42f, 0.68f, 0.90f, 0.64f, 0.40f, 0.22f)
+            val strokeW = (coreR * 0.072f).coerceIn(2.dp.toPx(), 3.6.dp.toPx())
+            val barColor = if (active) Color.White else colors.primary
+
+            for (i in 0 until barCount) {
+                val x = startX + i * step
+                val amp = if (active) {
+                    0.50f + 0.50f * ((sin(wavePhase + i * 0.85f) + 1f) / 2f)
+                } else {
+                    0.36f
+                }
+                val halfH = (coreR * 0.44f * profile[i] * amp).coerceAtLeast(2.5.dp.toPx())
+                drawLine(
+                    color = barColor.copy(alpha = if (active) 0.96f else 0.82f),
+                    start = Offset(x, cy - halfH),
+                    end = Offset(x, cy + halfH),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Clean borderless list row powered by NativeCmpKit [kiraClickable].
+ */
+@Composable
+fun KiraListRow(
+    title: String,
+    subtitle: String? = null,
+    leadingIcon: KiraIconKind? = null,
+    iconTint: Color = Kira.colors.onSurfaceVariant,
+    trailingText: String? = null,
+    showChevron: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val clickMod = if (onClick != null) {
+        Modifier.kiraClickable(
+            shape = RoundedCornerShape(KiraRadius.m),
+            role = Role.Button,
+            contentDescriptionText = title,
+            onClick = onClick,
+        )
+    } else {
+        Modifier
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(clickMod)
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (leadingIcon != null) {
+            KiraVectorIcon(kind = leadingIcon, tint = iconTint, size = 18.dp)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                color = Kira.colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (showChevron) {
+            KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 15.dp)
+        }
+    }
+}
+
+/**
+ * Semantic inline action strip powered by NativeCmpKit [kiraClickable].
+ */
+@Composable
+fun KiraActionBanner(
+    text: String,
+    actionLabel: String,
+    tone: KiraPillTone = KiraPillTone.WARNING,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = when (tone) {
+        KiraPillTone.WARNING -> Kira.colors.warning
+        KiraPillTone.DANGER -> Kira.colors.danger
+        KiraPillTone.SUCCESS -> Kira.colors.success
+        KiraPillTone.ACCENT -> Kira.colors.primary
+        KiraPillTone.NEUTRAL -> Kira.colors.onSurfaceVariant
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .kiraClickable(
+                shape = RoundedCornerShape(KiraRadius.m),
+                role = Role.Button,
+                contentDescriptionText = "$text $actionLabel",
+                onClick = onClick,
+            )
+            .background(accent.copy(alpha = if (Kira.colors.isDark) 0.12f else 0.09f))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+            color = Kira.colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = actionLabel,
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
+            )
+            KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = accent, size = 13.dp)
+        }
+    }
+}

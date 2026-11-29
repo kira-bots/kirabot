@@ -1,6 +1,7 @@
 package dev.kira.core.database
 
 import app.cash.sqldelight.db.SqlDriver
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.db.KiraDatabase
 import kotlinx.coroutines.channels.Channel
@@ -32,6 +33,7 @@ class KiraStore internal constructor(
     internal val outboxSignal = Channel<Unit>(Channel.CONFLATED)
 
     private val commits = MutableStateFlow(0L)
+    private val writer = SimpleLock()
 
     /**
      * A counter that increases after every committed [write]. Observers re-read when it changes, so every
@@ -59,13 +61,15 @@ class KiraStore internal constructor(
     val outbox = OutboxQueue(this)
     val search = SearchService(this)
 
-    /** Runs [block] in one transaction. Nested calls join the outer transaction. */
-    fun <T> write(block: WriteScope.() -> T): T = db.transactionWithResult {
-        val scope = WriteScope(this@KiraStore, clock())
-        val result = scope.block()
-        afterCommit { commits.update { it + 1 } }
-        if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
-        result
+    /** Serializes deferred write transactions so their initial reads can safely upgrade to a write. */
+    fun <T> write(block: WriteScope.() -> T): T = writer.withLock {
+        db.transactionWithResult {
+            val scope = WriteScope(this@KiraStore, clock())
+            val result = scope.block()
+            afterCommit { commits.update { it + 1 } }
+            if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
+            result
+        }
     }
 
     /** Reads in one transaction, so multi-query reads see one snapshot. */

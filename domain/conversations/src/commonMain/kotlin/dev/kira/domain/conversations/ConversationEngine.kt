@@ -57,6 +57,36 @@ import kotlin.coroutines.cancellation.CancellationException
  * Falls back to keeping the latest sibling per `parentId` when legacy messages lack `parentId` chaining.
  */
 object ActiveBranchResolver {
+    /** The latest continuation of a selected version, or the newest branch when no version was selected. */
+    fun visible(messages: List<Message>, selected: MessageId?): List<Message> {
+        if (messages.none { it.versionOf != null }) return messages
+        val children = messages.groupBy { it.parentId }
+        val descendants = mutableSetOf<MessageId>()
+        val pending = ArrayDeque<MessageId>()
+        if (selected != null) pending.addLast(selected)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeLast()
+            if (descendants.add(id)) {
+                children[id].orEmpty().forEach { pending.addLast(it.id) }
+            }
+        }
+        val leaf = messages.lastOrNull { it.id in descendants } ?: messages.last()
+        return resolve(messages, leaf.id)
+    }
+
+    /** Includes the original and all subsequent edits or regenerations of the same message. */
+    fun versions(messages: List<Message>): Map<MessageId, List<MessageId>> {
+        val byId = messages.associateBy { it.id }
+        val groups = messages.groupBy { versionRoot(it, byId) }
+        return buildMap {
+            for (group in groups.values) {
+                if (group.size < 2) continue
+                val ids = group.map { it.id }
+                ids.forEach { put(it, ids) }
+            }
+        }
+    }
+
     fun resolve(allMessages: List<Message>, leafId: MessageId): List<Message> {
         if (allMessages.isEmpty()) return emptyList()
         val byId = allMessages.associateBy { it.id }
@@ -71,16 +101,20 @@ object ActiveBranchResolver {
             cursor = cursor.parentId?.let(byId::get)
         }
 
-        // If every message in the chat has parent links wired (chain covers root user turn), return chain.
-        // If earlier user turns had null parentId (legacy callers), deduplicate sibling assistant replies per parentId
-        // so regenerated replies never appear twice!
-        if (chain.size > 1 || allMessages.size == 1) {
-            val root = chain.first()
-            val earlier = allMessages.takeWhile { it.id != root.id }
-            if (earlier.isEmpty()) return chain.toList()
-            return deduplicateSiblings(earlier) + chain.toList()
+        // Older stores may have unlinked turns. Only prepend history preceding the original root,
+        // so previous versions and their descendants cannot enter an edited branch.
+        val originalRoot = versionRoot(chain.first(), byId)
+        val earlier = allMessages.takeWhile { it.id != originalRoot }
+        return deduplicateSiblings(earlier) + chain
+    }
+
+    private fun versionRoot(message: Message, byId: Map<MessageId, Message>): MessageId {
+        var cursor = message
+        val visited = mutableSetOf<MessageId>()
+        while (visited.add(cursor.id)) {
+            cursor = cursor.versionOf?.let(byId::get) ?: return cursor.id
         }
-        return deduplicateSiblings(allMessages)
+        return message.id
     }
 
     private fun deduplicateSiblings(messages: List<Message>): List<Message> {
@@ -209,6 +243,33 @@ class ConversationEngine(
         clientMessageId: ClientMessageId = ClientMessageId(store.newId()),
         explicitRouteId: RouteId? = null,
         parentId: MessageId? = null,
+    ): Outcome<SendResult> = sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId)
+
+    /** Creates a new version of a user turn with the same parent, preserving the prior branch. */
+    suspend fun edit(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        messageId: MessageId,
+        text: String,
+        explicitRouteId: RouteId? = null,
+    ): Outcome<SendResult> = withContext(io) {
+        val original = store.messages.get(messageId.value)?.takeIf {
+            it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire
+        } ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
+        sendTurn(
+            spaceId, chatId, text, ClientMessageId(store.newId()), explicitRouteId,
+            parentId = original.parent_id?.let(::MessageId), versionOf = messageId,
+        )
+    }
+
+    private suspend fun sendTurn(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        text: String,
+        clientMessageId: ClientMessageId,
+        explicitRouteId: RouteId?,
+        parentId: MessageId?,
+        versionOf: MessageId? = null,
     ): Outcome<SendResult> = withContext(io) {
         if (text.isBlank()) return@withContext Outcome.Failure(KiraError.InvalidRequest("message text is blank"))
         val chat = store.chats.get(chatId.value)?.takeIf { it.space_id == spaceId.value }
@@ -219,15 +280,20 @@ class ConversationEngine(
         // Cancel and join any in-flight stream in this chat before starting a new turn (Issue #25).
         cancel(chatId)
 
-        val resolvedParentId = parentId?.value ?: store.messages.list(chatId.value)
-            .lastOrNull { it.state == MessageState.COMPLETE.wire }
-            ?.id
+        val resolvedParentId = when {
+            parentId != null -> store.messages.get(parentId.value)
+                ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value }?.id
+                ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("parent message not found"))
+            versionOf != null -> null
+            else -> store.messages.list(chatId.value).lastOrNull { it.state == MessageState.COMPLETE.wire }?.id
+        }
 
         val insertResult = store.messages.insertUserMessage(
             chatId = chatId.value,
             clientMsgId = clientMessageId.value,
             text = text,
             parentId = resolvedParentId,
+            versionOf = versionOf?.value,
         )
         val userMsg = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
         if (insertResult is UserMessageInsert.Duplicate) {

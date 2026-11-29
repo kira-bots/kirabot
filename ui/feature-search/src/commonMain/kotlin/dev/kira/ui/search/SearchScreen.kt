@@ -1,35 +1,41 @@
 package dev.kira.ui.search
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
-import dev.kira.ui.designsystem.components.KiraPillTone
-import dev.kira.ui.designsystem.components.KiraSectionHeader
-import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.all
+import dev.kira.ui.designsystem.resources.chat_role_kira
+import dev.kira.ui.designsystem.resources.chat_role_you
+import dev.kira.ui.designsystem.resources.clear
+import dev.kira.ui.designsystem.resources.conversation
+import dev.kira.ui.designsystem.resources.find_past_messages_and_attachments_in
+import dev.kira.ui.designsystem.resources.search_your_history
+import dev.kira.ui.designsystem.resources.try_another_keyword_or_clear_the
+import dev.kira.ui.designsystem.resources.with_files
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class SearchHitUi(
@@ -48,7 +54,7 @@ data class SearchScreenState(
     val hits: List<SearchHitUi> = emptyList(),
 )
 
-/** Bilingual EN/AR FTS5 conversation search screen with role & attachment filters (T-R1-UI-05). */
+/** Clean bilingual EN/AR offline conversation search screen (T-R1-UI-05). */
 @Composable
 fun SearchScreen(
     state: SearchScreenState,
@@ -60,58 +66,76 @@ fun SearchScreen(
 ) {
     val strings = LocalKiraStrings.current
     Box(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("search.root"),
+        modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().widthIn(max = 820.dp).padding(KiraSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            KiraSectionHeader(
-                strings.tabSearch,
-                subtitle = "Instant offline FTS5 search with Arabic normalization",
-                icon = KiraIconKind.SEARCH,
-            )
             KiraTextField(
                 value = state.query,
                 onValueChange = onQueryChange,
                 placeholder = strings.searchPlaceholder,
                 leadingIcon = KiraIconKind.SEARCH,
                 singleLine = true,
-                modifier = Modifier.testTag("search.input"),
+                trailingAction = if (state.query.isNotEmpty()) {
+                    {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.CLOSE,
+                            contentDescriptionText = stringResource(Res.string.clear),
+                            onClick = { onQueryChange("") },
+                            sizeDp = 28,
+                            modifier = Modifier.testTag("search.clear"),
+                        )
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth().testTag("search.input"),
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                item { KiraChip("All", state.roleFilter == null, { onRoleFilterChange(null) }) }
-                item { KiraChip("User", state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                item { KiraChip("Assistant", state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
-                item { KiraChip("Attachments", state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
+                item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
             }
+
             if (state.hits.isEmpty()) {
                 KiraEmptyState(
-                    title = strings.tabSearch,
-                    subtitle = strings.noResults,
+                    title = if (state.query.isBlank()) {
+                        stringResource(Res.string.search_your_history)
+                    } else {
+                        strings.noResults
+                    },
+                    subtitle = if (state.query.isBlank()) {
+                        stringResource(Res.string.find_past_messages_and_attachments_in)
+                    } else {
+                        stringResource(Res.string.try_another_keyword_or_clear_the)
+                    },
                     icon = KiraIconKind.SEARCH,
                     modifier = Modifier.testTag("search.empty"),
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f).testTag("search.results"),
-                    verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
                 ) {
-                    items(state.hits, key = { it.messageId }) { hit ->
-                        KiraCard(
+                    itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
+                        KiraListRow(
+                            title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
+                            subtitle = hit.snippet,
+                            leadingIcon = KiraIconKind.CHAT,
+                            trailingText = hit.roleLabel,
+                            showChevron = true,
                             onClick = { onOpenHit(hit.chatId, hit.messageId) },
                             modifier = Modifier.testTag("search.hit.${hit.messageId}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(hit.chatTitle, style = Kira.typography.label, color = Kira.colors.onSurface)
-                                KiraStatusPill(hit.roleLabel, tone = KiraPillTone.ACCENT)
-                            }
-                            Text(hit.snippet, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+                        )
+                        if (idx < state.hits.lastIndex) {
+                            KiraDivider()
                         }
                     }
                 }

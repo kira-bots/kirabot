@@ -295,11 +295,22 @@ class BackupService(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    data class EncryptedExport(val bytes: ByteArray, val chats: Int, val memories: Int, val notes: Int)
+
     suspend fun exportEncrypted(
         store: KiraStore,
         passphrase: String,
         profile: SymmetricCrypto.Argon2Profile = SymmetricCrypto.Argon2Profile.MODERATE,
-    ): Outcome<ByteArray> {
+    ): Outcome<ByteArray> = when (val result = exportEncryptedWithSummary(store, passphrase, profile)) {
+        is Outcome.Success -> Outcome.Success(result.value.bytes)
+        is Outcome.Failure -> result
+    }
+
+    suspend fun exportEncryptedWithSummary(
+        store: KiraStore,
+        passphrase: String,
+        profile: SymmetricCrypto.Argon2Profile = SymmetricCrypto.Argon2Profile.MODERATE,
+    ): Outcome<EncryptedExport> {
         if (passphrase.length < 8) {
             return Outcome.Failure(KiraError.InvalidRequest("backup passphrase must be at least 8 characters"))
         }
@@ -433,7 +444,14 @@ class BackupService(
             saltBase64 = saltB64,
             ciphertextBase64 = Base64.encode(sealed),
         )
-        return Outcome.Success(json.encodeToString(envelope).encodeToByteArray())
+        return Outcome.Success(
+            EncryptedExport(
+                json.encodeToString(envelope).encodeToByteArray(),
+                snap.chats.size,
+                snap.memories.size,
+                snap.notes.size,
+            ),
+        )
     }
 
     /**
@@ -451,9 +469,10 @@ class BackupService(
             return Outcome.Failure(KiraError.InvalidRequest("unsupported backup format: ${envelope.format}"))
         }
         val profile = SymmetricCrypto.Argon2Profile.entries.firstOrNull { it.name == envelope.profile }
-            ?: SymmetricCrypto.Argon2Profile.MODERATE
+            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid backup key profile"))
         val salt = runCatching { Base64.decode(envelope.saltBase64) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid salt"))
+        if (salt.size != SymmetricCrypto.SALT_BYTES) return Outcome.Failure(KiraError.InvalidRequest("invalid salt length"))
         val sealed = runCatching { Base64.decode(envelope.ciphertextBase64) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid ciphertext"))
 
@@ -643,7 +662,10 @@ data class RedactedDiagnosticsBundle(
     val manifestJson: String,
     val redactedLogs: String,
     val recentEgressCsv: String,
-)
+) {
+    /** Size of the whole report. The log part is often empty: Kira only logs warnings and failures. */
+    val characters: Int get() = manifestJson.length + redactedLogs.length + recentEgressCsv.length
+}
 
 /**
  * Diagnostics health checks & redacted support bundle exporter (T-R1-CORE-06, AT-DIAG-02).

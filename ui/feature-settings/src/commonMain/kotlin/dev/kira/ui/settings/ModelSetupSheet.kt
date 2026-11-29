@@ -1,0 +1,193 @@
+package dev.kira.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraErrorBanner
+import dev.kira.ui.designsystem.components.KiraListRow
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
+import dev.kira.ui.designsystem.components.KiraSectionHeader
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.change_provider
+import dev.kira.ui.designsystem.resources.chat_model_id
+import dev.kira.ui.designsystem.resources.connect_a_model_provider
+import dev.kira.ui.designsystem.resources.couldn_t_save_the_provider_check
+import dev.kira.ui.designsystem.resources.live_voice_model_id_optional
+import dev.kira.ui.designsystem.resources.model_api_key
+import dev.kira.ui.designsystem.resources.model_api_key_optional
+import dev.kira.ui.designsystem.resources.save_provider
+import dev.kira.ui.designsystem.resources.server_base_url
+import dev.kira.ui.designsystem.resources.your_api_key_is_stored_in
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
+
+enum class ModelProvider(val label: String, val supportsLiveVoice: Boolean = false) {
+    OPENAI("OpenAI", supportsLiveVoice = true),
+    GEMINI("Gemini", supportsLiveVoice = true),
+    ANTHROPIC("Anthropic"),
+    COMPATIBLE("OpenAI-compatible"),
+}
+
+class ModelSetupInput(
+    val provider: ModelProvider,
+    val endpoint: String,
+    val apiKey: String,
+    val modelId: String,
+    val liveModelId: String,
+)
+
+private val modelIdKeyboard = KeyboardOptions(
+    capitalization = KeyboardCapitalization.None,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Ascii,
+)
+
+/** Provider setup form. The chat model picker opens it with the provider the user wants to set up. */
+@Composable
+fun ModelSetupSheet(
+    onSave: suspend (ModelSetupInput) -> Boolean,
+    onDismiss: () -> Unit,
+    initialProvider: ModelProvider = ModelProvider.OPENAI,
+    initialEndpoint: String = "",
+) {
+    val scope = rememberCoroutineScope()
+    var provider by remember { mutableStateOf(initialProvider) }
+    var endpoint by remember { mutableStateOf(initialEndpoint) }
+    var apiKey by remember { mutableStateOf("") }
+    var modelId by remember { mutableStateOf("") }
+    var liveModelId by remember { mutableStateOf("") }
+    var showProviders by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val compatible = provider == ModelProvider.COMPATIBLE
+    val canSave = modelId.isNotBlank() && (if (compatible) endpoint.isNotBlank() else apiKey.isNotBlank())
+
+    KiraSheet(onDismiss = { if (!saving) onDismiss() }) { close ->
+        Column(
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            KiraSectionHeader(
+                title = stringResource(Res.string.connect_a_model_provider),
+                subtitle = stringResource(Res.string.your_api_key_is_stored_in),
+            )
+            Box(Modifier.fillMaxWidth()) {
+                KiraListRow(
+                    title = provider.label,
+                    subtitle = stringResource(Res.string.change_provider),
+                    onClick = { if (!saving) showProviders = true },
+                    modifier = Modifier.testTag("model.provider"),
+                )
+                KiraMenu(
+                    expanded = showProviders,
+                    onDismiss = { showProviders = false },
+                    items = ModelProvider.entries.map { item ->
+                        KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
+                            provider = item
+                            endpoint = ""
+                            apiKey = ""
+                            modelId = ""
+                            liveModelId = ""
+                            failed = false
+                        })
+                    },
+                )
+            }
+            if (compatible) {
+                KiraTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    placeholder = stringResource(Res.string.server_base_url),
+                    singleLine = true,
+                    enabled = !saving,
+                    inputModifier = Modifier.testTag("model.endpoint"),
+                    keyboardOptions = modelIdKeyboard.copy(keyboardType = KeyboardType.Uri),
+                    textDirection = TextDirection.Ltr,
+                )
+            }
+            KiraTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                placeholder = if (compatible) {
+                    stringResource(Res.string.model_api_key_optional)
+                } else {
+                    stringResource(Res.string.model_api_key)
+                },
+                singleLine = true,
+                enabled = !saving,
+                password = true,
+                inputModifier = Modifier.testTag("model.key"),
+                textDirection = TextDirection.Ltr,
+            )
+            KiraTextField(
+                value = modelId,
+                onValueChange = { modelId = it },
+                placeholder = stringResource(Res.string.chat_model_id),
+                singleLine = true,
+                enabled = !saving,
+                inputModifier = Modifier.testTag("model.id"),
+                keyboardOptions = modelIdKeyboard,
+                textDirection = TextDirection.Ltr,
+            )
+            if (provider.supportsLiveVoice) {
+                KiraTextField(
+                    value = liveModelId,
+                    onValueChange = { liveModelId = it },
+                    placeholder = stringResource(Res.string.live_voice_model_id_optional),
+                    singleLine = true,
+                    enabled = !saving,
+                    inputModifier = Modifier.testTag("model.voice"),
+                    keyboardOptions = modelIdKeyboard,
+                    textDirection = TextDirection.Ltr,
+                )
+            }
+            if (failed) {
+                KiraErrorBanner(
+                    message = stringResource(Res.string.couldn_t_save_the_provider_check),
+                )
+            }
+            KiraButton(
+                text = stringResource(Res.string.save_provider),
+                enabled = canSave,
+                busy = saving,
+                modifier = Modifier.fillMaxWidth().testTag("model.save"),
+                onClick = {
+                    saving = true
+                    failed = false
+                    scope.launch {
+                        val saved = onSave(ModelSetupInput(provider, endpoint.trim(), apiKey, modelId.trim(), liveModelId.trim()))
+                        saving = false
+                        if (saved) {
+                            apiKey = ""
+                            close()
+                        } else {
+                            failed = true
+                        }
+                    }
+                },
+            )
+        }
+    }
+}

@@ -69,6 +69,7 @@ data class ChatExportV1(
     val createdAt: Long,
     val updatedAt: Long,
     val messages: List<ExportedMessage>,
+    val attachments: List<ExportedAttachment> = emptyList(),
 ) {
     companion object {
         const val SCHEMA_ID: String = "kira-chat-export-v1"
@@ -83,6 +84,9 @@ data class ExportedMessage(
     val routeId: String?,
     val createdAt: Long,
     val parts: List<ExportedPart>,
+    val parentId: String? = null,
+    val versionOf: String? = null,
+    val branchRootId: String? = null,
 )
 
 @Serializable
@@ -91,6 +95,17 @@ data class ExportedPart(
     val kind: String,
     val body: String,
     val ref: String?,
+)
+
+@Serializable
+data class ExportedAttachment(val sha256: String, val mime: String, val bytes: Long)
+
+@Serializable
+data class SpaceExportV1(
+    val schema: String = "kira-space-export-v1",
+    val spaceId: String,
+    val name: String,
+    val chats: List<ChatExportV1>,
 )
 
 /**
@@ -131,6 +146,10 @@ class ConversationManagementService(
         }
     }
 
+    suspend fun move(spaceId: SpaceId, chatId: ChatId, target: SpaceId): Outcome<Boolean> = withContext(io) {
+        runCatchingOutcome { store.chats.move(chatId.value, source = spaceId.value, target = target.value) }
+    }
+
     suspend fun trash(spaceId: SpaceId, chatId: ChatId): Outcome<Unit> = withContext(io) {
         runCatchingOutcome {
             requireChatInSpace(spaceId, chatId)
@@ -142,6 +161,14 @@ class ConversationManagementService(
         runCatchingOutcome {
             requireChatInSpace(spaceId, chatId)
             store.chats.restore(chatId.value)
+        }
+    }
+
+    /** Permanently deletes one trashed chat after the user confirmed it (C-04). Active or archived chats are refused. */
+    suspend fun deleteTrashedNow(spaceId: SpaceId, chatId: ChatId): Outcome<Boolean> = withContext(io) {
+        runCatchingOutcome {
+            requireChatInSpace(spaceId, chatId)
+            store.chats.deleteTrashedNow(chatId.value)
         }
     }
 
@@ -163,26 +190,10 @@ class ConversationManagementService(
     /** Exports a chat as `kira-chat-export-v1` JSON (plaintext by user choice). */
     suspend fun exportJson(spaceId: SpaceId, chatId: ChatId): Outcome<String> = withContext(io) {
         runCatchingOutcome {
-            val (chat, messages) = loadChatWithMessages(spaceId, chatId)
-            val payload = ChatExportV1(
-                exportedAtEpochMillis = clock.nowMillis(),
-                spaceId = chat.spaceId.value,
-                chatId = chat.id.value,
-                title = chat.title,
-                createdAt = chat.createdAt,
-                updatedAt = chat.updatedAt,
-                messages = messages.map { m ->
-                    ExportedMessage(
-                        id = m.id.value,
-                        role = m.role.wire,
-                        state = m.state.wire,
-                        routeId = m.routeId,
-                        createdAt = m.createdAt,
-                        parts = m.parts.map { p -> ExportedPart(p.index, p.kind.wire, p.body, p.ref) },
-                    )
-                },
-            )
-            json.encodeToString(payload)
+            store.read {
+                val (chat, messages) = loadChatWithMessages(spaceId, chatId)
+                json.encodeToString(exportChat(chat, messages))
+            }
         }
     }
 
@@ -190,22 +201,76 @@ class ConversationManagementService(
     suspend fun exportMarkdown(spaceId: SpaceId, chatId: ChatId): Outcome<String> = withContext(io) {
         runCatchingOutcome {
             val (chat, messages) = loadChatWithMessages(spaceId, chatId)
-            buildString {
-                appendLine("# ${chat.title ?: "Untitled chat"}")
-                appendLine()
-                messages.forEach { msg ->
-                    val heading = msg.role.wire.replaceFirstChar { it.uppercase() }
-                    appendLine("## $heading")
-                    appendLine()
-                    if (msg.text.isNotEmpty()) {
-                        appendLine(msg.text)
+            buildString { appendChatMarkdown(chat, messages, "#") }
+        }
+    }
+
+    suspend fun exportSpace(spaceId: SpaceId, markdown: Boolean): Outcome<String> = withContext(io) {
+        runCatchingOutcome {
+            store.read {
+                val space = requireNotNull(store.spaces.get(spaceId.value)) { "space not found" }
+                val chats = store.chats.listForExport(space.id)
+                if (markdown) {
+                    buildString {
+                        appendLine("# ${space.name}")
                         appendLine()
+                        for (row in chats) {
+                            val (chat, messages) = loadChatWithMessages(spaceId, ChatId(row.id))
+                            appendChatMarkdown(chat, messages, "##")
+                        }
                     }
-                    msg.parts.filter { it.kind.wire != "text" }.forEach { part ->
-                        appendLine("> [${part.kind.wire}] ${part.body.ifBlank { part.ref.orEmpty() }}")
-                        appendLine()
-                    }
+                } else {
+                    json.encodeToString(SpaceExportV1(spaceId = space.id, name = space.name, chats = chats.map { row ->
+                        val (chat, messages) = loadChatWithMessages(spaceId, ChatId(row.id))
+                        exportChat(chat, messages)
+                    }))
                 }
+            }
+        }
+    }
+
+    private fun exportChat(chat: Chat, messages: List<Message>): ChatExportV1 {
+        val attachments = store.messages.attachmentsForChat(chat.spaceId.value, chat.id.value).map {
+            ExportedAttachment(it.sha256, it.mime, it.bytes)
+        }
+        return ChatExportV1(
+            exportedAtEpochMillis = clock.nowMillis(),
+            spaceId = chat.spaceId.value,
+            chatId = chat.id.value,
+            title = chat.title,
+            createdAt = chat.createdAt,
+            updatedAt = chat.updatedAt,
+            messages = messages.map { m ->
+                ExportedMessage(
+                    id = m.id.value,
+                    role = m.role.wire,
+                    state = m.state.wire,
+                    routeId = m.routeId,
+                    createdAt = m.createdAt,
+                    parts = m.parts.map { p -> ExportedPart(p.index, p.kind.wire, p.body, p.ref) },
+                    parentId = m.parentId?.value,
+                    versionOf = m.versionOf?.value,
+                    branchRootId = m.branchRootId?.value,
+                )
+            },
+            attachments = attachments,
+        )
+    }
+
+    private fun StringBuilder.appendChatMarkdown(chat: Chat, messages: List<Message>, heading: String) {
+        appendLine("$heading ${chat.title ?: "Untitled chat"}")
+        appendLine()
+        messages.forEach { msg ->
+            val role = msg.role.wire.replaceFirstChar { it.uppercase() }
+            appendLine("${heading}# $role")
+            appendLine()
+            if (msg.text.isNotEmpty()) {
+                appendLine(msg.text)
+                appendLine()
+            }
+            msg.parts.filter { it.kind.wire != "text" }.forEach { part ->
+                appendLine("> [${part.kind.wire}] ${part.body.ifBlank { part.ref.orEmpty() }}")
+                appendLine()
             }
         }
     }

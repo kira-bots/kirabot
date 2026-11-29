@@ -306,6 +306,9 @@ data class ResolvedRoute(
  *   2. space default route,
  *   3. role default (ordered by priority),
  *   4. cheapest matching route (when [autoCheapest] is enabled).
+ *
+ * An explicit choice is never silently replaced: when it can't be used, [select] fails with
+ * [KiraError.ProviderUnavailable] whose detail starts with [SELECTED_ROUTE_UNAVAILABLE], and the caller tells the user.
  */
 class RouteSelector(
     private val accounts: AccountRepository,
@@ -336,12 +339,19 @@ class RouteSelector(
         spaceDefaultRouteId: RouteId? = null,
         autoCheapest: Boolean = false,
     ): Outcome<ResolvedRoute> {
-        val candidates = resolveAll().filter { it.capabilities.satisfies(requirements) }
+        val resolved = resolveAll()
+        explicitRouteId?.let { id ->
+            val chosen = resolved.firstOrNull { it.route.id == id }
+            return when {
+                chosen == null -> Outcome.Failure(KiraError.ProviderUnavailable("$SELECTED_ROUTE_UNAVAILABLE: ${unusableReason(id)}"))
+                !chosen.capabilities.satisfies(requirements) ->
+                    Outcome.Failure(KiraError.ProviderUnavailable("$SELECTED_ROUTE_UNAVAILABLE: missing required capabilities"))
+                else -> Outcome.Success(chosen)
+            }
+        }
+        val candidates = resolved.filter { it.capabilities.satisfies(requirements) }
         if (candidates.isEmpty()) {
             return Outcome.Failure(KiraError.Policy("no configured route satisfies required capabilities"))
-        }
-        explicitRouteId?.let { id ->
-            candidates.firstOrNull { it.route.id == id }?.let { return Outcome.Success(it) }
         }
         spaceDefaultRouteId?.let { id ->
             candidates.firstOrNull { it.route.id == id }?.let { return Outcome.Success(it) }
@@ -357,6 +367,24 @@ class RouteSelector(
             return Outcome.Success(cheapest)
         }
         return Outcome.Success(candidates.minBy { it.route.priority })
+    }
+
+    private fun unusableReason(id: RouteId): String {
+        val route = routes.getCached(id) ?: return "route removed"
+        val account = accounts.getCached(route.accountId) ?: return "account removed"
+        return when {
+            !account.enabled -> "account disabled"
+            !route.enabled -> "route disabled"
+            else -> "route unavailable"
+        }
+    }
+
+    companion object {
+        /** Detail prefix of the failure returned when the user's explicit route can't be used. */
+        const val SELECTED_ROUTE_UNAVAILABLE: String = "selected_route_unavailable"
+
+        fun isSelectedRouteUnavailable(error: KiraError): Boolean =
+            error is KiraError.ProviderUnavailable && error.detail?.startsWith(SELECTED_ROUTE_UNAVAILABLE) == true
     }
 }
 

@@ -5,7 +5,7 @@ import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.ui.designsystem.i18n.KiraStrings
+import dev.kira.ui.chat.ChatIssue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
@@ -32,11 +32,13 @@ class StoreRecoveryTest {
     private fun platform(secrets: InMemorySecretStore) = testPlatform(directory, secrets)
 
     private fun assertUserFacing(issue: StoreIssue) {
-        for (strings in listOf(KiraStrings.English, KiraStrings.Arabic)) {
-            val text = issue.message(strings)
+        // The chat banner shows the ChatIssue copy from the string resources, in both languages.
+        val banner = issue.chatIssue()
+        for (language in listOf("en", "ar")) {
+            val text = localizedText(banner.message, language)
             assertTrue(text.isNotBlank())
             for (internal in listOf("Failed(", "Storage(", "UNAVAILABLE", "secret store", "Exception")) {
-                assertFalse(internal in text, "internal text '$internal' in the $issue message")
+                assertFalse(internal in text, "internal text '$internal' in the $banner banner ($language)")
             }
         }
     }
@@ -55,7 +57,7 @@ class StoreRecoveryTest {
         val controller = KiraAppController(app.koin, backgroundScope)
         assertNull(controller.start())
         assertEquals(StoreIssue.UNAVAILABLE, controller.ui.value.storeIssue)
-        assertNull(controller.ui.value.chat.errorBanner, "no raw store status may reach the chat banner")
+        assertEquals(ChatIssue.STORE_UNAVAILABLE, controller.ui.value.chat.issue, "the banner explains the locked keychain")
         assertFalse(controller.ui.value.ready)
         assertUserFacing(StoreIssue.UNAVAILABLE)
         val failed = assertIs<StoreSession.State.Failed>(app.koin.get<StoreSession>().state.value)
@@ -73,6 +75,7 @@ class StoreRecoveryTest {
         controller.retryStart().join()
         val rt = assertNotNull(controller.currentRuntime)
         assertNull(controller.ui.value.storeIssue)
+        assertNull(controller.ui.value.chat.issue)
         assertTrue(controller.ui.value.ready)
         assertEquals(false, assertIs<StoreSession.State.Ready>(app.koin.get<StoreSession>().state.value).created)
         assertTrue(rt.store.spaces.list().any { it.name == "Work" })
@@ -137,9 +140,11 @@ class StoreRecoveryTest {
             StoreSession.State.Failed(KiraError.Storage("cipher unavailable")) to StoreIssue.FAILED,
         )
         for ((state, issue) in cases) assertEquals(issue, StoreIssue.from(state), "for $state")
+        assertEquals(StoreIssue.entries.size, StoreIssue.entries.map { it.chatIssue() }.toSet().size, "each issue has its own banner")
         StoreIssue.entries.forEach(::assertUserFacing)
-        for (strings in listOf(KiraStrings.English, KiraStrings.Arabic)) {
-            assertEquals(StoreIssue.entries.size, StoreIssue.entries.map { it.message(strings) }.toSet().size)
+        for (language in listOf("en", "ar")) {
+            val texts = StoreIssue.entries.map { localizedText(it.chatIssue().message, language) }
+            assertEquals(StoreIssue.entries.size, texts.toSet().size, "each issue has its own $language text")
         }
     }
 }

@@ -27,19 +27,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-${{ github.ref }}
+  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}
   cancel-in-progress: true
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: adf005cbd7adb3c150e1eaa326b145e4aa85d939 # ui-test-actions v4.3.0
+  UI_HARNESS_REF: fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # ui-test-actions v4.4.0
 
 jobs:
   android:
     name: Android app (emulator, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_android }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,27 +62,52 @@ jobs:
           cache-read-only: true
       - name: Build the uiTest APK
         run: |
-          ./gradlew :app:android:assembleUiTest
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :app:android:assembleUiTest 2>&1 | tee "$RUNNER_TEMP/kira-android-build.log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -q 'status code 429' "$RUNNER_TEMP/kira-android-build.log"; then
+              exit 1
+            fi
+            sleep 15
+          done
           apk=$(find app/android/build/outputs/apk/uiTest -name '*.apk' | head -1)
           test -n "$apk"
           echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
       - name: Boot the emulator
         timeout-minutes: 12
         run: testing/ci/android-emulator.sh 36 5554
+      - name: Configure a compact display and software keyboard
+        run: |
+          adb -s emulator-5554 shell wm size 864x1920
+          adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+          adb -s emulator-5554 shell ime list -s
+      - name: Start the loopback streaming fixture
+        run: |
+          nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+          adb -s emulator-5554 reverse tcp:8765 tcp:8765
+      - name: Start the model picker provider fixture
+        run: |
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
+          adb -s emulator-5554 reverse tcp:8766 tcp:8766
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml
+        id: android_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         with:
           target: android
           device: emulator-5554
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "28"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           launch: |
@@ -90,8 +115,16 @@ jobs:
             adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
+      - name: Capture Android crash diagnostics
+        if: ${{ failure() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
+          adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -103,6 +136,10 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-streaming-fixture.log
+            ${{ runner.temp }}/kira-provider-fixture.log
+            ${{ runner.temp }}/kira-provider-requests.jsonl
+            ${{ runner.temp }}/kira-android-build.log
           retention-days: 14
 
   ios:
@@ -139,24 +176,14 @@ jobs:
       # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
       - name: Build the simulator app (UITest configuration)
         run: |
-          ents="$RUNNER_TEMP/kira-uitest-simulator.entitlements"
-          cat > "$ents" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>application-identifier</key><string>UITEST0001.dev.kira.app.uitest</string>
-            <key>keychain-access-groups</key><array><string>UITEST0001.dev.kira.app.uitest</string></array>
-          </dict></plist>
-          PLIST
+          # Give the simulator-only app its own Keychain group so the encrypted vault can open.
           xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGN_ENTITLEMENTS="$ents" build \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/testing/ci/ios-uitest.entitlements" build \
             > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
-          test -d "$app"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
-          otool -l "$app/$executable" | grep -Eq 'sectname __entitlements|sectname __ents_der'
+          codesign --verify --strict --deep "$app"
           echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
       - name: Boot an iPhone simulator
         run: |
@@ -169,6 +196,10 @@ jobs:
           PY
           )
           xcrun simctl bootstatus "$udid" -b
+          # Keep the first-run QuickPath tutorial out of interaction evidence.
+          xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+          # The keyboard's one-time "slide to type" sheet covers the bottom of the app; mark it as already shown.
+          xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
           open -a Simulator --args -CurrentDeviceUDID "$udid"
           echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
       # AXe gives ui-test-actions native iOS semantics (tree.snapshot, element.*, ui.windows, alert.*).
@@ -188,28 +219,49 @@ jobs:
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
+      - name: Start the model picker provider fixture
+        run: |
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
       - name: Start the observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml
+        id: ios_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
+          ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
-          ios-axe-path: ${{ env.UI_AXE }}
+          duration-minutes: "15"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
-            xcrun simctl launch "$UI_DEVICE" dev.kira.app.uitest
+            SIMCTL_CHILD_KIRA_UITEST_SEED=1 nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
+              > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
+            sleep 3
+            open -a Simulator || true
           ready: >-
             xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest' &&
             "$UI_AXE" describe-ui --udid "$UI_DEVICE" | python3 -c 'import json, sys; assert json.load(sys.stdin)[0]["children"]'
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
+      - name: Collect simulator failure diagnostics
+        if: ${{ failure() && env.UI_DEVICE != '' }}
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" log show --last 20m --style compact \
+            --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "missing entitlement" OR eventMessage CONTAINS[c] "has neither application-identifier nor keychain-access-groups")' \
+            > "$RUNNER_TEMP/ios-keychain.log" || true
+          reports="$RUNNER_TEMP/kira-ios-crashes"
+          mkdir -p "$reports"
+          find "$HOME/Library/Logs/DiagnosticReports" -name 'Kira-*.ips' -mmin -30 \
+            -exec cp {} "$reports/" \; 2>/dev/null || true
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -221,6 +273,11 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/ios-keychain.log
+            ${{ runner.temp }}/kira-ios-console.log
+            ${{ runner.temp }}/kira-ios-crashes/
+            ${{ runner.temp }}/kira-provider-fixture.log
+            ${{ runner.temp }}/kira-provider-requests.jsonl
           retention-days: 14
 
   desktop:
@@ -266,7 +323,16 @@ jobs:
           # The Linux ATK Wrapper experiment (issue #36) needs java.management; shipped builds don't include it.
           EXTRA_MODULES: ${{ matrix.target == 'linux' && 'java.management' || '' }}
         run: |
-          ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}
+          for attempt in 1 2 3; do
+            if ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Desktop build attempt $attempt failed (likely transient Maven Central 429); retrying in 20s..."
+            sleep 20
+          done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
       - name: Check the packaged Java Access Bridge (Windows)
         if: ${{ matrix.target == 'windows' }}
@@ -289,6 +355,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
           dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
+      - name: Install the Linux Secret Service
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring libsecret-1-0 dbus-x11
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
@@ -296,16 +367,18 @@ jobs:
         env:
           UI_TARGET: ${{ matrix.target }}
         # smoke.yaml first, then any further flows for this target. macOS reads AX; Windows reads Compose through
-        # the Java Access Bridge (ui-test-actions v4.3.0); Linux uses the ATK Wrapper experiment (issue #36).
+        # the Java Access Bridge (ui-test-actions v4.4.0); Linux uses the ATK Wrapper experiment (issue #36).
         run: |
           flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@adf005cbd7adb3c150e1eaa326b145e4aa85d939 # v4.3.0
+        uses: ui-test-actions/ui-test-actions@fc67fd7fbd1b89953f3eccd76a2871fe3f50e157 # v4.4.0
         env:
           # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
           UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}
+          # Java Access Bridge nodes identify themselves as Kira. Their screen bounds can be offset.
+          UI_TEST_LINUX_ATSPI_ACTION_CLICK: ${{ matrix.target == 'linux' && '1' || '' }}
         with:
           target: ${{ matrix.target }}
           transport: local
@@ -334,5 +407,6 @@ jobs:
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-desktop.log*
             ${{ runner.temp }}/kira-jab/
+            ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/
           retention-days: 14

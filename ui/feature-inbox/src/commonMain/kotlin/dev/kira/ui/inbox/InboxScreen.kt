@@ -1,34 +1,53 @@
 package dev.kira.ui.inbox
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.activity
+import dev.kira.ui.designsystem.resources.all_caught_up
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.finished_coding_runs_missed_reminders_and
+import dev.kira.ui.designsystem.resources.inbox_active_reminders_today
+import dev.kira.ui.designsystem.resources.inbox_reminders_scheduled
+import dev.kira.ui.designsystem.resources.reminders
+import dev.kira.ui.designsystem.resources.schedule_reminders_and_workspace_updates
+import dev.kira.ui.designsystem.resources.snooze_15m
+import dev.kira.ui.designsystem.resources.urgent
+import dev.kira.ui.designsystem.resources.your_schedule_is_clear_today
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import org.jetbrains.compose.resources.stringResource
 
 @Immutable
 data class ReminderUi(
@@ -54,7 +73,7 @@ data class InboxScreenState(
     val inboxItems: List<InboxItemUi> = emptyList(),
 )
 
-/** Today card, reminders list with snooze/done, and actionable activity inbox (T-R1-UI-10). */
+/** Clean Today schedule, reminders, and agent activity inbox (T-R1-UI-10). */
 @Composable
 fun InboxScreen(
     state: InboxScreenState,
@@ -66,42 +85,68 @@ fun InboxScreen(
 ) {
     val strings = LocalKiraStrings.current
     Box(
-        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("inbox.root"),
+        modifier = modifier.fillMaxSize().testTag("inbox.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().widthIn(max = 820.dp).padding(KiraSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     KiraSectionHeader(
-                        strings.inboxTitle,
-                        subtitle = "Today schedule, local reminders, and T3 agent updates",
-                        icon = KiraIconKind.INBOX,
+                        title = strings.inboxTitle,
+                        subtitle = if (state.reminders.isEmpty()) {
+                            stringResource(Res.string.schedule_reminders_and_workspace_updates)
+                        } else {
+                            stringResource(Res.string.inbox_reminders_scheduled, state.reminders.size)
+                        },
                         modifier = Modifier.weight(1f),
                     )
-                    KiraButton(strings.addReminder, onClick = onNewReminder, modifier = Modifier.testTag("inbox.reminder.add"))
+                    KiraPrimaryPillButton(
+                        text = strings.addReminder,
+                        icon = KiraIconKind.PLUS,
+                        onClick = onNewReminder,
+                        modifier = Modifier.testTag("inbox.reminder.add"),
+                    )
                 }
             }
+
             item {
                 KiraCard(
                     modifier = Modifier.testTag("inbox.today"),
-                    containerColor = Kira.colors.surfaceElevated,
+                    containerColor = Kira.colors.surfaceVariant,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        KiraVectorIcon(kind = KiraIconKind.CLOCK, tint = Kira.colors.accent, size = 16.dp)
-                        Text(strings.todayTitle, style = Kira.typography.title, color = Kira.colors.onSurface)
+                        KiraVectorIcon(kind = KiraIconKind.CLOCK, tint = Kira.colors.primary, size = 16.dp)
+                        Text(
+                            text = strings.todayTitle,
+                            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                            color = Kira.colors.onSurface,
+                        )
                     }
                     if (state.todayCalendarSummary.isEmpty() && state.reminders.isEmpty()) {
-                        Text("Your schedule is clear today.", style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+                        Text(
+                            text = stringResource(Res.string.your_schedule_is_clear_today),
+                            style = Kira.typography.body,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
+                    } else if (state.todayCalendarSummary.isEmpty()) {
+                        Text(
+                            text = stringResource(Res.string.inbox_active_reminders_today, state.reminders.size),
+                            style = Kira.typography.body,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
                     } else {
                         state.todayCalendarSummary.forEach { ev ->
                             Text("• $ev", style = Kira.typography.body, color = Kira.colors.onSurface)
@@ -109,57 +154,94 @@ fun InboxScreen(
                     }
                 }
             }
+
             if (state.reminders.isNotEmpty()) {
-                item { KiraSectionHeader("Reminders") }
-                items(state.reminders, key = { it.id }) { rem ->
-                    KiraCard(modifier = Modifier.testTag("inbox.reminder.${rem.id}")) {
+                item { KiraSectionHeader(stringResource(Res.string.reminders)) }
+                itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { idx, rem ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inbox.reminder.${rem.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(rem.title, style = Kira.typography.label, color = Kira.colors.onSurface)
+                            Text(
+                                text = rem.title,
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                color = Kira.colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
                             KiraStatusPill(
-                                rem.state,
+                                text = rem.state,
                                 tone = if (rem.state == "missed") KiraPillTone.DANGER else KiraPillTone.ACCENT,
                                 showDot = true,
                             )
                         }
                         Text(rem.whenLabel, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                            KiraButton("Snooze 15m", onClick = { onSnoozeReminder(rem.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton("Done", onClick = { onDoneReminder(rem.id) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KiraButton(stringResource(Res.string.snooze_15m), onClick = { onSnoozeReminder(rem.id) }, style = KiraButtonStyle.Secondary)
+                            KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) })
+                        }
+                        if (idx < state.reminders.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
                         }
                     }
                 }
             }
-            item { KiraSectionHeader("Activity") }
+
+            item { KiraSectionHeader(stringResource(Res.string.activity)) }
+
             if (state.inboxItems.isEmpty()) {
                 item {
                     KiraEmptyState(
-                        title = "Inbox is clear",
-                        subtitle = "T3 thread completions, missed reminders, and opt-in commitment nudges appear here.",
+                        title = stringResource(Res.string.all_caught_up),
+                        subtitle = stringResource(Res.string.finished_coding_runs_missed_reminders_and),
                         icon = KiraIconKind.CHECK,
                     )
                 }
             } else {
-                items(state.inboxItems, key = { it.id }) { item ->
-                    KiraCard(modifier = Modifier.testTag("inbox.item.${item.id}")) {
+                itemsIndexed(state.inboxItems, key = { _, item -> item.id }) { idx, item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inbox.item.${item.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(item.title, style = Kira.typography.label, color = Kira.colors.onSurface)
-                            if (item.priority == "high") KiraStatusPill("Urgent", tone = KiraPillTone.DANGER, showDot = true)
+                            Text(
+                                text = item.title,
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                color = Kira.colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (item.priority == "high") {
+                                KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)
+                            }
                         }
                         if (item.body.isNotBlank()) {
-                            Text(item.body, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+                            Text(item.body, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         }
-                        KiraButton("Dismiss", onClick = { onDismissInbox(item.id) }, style = KiraButtonStyle.Secondary)
+                        KiraButton(stringResource(Res.string.dismiss), onClick = { onDismissInbox(item.id) }, style = KiraButtonStyle.Secondary)
+                        if (idx < state.inboxItems.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
                     }
                 }
             }
+
+            item { Spacer(Modifier.height(8.dp)) }
         }
     }
 }

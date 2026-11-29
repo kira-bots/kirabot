@@ -8,8 +8,8 @@ import dev.kira.core.database.SpaceRepository
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MemoryScope
-import dev.kira.core.model.SpaceId
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryItem
 import dev.kira.domain.memory.MemoryType
@@ -35,11 +35,18 @@ import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import dev.kira.ui.voice.VoiceIssue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.koin.dsl.module
 import java.io.File
 import java.nio.file.Files
@@ -146,10 +153,11 @@ class KiraModulesTest {
         val app1 = isolatedKira(platform(secrets), extra = listOf(fakeDialectModule))
         val controller1 = KiraAppController(app1.koin, backgroundScope)
         val rt1 = assertNotNull(controller1.start())
-        val acc = assertIs<Outcome.Success<ProviderAccount>>(
-            rt1.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
-        ).value
-        assertIs<Outcome.Success<*>>(rt1.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+        assertTrue(controller1.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", "fixture-key", "gpt-4.1", "gpt-realtime")))
+        assertEquals("gpt-4.1", rt1.routeSelector.resolveAll().single { it.route.role == ModelRole.MAIN }.route.modelId)
+        assertEquals("gpt-realtime", rt1.routeSelector.resolveAll().single { it.route.role == ModelRole.VOICE_LIVE }.route.modelId)
+        controller1.startVoiceSession(requestMicrophone = { false })
+        assertEquals(VoiceIssue.MICROPHONE, controller1.ui.value.voice.issue)
 
         controller1.sendMessage("Remember my trip to Cairo")
         val msgs1 = controller1.ui.value.chat.messages
@@ -167,6 +175,68 @@ class KiraModulesTest {
         assertEquals("Remember my trip to Cairo", msgs2[0].text)
         assertEquals("Hello from wired Kira runtime!", msgs2[1].text)
         app2.koin.get<StoreSession>().close()
+    }
+
+    /** C-04: a chat made with New chat is named after its first prompt; later prompts and user names are kept. */
+    @Test fun newChatIsNamedAfterItsFirstPromptAndAUserNameIsNeverReplaced() = runTest {
+        val replying = object : InferencePort {
+            override val dialect = Dialect.OPENAI_RESPONSES
+            override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+            override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+            override fun stream(request: InferenceRequest) = flow {
+                emit(InferenceEvent.TextDelta("ok"))
+                emit(InferenceEvent.Completed(StopReason.END_TURN))
+            }
+        }
+        val app = isolatedKira(platform(), extra = listOf(module { single { DialectRegistry(listOf(replying)) } }))
+        val controller = KiraAppController(app.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        val acc = assertIs<Outcome.Success<ProviderAccount>>(
+            rt.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
+        ).value
+        assertIs<Outcome.Success<*>>(rt.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+
+        controller.createNewChat()
+        controller.refreshAll()
+        // A new chat has no stored name yet; the UI shows the localized "New chat" for it.
+        assertEquals("", controller.ui.value.chatOrganize.title)
+
+        controller.sendMessage("Plan the organize test\nwith a second line")
+        assertEquals("Plan the organize test", controller.ui.value.chatOrganize.title)
+        controller.sendMessage("A later prompt")
+        assertEquals("Plan the organize test", controller.ui.value.chatOrganize.title)
+
+        controller.createNewChat()
+        val untitled = rt.store.spaces.list().flatMap { rt.store.chats.list(it.id) }.single { it.title == null }
+        assertTrue(rt.store.chats.rename(untitled.id, "Trip notes", "user"))
+        controller.refreshAll()
+        controller.sendMessage("Book the felucca")
+        assertEquals("Trip notes", controller.ui.value.chatOrganize.title)
+        app.koin.get<StoreSession>().close()
+    }
+
+    @Test fun aChosenChatIsNotReplacedByARefreshThatWasAlreadyRunning() = runTest {
+        val app = isolatedKira(platform())
+        val controller = KiraAppController(app.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        controller.createNewChat()
+        val empty = rt.store.spaces.list().flatMap { rt.store.chats.list(it.id) }.single { it.title == null }
+        val target = rt.store.chats.create(empty.space_id, "KMP Architecture Review")
+        // Load sample workspace chose its chat while store-change refreshes were running; one of them had read the
+        // empty chat first and wrote it back, so the app stayed on the empty chat.
+        repeat(40) {
+            controller.selectChat(empty.id)
+            controller.refreshAll()
+            withContext(Dispatchers.Default) {
+                coroutineScope {
+                    repeat(6) { launch { controller.refreshAll() } }
+                    launch { controller.selectChat(target.id) }
+                }
+            }
+            controller.refreshAll()
+            assertEquals(target.id, controller.ui.value.chat.activeChatId, "iteration $it")
+        }
+        app.koin.get<StoreSession>().close()
     }
 
     @Test fun realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces() = runTest {

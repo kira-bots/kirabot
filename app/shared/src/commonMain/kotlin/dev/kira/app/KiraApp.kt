@@ -80,6 +80,10 @@ fun KiraApp(
     LaunchedEffect(controller) {
         controller?.start()
     }
+    // Retry a failed store open when the app comes back to the foreground, e.g. after the device's first unlock (#37).
+    LaunchedEffect(controller) {
+        KiraAppEvents.resumed.collect { controller?.onAppResumed() }
+    }
 
     KiraTheme(dark = ui.darkTheme) {
         ProvideKiraLocale(ui.language) {
@@ -116,13 +120,16 @@ fun KiraApp(
                             Box(modifier = mod.background(Kira.colors.surface)) {
                                 when (route) {
                                     is KiraRoute.Chat -> ChatScreen(
-                                        state = ui.chat,
+                                        // A store that can't open is explained in the user's language; Retry reopens it.
+                                        state = ui.storeIssue?.let { ui.chat.copy(errorBanner = it.message(strings)) } ?: ui.chat,
                                         onSelectSpace = { controller?.selectSpace(it) },
                                         onSelectChat = { controller?.selectChat(it) },
                                         onNewChat = { controller?.createNewChat() },
                                         onSend = { text -> controller?.sendMessageAsync(text) },
                                         onStop = { controller?.stopActiveTurn() },
-                                        onRetry = { controller?.retryLastTurn() },
+                                        onRetry = {
+                                            if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn()
+                                        },
                                         onOpenVoice = { route = KiraRoute.Voice },
                                     )
                                     is KiraRoute.Search -> SearchScreen(

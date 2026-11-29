@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Static check of testing/ui-workflows/*/*.yaml against the ui-test-actions v4.3.2 replay schema.
+"""Static check of testing/ui-workflows/*/*.yaml against the ui-test-actions v4.4.0 replay schema.
 
 ui-test-actions validates a workflow only when the UI job runs it, so a schema mistake costs a full emulator or
-simulator run. This mirrors the rules of the pinned release (workflow.py and explore.py at f873dd45):
+simulator run. This mirrors the rules of the pinned release (workflow.py and explore.py at fc67fd7f):
 
 - Step fields are limited to the replay set.
 - `before`/`expect` hold `element` (`selector` + `state` of present/absent only) and/or `pixel`, plus
@@ -12,9 +12,9 @@ simulator run. This mirrors the rules of the pinned release (workflow.py and exp
 - `element.wait` command timeouts are 100..30000.
 - On iOS, `text.insert` must type natively (`method: native`, no `replace`). Otherwise AXe pastes with Cmd+A and
   Cmd+V, which doesn't reach Compose text fields, and the step still reports success.
-- A replayed selector click must not use `index`: replay requires exactly one match and ignores it
-  (ui-test-actions#39). Replay also refuses `element.click` commands; use `element.perform_action`
-  with `action: click`, which honours `index`.
+- A replayed selector click needs exactly one match unless it gives `index` (honoured since v4.4.0,
+  ui-test-actions#39). Replay refuses `element.click` commands; use a selector click or
+  `element.perform_action` with `action: click`.
 
 Run with --self-test to check the checker.
 """
@@ -105,9 +105,9 @@ def flow_errors(flow, name):
             continue
         if "selector" in action and set(action) == {"selector"}:
             errors += selector_errors(action["selector"], f"{where}.action.selector")
-            if "index" in action["selector"]:
-                errors.append(f"{where}.action.selector: replayed clicks ignore 'index' (ui-test-actions#39); "
-                              "use an element.perform_action click step instead")
+            index = action["selector"].get("index")
+            if index is not None and (not isinstance(index, int) or isinstance(index, bool) or index < 0):
+                errors.append(f"{where}.action.selector: 'index' must be a non-negative integer")
         elif "command" in action:
             params = action.get("params", {})
             for key in ("selector", "container_selector"):
@@ -134,13 +134,14 @@ def self_test():
         {"action": {"command": "element.wait", "params": {"selector": {"label": "x"}, "state": "present", "timeout_ms": 25000}},
          "expect": {"element": {"selector": {"label": "x"}, "state": "present"}, "timeout_ms": 10000}},
         {"action": {"selector": {"label_contains": "y", "within": {"resource_id": "z"}}}},
+        {"action": {"selector": {"label": "Set up provider", "index": 0}}},
     ]}
     assert flow_errors(good, "good") == [], flow_errors(good, "good")
     bad = {"target": "android", "steps": [
         {"expect": {"element": {"selector": {"resource_id": "a"}, "state": "selected"}, "timeout_ms": 15000}},
         {"summary": "no expect"},
         {"action": {"selector": {"color": "red"}}},
-        {"action": {"selector": {"label": "Set up", "index": 0}}},
+        {"action": {"selector": {"label": "Set up", "index": -1}}},
         {"action": {"command": "element.click", "params": {"selector": {"label": "Set up", "index": 0}}}},
     ]}
     errs = flow_errors(bad, "bad")
@@ -148,7 +149,7 @@ def self_test():
     assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
     ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}
     assert flow_errors(ios, "ios") == [], flow_errors(ios, "ios")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "ui-test-actions#39", "replay refuses element.click"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

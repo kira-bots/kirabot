@@ -90,6 +90,7 @@ interface ChatActions {
     fun restore(chatId: String)
     fun deleteForever(chatId: String)
     fun export(markdown: Boolean, space: Boolean = false)
+    fun consumeExport(export: ChatExportUi)
     fun move(spaceId: String)
 
     companion object {
@@ -101,6 +102,7 @@ interface ChatActions {
             override fun restore(chatId: String) = Unit
             override fun deleteForever(chatId: String) = Unit
             override fun export(markdown: Boolean, space: Boolean) = Unit
+            override fun consumeExport(export: ChatExportUi) = Unit
             override fun move(spaceId: String) = Unit
         }
     }
@@ -114,14 +116,15 @@ interface ChatActions {
 fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, streaming: Boolean, onDismiss: () -> Unit) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
-    var copied by remember { mutableStateOf<ChatExportUi?>(null) }
+    var copied by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     var showSpaces by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(organize.export) {
         organize.export?.let {
             clipboard.setText(AnnotatedString(it.text))
-            copied = it
+            copied = it.markdown to it.text.length
+            actions.consumeExport(it)
         }
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
@@ -183,11 +186,11 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, streaming: 
                     modifier = Modifier.testTag("chat.actions.export.json"),
                 )
             }
-            copied?.let {
+            copied?.let { (markdown, length) ->
                 Text(
                     text = stringResource(
-                        if (it.markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
-                        it.text.length,
+                        if (markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
+                        length,
                     ),
                     style = Kira.typography.caption,
                     color = Kira.colors.onSurfaceVariant,

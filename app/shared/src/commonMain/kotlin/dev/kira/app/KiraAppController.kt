@@ -563,6 +563,12 @@ class KiraAppController(
                 }
             }
         }
+        override fun consumeExport(export: ChatExportUi) {
+            _ui.update {
+                val organize = it.chatOrganize
+                if (organize.export === export) it.copy(chatOrganize = organize.copy(export = null)) else it
+            }
+        }
     }
 
     /**
@@ -650,7 +656,10 @@ class KiraAppController(
             }
             when (result) {
                 is Outcome.Success -> {
-                    _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                    if (cid == activeChatId) {
+                        selectedBranch = cid to result.value.id
+                        _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                    }
                     rt.conversationEngine.awaitTurn(cid)
                 }
                 is Outcome.Failure -> _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(result.error))) }
@@ -730,7 +739,7 @@ class KiraAppController(
                     limit = 50,
                 ),
             ).map { hit ->
-                val chatTitle = rt.store.chats.get(hit.chatId)?.title ?: "Chat"
+                val chatTitle = rt.store.chats.get(hit.chatId)?.title.orEmpty()
                 SearchHitUi(hit.messageId, hit.chatId, chatTitle, hit.role, hit.snippet)
             }
         } else {
@@ -1046,8 +1055,11 @@ class KiraAppController(
         val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return
         val activeSpaceName = spaces.firstOrNull { it.id == sid.value }?.name ?: "Personal"
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
-        val cid = activeChatId?.takeIf { id -> chats.any { it.id == id.value } }
-            ?: chats.firstOrNull()?.let { ChatId(it.id) }?.also { activeChatId = it }
+        val activeChat = activeChatId?.let { rt.store.chats.get(it.value) }
+            ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
+            ?: chats.firstOrNull()
+        val cid = activeChat?.let { ChatId(it.id) }
+        activeChatId = cid
 
         val msgUis = if (cid != null) {
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
@@ -1127,7 +1139,6 @@ class KiraAppController(
             McpServerUi(srv.id, srv.label, srv.transport, srv.endpoint, srv.enabled != 0L, srv.quarantined != 0L, tools)
         }
 
-        val activeChat = cid?.let { id -> chats.firstOrNull { it.id == id.value } }
         fun listItems(state: String) = rt.store.chats.list(sid.value, state = state, limit = 50).map {
             ChatListItemUi(it.id, it.title.orEmpty(), activeSpaceName, it.pinned != 0L)
         }

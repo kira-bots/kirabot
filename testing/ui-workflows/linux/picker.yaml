@@ -4,11 +4,10 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Linux is read-only (issue #36): AT-SPI places centre-pane controls about one pane-width too far right under the Java ATK Wrapper, so coordinate clicks miss. The model chip is exposed with its spoken label.",
+      "summary": "The chat header shows the model chip.",
       "expect": {
         "element": {
           "selector": {
-            "role": "push button",
             "label_contains": "Change model"
           },
           "state": "present"
@@ -17,63 +16,231 @@
       }
     },
     {
-      "summary": "The chip names the current mode (Auto) and what it resolves to.",
+      "summary": "Open the model picker from the chip.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Model: Auto"
+            "label_contains": "Kira picks the route"
           },
           "state": "present"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
       }
     },
     {
-      "summary": "The missing-model state is explained with a setup action.",
+      "summary": "Auto is offered with its explanation.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Connect a model to chat"
+            "label_contains": "Auto."
           },
           "state": "present"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
       }
     },
     {
-      "summary": "Chat management is reachable: the chat options button is exposed.",
+      "summary": "Unconfigured providers offer setup from the picker.",
       "expect": {
         "element": {
           "selector": {
-            "role": "push button",
-            "label": "Chat options"
+            "label": "Set up provider"
           },
           "state": "present"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
       }
     },
     {
-      "summary": "New chat is exposed as a button.",
+      "summary": "A second provider section (Anthropic) is listed below OpenAI; lower sections are composed only when scrolled to.",
       "expect": {
         "element": {
           "selector": {
-            "role": "push button",
-            "label": "New chat"
+            "label_contains": "Anthropic"
           },
           "state": "present"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
       }
     },
     {
-      "summary": "Capture the Linux chat header.",
+      "summary": "Capture the picker on this desktop platform.",
       "action": {
         "command": "screenshot.capture",
         "params": {
-          "wait_stable_ms": 500,
+          "wait_stable_ms": 600,
           "timeout_ms": 10000
         }
+      }
+    },
+    {
+      "summary": "Focus the search field through the AT-SPI click action (coordinates are unreliable under the Java ATK Wrapper).",
+      "action": {
+        "selector": {
+          "label_contains": "Search models or providers"
+        }
+      }
+    },
+    {
+      "summary": "Search for a provider family by typing into the focused field.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "claude",
+          "replace": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Claude"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the filtered picker.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Set up a provider from the picker; the setup form opens.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "label": "Set up provider",
+            "index": 0
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the provider setup form opened from the picker.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the setup form.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the chat options.",
+      "action": {
+        "selector": {
+          "label": "Chat options"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Rename"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Copy the chat as JSON.",
+      "action": {
+        "selector": {
+          "label": "Copy as JSON"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Copied the chat as JSON"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Pin or unpin is offered.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "in chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the chat options with the export confirmation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the chat options.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Rename"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
       }
     }
   ]

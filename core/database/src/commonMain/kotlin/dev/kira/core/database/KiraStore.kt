@@ -1,7 +1,7 @@
 package dev.kira.core.database
 
-import dev.kira.core.common.SimpleLock
 import app.cash.sqldelight.db.SqlDriver
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.db.KiraDatabase
 import kotlinx.coroutines.channels.Channel

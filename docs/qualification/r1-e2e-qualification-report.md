@@ -23,11 +23,11 @@ All work is on branch `e2e/r1-qualification`, merged with the redesign branch `u
 
 | Layer | What runs | Where |
 | --- | --- | --- |
-| UI end to end | ui-test-actions **v4.3.2** pinned to `f873dd459db7f7aae30c88108f05c8e70a169e65`. Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
+| UI end to end | ui-test-actions **v4.4.0** pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
 | Live provider | `live-openai.yml` (dispatch only, repository secret, cheap models). It runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. | ubuntu runner |
 | Unit, contract and red-team | `pr.yml`: 342 JVM tests in 41 modules plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
-| Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.3.2 replay schema in the PR policy job. | `pr.yml` |
+| Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
 - Every UI chat reply below comes from the local fixture, not a real provider.
@@ -189,7 +189,7 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#44](https://github.com/kira-bots/kirabot/issues/44) New chats never auto-named | `chats.create(sid, "New chat")` stored a *user* title, which auto-titles may not replace | Untitled chats store no title; the UI shows the localized "New chat". `KiraModulesTest` and `organize.yaml`. |
 | [#45](https://github.com/kira-bots/kirabot/issues/45) A search hit opened at the newest message | `onOpenHit` dropped the message ID | `KiraRoute.Chat.focusMessageId`; the chat scrolls to it. `workspace.yaml`. |
 | [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
-| Flow schema errors (test-side) | Expectations used states and timeouts the v4.3.2 replay rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
+| Flow schema errors (test-side) | Expectations used states and timeouts the replay schema rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):
 - [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks, and refuses `element.click` command steps. Workaround (passed on macOS and Windows): an `element.perform_action` step with `action: click`, commented on the issue.
@@ -197,7 +197,7 @@ Upstream ui-test-actions reports (duplicate check done first):
 
 ## 6. Known limitations and open items
 
-1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)). Linux is read-only here, and Linux screen-reader support is not claimed.
+1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)). The Linux picker uses AT-SPI actions from ui-test-actions v4.4.0 to activate controls. Linux screen-reader support remains experimental.
 2. **iOS selection state.** AXe trees carry no element states, so on iOS the picker's selected row is verified through the chip label and the "Answered by" line, not a selected flag.
 3. **Desktop sends.** The macOS and Windows flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
 4. **Not implemented:**

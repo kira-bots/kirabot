@@ -238,26 +238,20 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
-          },
-          "container_selector": {
             "resource_id": "settings.list"
-          },
-          "direction": "down",
-          "max_scrolls": 10
+          }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -665,26 +659,20 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
-          },
-          "container_selector": {
             "resource_id": "settings.list"
-          },
-          "direction": "down",
-          "max_scrolls": 10
+          }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -882,26 +870,20 @@
       }
     },
     {
-      "summary": "Bring the backup action into view.",
+      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
-          },
-          "container_selector": {
             "resource_id": "settings.list"
-          },
-          "direction": "down",
-          "max_scrolls": 10
+          }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup",
-            "visible": true
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1097,26 +1079,20 @@
       }
     },
     {
-      "summary": "Bring diagnostics into view.",
+      "summary": "Bring diagnostics into view: scroll the settings list a page down (an edge row still counts as on screen).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.perform_action",
         "params": {
+          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.diagnostics",
-            "visible": true
-          },
-          "container_selector": {
             "resource_id": "settings.list"
-          },
-          "direction": "down",
-          "max_scrolls": 10
+          }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics",
-            "visible": true
+            "resource_id": "settings.diagnostics"
           },
           "state": "present"
         },

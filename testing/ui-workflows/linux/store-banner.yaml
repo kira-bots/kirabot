@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "target": "linux",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Experimental (issue #36): with the Java ATK Wrapper the Compose sidebar reaches AT-SPI.",
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "push button",
+            "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The UI runner has no keyring, so the store can't open; the user sees the localized explanation (issue #37).",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "secure key storage is locked or unavailable"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "No internal store state text reaches the screen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Failed("
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "summary": "Retry re-runs the store open; the keyring is still missing, so the explanation stays.",
+      "action": {
+        "selector": {
+          "role": "push button",
+          "label": "Retry"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "secure key storage is locked or unavailable"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the store banner.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

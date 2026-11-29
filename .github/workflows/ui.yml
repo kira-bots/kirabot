@@ -98,7 +98,7 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@f873dd459db7f7aae30c88108f05c8e70a169e65 # v4.3.2
         with:
@@ -107,7 +107,7 @@ jobs:
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "15"
+          duration-minutes: "20"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           launch: |

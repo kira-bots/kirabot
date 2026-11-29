@@ -93,7 +93,10 @@ interface ChatActions {
     }
 }
 
-/** Rename, pin, export, archive and trash the open chat; restore or permanently delete archived and trashed chats. */
+/**
+ * Rename, pin, export, archive and trash the open chat; restore or permanently delete archived and trashed chats.
+ * Rows are tagged by list position (most recent first) so UI workflows can address them.
+ */
 @Composable
 fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: () -> Unit) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
@@ -193,13 +196,13 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: 
             }
             if (organize.archived.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_archived))
-                organize.archived.forEach { chat ->
-                    ChatLine(chat) {
+                organize.archived.forEachIndexed { index, chat ->
+                    ChatLine(chat, index) {
                         KiraButton(
                             text = stringResource(Res.string.chat_actions_restore),
                             onClick = { actions.restore(chat.id) },
                             style = KiraButtonStyle.Secondary,
-                            modifier = Modifier.testTag("chat.archived.${chat.id}.restore"),
+                            modifier = Modifier.testTag("chat.archived.$index.restore"),
                         )
                     }
                 }
@@ -211,27 +214,27 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: 
                     style = Kira.typography.caption,
                     color = Kira.colors.onSurfaceVariant,
                 )
-                organize.trashed.forEach { chat ->
-                    ChatLine(chat) {
+                organize.trashed.forEachIndexed { index, chat ->
+                    ChatLine(chat, index) {
                         KiraButton(
                             text = stringResource(Res.string.chat_actions_restore),
                             onClick = { actions.restore(chat.id) },
                             style = KiraButtonStyle.Secondary,
-                            modifier = Modifier.testTag("chat.trash.${chat.id}.restore"),
+                            modifier = Modifier.testTag("chat.trash.$index.restore"),
                         )
                         if (confirmDelete == chat.id) {
                             KiraButton(
                                 text = stringResource(Res.string.chat_actions_delete_confirm),
                                 onClick = { actions.deleteForever(chat.id); confirmDelete = null },
                                 style = KiraButtonStyle.Destructive,
-                                modifier = Modifier.testTag("chat.trash.${chat.id}.confirm"),
+                                modifier = Modifier.testTag("chat.trash.$index.confirm"),
                             )
                         } else {
                             KiraButton(
                                 text = stringResource(Res.string.chat_actions_delete),
                                 onClick = { confirmDelete = chat.id },
                                 style = KiraButtonStyle.Secondary,
-                                modifier = Modifier.testTag("chat.trash.${chat.id}.delete"),
+                                modifier = Modifier.testTag("chat.trash.$index.delete"),
                             )
                         }
                     }
@@ -240,7 +243,7 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, onDismiss: 
                             text = stringResource(Res.string.chat_actions_delete_warning),
                             style = Kira.typography.caption,
                             color = Kira.colors.danger,
-                            modifier = Modifier.testTag("chat.trash.${chat.id}.warning"),
+                            modifier = Modifier.testTag("chat.trash.$index.warning"),
                         )
                     }
                 }
@@ -260,9 +263,9 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun ChatLine(chat: ChatListItemUi, buttons: @Composable () -> Unit) {
+private fun ChatLine(chat: ChatListItemUi, index: Int, buttons: @Composable () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().testTag("chat.line.${chat.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("chat.line.$index"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

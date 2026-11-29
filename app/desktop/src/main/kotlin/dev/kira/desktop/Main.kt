@@ -98,20 +98,22 @@ fun main() {
                 },
             )
         }
+        val windowState = rememberWindowState(
+            width = 980.dp,
+            height = 680.dp,
+            position = WindowPosition.Aligned(Alignment.Center),
+        )
         Window(
             onCloseRequest = { if (tray) visible = false else exitApplication() },
             visible = visible,
             title = "Kira",
             icon = appIcon,
-            state = rememberWindowState(
-                width = 980.dp,
-                height = 680.dp,
-                position = WindowPosition.Aligned(Alignment.Center),
-            ),
+            state = windowState,
         ) {
             KiraApp(
                 showGallery = showGallery,
                 seedPopulated = seedPopulated,
+                voiceForeground = visible && !windowState.isMinimized,
             )
         }
     }

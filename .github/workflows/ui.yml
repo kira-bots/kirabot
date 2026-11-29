@@ -70,6 +70,7 @@ jobs:
         timeout-minutes: 12
         run: |
           testing/ci/android-emulator.sh 36 5554
+          adb -s emulator-5554 shell wm size 864x1920
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
       - name: Prepare the session bearer
         id: session
@@ -163,6 +164,17 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           open -a Simulator --args -CurrentDeviceUDID "$udid"
           echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
+      - name: Install the pinned iOS accessibility adapter
+        run: |
+          mkdir -p "$RUNNER_TEMP/axe"
+          asset=AXe-macOS-v2.1.1-universal.tar.gz
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$archive"
+          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/axe"
+          axe=$(find "$RUNNER_TEMP/axe" -name axe -type f -print -quit)
+          test -x "$axe"
+          echo "UI_AXE=$axe" >> "$GITHUB_ENV"
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
@@ -173,6 +185,7 @@ jobs:
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
+          ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
           duration-minutes: "10"
@@ -251,6 +264,10 @@ jobs:
             sleep 20
           done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
+      - name: Enable Java Access Bridge
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: '& "$env:JAVA_HOME\bin\jabswitch.exe" -enable'
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare

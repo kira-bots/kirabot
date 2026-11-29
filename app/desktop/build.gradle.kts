@@ -31,6 +31,9 @@ compose.desktop {
             vendor = "Kira"
             // jlink keeps only the modules Kira needs, plus what the JNA keystore and JDBC store use.
             modules("java.sql", "jdk.unsupported", "java.naming")
+            if (System.getProperty("os.name").startsWith("Windows")) {
+                modules("jdk.accessibility")
+            }
             macOS {
                 // Placeholder identifier until the user confirms it (production-plan README, decision 7).
                 bundleID = "dev.kira.app"

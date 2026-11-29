@@ -63,6 +63,33 @@ def save_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def exercise_desktop_resize(client, evidence: Path) -> None:
+    def find_kira_window(window_id: str | None = None) -> dict:
+        windows = client.command("windows.list", {})["result"]["windows"]
+        for window in windows:
+            if window["title"] == "Kira" and (window_id is None or window["id"] == window_id):
+                return window
+        raise RuntimeError("Kira's desktop window was not found")
+
+    window = find_kira_window()
+    window_id = window["id"]
+    bounds = window["bounds"]
+    initial = {key: int(bounds[key]) for key in ("x", "y", "width", "height")}
+    client.command("windows.focus", {"id": window_id})
+    try:
+        narrow = {**initial, "id": window_id, "width": min(640, initial["width"] - 150)}
+        client.command("windows.move_resize", narrow)
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
+        after = find_kira_window(window_id)["bounds"]
+        save_json(evidence / "desktop-resize.json", {"before": initial, "after": after})
+        if int(after["width"]) >= initial["width"] - 100:
+            raise RuntimeError("Kira's desktop window did not become narrower")
+        (evidence / "desktop-compact.png").write_bytes(client.fetch("/v1/screenshot"))
+    finally:
+        client.command("windows.move_resize", {**initial, "id": window_id})
+        best_effort_command(client, "ui.settle", {"mode": "fast"})
+
+
 def save_compact_tree(client, path: Path) -> str | None:
     """Captures a v4.1 compact semantic snapshot (token-efficient) and returns its snapshot_id if present."""
     result = best_effort_command(client, "tree.snapshot", {"format": "compact"})
@@ -117,6 +144,8 @@ def main() -> int:
         dismiss_macos_runner_prompt(client, summary["target"])
         (args.evidence / "initial.png").write_bytes(client.fetch("/v1/screenshot"))
         last_snapshot_id = save_compact_tree(client, args.evidence / "initial.tree.json")
+        if summary["target"] in {"macos", "linux", "windows"}:
+            exercise_desktop_resize(client, args.evidence)
         for workflow in args.workflow:
             out = args.evidence / workflow.stem
             command = [

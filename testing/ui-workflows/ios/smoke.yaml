@@ -4,8 +4,31 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Capture a stable screenshot of the launched Kira shell (T-R1-PLAT-02 smoke launch). Semantic assertions for this target arrive with T-R1-CI-02.",
+      "summary": "Capture the home screen and floating navigation on iPhone.",
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Open Memory using its accessible tab label.",
+      "action": {"selector": {"label": "Memory", "visible": true}},
+      "expect": {"element": {"selector": {"label_contains": "stored locally and removable anytime"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Capture the selected Memory pill and its content.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
+    },
+    {
+      "summary": "Return to Chats and verify the composer is reachable.",
+      "action": {"selector": {"label": "Chats", "visible": true}},
+      "expect": {"element": {"selector": {"label": "Voice", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Open idle Live Voice from the composer.",
+      "action": {"selector": {"label": "Voice", "visible": true}},
+      "expect": {"element": {"selector": {"label": "Start voice", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Capture the iPhone idle voice layout.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}}
     }
   ]
 }

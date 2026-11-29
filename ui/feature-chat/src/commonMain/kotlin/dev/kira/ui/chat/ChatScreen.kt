@@ -331,7 +331,8 @@ fun ChatScreen(
                                 visibleRecents.forEachIndexed { idx, chat ->
                                     val displayTitle = when {
                                         isAr && chat.title.equals("General", ignoreCase = true) -> "عام"
-                                        chat.title.isBlank() -> if (isAr) "محادثة جديدة" else "Untitled conversation"
+                                        chat.title.isBlank() || (isAr && chat.title.equals("New chat", ignoreCase = true)) ->
+                                            if (isAr) "محادثة جديدة" else "Untitled conversation"
                                         else -> chat.title
                                     }
                                     val displaySub = chat.preview.ifBlank {

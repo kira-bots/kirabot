@@ -39,6 +39,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private var foreground by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         applySystemBars(dark = true)
         super.onCreate(savedInstanceState)
@@ -75,6 +77,7 @@ class MainActivity : ComponentActivity() {
                     showGallery = isDebuggable,
                     seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
+                    voiceForeground = foreground,
                     requestMicrophone = {
                         withContext(Dispatchers.Main) {
                             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -92,6 +95,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+    }
+
+    override fun onStop() {
+        foreground = false
+        super.onStop()
     }
 
     private fun applySystemBars(dark: Boolean) {

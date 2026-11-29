@@ -1,5 +1,10 @@
 package dev.kira.app
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -16,10 +21,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioSession
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIViewController
 
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
+@OptIn(ExperimentalForeignApi::class)
 fun MainViewController(showGallery: Boolean = false): UIViewController {
     startKiraOnce(
         PlatformServices(
@@ -34,7 +44,21 @@ fun MainViewController(showGallery: Boolean = false): UIViewController {
         ),
     )
     return ComposeUIViewController {
-        KiraApp(showGallery = showGallery, requestMicrophone = ::requestMicrophonePermission)
+        var foreground by remember { mutableStateOf(true) }
+        DisposableEffect(Unit) {
+            val center = NSNotificationCenter.defaultCenter
+            val backgroundObserver = center.addObserverForName(
+                UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue,
+            ) { foreground = false }
+            val foregroundObserver = center.addObserverForName(
+                UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue,
+            ) { foreground = true }
+            onDispose {
+                center.removeObserver(backgroundObserver)
+                center.removeObserver(foregroundObserver)
+            }
+        }
+        KiraApp(showGallery = showGallery, requestMicrophone = ::requestMicrophonePermission, voiceForeground = foreground)
     }
 }
 

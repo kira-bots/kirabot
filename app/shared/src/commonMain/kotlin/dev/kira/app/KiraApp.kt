@@ -92,6 +92,7 @@ fun KiraApp(
     seedPopulated: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
     requestMicrophone: suspend () -> Boolean = { true },
+    voiceForeground: Boolean = true,
 ) {
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
@@ -105,8 +106,8 @@ fun KiraApp(
     LaunchedEffect(ui.darkTheme) {
         onDarkThemeChanged?.invoke(ui.darkTheme)
     }
-    LaunchedEffect(route, ui.locked) {
-        if (route != KiraRoute.Voice || ui.locked) controller?.endVoiceSession()
+    LaunchedEffect(route, ui.locked, voiceForeground) {
+        if (route != KiraRoute.Voice || ui.locked || !voiceForeground) controller?.endVoiceSession()
     }
     DisposableEffect(controller) {
         onDispose { controller?.endVoiceSession() }

@@ -16,7 +16,6 @@ import dev.kira.domain.notifications.CalendarPort
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
 import dev.kira.domain.notifications.ScheduledOsNotification
-import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.EmbedRequest
@@ -28,6 +27,9 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import dev.kira.ui.voice.VoiceIssue
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
@@ -141,10 +143,11 @@ class KiraModulesTest {
         val app1 = isolatedKira(platform(secrets), extra = listOf(fakeDialectModule))
         val controller1 = KiraAppController(app1.koin, backgroundScope)
         val rt1 = assertNotNull(controller1.start())
-        val acc = assertIs<Outcome.Success<ProviderAccount>>(
-            rt1.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
-        ).value
-        assertIs<Outcome.Success<*>>(rt1.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+        assertTrue(controller1.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", "fixture-key", "gpt-4.1", "gpt-realtime")))
+        assertEquals("gpt-4.1", rt1.routeSelector.resolveAll().single { it.route.role == ModelRole.MAIN }.route.modelId)
+        assertEquals("gpt-realtime", rt1.routeSelector.resolveAll().single { it.route.role == ModelRole.VOICE_LIVE }.route.modelId)
+        controller1.startVoiceSession(requestMicrophone = { false })
+        assertEquals(VoiceIssue.MICROPHONE, controller1.ui.value.voice.issue)
 
         controller1.sendMessage("Remember my trip to Cairo")
         val msgs1 = controller1.ui.value.chat.messages

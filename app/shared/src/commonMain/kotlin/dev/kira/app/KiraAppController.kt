@@ -181,7 +181,14 @@ class KiraAppController(
                     is dev.kira.core.database.UserMessageInsert.Inserted -> u1.message.id
                     is dev.kira.core.database.UserMessageInsert.Duplicate -> u1.message.id
                 }
-                rt.store.messages.attachPart(u1Id, "attachment", "architecture-notes.md", "architecture-notes.md")
+                val attachment = rt.attachmentStore.put(
+                    spaceId = sid.value,
+                    mimeType = "text/markdown",
+                    rawBytes = "# Architecture notes\nKeep the vendor UI APIs in the design system module.".encodeToByteArray(),
+                )
+                if (attachment is Outcome.Success) {
+                    rt.store.messages.attachPart(u1Id, "attachment", "architecture-notes.md", attachment.value.sha256)
+                }
                 rt.store.messages.transition(u1Id, "sending", "complete")
 
                 val a1 = rt.store.messages.startAssistant(archChat.id, u1Id, null, "seed-a1")
@@ -798,11 +805,12 @@ class KiraAppController(
             ?: chats.firstOrNull()?.let { ChatId(it.id) }?.also { activeChatId = it }
 
         val msgUis = if (cid != null) {
+            val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
             rt.store.messages.list(cid.value).map { m ->
-                val parts = rt.store.messages.parts(m.id)
+                val parts = partsByMessage[m.id].orEmpty()
                 val body = parts.filter { it.kind == "text" }.joinToString("\n") { it.body }
                 val citations = parts.filter { it.kind == "citation" }.map { it.ref ?: it.body }
-                val attachments = parts.filter { it.kind == "attachment" }.map { it.ref ?: it.body }
+                val attachments = parts.filter { it.kind == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
                 ChatMessageUi(
                     id = m.id,
                     roleLabel = if (m.role == "user") "You" else "Kira",

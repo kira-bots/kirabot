@@ -189,11 +189,13 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#44](https://github.com/kira-bots/kirabot/issues/44) New chats never auto-named | `chats.create(sid, "New chat")` stored a *user* title, which auto-titles may not replace | Untitled chats store no title; the UI shows the localized "New chat". `KiraModulesTest` and `organize.yaml`. |
 | [#45](https://github.com/kira-bots/kirabot/issues/45) A search hit opened at the newest message | `onOpenHit` dropped the message ID | `KiraRoute.Chat.focusMessageId`; the chat scrolls to it. `workspace.yaml`. |
 | [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
+| [#48](https://github.com/kira-bots/kirabot/issues/48) iOS changed model IDs and URLs | System capitalization and correction were active in technical fields | The iOS picker workflow types and verifies the lowercase model ID. |
+| [#49](https://github.com/kira-bots/kirabot/issues/49) Fast typing skipped letters | The picker field used the query echoed back by the controller | The field keeps the current input as the controller publishes filtered results. The iOS picker workflow types the query natively. |
 | Flow schema errors (test-side) | Expectations used states and timeouts the replay schema rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):
-- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks, and refuses `element.click` command steps. Workaround (passed on macOS and Windows): an `element.perform_action` step with `action: click`, commented on the issue.
-- [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): feature request for a Linux click through the AT-SPI `Action` interface, because extents from the Java ATK Wrapper are unreliable.
+- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): v4.4.0 respects `selector.index` during workflow replay.
+- [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): v4.4.0 can click Linux controls through the AT-SPI `Action` interface when the Java ATK Wrapper reports incorrect coordinates.
 
 ## 6. Known limitations and open items
 

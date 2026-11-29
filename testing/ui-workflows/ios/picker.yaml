@@ -238,7 +238,9 @@
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "label": "New chat"
+          "role": "button",
+          "label": "New chat",
+          "index": 0
         }
       },
       "expect": {

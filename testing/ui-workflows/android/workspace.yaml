@@ -389,6 +389,15 @@
       }
     },
     {
+      "summary": "Filter Memory to the workstation category.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "The seeded workstation memory is listed.",
       "expect": {
         "element": {
@@ -415,11 +424,51 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Primary development workstation"
+            "text": "Forget this memory?",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Confirm forgetting the workstation memory.",
+      "action": {
+        "selector": {
+          "text": "Forget",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Forget this memory?"
           },
           "state": "absent"
         },
-        "timeout_ms": 10000
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The workstation is no longer in the active memory count.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Show the saved preferences.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
       }
     },
     {
@@ -472,6 +521,27 @@
       }
     },
     {
+      "summary": "The active memory count is 2: the forgotten memory is not counted, so its absence below is not just off screen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Filter Memory to the workstation category.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "The forgotten memory stays gone after the restart.",
       "expect": {
         "element": {
@@ -481,6 +551,15 @@
           "state": "absent"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Show the saved preferences.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
       }
     },
     {
@@ -812,6 +891,27 @@
       }
     },
     {
+      "summary": "The active memory count is 2: the refused restore added nothing.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Filter Memory to the workstation category.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "The refused restore changed nothing: the forgotten memory is still gone.",
       "expect": {
         "element": {
@@ -1008,6 +1108,27 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The active memory count is 3: the restore brought one memory back.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "All (3)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Filter Memory to the workstation category.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.facts",
+          "visible": true
+        }
       }
     },
     {

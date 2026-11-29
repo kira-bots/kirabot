@@ -326,6 +326,8 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
 /** The in-chat model picker: Auto or one model, grouped by provider, searchable and filterable. */
 @Composable
 fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
+    // Feed new text back to the IME immediately. The filtered results arrive through the controller.
+    var searchText by remember { mutableStateOf(picker.query) }
     KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { _ ->
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -364,8 +366,11 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                 )
             }
             KiraTextField(
-                value = picker.query,
-                onValueChange = actions::search,
+                value = searchText,
+                onValueChange = {
+                    searchText = it
+                    actions.search(it)
+                },
                 placeholder = stringResource(Res.string.picker_search),
                 leadingIcon = KiraIconKind.SEARCH,
                 singleLine = true,

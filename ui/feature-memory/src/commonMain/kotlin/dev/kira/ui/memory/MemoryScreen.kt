@@ -138,6 +138,7 @@ fun MemoryScreen(
                                 label = stringResource(Res.string.preferences),
                                 selected = categoryFilter == "preference",
                                 onClick = { categoryFilter = "preference" },
+                                modifier = Modifier.testTag("memory.filter.preferences"),
                             )
                         }
                         item {
@@ -145,6 +146,7 @@ fun MemoryScreen(
                                 label = stringResource(Res.string.facts),
                                 selected = categoryFilter == "fact",
                                 onClick = { categoryFilter = "fact" },
+                                modifier = Modifier.testTag("memory.filter.facts"),
                             )
                         }
                         item {

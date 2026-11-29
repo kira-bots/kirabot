@@ -96,6 +96,8 @@
     <string name="find_past_messages_and_attachments_in">ابحث في الرسائل والمرفقات بالعربية أو الإنجليزية — يعمل محلياً بخصوصية تامة.</string>
     <string name="finished_coding_runs_missed_reminders_and">ستظهر هنا مهام الوكلاء المكتملة والتذكيرات الفائتة والتنبيهات.</string>
     <string name="forget">نسيان</string>
+    <string name="memory_forget_named">نسيان: %1$s</string>
+    <string name="memory_confirm_named">حفظ: %1$s</string>
     <string name="gallery_label">معرض المكوّنات</string>
     <string name="hold_non_urgent_reminder_notifications_overn">تأجيل التنبيهات غير العاجلة ليلاً</string>
     <string name="inbox_active_reminders_today">لديك %1$d تذكيرات نشطة اليوم.</string>

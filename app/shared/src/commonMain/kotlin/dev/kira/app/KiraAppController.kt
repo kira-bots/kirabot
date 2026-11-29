@@ -107,6 +107,7 @@ class KiraAppController(
 
     private var runtime: KiraRuntime? = null
     private val startMutex = Mutex()
+    private val refreshMutex = Mutex()
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private var activeSpaceId: SpaceId? = null
@@ -957,7 +958,14 @@ class KiraAppController(
         else -> BackupFailure.FAILED
     }
 
-    suspend fun refreshAll() {
+    /**
+     * Rebuilds the UI snapshot from the store. Refreshes run one at a time: several start concurrently (store changes,
+     * New chat, a finished send), and an older one finishing last would publish stale state, such as a chat title from
+     * before auto-naming.
+     */
+    suspend fun refreshAll() = refreshMutex.withLock { refreshAllLocked() }
+
+    private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
         val spaces = rt.store.spaces.list()
         val sid = activeSpaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) }?.also { activeSpaceId = it } ?: return

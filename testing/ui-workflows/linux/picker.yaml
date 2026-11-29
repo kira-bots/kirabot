@@ -185,10 +185,17 @@
       }
     },
     {
-      "summary": "Copy the chat as JSON.",
+      "summary": "Copy the chat as JSON (AT-SPI click action; replayed selector clicks need a visible state the sheet's nodes don't report).",
       "action": {
-        "selector": {
-          "label": "Copy as JSON"
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "label": "Copy as JSON"
+          },
+          "args": {
+            "method": "action"
+          }
         }
       },
       "expect": {

@@ -413,15 +413,10 @@
       }
     },
     {
-      "summary": "Forget the workstation memory from its own card.",
+      "summary": "Forget the workstation memory with its own button, which names the memory for screen readers.",
       "action": {
         "selector": {
-          "label": "Forget",
-          "within": {
-            "has_child": {
-              "label_contains": "Primary development workstation"
-            }
-          }
+          "label_contains": "Forget: Primary development workstation"
         }
       },
       "expect": {

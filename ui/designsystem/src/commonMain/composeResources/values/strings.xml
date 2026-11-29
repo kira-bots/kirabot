@@ -96,6 +96,8 @@
     <string name="find_past_messages_and_attachments_in">Find past messages and attachments in English or Arabic — runs privately on your device.</string>
     <string name="finished_coding_runs_missed_reminders_and">Finished coding runs, missed reminders, and follow-up nudges will appear here.</string>
     <string name="forget">Forget</string>
+    <string name="memory_forget_named">Forget: %1$s</string>
+    <string name="memory_confirm_named">Save: %1$s</string>
     <string name="gallery_label">Component gallery</string>
     <string name="hold_non_urgent_reminder_notifications_overn">Hold non-urgent reminder notifications overnight</string>
     <string name="inbox_active_reminders_today">You have %1$d active reminder(s) today.</string>

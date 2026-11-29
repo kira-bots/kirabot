@@ -167,7 +167,7 @@ fun MachinesScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
                             KiraButton(
-                                text = strings.removeMachine,
+                                text = strings.remove,
                                 onClick = { machineToRemove = m.id },
                                 style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("machines.remove.${m.id}"),
@@ -232,7 +232,7 @@ fun MachinesScreen(
         KiraDialog(
             title = strings.removeMachineTitle,
             text = strings.removeMachineMessage,
-            confirmText = strings.removeMachine,
+            confirmText = strings.remove,
             dismissText = strings.cancel,
             destructive = true,
             onDismiss = { machineToRemove = null },

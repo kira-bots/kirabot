@@ -229,7 +229,7 @@ fun McpServersScreen(
                             }
                         }
                         KiraButton(
-                            text = strings.disconnectServer,
+                            text = strings.disconnect,
                             onClick = { serverToDisconnect = srv.id },
                             style = KiraButtonStyle.Destructive,
                             modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
@@ -249,7 +249,7 @@ fun McpServersScreen(
         KiraDialog(
             title = strings.disconnectServerTitle,
             text = strings.disconnectServerMessage,
-            confirmText = strings.disconnectServer,
+            confirmText = strings.disconnect,
             dismissText = strings.cancel,
             destructive = true,
             onDismiss = { serverToDisconnect = null },

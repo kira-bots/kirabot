@@ -173,6 +173,44 @@ class KiraModulesTest {
         app2.koin.get<StoreSession>().close()
     }
 
+    /** C-04: a chat made with New chat is named after its first prompt; later prompts and user names are kept. */
+    @Test fun newChatIsNamedAfterItsFirstPromptAndAUserNameIsNeverReplaced() = runTest {
+        val replying = object : InferencePort {
+            override val dialect = Dialect.OPENAI_RESPONSES
+            override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+            override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+            override fun stream(request: InferenceRequest) = flow {
+                emit(InferenceEvent.TextDelta("ok"))
+                emit(InferenceEvent.Completed(StopReason.END_TURN))
+            }
+        }
+        val app = isolatedKira(platform(), extra = listOf(module { single { DialectRegistry(listOf(replying)) } }))
+        val controller = KiraAppController(app.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        val acc = assertIs<Outcome.Success<ProviderAccount>>(
+            rt.accounts.addAccount("Fixture OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-fixture-12345"),
+        ).value
+        assertIs<Outcome.Success<*>>(rt.routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0))
+
+        controller.createNewChat()
+        controller.refreshAll()
+        // A new chat has no stored name yet; the UI shows the localized "New chat" for it.
+        assertEquals("", controller.ui.value.chatOrganize.title)
+
+        controller.sendMessage("Plan the organize test\nwith a second line")
+        assertEquals("Plan the organize test", controller.ui.value.chatOrganize.title)
+        controller.sendMessage("A later prompt")
+        assertEquals("Plan the organize test", controller.ui.value.chatOrganize.title)
+
+        controller.createNewChat()
+        val untitled = rt.store.spaces.list().flatMap { rt.store.chats.list(it.id) }.single { it.title == null }
+        assertTrue(rt.store.chats.rename(untitled.id, "Trip notes", "user"))
+        controller.refreshAll()
+        controller.sendMessage("Book the felucca")
+        assertEquals("Trip notes", controller.ui.value.chatOrganize.title)
+        app.koin.get<StoreSession>().close()
+    }
+
     @Test fun realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces() = runTest {
         val prompts = mutableListOf<String>()
         val capturingOpenAi = object : InferencePort {

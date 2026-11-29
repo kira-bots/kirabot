@@ -11,7 +11,8 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * Kira creates spaces and chats with default English names ("Personal", "General", "New chat"). They are stored as
- * data, so the UI shows them in the current language; names the user typed are shown as they are.
+ * data, so the UI shows them in the current language; names the user typed are shown as they are. A chat with no
+ * title yet (it is named after its first prompt) shows as "New chat".
  */
 @Composable
 fun localizedSpaceName(name: String): String = when (name.trim().lowercase()) {
@@ -22,8 +23,8 @@ fun localizedSpaceName(name: String): String = when (name.trim().lowercase()) {
 
 @Composable
 fun localizedChatTitle(title: String): String = when (title.trim().lowercase()) {
-    "", "untitled" -> stringResource(Res.string.untitled_conversation)
-    "new chat" -> stringResource(Res.string.chat_new_title)
+    "untitled" -> stringResource(Res.string.untitled_conversation)
+    "", "new chat" -> stringResource(Res.string.chat_new_title)
     "general" -> stringResource(Res.string.chat_general)
     else -> title
 }

@@ -336,6 +336,18 @@
       }
     },
     {
+      "summary": "While searching, unrelated provider sections with no match are hidden.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.section.openai"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 3000
+      }
+    },
+    {
       "summary": "The embedding model from the same list is filtered out.",
       "expect": {
         "element": {

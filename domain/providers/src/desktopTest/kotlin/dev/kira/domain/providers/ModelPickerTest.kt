@@ -126,7 +126,14 @@ class ModelPickerTest {
             assertEquals(listOf("gpt-4.1"), available.map { it.modelId })
             val vision = picker.sections(filters = setOf(ModelFilter.VISION)).flatMap { it.models }
             assertTrue(vision.isNotEmpty() && vision.all { it.capabilities?.vision == true })
-            assertTrue(picker.sections(query = "no-such-model").all { it.models.isEmpty() })
+            assertTrue(picker.sections(query = "no-such-model").isEmpty())
+            // Every family is offered without a search; a search keeps only sections that match.
+            assertEquals(ProviderFamily.entries.toSet(), picker.sections().map { it.family }.toSet())
+            assertEquals(setOf(ProviderFamily.ANTHROPIC), picker.sections(query = "sonnet").map { it.family }.toSet())
+            // A provider name still finds its section, even unconfigured with no models, so it can be set up.
+            val compatible = picker.sections(query = "compatible").single()
+            assertEquals(ProviderFamily.COMPATIBLE, compatible.family)
+            assertFalse(compatible.configured)
         }
     }
 

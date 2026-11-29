@@ -386,6 +386,17 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                 modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).testTag("picker.list"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (picker.sections.isEmpty()) {
+                    // A search or filter matched no provider and no model.
+                    item(key = "no-match") {
+                        Text(
+                            text = stringResource(Res.string.picker_empty),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                            modifier = Modifier.padding(4.dp).testTag("picker.empty"),
+                        )
+                    }
+                }
                 picker.sections.forEach { section ->
                     item(key = "section:${section.id}") { SectionHeader(section, onConfigure = { actions.configure(section.id) }) }
                     if (section.models.isEmpty()) {

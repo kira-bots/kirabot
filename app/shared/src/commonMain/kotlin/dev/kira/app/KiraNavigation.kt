@@ -2,7 +2,8 @@ package dev.kira.app
 
 /** Typed navigation destinations for the Kira R1 app shell (T-R1-UI-03, UI plan §4). */
 sealed interface KiraRoute {
-    data class Chat(val chatId: String? = null) : KiraRoute
+    /** [focusMessageId] is the message a search hit opened; the chat scrolls to it once. */
+    data class Chat(val chatId: String? = null, val focusMessageId: String? = null) : KiraRoute
     data class Search(val initialQuery: String = "") : KiraRoute
     data object Memory : KiraRoute
     data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute

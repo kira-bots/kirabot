@@ -508,7 +508,8 @@ class KiraAppController(
     fun createNewChat() {
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
-        val created = rt.store.chats.create(sid.value, "New chat")
+        // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
+        val created = rt.store.chats.create(sid.value)
         activeChatId = ChatId(created.id)
         scope.launch { refreshAll() }
     }
@@ -563,7 +564,7 @@ class KiraAppController(
             val ok = result is Outcome.Success && result.value != false
             if (ok && leaveChat && cid == activeChatId) {
                 activeChatId = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
-                    ?: ChatId(rt.store.chats.create(sid.value, "New chat").id)
+                    ?: ChatId(rt.store.chats.create(sid.value).id)
             }
             _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
             refreshAll()
@@ -574,7 +575,7 @@ class KiraAppController(
     suspend fun sendMessage(text: String) {
         val rt = runtime ?: return
         val sid = activeSpaceId ?: return
-        val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value, text.take(40)).id).also { activeChatId = it }
+        val cid = activeChatId ?: ChatId(rt.store.chats.create(sid.value).id).also { activeChatId = it }
         val res = rt.conversationEngine.send(sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value))
         when (res) {
             is Outcome.Success -> {
@@ -592,7 +593,7 @@ class KiraAppController(
     /** Names an untitled chat after its first prompt (C-04). A name the user gave is never replaced. */
     private fun autoTitle(rt: KiraRuntime, cid: ChatId, prompt: String) {
         val chat = rt.store.chats.get(cid.value) ?: return
-        if (chat.title_source != "none" || !(chat.title.isNullOrBlank() || chat.title == "New chat")) return
+        if (chat.title_source != "none" || !chat.title.isNullOrBlank()) return
         runCatching { TitleService.applyAutoTitle(rt.store, cid, TitleService.heuristicTitle(prompt)) }
     }
 

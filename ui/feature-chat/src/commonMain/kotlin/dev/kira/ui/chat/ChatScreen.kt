@@ -182,6 +182,7 @@ fun ChatScreen(
     modelActions: ModelPickerActions = ModelPickerActions.None,
     organize: ChatOrganizeUi = ChatOrganizeUi(),
     chatActions: ChatActions = ChatActions.None,
+    focusMessageId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
@@ -381,8 +382,19 @@ fun ChatScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
-                LaunchedEffect(state.activeChatId, state.messages.size) {
-                    if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+                // A search hit opens its chat at the matching message, once that chat's messages have loaded.
+                var pendingFocus by remember(focusMessageId) { mutableStateOf(focusMessageId) }
+                LaunchedEffect(state.activeChatId, state.messages.size, pendingFocus) {
+                    val target = pendingFocus
+                    if (target != null) {
+                        val index = state.messages.asReversed().indexOfFirst { it.id == target }
+                        if (index >= 0) {
+                            listState.scrollToItem(index)
+                            pendingFocus = null
+                        }
+                    } else if (listState.firstVisibleItemIndex <= 1) {
+                        listState.scrollToItem(0)
+                    }
                 }
                 LazyColumn(
                     state = listState,

@@ -208,15 +208,16 @@ fun KiraApp(
                                         modelActions = controller?.modelPicker ?: ModelPickerActions.None,
                                         organize = ui.chatOrganize,
                                         chatActions = controller?.chatActions ?: ChatActions.None,
+                                        focusMessageId = (route as KiraRoute.Chat).focusMessageId,
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,
                                         onQueryChange = { controller?.updateSearch(query = it) },
                                         onRoleFilterChange = { controller?.updateSearch(roleFilter = it) },
                                         onToggleAttachmentOnly = { controller?.updateSearch(toggleAttachment = true) },
-                                        onOpenHit = { cid, _ ->
+                                        onOpenHit = { cid, messageId ->
                                             controller?.selectChat(cid)
-                                            route = KiraRoute.Chat(cid)
+                                            route = KiraRoute.Chat(cid, focusMessageId = messageId)
                                         },
                                     )
                                     KiraRoute.Memory -> MemoryScreen(

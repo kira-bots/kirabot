@@ -191,8 +191,19 @@ class ModelPickerService(
         else -> ModelAvailability.READY
     }
 
-    /** All provider sections, every family included so unconfigured providers can be set up from the picker. */
+    /**
+     * Provider sections. With no search or filter every family is listed, so unconfigured providers can be set up from
+     * the picker. While searching or filtering, only sections with a matching model, or whose provider name matches the
+     * query, are kept, so the matches aren't pushed below unrelated empty sections.
+     */
     fun sections(query: String = "", filters: Set<ModelFilter> = emptySet()): List<PickerSection> {
+        val all = allSections(query, filters)
+        val needle = query.trim()
+        if (needle.isEmpty() && filters.isEmpty()) return all
+        return all.filter { it.models.isNotEmpty() || (needle.isNotEmpty() && it.family.label.contains(needle, ignoreCase = true)) }
+    }
+
+    private fun allSections(query: String, filters: Set<ModelFilter>): List<PickerSection> {
         val allAccounts = accounts.listCached()
         val allRoutes = routes.listCached()
         val (found, errors) = lock.withLock { discovered.toMap() to discoveryErrors.toMap() }

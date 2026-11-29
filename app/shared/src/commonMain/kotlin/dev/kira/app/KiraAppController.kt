@@ -250,7 +250,7 @@ class KiraAppController(
                 activeChatId = ChatId(archChat.id)
             }
 
-            if (rt.store.memories.listActive(sid.value).isEmpty()) {
+            if (rt.memoryService.listActive(sid).isEmpty()) {
                 rt.store.memories.create(
                     spaceId = sid.value,
                     scope = "space",
@@ -821,8 +821,8 @@ class KiraAppController(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
                     activeSpace = activeSpaceName,
                     chats = chats.map { c ->
-                        val lastPreview = rt.store.messages.listForChat(c.id).lastOrNull()?.let { lastMsg ->
-                            rt.store.messages.partsFor(lastMsg.id)
+                        val lastPreview = rt.store.messages.list(c.id).lastOrNull()?.let { lastMsg ->
+                            rt.store.messages.parts(lastMsg.id)
                                 .firstOrNull { it.kind == "text" }
                                 ?.body
                                 ?.lineSequence()

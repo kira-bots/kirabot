@@ -469,14 +469,17 @@ class OrchestratorAndRouterTest {
                         InferenceEvent.TextDelta(
                             """{"retrieveMemory":true,"retrieveHistory":false,"memoryQueries":["coffee"],"historyQueries":[],"t3Machines":[],"mcpServers":[],"enableWeb":false,"enableCalendar":false}""",
                         ),
+                        InferenceEvent.Usage(dev.kira.domain.providers.TokenUsage(inputTokens = 412, cachedInputTokens = 128, outputTokens = 37)),
                         InferenceEvent.Completed(StopReason.END_TURN),
                     ),
                 ),
             )
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
             val planner = ContextPlanner(
                 routeSelector = selector,
                 dialects = DialectRegistry(listOf(port)),
                 onFallback = { fallbacks += it },
+                usageSink = { billed += it },
             )
             val fallbackPlan = RetrievalPlan(retrieveMemory = false)
             val chatId = ChatId("c-plan-1")
@@ -497,6 +500,12 @@ class OrchestratorAndRouterTest {
             assertTrue(second.retrieveMemory)
             assertEquals(listOf("coffee"), second.memoryQueries)
             assertEquals(null, planner.lastFallback)
+
+            // Both calls reach the usage sink, the truncated one too: it was billed even though it fell back.
+            assertEquals(listOf(ChatId("c-plan-1"), ChatId("c-plan-2")), billed.map { it.chatId })
+            assertTrue(billed.all { it.purpose == ContextPlanner.PLANNER_PURPOSE && it.route.route.modelId == "gpt-5-nano" })
+            assertEquals(null, billed[0].usage)
+            assertEquals(dev.kira.domain.providers.TokenUsage(inputTokens = 412, cachedInputTokens = 128, outputTokens = 37), billed[1].usage)
         } finally {
             store.close()
             dir.deleteRecursively()

@@ -5,17 +5,20 @@ import dev.kira.app.LoopbackOAuthSignIn
 import dev.kira.app.McpConnectFlow
 import dev.kira.app.T3PairingFlow
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.BlobStorage
 import dev.kira.core.database.EncryptedDriverFactory
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.OutboxWorker
 import dev.kira.core.database.StoreKey
 import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
+import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
@@ -57,6 +60,7 @@ import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
+import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.CatalogPersistence
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
@@ -101,14 +105,18 @@ import dev.kira.providers.openai.OpenAiRealtimeSecrets
 import dev.kira.providers.openai.OpenAiResponsesAdapter
 import dev.kira.providers.openai.OpenAiTranscription
 import dev.kira.providers.openaicompat.OpenAiCompatAdapter
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import dev.kira.core.common.SimpleLock
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
 import org.koin.core.context.startKoin
@@ -116,8 +124,6 @@ import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Platform-supplied dependencies injected by each host shell (Android, iOS, Desktop) at launch
@@ -220,13 +226,45 @@ class KiraRuntime(
         runCatching { catalog.restorePersisted() }
         runCatching { effectDispatcher.startupSweep() }
         runCatching { notificationReconciler.reconcile() }
-        // No outbox worker runs in the app yet, so the 30-day trash purge (C-04) runs at each start.
+        // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
         runCatching { conversationManagement.purgeExpiredTrash() }
     }
 
+    /**
+     * Runs outbox jobs after they commit (T-R1-DATA-02): usage records, search rebuilds, trash purges,
+     * attachment GC and event-log compaction. Without it, usage never reaches the ledger, so cost meters
+     * read zero and budgets never block.
+     */
+    val outboxWorker: OutboxWorker by lazy {
+        OutboxWorker(
+            store,
+            mapOf(
+                usageService.outboxHandler(),
+                store.search.rebuildHandler(),
+                conversationManagement.purgeOutboxHandler(),
+                attachmentStore.gcHandler(),
+                store.events.compactionHandler(),
+            ),
+        )
+    }
+
+    /** Starts [outboxWorker] in [scope]. It stops when the store closes. */
+    fun startOutbox(scope: CoroutineScope): Job = scope.launch {
+        try {
+            outboxWorker.run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logs.log(LogLevel.WARN, "outbox", "worker stopped: ${e::class.simpleName}")
+        }
+    }
+
+    /** Records planner and memory-extraction calls in the usage ledger like the turns they serve. */
+    val backgroundUsage: BackgroundUsageSink = backgroundUsageSink(store, usageService)
+
     /** Creates an [AutomaticMemoryExtractor] for the given inference dialect. */
     fun automaticExtractor(port: InferencePort): AutomaticMemoryExtractor =
-        AutomaticMemoryExtractor(port, extractionProcessor, memoryService)
+        AutomaticMemoryExtractor(port, extractionProcessor, memoryService, backgroundUsage)
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -384,7 +422,7 @@ class KiraRuntime(
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
-            val contextPlanner = ContextPlanner(routeSelector, dialects)
+            val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService))
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val orchestrator = Orchestrator(
                 store = store,
@@ -582,3 +620,22 @@ fun startKiraOnce(platform: PlatformServices, extra: List<Module> = emptyList())
 /** A graph that is not registered globally, for tests and previews. */
 fun isolatedKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =
     koinApplication { modules(kiraModules(platform) + extra) }
+
+/** Queues a usage record for each [BackgroundCall], in the space of its chat when it names no space. */
+internal fun backgroundUsageSink(store: KiraStore, usageService: UsageService) = BackgroundUsageSink { call ->
+    val space = call.spaceId ?: call.chatId?.let { store.chats.get(it.value)?.space_id }?.let(::SpaceId)
+    if (space != null) {
+        usageService.enqueueRecord(
+            dedupeKey = "${call.purpose}:${store.newId()}",
+            spaceId = space,
+            chatId = call.chatId,
+            runId = null,
+            accountId = call.route.account.id,
+            routeId = call.route.route.id,
+            dialect = call.route.account.dialect,
+            modelId = call.route.route.modelId,
+            usage = call.usage,
+        )
+    }
+}
+

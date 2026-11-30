@@ -269,6 +269,7 @@ class KiraAppController(
         val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope)
         runtime = rt
         rt.startup()
+        rt.startOutbox(scope)
         val picker = ChatModelPicker(
             rt = rt,
             scope = scope,

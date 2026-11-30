@@ -30,6 +30,10 @@ on:
         description: "Run Kira against the official MCP reference server"
         type: boolean
         default: true
+      run_t3:
+        description: "Run Kira against a real T3 Code server"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -239,5 +243,89 @@ jobs:
           path: |
             ${{ runner.temp }}/mcp-server.log
             ${{ runner.temp }}/mcp-report.md
+            testing/fixtures/build/reports/tests/
+          retention-days: 14
+
+  t3-real:
+    # Real T3 Code (published `t3` npm package, pinned) on this runner with its own throwaway database. The job plays
+    # the T3 owner: it issues an owner session with the T3 CLI and mints one-time agent pairing codes. Kira's code
+    # does the rest of the pairing and every call after it. Codes and tokens are masked and die with the runner.
+    name: T3 Code real server
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_t3 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      T3_VERSION: "0.1.13"
+      T3CODE_PORT: "3773"
+      T3CODE_HOST: "127.0.0.1"
+      T3CODE_NO_BROWSER: "1"
+      T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install and start T3 Code
+        run: |
+          echo "T3CODE_HOME=$RUNNER_TEMP/t3home" >> "$GITHUB_ENV"
+          export T3CODE_HOME="$RUNNER_TEMP/t3home"
+          npm install -g --no-audit --no-fund "t3@${T3_VERSION}" >/dev/null
+          ws="$RUNNER_TEMP/kira-ci-workspace"
+          mkdir -p "$ws" && cd "$ws"
+          git init -q && git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m init
+          echo "KIRA_T3_WORKSPACE_NAME=kira-ci-workspace" >> "$GITHUB_ENV"
+          nohup t3 start > "$RUNNER_TEMP/t3.log" 2>&1 &
+          for _ in $(seq 1 180); do
+            if curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          tail -n 40 "$RUNNER_TEMP/t3.log"
+          curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server"
+          echo
+          t3 --version || true
+      - name: Owner mints pairing codes
+        run: |
+          owner="$(t3 auth session issue --scope access:write --scope orchestration:read --scope orchestration:operate --label 'CI owner' --token-only)"
+          echo "::add-mask::$owner"
+          mint() {
+            local body
+            body="$(curl -fsS -X POST "http://127.0.0.1:${T3CODE_PORT}/api/auth/pairing-token" \
+              -H "authorization: Bearer $owner" -H 'content-type: application/json' \
+              -d "{\"access\":\"$1\",\"label\":\"Kira CI $1\"}")"
+            local code
+            code="$(printf %s "$body" | jq -r .credential)"
+            echo "::add-mask::$code"
+            printf %s "$code"
+          }
+          { echo "KIRA_T3_PAIRING_CODE=$(mint approval-required)"
+            echo "KIRA_T3_READ_CODE=$(mint read-only)"
+            echo "KIRA_T3_SPARE_CODE=$(mint approval-required)"; } >> "$GITHUB_ENV"
+      - name: Kira against T3 Code
+        env:
+          KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
+          KIRA_T3_REPORT: ${{ runner.temp }}/t3-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.T3RealServerTest' --rerun --no-build-cache
+      - name: Publish the report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/t3-report.md" ]; then cat "$RUNNER_TEMP/t3-report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "--- T3 server log (tail) ---"
+          tail -n 120 "$RUNNER_TEMP/t3.log" || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-real-evidence
+          path: |
+            ${{ runner.temp }}/t3-report.md
             testing/fixtures/build/reports/tests/
           retention-days: 14

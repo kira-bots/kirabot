@@ -82,8 +82,14 @@ class LiveOpenAiBenchmarkTest {
                         if (firstText == null || reply == null || reply.text.isBlank() || done.chat.issue != null) {
                             val now = controller.ui.value.chat
                             val last = now.messages.lastOrNull { !it.isUser }
+                            // What the store and the egress log saw (statuses and origins only; never bodies or keys).
+                            val stored = now.activeChatId?.let { id -> rt.store.messages.list(id).lastOrNull { it.role != "user" } }
+                            val egress = rt.store.egressLog.listRecent(4).joinToString {
+                                "${it.purpose} ${it.origin} ${it.result} ${it.status ?: "-"}" + (it.denial_reason?.let { r -> " ($r)" } ?: "")
+                            }
                             failures += "turn ${i + 1}: no complete reply after $total ms (first text: ${firstText ?: "none"}; " +
-                                "streaming ${now.streaming}; issue ${now.issue}; last reply \"${last?.text?.take(80)}\")"
+                                "streaming ${now.streaming}; issue ${now.issue}; last reply \"${last?.text?.take(80)}\"; " +
+                                "stored ${stored?.role} ${stored?.state} error ${stored?.error_code}; egress [$egress])"
                             failedInARow++
                             if (failedInARow >= 2) {
                                 failures += "stopped after two failed turns in a row"

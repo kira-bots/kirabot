@@ -1,0 +1,142 @@
+package dev.kira.app
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.Executors
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Automatic memory in the running app (T-R1-MEM-02, AT-AMEM-01/02, ADR-015): after a chat goes quiet, one
+ * extraction call reads the user's new messages and the stated facts are saved with their source message.
+ * The model here is a fixture; extraction quality on real models is the memory eval's job.
+ */
+class AutomaticMemoryFlowTest {
+    private class Fixture {
+        val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val extractionBodies: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        init {
+            server.createContext("/v1/models") { it.json("""{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
+            server.createContext("/v1/chat/completions") { exchange ->
+                val body = exchange.requestBody.readBytes().decodeToString()
+                exchange.responseHeaders.add("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.use { out ->
+                    fun event(json: String) = out.write("data: $json\n\n".encodeToByteArray())
+                    val (text, usage) = when {
+                        "memory_extraction" in body -> {
+                            extractionBodies += body
+                            EXTRACTION to """{"prompt_tokens":333,"completion_tokens":44}"""
+                        }
+                        "response_format" in body -> PLAN to """{"prompt_tokens":140,"completion_tokens":9}"""
+                        else -> "Noted." to """{"prompt_tokens":520,"completion_tokens":3}"""
+                    }
+                    event("""{"choices":[{"index":0,"delta":{"content":"$text"}}]}""")
+                    event("""{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""")
+                    event("""{"choices":[],"usage":$usage}""")
+                    event("[DONE]")
+                }
+            }
+            server.executor = Executors.newCachedThreadPool()
+            server.start()
+        }
+
+        val baseUrl get() = "http://127.0.0.1:${server.address.port}/v1"
+
+        private fun HttpExchange.json(json: String) {
+            val bytes = json.encodeToByteArray()
+            responseHeaders.add("Content-Type", "application/json")
+            sendResponseHeaders(200, bytes.size.toLong())
+            responseBody.use { it.write(bytes) }
+        }
+    }
+
+    private val fixture = Fixture()
+
+    @AfterTest fun stop() = fixture.server.stop(0)
+
+    @Test fun statedFactsAreSavedWithTheirSourceAfterTheChatGoesQuiet() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(90_000) {
+                val dir = Files.createTempDirectory("kira-auto-memory").toFile().apply { deleteOnExit() }
+                val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+                val controller = KiraAppController(koin, scope, memoryDebounceMillis = 3_000)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+
+                // Two turns inside one quiet window: one extraction call reads both.
+                controller.sendMessage(FIRST)
+                controller.sendMessage(SECOND)
+                assertEquals(2, controller.ui.value.chat.messages.count { it.isUser })
+
+                val chatId = assertNotNull(controller.ui.value.chat.activeChatId)
+                val spaceId = SpaceId(assertNotNull(rt.store.chats.get(chatId)).space_id)
+                var active = rt.memoryService.listActive(spaceId)
+                while (active.isEmpty()) {
+                    delay(100)
+                    active = rt.memoryService.listActive(spaceId)
+                }
+                val memory = active.single()
+                assertEquals("Alexandria", memory.valueText)
+
+                // The call read the user's words only, and the memory links to the message that stated it.
+                val request = fixture.extractionBodies.single()
+                assertTrue("Alexandria" in request && "tea" in request, "both user turns were read")
+                assertTrue("Noted." !in request, "assistant text is never read")
+                val userMessages = rt.store.messages.list(chatId).filter { it.role == "user" }
+                val source = rt.store.memories.sources(memory.id).single()
+                assertEquals(userMessages.first().id, source.message_id)
+                assertEquals("I moved to Alexandria last month", source.quote_text)
+
+                // The extraction call is billed like the turn.
+                var rows = rt.store.usage.listSince(0)
+                while (rows.none { it.tokens_in == 333L }) {
+                    delay(100)
+                    rows = rt.store.usage.listSince(0)
+                }
+                assertEquals(1, rows.count { it.tokens_in == 333L })
+
+                // The next window reads only the new message; what was read before is not sent again.
+                controller.sendMessage(THIRD)
+                while (fixture.extractionBodies.size < 2) delay(100)
+                val second = fixture.extractionBodies[1]
+                assertTrue(THIRD in second, "the new message is read")
+                assertTrue(FIRST !in second && SECOND !in second, "already-read messages are not sent again")
+                assertEquals(listOf("Alexandria"), rt.memoryService.listActive(spaceId).map { it.valueText })
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private companion object {
+        const val FIRST = "I moved to Alexandria last month for a new job."
+        const val SECOND = "Also, I usually drink tea in the morning."
+        const val THIRD = "Can you suggest a good book for the weekend?"
+        const val PLAN =
+            """{\"retrieveMemory\":false,\"retrieveHistory\":false,\"memoryQueries\":[],\"historyQueries\":[],\"t3Machines\":[],\"mcpServers\":[],\"enableWeb\":false,\"enableCalendar\":false}"""
+        const val EXTRACTION =
+            """{\"candidates\":[{\"op\":\"ADD\",\"type\":\"fact\",\"subject\":\"user\",\"predicate\":\"home city\",\"value\":\"Alexandria\",\"displayText\":\"Lives in Alexandria\",\"quote\":\"I moved to Alexandria last month\",\"language\":\"en\",\"sensitivity\":\"normal\",\"confidence\":0.95}]}"""
+    }
+}

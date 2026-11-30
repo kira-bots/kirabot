@@ -84,6 +84,39 @@ class McpOAuthClient(
         }
     }
 
+    /**
+     * The RFC 9728 §3.1 metadata URLs for a protected resource such as `https://host/mcp`: the well-known path inserted
+     * before the resource's path first, then the host-level document. A token refresh has no 401 challenge to read
+     * the URL from, so it tries these.
+     */
+    fun protectedResourceMetadataUrls(resourceUrl: String): List<String> {
+        // Only an absolute URL: the URL parser reads a bare word as a path on localhost.
+        if ("://" !in resourceUrl) return emptyList()
+        val origin = Origin.parse(resourceUrl) ?: return emptyList()
+        val defaultPort = (origin.scheme == "https" && origin.port == 443) || (origin.scheme == "http" && origin.port == 80)
+        val host = if (':' in origin.host && !origin.host.startsWith("[")) "[${origin.host}]" else origin.host
+        val base = "${origin.scheme}://$host" + if (defaultPort) "" else ":${origin.port}"
+        val afterAuthority = resourceUrl.substringAfter("://").let { rest ->
+            rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { i -> if (i < 0) "" else rest.substring(i) }
+        }
+        val path = afterAuthority.substringBefore('?').substringBefore('#').trimEnd('/')
+        val root = "$base$WELL_KNOWN_RESOURCE"
+        return if (path.isEmpty()) listOf(root) else listOf("$root$path", root)
+    }
+
+    /** [discoverProtectedResource] for a resource URL rather than a metadata URL; see [protectedResourceMetadataUrls]. */
+    suspend fun discoverProtectedResourceFor(resourceUrl: String): Outcome<ProtectedResourceMetadata> {
+        val candidates = protectedResourceMetadataUrls(resourceUrl)
+        if (candidates.isEmpty()) return Outcome.Failure(KiraError.InvalidRequest("invalid resource URL"))
+        var last: Outcome<ProtectedResourceMetadata>? = null
+        for (url in candidates) {
+            val found = discoverProtectedResource(url)
+            if (found is Outcome.Success) return found
+            last = found
+        }
+        return last!!
+    }
+
     suspend fun discoverAuthServer(issuerUrl: String): Outcome<AuthServerMetadata> {
         val clean = issuerUrl.trimEnd('/')
         val wellKnown = "$clean/.well-known/oauth-authorization-server"
@@ -246,6 +279,7 @@ class McpOAuthClient(
     }
 
     companion object {
+        private const val WELL_KNOWN_RESOURCE = "/.well-known/oauth-protected-resource"
         private val RESOURCE_META_REGEX = Regex("""resource_metadata="([^"]+)"""")
     }
 }

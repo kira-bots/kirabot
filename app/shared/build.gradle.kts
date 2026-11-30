@@ -46,6 +46,7 @@ kotlin {
             implementation(projects.platform.calendar)
             implementation(projects.platform.keystore)
             implementation(projects.platform.notifications)
+            implementation(projects.platform.oauthRedirect)
             implementation(projects.platform.pdf)
             implementation(projects.platform.shareIn)
             implementation(projects.providers.openai)

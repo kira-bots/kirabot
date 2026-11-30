@@ -1,6 +1,9 @@
 package dev.kira.app.di
 
 import dev.kira.app.LocalBackupVault
+import dev.kira.app.LoopbackOAuthSignIn
+import dev.kira.app.McpConnectFlow
+import dev.kira.app.T3PairingFlow
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.AttachmentStore
@@ -89,6 +92,7 @@ import dev.kira.domain.voice.VoiceToolBridge
 import dev.kira.integrations.mcp.McpOAuthClient
 import dev.kira.integrations.mcp.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
+import dev.kira.platform.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.providers.anthropic.AnthropicMessagesAdapter
 import dev.kira.providers.gemini.GeminiAdapter
@@ -136,6 +140,8 @@ class PlatformServices(
     val userPresence: UserPresenceVault = UserPresenceVault.Unsupported,
     val clock: KiraClock = KiraClock.System,
     val catalogPublicKey: ByteArray? = null,
+    /** System browser plus loopback redirect for pairing T3 machines (#55); hosts without one can't pair. */
+    val oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
 )
 
 /**
@@ -172,6 +178,10 @@ class KiraRuntime(
     val t3Projection: T3Projection,
     val t3Summarizer: T3Summarizer,
     val t3Monitor: T3Monitor,
+    /** Pairs a T3 machine through its OAuth approval page (#55). */
+    val t3Pairing: T3PairingFlow,
+    /** Adds a remote MCP server, signing in through the browser when it asks (#55). */
+    val mcpConnect: McpConnectFlow,
     val attachmentStore: AttachmentStore,
     val voiceMessageService: VoiceMessageService,
     /** Turns voice messages into text with the user's own provider (T-R1-VOICE-03, #61). */
@@ -268,6 +278,8 @@ class KiraRuntime(
 
             val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP)
             val mcpService = McpServerService(store, secrets, mcpClient, policy)
+            val mcpSignIn = LoopbackOAuthSignIn(McpOAuthClient(broker, purpose = EgressPurpose.MCP), policy, EgressPurpose.MCP)
+            val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)
 
             val t3McpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.T3)
             val t3Transport = T3McpTransport(t3McpClient)
@@ -276,7 +288,8 @@ class KiraRuntime(
                 if (Origin.parse(endpointUrl) == null) {
                     return@T3TokenRefresher Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint"))
                 }
-                val meta = when (val prm = t3OAuth.discoverProtectedResource(endpointUrl)) {
+                // No 401 challenge here to name the metadata URL, so look in the RFC 9728 well-known places for the endpoint.
+                val meta = when (val prm = t3OAuth.discoverProtectedResourceFor(endpointUrl)) {
                     is Outcome.Failure -> return@T3TokenRefresher prm
                     is Outcome.Success -> prm.value
                 }
@@ -302,6 +315,8 @@ class KiraRuntime(
             val t3Summarizer = T3Summarizer(store, t3Projection)
             val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport)
             val t3Monitor = T3Monitor(store, t3Projection, clock)
+            val t3SignIn = LoopbackOAuthSignIn(t3OAuth, policy, EgressPurpose.T3)
+            val t3Pairing = T3PairingFlow(t3McpClient, t3SignIn, t3Transport, t3Machines, policy, secrets, clock)
 
             val taintTracker = TaintTracker(store)
             val effectBroker = EffectBroker(store, clock, taintTracker, reconcilers = listOf(t3EffectAdapter))
@@ -449,6 +464,8 @@ class KiraRuntime(
                 t3Projection = t3Projection,
                 t3Summarizer = t3Summarizer,
                 t3Monitor = t3Monitor,
+                t3Pairing = t3Pairing,
+                mcpConnect = mcpConnect,
                 attachmentStore = attachmentStore,
                 voiceMessageService = voiceMessageService,
                 transcriber = transcriber,

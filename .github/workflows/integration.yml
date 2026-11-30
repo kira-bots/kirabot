@@ -308,15 +308,24 @@ jobs:
           supervised="$(mint approval-required)"; echo "::add-mask::$supervised"
           readonly_code="$(mint read-only)"; echo "::add-mask::$readonly_code"
           spare="$(mint approval-required)"; echo "::add-mask::$spare"
+          ui_code="$(mint approval-required)"; echo "::add-mask::$ui_code"
           { echo "KIRA_T3_PAIRING_CODE=$supervised"
             echo "KIRA_T3_READ_CODE=$readonly_code"
-            echo "KIRA_T3_SPARE_CODE=$spare"; } >> "$GITHUB_ENV"
-          echo "Minted 3 one-time agent pairing codes (approval-required, read-only, approval-required)."
+            echo "KIRA_T3_SPARE_CODE=$spare"
+            echo "KIRA_T3_UI_CODE=$ui_code"; } >> "$GITHUB_ENV"
+          echo "Minted 4 one-time agent pairing codes (approval-required, read-only, approval-required, approval-required)."
       - name: Kira against T3 Code
         env:
           KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
           KIRA_T3_REPORT: ${{ runner.temp }}/t3-report.md
         run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.T3RealServerTest' --rerun --no-build-cache
+      - name: Kira's Machines sheet pairs T3 Code through the browser loopback
+        # The production pairing flow and the real loopback listener; the test plays only the owner in the browser.
+        if: ${{ !cancelled() }}
+        env:
+          KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
+          KIRA_T3_REPORT: ${{ runner.temp }}/t3-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.T3PairingRealServerTest' --rerun --no-build-cache
       - name: Publish the report
         if: always()
         run: |
@@ -331,6 +340,7 @@ jobs:
           path: |
             ${{ runner.temp }}/t3-report.md
             testing/fixtures/build/reports/tests/
+            app/shared/build/reports/tests/
           retention-days: 14
 
   search-benchmark:

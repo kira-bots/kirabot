@@ -33,6 +33,7 @@ import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
 import dev.kira.platform.keystore.AndroidUserPresenceVault
 import dev.kira.platform.notifications.AndroidLocalNotifier
+import dev.kira.platform.oauth.AndroidOAuthBrowser
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
 import java.io.ByteArrayOutputStream
@@ -72,6 +73,7 @@ class MainActivity : FragmentActivity() {
                 // (rotation, process restore) replaces the old one.
                 userPresence = AndroidUserPresenceVault(appCtx, activity = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } }),
                 appVersion = appVersion,
+                oauthBrowser = AndroidOAuthBrowser(appCtx),
             ),
         )
         handleShareIntent(intent, koin.get())

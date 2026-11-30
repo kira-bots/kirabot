@@ -30,6 +30,7 @@ import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
 import dev.kira.platform.keystore.DesktopSecretStores
 import dev.kira.platform.notifications.DesktopLocalNotifier
+import dev.kira.platform.oauth.DesktopOAuthBrowser
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.io.File
@@ -84,6 +85,7 @@ fun main() {
             calendar = DesktopCalendarPort(),
             audio = DesktopAudioIO(),
             appVersion = "0.1.0",
+            oauthBrowser = DesktopOAuthBrowser(),
         ),
     )
 

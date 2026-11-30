@@ -150,6 +150,26 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard so the transcription field is in view.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Name the fixture's transcription model, which the voice message workflow uses.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-fixture-transcribe",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.transcription"
+          }
+        }
+      }
+    },
+    {
       "summary": "Dismiss the keyboard.",
       "action": {
         "command": "keyboard.dismiss",

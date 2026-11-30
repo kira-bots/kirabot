@@ -385,6 +385,7 @@
     <string name="voice_play">تشغيل الرسالة الصوتية</string>
     <string name="voice_stop_playback">إيقاف التشغيل</string>
     <string name="chat_issue_microphone">يحتاج Kira إلى إذن الميكروفون للتسجيل. اسمح به من إعدادات النظام.</string>
+    <string name="chat_issue_microphone_failed">توقف الميكروفون أو تعذّر تشغيله. حاول التسجيل مرة أخرى.</string>
     <string name="chat_issue_voice_unavailable">تعذّر حفظ التسجيل أو تشغيله.</string>
     <string name="model_setup_transcription">نموذج التفريغ الصوتي (اختياري)</string>
 </resources>

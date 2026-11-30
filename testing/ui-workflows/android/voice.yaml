@@ -1,0 +1,344 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the voice message workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "The app shell is ready.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Record a voice message: Android asks for the microphone first.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.record",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The system microphone permission prompt opens.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "com.android.permissioncontroller:id/permission_allow_foreground_only_button"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "com.android.permissioncontroller:id/permission_allow_foreground_only_button"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the permission prompt.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Allow the microphone while Kira is in use; recording starts.",
+      "action": {
+        "selector": {
+          "resource_id": "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.bar"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The recording bar counts at least two seconds of captured audio.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.voice.status",
+            "text_contains": "0:02"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.status",
+            "text_contains": "0:02"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the recording bar.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Stop recording; Kira stores the audio and transcribes it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.voice.stop",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The transcript is ready for review.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.voice.review"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.review"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The fixture's transcript is shown for editing.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "water the plants",
+            "within": {
+              "resource_id": "chat.voice.review"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the transcript review.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Send the reviewed transcript.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.voice.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The model answers.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The sent message keeps its recording.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The sent message shows the transcript text.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "water the plants"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the sent voice message.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Play the recording back.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.voice.play",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Playback finishes and the button offers Play again.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.message.voice.play",
+            "label_contains": "Play voice message"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.voice.play",
+            "label_contains": "Play voice message"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the voice message after playback.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    }
+  ]
+}

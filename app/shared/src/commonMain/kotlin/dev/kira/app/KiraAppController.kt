@@ -77,6 +77,7 @@ import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.voice.VoiceScreenState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -739,7 +740,7 @@ class KiraAppController(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val recording = started.await()
             var shownSecond = -1L
-            rt.audio.startCapture(VOICE_SAMPLE_RATE).collect { frame ->
+            val capture = runCatching { rt.audio.startCapture(VOICE_SAMPLE_RATE).collect { frame ->
                 if (recording.bytes >= MAX_VOICE_PCM_BYTES) return@collect
                 val take = minOf(frame.pcm16Le.size, MAX_VOICE_PCM_BYTES - recording.bytes)
                 recording.chunks += if (take == frame.pcm16Le.size) frame.pcm16Le else frame.pcm16Le.copyOf(take)
@@ -751,6 +752,18 @@ class KiraAppController(
                 }
                 // The longest voice message is reached: stop and review, as if the user tapped Stop.
                 if (recording.bytes >= MAX_VOICE_PCM_BYTES) scope.launch { stopVoiceRecording() }
+            } }
+            capture.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            // Capture ended without the user stopping it: no permission, the recorder failed to start, or a read
+            // error. Keep what was heard if it is long enough; otherwise say so instead of showing 0:00 forever.
+            if (voiceRecording === recording) {
+                if (WavCodec.durationMillis(recording.bytes, VOICE_SAMPLE_RATE) >= MIN_VOICE_MILLIS) {
+                    scope.launch { stopVoiceRecording() }
+                } else {
+                    voiceRecording = null
+                    rt.audio.stopCapture()
+                    _ui.update { it.copy(chat = it.chat.copy(voice = VoiceComposerUi(), issue = ChatIssue.MICROPHONE_FAILED)) }
+                }
             }
         }
         val recording = VoiceRecording(sid, job)

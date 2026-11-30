@@ -72,6 +72,7 @@ import dev.kira.ui.designsystem.resources.chat_issue_attachment_too_large
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_type
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_unreadable
 import dev.kira.ui.designsystem.resources.chat_issue_microphone
+import dev.kira.ui.designsystem.resources.chat_issue_microphone_failed
 import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_network
@@ -170,6 +171,7 @@ enum class ChatIssue(val message: StringResource) {
 
     /** Microphone access was refused, so nothing could be recorded. */
     MICROPHONE(Res.string.chat_issue_microphone),
+    MICROPHONE_FAILED(Res.string.chat_issue_microphone_failed),
     VOICE_UNAVAILABLE(Res.string.chat_issue_voice_unavailable),
 
     /** The chat's manual model can't answer; Kira never switches it silently (architecture §7.4). */
@@ -326,7 +328,7 @@ fun ChatScreen(
                     ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
                         stringResource(Res.string.chat_choose_model) to modelActions::open
                     ChatIssue.ATTACHMENT_TOO_LARGE, ChatIssue.ATTACHMENT_TYPE, ChatIssue.ATTACHMENT_UNREADABLE,
-                    ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.VOICE_UNAVAILABLE -> null
+                    ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.MICROPHONE_FAILED, ChatIssue.VOICE_UNAVAILABLE -> null
                     else -> strings.retry to onRetry
                 }
                 KiraErrorBanner(

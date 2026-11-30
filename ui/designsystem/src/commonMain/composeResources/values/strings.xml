@@ -385,6 +385,7 @@
     <string name="voice_play">Play voice message</string>
     <string name="voice_stop_playback">Stop playing</string>
     <string name="chat_issue_microphone">Kira needs microphone access to record. Allow it in the system settings.</string>
+    <string name="chat_issue_microphone_failed">The microphone stopped or could not start. Try recording again.</string>
     <string name="chat_issue_voice_unavailable">The recording could not be saved or played.</string>
     <string name="model_setup_transcription">Transcription model (optional)</string>
 </resources>

@@ -43,8 +43,11 @@ import kotlin.test.assertTrue
 class VoiceMessageFlowTest {
     private val directory = Files.createTempDirectory("kira-voice").toFile().apply { deleteOnExit() }
 
-    /** Two seconds of a 16 kHz tone in 100 ms frames, then silence until capture stops. Records what is played. */
-    private class ToneAudio : AudioIOPort {
+    /**
+     * [frames] 100 ms frames of a 16 kHz tone, then silence until capture stops, or, with [endsByItself], the end of
+     * capture as when the platform recorder fails. Records what is played.
+     */
+    private class ToneAudio(private val frames: Int = 20, private val endsByItself: Boolean = false) : AudioIOPort {
         override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
         override val micActive = MutableStateFlow(false)
         val played = Collections.synchronizedList(mutableListOf<PcmFrame>())
@@ -52,8 +55,12 @@ class VoiceMessageFlowTest {
 
         override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
             micActive.value = true
-            repeat(20) { n ->
+            repeat(frames) { n ->
                 emit(PcmFrame(sampleRateHz, 1, ByteArray(sampleRateHz * 2 / 10) { ((it + n) % 120).toByte() }))
+            }
+            if (endsByItself) {
+                micActive.value = false
+                return@flow
             }
             awaitCancellation()
         }
@@ -209,5 +216,28 @@ class VoiceMessageFlowTest {
 
         controller.reportMicrophoneDenied()
         assertEquals(ChatIssue.MICROPHONE, controller.ui.value.chat.issue)
+    }
+
+    @Test fun aMicrophoneThatFailsToStartEndsTheRecordingAndSaysSo() = flowTest { scope ->
+        // The Android recorder ends its flow at once when it can't initialize; Kira used to show "Recording 0:00".
+        val failing = ToneAudio(frames = 0, endsByItself = true)
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore(), audio = failing))
+        val controller = KiraAppController(kira.koin, scope)
+        assertNotNull(controller.start())
+        controller.startVoiceRecording()
+        val ended = controller.ui.first { !it.chat.voice.recording }
+        assertEquals(ChatIssue.MICROPHONE_FAILED, ended.chat.issue)
+        assertNull(ended.chat.voice.draft)
+
+        // Capture that stops by itself after enough audio keeps the recording for review.
+        val keptDirectory = Files.createTempDirectory("kira-voice-kept").toFile().apply { deleteOnExit() }
+        val stopping = ToneAudio(frames = 15, endsByItself = true)
+        val kept = isolatedKira(testPlatform(keptDirectory, InMemorySecretStore(), audio = stopping))
+        val other = KiraAppController(kept.koin, scope)
+        assertNotNull(other.start())
+        other.startVoiceRecording()
+        val draft = other.ui.first { it.chat.voice.draft != null }.chat.voice.draft
+        assertEquals(1_500L, draft?.durationMillis)
+        assertEquals(VoiceDraftFailure.NO_ROUTE, draft?.failure)
     }
 }

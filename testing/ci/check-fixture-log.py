@@ -10,6 +10,7 @@ import sys
 def main(path: str, expected_model: str) -> int:
     try:
         rows = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+        rows = [row for row in rows if row.get("kind", "chat") == "chat"]
     except FileNotFoundError:
         print(f"::error::no fixture request log at {path}: the app never called the picker fixture")
         return 1

@@ -37,6 +37,7 @@ import dev.kira.ui.designsystem.resources.couldn_t_save_the_provider_check
 import dev.kira.ui.designsystem.resources.live_voice_model_id_optional
 import dev.kira.ui.designsystem.resources.model_api_key
 import dev.kira.ui.designsystem.resources.model_api_key_optional
+import dev.kira.ui.designsystem.resources.model_setup_transcription
 import dev.kira.ui.designsystem.resources.save_provider
 import dev.kira.ui.designsystem.resources.server_base_url
 import dev.kira.ui.designsystem.resources.your_api_key_is_stored_in
@@ -56,6 +57,8 @@ class ModelSetupInput(
     val apiKey: String,
     val modelId: String,
     val liveModelId: String,
+    /** A model that turns voice messages into text; blank lets Kira choose (T-R1-VOICE-03). */
+    val transcriptionModelId: String = "",
 )
 
 private val modelIdKeyboard = KeyboardOptions(
@@ -78,6 +81,7 @@ fun ModelSetupSheet(
     var apiKey by remember { mutableStateOf("") }
     var modelId by remember { mutableStateOf("") }
     var liveModelId by remember { mutableStateOf("") }
+    var transcriptionModelId by remember { mutableStateOf("") }
     var showProviders by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -110,6 +114,7 @@ fun ModelSetupSheet(
                             apiKey = ""
                             modelId = ""
                             liveModelId = ""
+                            transcriptionModelId = ""
                             failed = false
                         })
                     },
@@ -163,6 +168,19 @@ fun ModelSetupSheet(
                     textDirection = TextDirection.Ltr,
                 )
             }
+            // Gemini models read audio directly; OpenAI-style servers take a dedicated transcription model.
+            if (provider == ModelProvider.OPENAI || compatible) {
+                KiraTextField(
+                    value = transcriptionModelId,
+                    onValueChange = { transcriptionModelId = it },
+                    placeholder = stringResource(Res.string.model_setup_transcription),
+                    singleLine = true,
+                    enabled = !saving,
+                    inputModifier = Modifier.testTag("model.transcription"),
+                    keyboardOptions = modelIdKeyboard,
+                    textDirection = TextDirection.Ltr,
+                )
+            }
             if (failed) {
                 KiraErrorBanner(
                     message = stringResource(Res.string.couldn_t_save_the_provider_check),
@@ -177,7 +195,9 @@ fun ModelSetupSheet(
                     saving = true
                     failed = false
                     scope.launch {
-                        val saved = onSave(ModelSetupInput(provider, endpoint.trim(), apiKey, modelId.trim(), liveModelId.trim()))
+                        val saved = onSave(ModelSetupInput(
+                                provider, endpoint.trim(), apiKey, modelId.trim(), liveModelId.trim(), transcriptionModelId.trim(),
+                            ))
                         saving = false
                         if (saved) {
                             apiKey = ""

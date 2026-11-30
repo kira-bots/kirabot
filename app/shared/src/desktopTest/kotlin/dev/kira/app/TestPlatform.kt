@@ -27,6 +27,7 @@ fun testPlatform(
     secrets: SecretStore,
     userPresence: UserPresenceVault = UserPresenceVault.Unsupported,
     clock: KiraClock = KiraClock.System,
+    audio: AudioIOPort = InertAudio,
 ) = PlatformServices(
     driverFactory = JvmEncryptedDriverFactory(directory),
     secrets = secrets,
@@ -45,15 +46,18 @@ fun testPlatform(
         override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) =
             Outcome.Failure(KiraError.Policy("unsupported"))
     },
-    audio = object : AudioIOPort {
-        override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
-        override val micActive = MutableStateFlow(false)
-        override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
-        override suspend fun playPcm(frame: PcmFrame) {}
-        override fun stopPlaybackNow() {}
-        override fun stopCapture() {}
-    },
+    audio = audio,
     userPresence = userPresence,
     clock = clock,
     appVersion = "test",
 )
+
+/** No microphone and no speaker. */
+object InertAudio : AudioIOPort {
+    override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
+    override val micActive = MutableStateFlow(false)
+    override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+    override suspend fun playPcm(frame: PcmFrame) {}
+    override fun stopPlaybackNow() {}
+    override fun stopCapture() {}
+}

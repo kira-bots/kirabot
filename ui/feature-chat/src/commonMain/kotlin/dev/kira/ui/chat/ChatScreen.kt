@@ -71,6 +71,7 @@ import dev.kira.ui.designsystem.resources.chat_issue_attachment_model
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_too_large
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_type
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_unreadable
+import dev.kira.ui.designsystem.resources.chat_issue_microphone
 import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_network
@@ -83,6 +84,8 @@ import dev.kira.ui.designsystem.resources.chat_issue_store_key_unreadable
 import dev.kira.ui.designsystem.resources.chat_issue_store_migration_failed
 import dev.kira.ui.designsystem.resources.chat_issue_store_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_store_update_required
+import dev.kira.ui.designsystem.resources.chat_issue_voice_unavailable
+import dev.kira.ui.designsystem.resources.chat_record_voice
 import dev.kira.ui.designsystem.resources.chat_role_kira
 import dev.kira.ui.designsystem.resources.chat_role_you
 import dev.kira.ui.designsystem.resources.chat_set_up
@@ -130,6 +133,8 @@ data class ChatMessageUi(
     val routeRemoved: Boolean = false,
     val versions: List<String> = emptyList(),
     val canModify: Boolean = false,
+    /** Length of the recording when this is a voice message (AT-VMSG-01). */
+    val voiceDurationMillis: Long? = null,
 )
 
 @Immutable
@@ -148,6 +153,7 @@ data class ChatScreenState(
     val pendingAttachments: List<PendingAttachmentUi> = emptyList(),
     /** True while a picked file is being read and stored. */
     val attachmentBusy: Boolean = false,
+    val voice: VoiceComposerUi = VoiceComposerUi(),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -161,6 +167,10 @@ enum class ChatIssue(val message: StringResource) {
     NETWORK(Res.string.chat_issue_network),
     RATE_LIMIT(Res.string.chat_issue_rate_limit),
     SEND_FAILED(Res.string.chat_issue_send_failed),
+
+    /** Microphone access was refused, so nothing could be recorded. */
+    MICROPHONE(Res.string.chat_issue_microphone),
+    VOICE_UNAVAILABLE(Res.string.chat_issue_voice_unavailable),
 
     /** The chat's manual model can't answer; Kira never switches it silently (architecture §7.4). */
     MODEL_UNAVAILABLE(Res.string.chat_issue_model_unavailable),
@@ -201,6 +211,7 @@ fun ChatScreen(
     onRemoveAttachment: (String) -> Unit = {},
     /** Creates a space from its name and whether it is kept separate; null hides space creation. */
     onCreateSpace: ((name: String, isolated: Boolean) -> Unit)? = null,
+    voiceActions: VoiceMessageActions = VoiceMessageActions.None,
     showRecentChats: Boolean = true,
     modelPicker: ModelPickerUi = ModelPickerUi(),
     modelActions: ModelPickerActions = ModelPickerActions.None,
@@ -315,7 +326,7 @@ fun ChatScreen(
                     ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
                         stringResource(Res.string.chat_choose_model) to modelActions::open
                     ChatIssue.ATTACHMENT_TOO_LARGE, ChatIssue.ATTACHMENT_TYPE, ChatIssue.ATTACHMENT_UNREADABLE,
-                    ChatIssue.SPACE_CREATE_FAILED -> null
+                    ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.VOICE_UNAVAILABLE -> null
                     else -> strings.retry to onRetry
                 }
                 KiraErrorBanner(
@@ -469,6 +480,15 @@ fun ChatScreen(
                                 attachments = msg.attachments,
                                 modifier = Modifier.testTag("chat.msg.${msg.id}"),
                             )
+                            msg.voiceDurationMillis?.let { duration ->
+                                VoiceMessageChip(
+                                    messageId = msg.id,
+                                    durationMillis = duration,
+                                    playing = state.voice.playingMessageId == msg.id,
+                                    actions = voiceActions,
+                                    modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
+                                )
+                            }
                             if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
                                 Text(
                                     text = if (msg.routeLabel != null) {
@@ -499,30 +519,37 @@ fun ChatScreen(
                 onRemove = onRemoveAttachment,
                 modifier = Modifier.padding(top = 6.dp),
             )
-            // Sleek single-row pill composer
-            KiraComposerBox(
-                value = draft,
-                onValueChange = { draft = it },
-                placeholder = strings.composerPlaceholder,
-                sendLabel = strings.send,
-                stopLabel = strings.stop,
-                attachLabel = strings.attach,
-                voiceLabel = strings.tabVoice,
-                inputModifier = Modifier.focusRequester(composerFocus),
-                onOpenVoice = onOpenVoice,
-                onAttach = onAttach,
-                streaming = state.streaming,
-                canSend = state.pendingAttachments.isNotEmpty() && !state.attachmentBusy,
-                onSend = {
-                    val text = draft.text.trim()
-                    if (text.isNotEmpty() || (state.pendingAttachments.isNotEmpty() && !state.attachmentBusy)) {
-                        draft = TextFieldValue()
-                        onSend(text)
-                    }
-                },
-                onStop = onStop,
-                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
-            )
+            // Sleek single-row pill composer; while a voice message is recorded or transcribed, its bar takes the place.
+            if (state.voice.recording || state.voice.transcribing) {
+                VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+            } else {
+                KiraComposerBox(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = strings.composerPlaceholder,
+                    sendLabel = strings.send,
+                    stopLabel = strings.stop,
+                    attachLabel = strings.attach,
+                    voiceLabel = strings.tabVoice,
+                    inputModifier = Modifier.focusRequester(composerFocus),
+                    onOpenVoice = onOpenVoice,
+                    onAttach = onAttach,
+                    recordLabel = stringResource(Res.string.chat_record_voice),
+                    onRecord = voiceActions.takeIf { it !== VoiceMessageActions.None && state.pendingAttachments.isEmpty() }
+                        ?.let { actions -> actions::startRecording },
+                    streaming = state.streaming,
+                    canSend = state.pendingAttachments.isNotEmpty() && !state.attachmentBusy,
+                    onSend = {
+                        val text = draft.text.trim()
+                        if (text.isNotEmpty() || (state.pendingAttachments.isNotEmpty() && !state.attachmentBusy)) {
+                            draft = TextFieldValue()
+                            onSend(text)
+                        }
+                    },
+                    onStop = onStop,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                )
+            }
         }
         ChatModelPickerHost(modelPicker, modelActions)
         if (showChatActions) {
@@ -540,6 +567,7 @@ fun ChatScreen(
                 onDismiss = { showNewSpace = false },
             )
         }
+        state.voice.draft?.let { draft -> VoiceDraftSheet(draft, voiceActions) }
         editing?.let { message ->
             EditMessageSheet(
                 message = message,

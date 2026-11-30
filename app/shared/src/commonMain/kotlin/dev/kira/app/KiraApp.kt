@@ -44,6 +44,7 @@ import dev.kira.app.di.currentKiraKoinOrNull
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ModelPickerActions
+import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -128,6 +129,17 @@ fun KiraApp(
     pickFile: (suspend () -> FilePickResult)? = null,
 ) {
     val attachScope = rememberCoroutineScope()
+    // Recording asks for the microphone first; a refusal is explained in the chat instead of failing silently.
+    val voiceActions: VoiceMessageActions = remember(controller, requestMicrophone) {
+        val actions = controller?.voiceActions ?: return@remember VoiceMessageActions.None
+        object : VoiceMessageActions by actions {
+            override fun startRecording() {
+                attachScope.launch {
+                    if (requestMicrophone()) actions.startRecording() else controller?.reportMicrophoneDenied()
+                }
+            }
+        }
+    }
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
     var agentsSubTab by remember { mutableStateOf(0) } // 0 = Workspaces, 1 = Tools
@@ -234,6 +246,7 @@ fun KiraApp(
                                             attach
                                         },
                                         onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        voiceActions = voiceActions,
                                         onCreateSpace = controller?.let { c ->
                                             val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }
                                             create

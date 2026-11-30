@@ -13,6 +13,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.map
@@ -30,6 +31,11 @@ import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.voice.PcmFrame
+import dev.kira.domain.voice.RouteTranscriber
+import dev.kira.domain.voice.TranscriptionRouting
+import dev.kira.domain.voice.VoiceMessageService
+import dev.kira.domain.voice.WavCodec
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
@@ -40,6 +46,10 @@ import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
+import dev.kira.ui.chat.VoiceComposerUi
+import dev.kira.ui.chat.VoiceDraftFailure
+import dev.kira.ui.chat.VoiceDraftUi
+import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.designsystem.security.BiometricAuthenticator
@@ -67,11 +77,14 @@ import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.voice.VoiceScreenState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,6 +127,17 @@ data class KiraUiSnapshot(
 
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
 private const val LOCK_TIMEOUT_MILLIS = 60_000L
+
+/** Voice messages are captured as 16 kHz mono PCM, enough for speech and accepted by every transcription path. */
+private const val VOICE_SAMPLE_RATE = 16_000
+
+/** Five minutes of 16 kHz mono 16-bit audio: about 9.6 MB, under the providers' 25 MB upload limit. */
+private const val MAX_VOICE_PCM_BYTES = VOICE_SAMPLE_RATE * 2 * 300
+
+/** Shorter taps are treated as accidental and discarded. */
+private const val MIN_VOICE_MILLIS = 500L
+private const val WAV_HEADER_BYTES = 44L
+private const val VOICE_FILE_NAME = "voice-message.wav"
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -657,6 +681,203 @@ class KiraAppController(
     private fun clearPendingAttachments() {
         pendingSpace = null
         _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = emptyList(), attachmentBusy = false)) }
+        discardVoice()
+    }
+
+    /** A recording in progress: the PCM captured so far, in the space it will be stored in. */
+    private class VoiceRecording(val spaceId: SpaceId, val job: Job) {
+        val chunks = mutableListOf<ByteArray>()
+        var bytes = 0
+
+        fun pcm(): ByteArray {
+            val out = ByteArray(bytes)
+            var at = 0
+            for (chunk in chunks) {
+                val n = minOf(chunk.size, bytes - at)
+                chunk.copyInto(out, at, 0, n)
+                at += n
+            }
+            return out
+        }
+    }
+
+    /** A recording that is stored encrypted and waits for review or a transcription retry. */
+    private class PendingVoice(val spaceId: SpaceId, val sha256: String, val durationMillis: Long)
+
+    private var voiceRecording: VoiceRecording? = null
+    private var pendingVoice: PendingVoice? = null
+    private var voicePlayback: Job? = null
+
+    private fun updateVoice(change: (VoiceComposerUi) -> VoiceComposerUi) {
+        _ui.update { it.copy(chat = it.chat.copy(voice = change(it.chat.voice))) }
+    }
+
+    /** Voice messages (T-R1-VOICE-03, AT-VMSG-01/02): record, transcribe, review, send, play back. */
+    val voiceActions: VoiceMessageActions = object : VoiceMessageActions {
+        override fun startRecording() = startVoiceRecording()
+        override fun stopRecording() { stopVoiceRecording() }
+        override fun discard() = discardVoice()
+        override fun retryTranscription() { retryVoiceTranscription() }
+        override fun send(text: String) { sendVoiceMessage(text) }
+        override fun play(messageId: String) { playVoiceMessage(messageId) }
+        override fun stopPlayback() = stopVoicePlayback()
+    }
+
+    /** Microphone access was refused; nothing was recorded. */
+    fun reportMicrophoneDenied() {
+        _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.MICROPHONE)) }
+    }
+
+    /** Starts capturing 16 kHz mono PCM. The microphone permission must already be granted. */
+    fun startVoiceRecording() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val voice = _ui.value.chat.voice
+        if (voiceRecording != null || voice.transcribing || voice.draft != null) return
+        stopVoicePlayback()
+        val started = CompletableDeferred<VoiceRecording>()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val recording = started.await()
+            var shownSecond = -1L
+            rt.audio.startCapture(VOICE_SAMPLE_RATE).collect { frame ->
+                if (recording.bytes >= MAX_VOICE_PCM_BYTES) return@collect
+                val take = minOf(frame.pcm16Le.size, MAX_VOICE_PCM_BYTES - recording.bytes)
+                recording.chunks += if (take == frame.pcm16Le.size) frame.pcm16Le else frame.pcm16Le.copyOf(take)
+                recording.bytes += take
+                val elapsed = WavCodec.durationMillis(recording.bytes, VOICE_SAMPLE_RATE)
+                if (elapsed / 1000 != shownSecond) {
+                    shownSecond = elapsed / 1000
+                    updateVoice { it.copy(elapsedMillis = elapsed) }
+                }
+                // The longest voice message is reached: stop and review, as if the user tapped Stop.
+                if (recording.bytes >= MAX_VOICE_PCM_BYTES) scope.launch { stopVoiceRecording() }
+            }
+        }
+        val recording = VoiceRecording(sid, job)
+        voiceRecording = recording
+        started.complete(recording)
+        _ui.update { it.copy(chat = it.chat.copy(issue = null, voice = VoiceComposerUi(recording = true))) }
+        job.start()
+    }
+
+    /** Stops capture, stores the recording encrypted, then transcribes it for review (audio first: AT-VMSG-02). */
+    fun stopVoiceRecording(): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val recording = voiceRecording ?: return@launch
+        voiceRecording = null
+        rt.audio.stopCapture()
+        recording.job.cancelAndJoin()
+        val pcm = recording.pcm()
+        val duration = WavCodec.durationMillis(pcm.size, VOICE_SAMPLE_RATE)
+        if (duration < MIN_VOICE_MILLIS) {
+            updateVoice { VoiceComposerUi() }
+            return@launch
+        }
+        updateVoice { VoiceComposerUi(transcribing = true) }
+        val result = rt.voiceMessageService.persistAndTranscribe(
+            spaceId = recording.spaceId,
+            audioBytes = WavCodec.encode(pcm, VOICE_SAMPLE_RATE),
+            mimeType = WavCodec.MIME_TYPE,
+            durationMillis = duration,
+            transcriber = rt.transcriber,
+        )
+        showVoiceDraft(recording.spaceId, result)
+    }
+
+    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>) {
+        when (result) {
+            is Outcome.Failure -> {
+                pendingVoice = null
+                _ui.update { it.copy(chat = it.chat.copy(voice = VoiceComposerUi(), issue = ChatIssue.VOICE_UNAVAILABLE)) }
+            }
+            is Outcome.Success -> {
+                val draft = result.value
+                pendingVoice = PendingVoice(spaceId, draft.attachmentSha256, draft.durationMillis)
+                val failure = draft.transcriptionError?.let(::voiceFailure)
+                updateVoice { VoiceComposerUi(draft = VoiceDraftUi(draft.transcript.orEmpty(), draft.durationMillis, failure)) }
+            }
+        }
+    }
+
+    private fun voiceFailure(error: KiraError): VoiceDraftFailure = when {
+        error is KiraError.Policy && error.detail == TranscriptionRouting.NO_TRANSCRIPTION_ROUTE -> VoiceDraftFailure.NO_ROUTE
+        error is KiraError.InvalidRequest && error.detail == RouteTranscriber.NO_SPEECH -> VoiceDraftFailure.NO_SPEECH
+        error is KiraError.Network || error is KiraError.RateLimit -> VoiceDraftFailure.NETWORK
+        else -> VoiceDraftFailure.FAILED
+    }
+
+    /** Transcribes the stored recording again, e.g. after adding a provider or when the network is back. */
+    fun retryVoiceTranscription(): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val pending = pendingVoice ?: return@launch
+        updateVoice { VoiceComposerUi(transcribing = true) }
+        val result = rt.voiceMessageService.retryTranscription(
+            pending.sha256, WavCodec.MIME_TYPE, pending.durationMillis, rt.transcriber,
+        )
+        showVoiceDraft(pending.spaceId, result)
+    }
+
+    /** Sends the reviewed transcript as the message text, with the recording kept on the message. */
+    fun sendVoiceMessage(text: String): Job = scope.launch {
+        val pending = pendingVoice ?: return@launch
+        if (text.isBlank()) return@launch
+        if (conversationSelection.value.spaceId != pending.spaceId) {
+            discardVoice()
+            return@launch
+        }
+        pendingVoice = null
+        updateVoice { VoiceComposerUi() }
+        sendMessage(text, voiceClip = OutgoingAttachment(pending.sha256, VOICE_FILE_NAME, WavCodec.MIME_TYPE))
+    }
+
+    /** Stops a recording or drops a draft. The encrypted audio is no longer referenced and is collected later. */
+    fun discardVoice() {
+        voiceRecording?.let { recording ->
+            voiceRecording = null
+            runtime?.audio?.stopCapture()
+            recording.job.cancel()
+        }
+        pendingVoice = null
+        if (_ui.value.chat.voice.let { it.recording || it.transcribing || it.draft != null }) {
+            updateVoice { it.copy(recording = false, transcribing = false, draft = null, elapsedMillis = 0L) }
+        }
+    }
+
+    /** Plays a sent voice message's recording through the platform audio output. */
+    fun playVoiceMessage(messageId: String): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val sid = conversationSelection.value.spaceId ?: return@launch
+        stopVoicePlayback()
+        val sha = rt.store.messages.parts(messageId).firstOrNull { it.kind == PartKind.AUDIO.wire }?.ref ?: return@launch
+        val pcm = (rt.attachmentStore.getBytes(sha, sid.value) as? Outcome.Success)?.value?.let(WavCodec::decode)
+        if (pcm == null) {
+            _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.VOICE_UNAVAILABLE)) }
+            return@launch
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val frameBytes = pcm.sampleRateHz * pcm.channels * 2 / 10
+                var at = 0
+                while (at < pcm.pcm16Le.size) {
+                    val end = minOf(at + frameBytes, pcm.pcm16Le.size)
+                    rt.audio.playPcm(PcmFrame(pcm.sampleRateHz, pcm.channels, pcm.pcm16Le.copyOfRange(at, end)))
+                    at = end
+                }
+            } finally {
+                updateVoice { if (it.playingMessageId == messageId) it.copy(playingMessageId = null) else it }
+            }
+        }
+        voicePlayback = job
+        updateVoice { it.copy(playingMessageId = messageId) }
+        job.start()
+    }
+
+    fun stopVoicePlayback() {
+        val job = voicePlayback ?: return
+        voicePlayback = null
+        job.cancel()
+        runtime?.audio?.stopPlaybackNow()
+        updateVoice { it.copy(playingMessageId = null) }
     }
 
     fun selectChat(chatId: String, focusMessageId: String? = null) {
@@ -747,12 +968,16 @@ class KiraAppController(
     }
 
     /** Sends a user message through [ConversationEngine], persisting to SQLCipher and streaming any configured route. */
-    suspend fun sendMessage(text: String) {
+    suspend fun sendMessage(text: String, voiceClip: OutgoingAttachment? = null) {
         val rt = runtime ?: return
         val selection = conversationSelection.value
         val sid = selection.spaceId ?: return
-        val attachments = _ui.value.chat.pendingAttachments.takeIf { pendingSpace == sid }.orEmpty()
-            .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
+        val attachments = if (voiceClip != null) {
+            emptyList()
+        } else {
+            _ui.value.chat.pendingAttachments.takeIf { pendingSpace == sid }.orEmpty()
+                .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
+        }
         if (text.isBlank() && attachments.isEmpty()) return
         val cid = selection.chatId ?: ChatId(rt.store.chats.create(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
@@ -764,6 +989,7 @@ class KiraAppController(
             rt.conversationEngine.send(
                 sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
                 attachments = attachments,
+                voiceClip = voiceClip,
             )
         }
         // Once the message is stored the files belong to it, even when no model can read them, so they are not
@@ -1158,6 +1384,15 @@ class KiraAppController(
             ) {
                 return false
             }
+            if (input.transcriptionModelId.isNotBlank() && rt.routes.addRoute(
+                    account.id,
+                    input.transcriptionModelId,
+                    role = ModelRole.TRANSCRIPTION,
+                    priority = nextPriority(ModelRole.TRANSCRIPTION),
+                ) !is Outcome.Success
+            ) {
+                return false
+            }
             saved = true
             rt.syncAllDestinations()
             _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
@@ -1261,12 +1496,16 @@ class KiraAppController(
 
         val msgUis = if (cid != null) {
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
+            val attachmentBytes = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
             val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
             val versions = ActiveBranchResolver.versions(messages)
             ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
+                // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
+                val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
+                    ?.let { WavCodec.durationMillis((it - WAV_HEADER_BYTES).toInt().coerceAtLeast(0), VOICE_SAMPLE_RATE) }
                 ChatMessageUi(
                     id = m.id.value,
                     isUser = m.role.wire == "user",
@@ -1276,6 +1515,7 @@ class KiraAppController(
                     stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
                     attachments = attachments,
+                    voiceDurationMillis = voiceMillis,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = m.state == MessageState.COMPLETE && when (m.role.wire) {
                         "user" -> m.text.isNotBlank()

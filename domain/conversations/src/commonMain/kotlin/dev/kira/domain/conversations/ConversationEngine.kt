@@ -254,7 +254,10 @@ class ConversationEngine(
         explicitRouteId: RouteId? = null,
         parentId: MessageId? = null,
         attachments: List<OutgoingAttachment> = emptyList(),
-    ): Outcome<SendResult> = sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId, attachments = attachments)
+        /** The recording behind a voice message (AT-VMSG-01). The model gets the reviewed [text], not the audio. */
+        voiceClip: OutgoingAttachment? = null,
+    ): Outcome<SendResult> =
+        sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId, attachments = attachments, voiceClip = voiceClip)
 
     /** Creates a new version of a user turn with the same parent, preserving the prior branch. */
     suspend fun edit(
@@ -286,6 +289,7 @@ class ConversationEngine(
         parentId: MessageId?,
         versionOf: MessageId? = null,
         attachments: List<OutgoingAttachment> = emptyList(),
+        voiceClip: OutgoingAttachment? = null,
     ): Outcome<SendResult> = withContext(io) {
         if (text.isBlank() && attachments.isEmpty()) {
             return@withContext Outcome.Failure(KiraError.InvalidRequest("message text is blank"))
@@ -319,6 +323,7 @@ class ConversationEngine(
         }
         // The files are already encrypted in the attachment store; the message refers to them by hash.
         attachments.forEach { store.messages.attachPart(insertResult.message.id, PartKind.ATTACHMENT.wire, it.fileName, it.sha256) }
+        voiceClip?.let { store.messages.attachPart(insertResult.message.id, PartKind.AUDIO.wire, it.fileName, it.sha256) }
         val userMsg = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
 
         if (!isOnline()) {

@@ -1,0 +1,213 @@
+package dev.kira.app
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.model.PartKind
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.voice.AudioIOPort
+import dev.kira.domain.voice.AudioRoute
+import dev.kira.domain.voice.PcmFrame
+import dev.kira.ui.chat.ChatIssue
+import dev.kira.ui.chat.VoiceDraftFailure
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.Collections
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Voice messages end to end through the controller (T-R1-VOICE-03, AT-VMSG-01/02, #61): record, transcribe through the
+ * real OpenAI-compatible transcription client and egress broker, review, send, play back. The provider is an
+ * in-process HTTP fixture on loopback and the microphone is [ToneAudio]; real microphones and providers are covered
+ * by device flows and the live OpenAI suite.
+ */
+class VoiceMessageFlowTest {
+    private val directory = Files.createTempDirectory("kira-voice").toFile().apply { deleteOnExit() }
+
+    /** Two seconds of a 16 kHz tone in 100 ms frames, then silence until capture stops. Records what is played. */
+    private class ToneAudio : AudioIOPort {
+        override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
+        override val micActive = MutableStateFlow(false)
+        val played = Collections.synchronizedList(mutableListOf<PcmFrame>())
+        @Volatile var stops = 0
+
+        override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
+            micActive.value = true
+            repeat(20) { n ->
+                emit(PcmFrame(sampleRateHz, 1, ByteArray(sampleRateHz * 2 / 10) { ((it + n) % 120).toByte() }))
+            }
+            awaitCancellation()
+        }
+
+        override suspend fun playPcm(frame: PcmFrame) {
+            played += frame
+        }
+
+        override fun stopPlaybackNow() = Unit
+
+        override fun stopCapture() {
+            micActive.value = false
+            stops++
+        }
+    }
+
+    /** An OpenAI-compatible server with `/audio/transcriptions` and streaming `/chat/completions`. */
+    private class Fixture {
+        val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val transcriptionBodies = Collections.synchronizedList(mutableListOf<String>())
+        val chatBodies = Collections.synchronizedList(mutableListOf<String>())
+
+        @Volatile var failTranscription = true
+
+        init {
+            server.createContext("/v1/models") { it.reply(200, """{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
+            server.createContext("/v1/audio/transcriptions") { exchange ->
+                transcriptionBodies += String(exchange.requestBody.readBytes(), Charsets.ISO_8859_1)
+                if (failTranscription) {
+                    exchange.reply(500, """{"error":{"message":"temporarily unavailable","type":"server_error"}}""")
+                } else {
+                    exchange.reply(200, """{"text":"Remind me to water the plants"}""")
+                }
+            }
+            server.createContext("/v1/chat/completions") { exchange ->
+                val body = exchange.requestBody.readBytes().decodeToString()
+                chatBodies += body
+                val text = if ("response_format" in body) {
+                    """{\"retrieveMemory\":false,\"retrieveHistory\":false,\"memoryQueries\":[],\"historyQueries\":[],\"t3Machines\":[],\"mcpServers\":[],\"enableWeb\":false,\"enableCalendar\":false}"""
+                } else {
+                    "I will remind you."
+                }
+                exchange.responseHeaders.add("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.use { out ->
+                    out.write("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"$text\"}}]}\n\n".encodeToByteArray())
+                    out.write("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".encodeToByteArray())
+                    out.write("data: [DONE]\n\n".encodeToByteArray())
+                }
+            }
+            server.start()
+        }
+
+        val baseUrl get() = "http://127.0.0.1:${server.address.port}/v1"
+
+        private fun HttpExchange.reply(status: Int, json: String) {
+            val bytes = json.encodeToByteArray()
+            responseHeaders.add("Content-Type", "application/json")
+            sendResponseHeaders(status, bytes.size.toLong())
+            responseBody.use { it.write(bytes) }
+        }
+    }
+
+    private val fixture = Fixture()
+
+    @AfterTest fun stop() = fixture.server.stop(0)
+
+    /**
+     * Real dispatchers, not runTest: the transcription and chat calls do socket I/O on other threads, and virtual time
+     * would fire the egress timeouts while they wait.
+     */
+    private fun flowTest(body: suspend (CoroutineScope) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) { body(scope) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun recordTranscribeReviewSendAndPlayBack() = flowTest { scope ->
+        val audio = ToneAudio()
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore(), audio = audio))
+        val controller = KiraAppController(kira.koin, scope)
+        val rt = assertNotNull(controller.start())
+        assertTrue(
+            controller.configureModel(
+                ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "", "fixture-transcribe"),
+            ),
+        )
+
+        // Record two seconds; the bar shows the elapsed time.
+        controller.startVoiceRecording()
+        assertTrue(controller.ui.value.chat.voice.recording)
+        controller.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        controller.stopVoiceRecording().join()
+        assertTrue(audio.stops >= 1, "the microphone is released when recording stops")
+
+        // The provider fails: the recording is kept and the draft offers a retry (AT-VMSG-02).
+        val failed = assertNotNull(controller.ui.value.chat.voice.draft)
+        assertEquals(VoiceDraftFailure.FAILED, failed.failure)
+        assertEquals(2_000L, failed.durationMillis)
+        val upload = fixture.transcriptionBodies.single()
+        assertTrue("RIFF" in upload && "fixture-transcribe" in upload, "a WAV went to the transcription model the user named")
+
+        fixture.failTranscription = false
+        controller.retryVoiceTranscription().join()
+        val draft = assertNotNull(controller.ui.value.chat.voice.draft)
+        assertNull(draft.failure)
+        assertEquals("Remind me to water the plants", draft.transcript)
+
+        // The user edits the transcript and sends it; the model gets the text, not the audio.
+        controller.sendVoiceMessage("Remind me to water the plants tomorrow").join()
+        assertNull(controller.ui.value.chat.voice.draft)
+        assertTrue(fixture.chatBodies.any { "Remind me to water the plants tomorrow" in it }, "the edited transcript reached the model")
+        assertFalse(
+            fixture.chatBodies.any { "RIFF" in it || "audio/wav" in it },
+            "the recording itself is not sent to the chat model",
+        )
+
+        controller.refreshAll()
+        val sent = controller.ui.value.chat.messages.single { it.isUser }
+        assertEquals("Remind me to water the plants tomorrow", sent.text)
+        assertEquals(2_000L, sent.voiceDurationMillis)
+        assertTrue(rt.store.messages.parts(sent.id).any { it.kind == PartKind.AUDIO.wire && it.ref != null })
+
+        // Playback decodes the stored recording.
+        controller.playVoiceMessage(sent.id).join()
+        controller.ui.first { it.chat.voice.playingMessageId == null }
+        assertEquals(16_000 * 2 * 2, audio.played.sumOf { it.pcm16Le.size })
+    }
+
+    @Test fun discardingStopsTheMicrophoneAndExplainsMissingTranscription() = flowTest { scope ->
+        val audio = ToneAudio()
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore(), audio = audio))
+        val controller = KiraAppController(kira.koin, scope)
+        assertNotNull(controller.start())
+
+        controller.startVoiceRecording()
+        controller.ui.first { it.chat.voice.elapsedMillis >= 1_000 }
+        controller.discardVoice()
+        assertFalse(controller.ui.value.chat.voice.recording)
+        assertFalse(audio.micActive.value)
+        assertNull(controller.ui.value.chat.voice.draft)
+
+        // Without any provider that can transcribe, the draft says so instead of failing silently.
+        controller.startVoiceRecording()
+        controller.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        controller.stopVoiceRecording().join()
+        assertEquals(VoiceDraftFailure.NO_ROUTE, controller.ui.value.chat.voice.draft?.failure)
+        controller.discardVoice()
+        assertNull(controller.ui.value.chat.voice.draft)
+
+        controller.reportMicrophoneDenied()
+        assertEquals(ChatIssue.MICROPHONE, controller.ui.value.chat.issue)
+    }
+}

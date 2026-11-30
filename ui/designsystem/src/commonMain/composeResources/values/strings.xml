@@ -367,4 +367,24 @@
     <string name="space_create">Create space</string>
     <string name="space_name_taken">You already have a space with this name.</string>
     <string name="space_create_failed">The space couldn't be created. Try again.</string>
+    <string name="chat_record_voice">Record a voice message</string>
+    <string name="voice_recording">Recording %1$s</string>
+    <string name="voice_stop_recording">Stop and review</string>
+    <string name="voice_discard">Discard</string>
+    <string name="voice_transcribing">Turning your voice into text…</string>
+    <string name="voice_review_title">Review your voice message</string>
+    <string name="voice_review_body">Kira sends the text below. The recording stays encrypted on this device.</string>
+    <string name="voice_transcript">Transcript</string>
+    <string name="voice_send">Send</string>
+    <string name="voice_retry">Try again</string>
+    <string name="voice_failed_no_route">To turn voice into text, add an OpenAI or Gemini account, or a transcription model. Your recording is saved.</string>
+    <string name="voice_failed_no_speech">No speech was heard. Try again or discard it.</string>
+    <string name="voice_failed_network">The transcription service could not be reached. Your recording is saved; try again.</string>
+    <string name="voice_failed">Transcription failed. Your recording is saved; try again.</string>
+    <string name="voice_message_label">Voice message · %1$s</string>
+    <string name="voice_play">Play voice message</string>
+    <string name="voice_stop_playback">Stop playing</string>
+    <string name="chat_issue_microphone">Kira needs microphone access to record. Allow it in the system settings.</string>
+    <string name="chat_issue_voice_unavailable">The recording could not be saved or played.</string>
+    <string name="model_setup_transcription">Transcription model (optional)</string>
 </resources>

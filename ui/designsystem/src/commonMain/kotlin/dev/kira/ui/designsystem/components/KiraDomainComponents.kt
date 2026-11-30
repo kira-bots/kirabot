@@ -554,6 +554,9 @@ fun KiraComposerBox(
     inputModifier: Modifier = Modifier,
     attachLabel: String = "",
     onAttach: (() -> Unit)? = null,
+    recordLabel: String = "",
+    /** Records a voice message (AT-VMSG-01); shown while nothing is typed. Null hides it. */
+    onRecord: (() -> Unit)? = null,
 ) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(24.dp)
@@ -627,15 +630,26 @@ fun KiraComposerBox(
                 sizeDp = 34,
                 modifier = Modifier.testTag("chat.composer.send"),
             )
-            else -> KiraCircleIconButton(
-                icon = KiraIconKind.VOICE,
-                contentDescriptionText = voiceLabel,
-                onClick = onOpenVoice,
-                filledPrimary = true,
-                enabled = true,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.voice"),
-            )
+            else -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onRecord != null) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.MIC,
+                        contentDescriptionText = recordLabel,
+                        onClick = onRecord,
+                        sizeDp = 34,
+                        modifier = Modifier.testTag("chat.composer.record"),
+                    )
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.VOICE,
+                    contentDescriptionText = voiceLabel,
+                    onClick = onOpenVoice,
+                    filledPrimary = true,
+                    enabled = true,
+                    sizeDp = 34,
+                    modifier = Modifier.testTag("chat.composer.voice"),
+                )
+            }
         }
     }
 }

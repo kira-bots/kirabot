@@ -168,15 +168,21 @@
       }
     },
     {
+      "summary": "Focus the Message Kira field.",
+      "action": {
+        "selector": {
+          "label_contains": "Message Kira",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "Type a request in the composer.",
       "action": {
         "command": "text.insert",
         "params": {
           "text": "Summarize the release notes.",
-          "replace": true,
-          "selector": {
-            "label_contains": "Message Kira"
-          }
+          "replace": false
         }
       },
       "expect": {

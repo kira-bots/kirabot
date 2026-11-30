@@ -59,7 +59,7 @@
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "label_contains": "Change provider",
+          "label": "OpenAI",
           "visible": true
         }
       },

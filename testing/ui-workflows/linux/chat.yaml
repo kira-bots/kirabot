@@ -92,15 +92,21 @@
       }
     },
     {
+      "summary": "Focus the Server base URL field.",
+      "action": {
+        "selector": {
+          "label_contains": "Server base URL",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "Point it at the runner's loopback streaming fixture.",
       "action": {
         "command": "text.insert",
         "params": {
           "text": "http://127.0.0.1:8765/v1",
-          "replace": true,
-          "selector": {
-            "label_contains": "Server base URL"
-          }
+          "replace": false
         }
       },
       "expect": {
@@ -114,15 +120,21 @@
       }
     },
     {
+      "summary": "Focus the Chat model ID field.",
+      "action": {
+        "selector": {
+          "label_contains": "Chat model ID",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "Enter the fixture's model ID.",
       "action": {
         "command": "text.insert",
         "params": {
           "text": "kira-ui-fixture",
-          "replace": true,
-          "selector": {
-            "label_contains": "Chat model ID"
-          }
+          "replace": false
         }
       },
       "expect": {
@@ -168,15 +180,21 @@
       }
     },
     {
+      "summary": "Focus the Message Kira field.",
+      "action": {
+        "selector": {
+          "label_contains": "Message Kira",
+          "visible": true
+        }
+      }
+    },
+    {
       "summary": "Type a request in the composer.",
       "action": {
         "command": "text.insert",
         "params": {
           "text": "Summarize the release notes.",
-          "replace": true,
-          "selector": {
-            "label_contains": "Message Kira"
-          }
+          "replace": false
         }
       },
       "expect": {

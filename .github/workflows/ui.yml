@@ -32,7 +32,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: f3c2feddaa37ece969d3d913ab282d2d34513255 # ui-test-actions v4.4.3
+  UI_HARNESS_REF: 71f6134701ae38c01fec499afb68f3853591a764 # ui-test-actions v4.4.4
 
 jobs:
   android:
@@ -124,7 +124,7 @@ jobs:
         id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f3c2feddaa37ece969d3d913ab282d2d34513255 # v4.4.3
+        uses: ui-test-actions/ui-test-actions@71f6134701ae38c01fec499afb68f3853591a764 # v4.4.4
         with:
           target: android
           device: emulator-5554
@@ -257,7 +257,7 @@ jobs:
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f3c2feddaa37ece969d3d913ab282d2d34513255 # v4.4.3
+        uses: ui-test-actions/ui-test-actions@71f6134701ae38c01fec499afb68f3853591a764 # v4.4.4
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -403,7 +403,7 @@ jobs:
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f3c2feddaa37ece969d3d913ab282d2d34513255 # v4.4.3
+        uses: ui-test-actions/ui-test-actions@71f6134701ae38c01fec499afb68f3853591a764 # v4.4.4
         env:
           # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
           UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}

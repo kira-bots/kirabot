@@ -61,15 +61,22 @@ class KiraStore internal constructor(
     val outbox = OutboxQueue(this)
     val search = SearchService(this)
 
-    /** Serializes deferred write transactions so their initial reads can safely upgrade to a write. */
+    /**
+     * Runs one write transaction. Writes are serialized here, and on drivers with a connection per thread the
+     * transaction also takes the database write lock when it begins ([WriteTransactions]).
+     */
     fun <T> write(block: WriteScope.() -> T): T = writer.withLock {
-        db.transactionWithResult {
-            val scope = WriteScope(this@KiraStore, clock())
-            val result = scope.block()
-            afterCommit { commits.update { it + 1 } }
-            if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
-            result
+        val transaction = {
+            db.transactionWithResult {
+                val scope = WriteScope(this@KiraStore, clock())
+                val result = scope.block()
+                afterCommit { commits.update { it + 1 } }
+                if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
+                result
+            }
         }
+        val writes = driver as? WriteTransactions
+        if (writes != null) writes.asWriter(transaction) else transaction()
     }
 
     /** Reads in one transaction, so multi-query reads see one snapshot. */

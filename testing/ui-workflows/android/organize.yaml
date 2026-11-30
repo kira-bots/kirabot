@@ -513,14 +513,10 @@
     {
       "summary": "Let the sheet finish shrinking after the delete, so the Archive button has stopped moving.",
       "action": {
-        "command": "ui.settle",
+        "command": "screenshot.capture",
         "params": {
-          "mode": "target",
-          "quiet_ms": 400,
-          "timeout_ms": 8000,
-          "target_selector": {
-            "resource_id": "chat.actions.archive"
-          }
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000
         }
       }
     },

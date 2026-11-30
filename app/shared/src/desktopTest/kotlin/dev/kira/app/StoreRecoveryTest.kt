@@ -46,9 +46,10 @@ class StoreRecoveryTest {
     @Test fun lockedKeychainIsExplainedAndRetryReopensTheSameDataAfterUnlock() = runTest {
         val secrets = InMemorySecretStore()
         val first = isolatedKira(platform(secrets))
-        val created = assertNotNull(KiraAppController(first.koin, backgroundScope).start())
+        val createdBy = KiraAppController(first.koin, backgroundScope)
+        val created = assertNotNull(createdBy.start())
         created.store.spaces.create("Work")
-        first.koin.get<StoreSession>().close()
+        createdBy.shutdown()
         val sizeBefore = dbFile.length()
 
         // The keychain is locked (for example a launch before the device's first unlock).
@@ -79,7 +80,7 @@ class StoreRecoveryTest {
         assertTrue(controller.ui.value.ready)
         assertEquals(false, assertIs<StoreSession.State.Ready>(app.koin.get<StoreSession>().state.value).created)
         assertTrue(rt.store.spaces.list().any { it.name == "Work" })
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun resumeRetriesAFailedOpenAndConcurrentRetriesBuildOneRuntime() = runTest {
@@ -104,13 +105,14 @@ class StoreRecoveryTest {
         controller.onAppResumed()
         assertSame(rt, controller.start())
         assertSame(rt, controller.currentRuntime)
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun lostKeyIsExplainedAndRetryNeverRecreatesTheStore() = runTest {
         val first = isolatedKira(platform(InMemorySecretStore()))
-        assertNotNull(KiraAppController(first.koin, backgroundScope).start())
-        first.koin.get<StoreSession>().close()
+        val firstLaunch = KiraAppController(first.koin, backgroundScope)
+        assertNotNull(firstLaunch.start())
+        firstLaunch.shutdown()
         val sizeBefore = dbFile.length()
 
         val app = isolatedKira(platform(InMemorySecretStore()))

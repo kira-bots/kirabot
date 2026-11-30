@@ -246,7 +246,7 @@ class VoiceMessageFlowTest {
         assertNull(rt.store.settings.get("attachment.hold.voice_draft"), "sending releases the draft")
 
         // A further launch has no draft to restore.
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
         val again = KiraAppController(isolatedKira(testPlatform(killed, secrets, audio = ToneAudio())).koin, scope)
         assertNotNull(again.start())
         assertNull(again.ui.value.chat.voice.draft)

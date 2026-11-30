@@ -96,6 +96,19 @@ jobs:
         # lets the provider fixture log prove the contents reached the model.
         run: |
           printf '# Kira notes\nkira-attach-marker-5150: the launch moved to Tuesday.\n' > "$RUNNER_TEMP/kira-notes.md"
+          # Shared storage is mounted a little after boot completes; a push before then is refused.
+          writable=""
+          for _ in $(seq 1 30); do
+            if adb -s emulator-5554 shell 'touch /sdcard/Download/.kira-probe && rm /sdcard/Download/.kira-probe' 2>/dev/null; then
+              writable=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$writable" ]; then
+            echo "::error::/sdcard/Download never became writable"
+            exit 1
+          fi
           adb -s emulator-5554 push "$RUNNER_TEMP/kira-notes.md" /sdcard/Download/kira-notes.md
           adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/kira-notes.md
           for _ in $(seq 1 30); do

@@ -21,6 +21,12 @@ sealed interface UserAuthResult<out T> {
 
     /** The prompt could not be shown, or the user could not be verified (for example locked out). */
     data class Failed(val reason: String) : UserAuthResult<Nothing>
+
+    /**
+     * The platform permanently invalidated the protecting key, for example because the device's screen lock was
+     * removed. What was sealed can never be read again.
+     */
+    data object Invalidated : UserAuthResult<Nothing>
 }
 
 /**

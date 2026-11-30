@@ -343,4 +343,13 @@
     <string name="chat_export_space_json">Copy space as JSON</string>
     <string name="chat_export_space_markdown">Copy space as Markdown</string>
     <string name="chat_move_to_space">Move to space</string>
+    <string name="app_lock_needs_screen_lock">Set up a screen lock (PIN, pattern, password or passcode) on this device to use app lock.</string>
+    <string name="app_lock_warning">Kira's data is sealed with this device's screen lock. If you remove the screen lock, the data can't be opened again, so keep a backup.</string>
+    <string name="app_lock_turned_on">App lock is on. Kira will ask for your biometric or device unlock.</string>
+    <string name="app_lock_turned_off">App lock is off.</string>
+    <string name="app_lock_cancelled">App lock was not changed because the check was cancelled.</string>
+    <string name="app_lock_not_verified">App lock was not changed because Kira couldn't verify you.</string>
+    <string name="app_lock_on_reason">Turn on app lock</string>
+    <string name="app_lock_off_reason">Turn off app lock</string>
+    <string name="lock_not_verified">Kira couldn't verify you. Try again.</string>
 </resources>

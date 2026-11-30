@@ -15,6 +15,7 @@ import dev.kira.core.database.NativeEncryptedDriverFactory
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.background.IosBackgroundScheduler
 import dev.kira.platform.calendar.IosCalendarPort
+import dev.kira.platform.keystore.IosUserPresenceVault
 import dev.kira.platform.keystore.KeychainSecretStore
 import dev.kira.platform.notifications.IosLocalNotifier
 import kotlin.coroutines.resume
@@ -45,6 +46,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             backgroundScheduler = IosBackgroundScheduler(),
             calendar = IosCalendarPort(),
             audio = IosAudioIO(),
+            userPresence = IosUserPresenceVault(),
             appVersion = "0.1.0",
         ),
     )
@@ -105,5 +107,12 @@ private fun registerResumeObservers() {
     val center = NSNotificationCenter.defaultCenter
     listOf(UIApplicationDidBecomeActiveNotification, UIApplicationProtectedDataDidBecomeAvailable).forEach { name ->
         center.addObserverForName(name, null, NSOperationQueue.mainQueue) { _ -> KiraAppEvents.notifyResumed() }
+    }
+    // App lock timer (T-R1-SEC-02).
+    center.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue) { _ ->
+        KiraAppEvents.notifyBackground()
+    }
+    center.addObserverForName(UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue) { _ ->
+        KiraAppEvents.notifyForeground()
     }
 }

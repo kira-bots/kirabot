@@ -25,7 +25,8 @@ class StoreSession(
 
         data object Opening : State
 
-        class Ready(val data: KiraData, val recovery: RecoveryReport, val created: Boolean) : State
+        /** [key] is the store key for deriving attachment keys; see [StoreOpenResult.Opened.key]. */
+        class Ready(val data: KiraData, val recovery: RecoveryReport, val created: Boolean, val key: StoreKey) : State
 
         /** The key is gone: offer restore from backup or an explicit reset. */
         data object KeyLost : State
@@ -78,7 +79,7 @@ class StoreSession(
     private suspend fun openStore(unlockReason: String?): State = try {
         when (val result = opener.open(unlockReason, dispatcher)) {
             is StoreOpenResult.Opened ->
-                State.Ready(KiraData(result.store, dispatcher), result.recovery, result.created)
+                State.Ready(KiraData(result.store, dispatcher), result.recovery, result.created, result.key)
             StoreOpenResult.KeyLost -> State.KeyLost
             is StoreOpenResult.Locked -> State.Locked(result.failure)
             is StoreOpenResult.NewerSchema -> State.NewerSchema(result.found, result.supported)

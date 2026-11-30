@@ -45,6 +45,8 @@ class StoreKeyProvider(
             when (val opened = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)) {
                 UserAuthResult.Cancelled -> return StoreKeyResult.AuthFailed(cancelled = true, reason = "cancelled")
                 is UserAuthResult.Failed -> return StoreKeyResult.AuthFailed(cancelled = false, reason = opened.reason)
+                // The screen lock was removed or reset, so the platform destroyed the key that sealed the store key.
+                UserAuthResult.Invalidated -> return StoreKeyResult.Lost
                 is UserAuthResult.Success -> {
                     val sealed = opened.value
                     if (sealed != null) {

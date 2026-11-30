@@ -12,7 +12,7 @@ import dev.kira.core.secrets.UserPresenceVault
 class FakeUserPresenceVault(
     var availabilityValue: UserAuthAvailability = UserAuthAvailability.AVAILABLE,
 ) : UserPresenceVault {
-    enum class Answer { AUTHENTICATE, CANCEL, FAIL }
+    enum class Answer { AUTHENTICATE, CANCEL, FAIL, INVALIDATED }
 
     private val values = mutableMapOf<String, ByteArray>()
     var nextAnswer: Answer = Answer.AUTHENTICATE
@@ -28,6 +28,7 @@ class FakeUserPresenceVault(
             Answer.AUTHENTICATE -> UserAuthResult.Success(Unit)
             Answer.CANCEL -> UserAuthResult.Cancelled
             Answer.FAIL -> UserAuthResult.Failed("not recognized")
+            Answer.INVALIDATED -> UserAuthResult.Invalidated
         }
     }
 
@@ -46,6 +47,7 @@ class FakeUserPresenceVault(
             is UserAuthResult.Success -> UserAuthResult.Success(values[ref.value]?.copyOf())
             UserAuthResult.Cancelled -> UserAuthResult.Cancelled
             is UserAuthResult.Failed -> auth
+            UserAuthResult.Invalidated -> UserAuthResult.Invalidated
         }
 
     override suspend fun contains(ref: SecretRef) = ref.value in values

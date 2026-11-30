@@ -26,7 +26,17 @@ fun storeKeySource(block: suspend (storeFileExists: Boolean) -> StoreKeyResult):
 
 /** The outcome of opening the store. Only [Opened] lets the app continue. */
 sealed interface StoreOpenResult {
-    class Opened(val store: KiraStore, val recovery: RecoveryReport, val created: Boolean, val migratedFrom: Long?) : StoreOpenResult
+    /**
+     * [key] is a copy of the store key for the attachment store (T-R1-DATA-03), which encrypts files with keys derived
+     * from it. Handing it over here means the key is read from the keystore, or released by the app-lock prompt, once.
+     */
+    class Opened(
+        val store: KiraStore,
+        val recovery: RecoveryReport,
+        val created: Boolean,
+        val migratedFrom: Long?,
+        val key: StoreKey,
+    ) : StoreOpenResult
 
     /** The key is gone; offer restore from backup or an explicit reset. */
     data object KeyLost : StoreOpenResult
@@ -132,7 +142,7 @@ class KiraStoreOpener(
             store.events.compact()
             store.write { db.outboxQueries.purgeDoneBefore(now - DONE_JOB_RETENTION_MILLIS) }
             snapshots.deleteAllExcept(keep = snapshotLabel)
-            return StoreOpenResult.Opened(store, recovery, created, migratedFrom)
+            return StoreOpenResult.Opened(store, recovery, created, migratedFrom, StoreKey(key.bytes()))
         } catch (t: Throwable) {
             open.close()
             throw t

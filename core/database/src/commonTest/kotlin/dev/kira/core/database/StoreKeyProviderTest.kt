@@ -133,4 +133,14 @@ class StoreKeyLockTest {
         assertEquals(original.decodeToString(), ready.key.rawKeyLiteral())
         assertNull(secrets.get(SecretRef.STORE_KEY))
     }
+
+    @Test fun aKeyInvalidatedByTheScreenLockReportsTheStoreKeyAsLost() = runTest {
+        createdKey()
+        lock.turnOn("on")
+        vault.nextAnswer = FakeUserPresenceVault.Answer.INVALIDATED
+        assertEquals(StoreKeyResult.Lost, provider.obtain(true, "Unlock Kira"))
+        // Nothing replaces the sealed key with a fresh one: the old store stays untouched for a restore.
+        assertTrue(lock.isOn())
+        assertNull(secrets.get(SecretRef.STORE_KEY))
+    }
 }

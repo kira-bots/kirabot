@@ -288,7 +288,7 @@ jobs:
             if curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          tail -n 40 "$RUNNER_TEMP/t3.log"
+          tail -n 40 "$RUNNER_TEMP/t3.log" | sed -E 's/(token=)[A-Za-z0-9_-]+/\1***/g'
           curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server"
           echo
           t3 --version || true
@@ -297,18 +297,17 @@ jobs:
           owner="$(t3 auth session issue --scope access:write --scope orchestration:read --scope orchestration:operate --label 'CI owner' --token-only)"
           echo "::add-mask::$owner"
           mint() {
-            local body
-            body="$(curl -fsS -X POST "http://127.0.0.1:${T3CODE_PORT}/api/auth/pairing-token" \
+            curl -fsS -X POST "http://127.0.0.1:${T3CODE_PORT}/api/auth/pairing-token" \
               -H "authorization: Bearer $owner" -H 'content-type: application/json' \
-              -d "{\"access\":\"$1\",\"label\":\"Kira CI $1\"}")"
-            local code
-            code="$(printf %s "$body" | jq -r .credential)"
-            echo "::add-mask::$code"
-            printf %s "$code"
+              -d "{\"access\":\"$1\",\"label\":\"Kira CI $1\"}" | jq -er .credential
           }
-          { echo "KIRA_T3_PAIRING_CODE=$(mint approval-required)"
-            echo "KIRA_T3_READ_CODE=$(mint read-only)"
-            echo "KIRA_T3_SPARE_CODE=$(mint approval-required)"; } >> "$GITHUB_ENV"
+          supervised="$(mint approval-required)"; echo "::add-mask::$supervised"
+          readonly_code="$(mint read-only)"; echo "::add-mask::$readonly_code"
+          spare="$(mint approval-required)"; echo "::add-mask::$spare"
+          { echo "KIRA_T3_PAIRING_CODE=$supervised"
+            echo "KIRA_T3_READ_CODE=$readonly_code"
+            echo "KIRA_T3_SPARE_CODE=$spare"; } >> "$GITHUB_ENV"
+          echo "Minted 3 one-time agent pairing codes (approval-required, read-only, approval-required)."
       - name: Kira against T3 Code
         env:
           KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
@@ -319,7 +318,7 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/t3-report.md" ]; then cat "$RUNNER_TEMP/t3-report.md" >> "$GITHUB_STEP_SUMMARY"; fi
           echo "--- T3 server log (tail) ---"
-          tail -n 120 "$RUNNER_TEMP/t3.log" || true
+          tail -n 120 "$RUNNER_TEMP/t3.log" | sed -E 's/(token=)[A-Za-z0-9_-]+/\1***/g' || true
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

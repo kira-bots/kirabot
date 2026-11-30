@@ -104,7 +104,8 @@ class VoiceLiveSmokeTest {
                     val text = (transcript as? Outcome.Success)?.value.orEmpty()
                     check(
                         "transcription ($transcribeModel) returns the spoken words",
-                        listOf("water", "plants", "six").all { it in text.lowercase() },
+                        // Transcribers may write numbers as digits ("6"), so the time counts either way.
+                        listOf("water", "plants").all { it in text.lowercase() } && ("six" in text.lowercase() || "6" in text),
                         if (transcript is Outcome.Failure) transcript.error.toString() else "\"$text\"",
                     )
 

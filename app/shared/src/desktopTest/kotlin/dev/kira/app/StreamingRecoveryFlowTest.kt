@@ -7,6 +7,7 @@ import dev.kira.core.database.StoreSession
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -180,7 +182,11 @@ class StreamingRecoveryFlowTest {
     @Test fun aReplyStreamingWhenTheAppIsKilledIsInterruptedOnRelaunchAndCanBeRetried() = flowTest { scope ->
         val dir = Files.createTempDirectory("kira-stream-kill").toFile().apply { deleteOnExit() }
         val secrets = InMemorySecretStore()
-        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // A killed process reports nothing. The frozen first app keeps reacting to store changes and reads its
+        // closed store, which the driver refuses; those refusals are collected here instead of escaping into later
+        // tests, and checked below to be the only thing it raised.
+        val deadAppErrors = Collections.synchronizedList(mutableListOf<Throwable>())
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> deadAppErrors += e })
         val first = isolatedKira(testPlatform(dir, secrets))
         val before = KiraAppController(first.koin, firstScope)
         assertNotNull(before.start())
@@ -214,5 +220,7 @@ class StreamingRecoveryFlowTest {
             firstScope.cancel()
             fixture.release.countDown()
         }
+        val unexpected = synchronized(deadAppErrors) { deadAppErrors.filterNot { it is IllegalStateException && it.message == "the store is closed" } }
+        assertTrue(unexpected.isEmpty(), "the killed app raised only closed-store refusals: $unexpected")
     }
 }

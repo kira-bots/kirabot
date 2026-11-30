@@ -20,12 +20,25 @@ class FakeUserPresenceVault(
         private set
     val reasons = mutableListOf<String>()
 
+    /**
+     * Models the platforms' short re-use window (the Android Keystore's validity duration, the iOS `LAContext` reuse):
+     * when true, [unseal] right after a successful prompt releases the value without asking again, until
+     * [expireAuthentication]. Off by default, so every read prompts.
+     */
+    var reusesRecentAuthentication: Boolean = false
+    private var recentlyAuthenticated = false
+
+    /** The re-use window ran out, as after a restart or a long pause. */
+    fun expireAuthentication() {
+        recentlyAuthenticated = false
+    }
+
     private fun prompt(reason: String): UserAuthResult<Unit> {
         prompts++
         reasons += reason
         if (availabilityValue != UserAuthAvailability.AVAILABLE) return UserAuthResult.Failed("unavailable")
         return when (nextAnswer) {
-            Answer.AUTHENTICATE -> UserAuthResult.Success(Unit)
+            Answer.AUTHENTICATE -> UserAuthResult.Success(Unit).also { recentlyAuthenticated = true }
             Answer.CANCEL -> UserAuthResult.Cancelled
             Answer.FAIL -> UserAuthResult.Failed("not recognized")
             Answer.INVALIDATED -> UserAuthResult.Invalidated
@@ -43,7 +56,7 @@ class FakeUserPresenceVault(
     }
 
     override suspend fun unseal(ref: SecretRef, reason: String): UserAuthResult<ByteArray?> =
-        when (val auth = prompt(reason)) {
+        when (val auth = if (reusesRecentAuthentication && recentlyAuthenticated) UserAuthResult.Success(Unit) else prompt(reason)) {
             is UserAuthResult.Success -> UserAuthResult.Success(values[ref.value]?.copyOf())
             UserAuthResult.Cancelled -> UserAuthResult.Cancelled
             is UserAuthResult.Failed -> auth

@@ -72,6 +72,7 @@ jobs:
               for case in ET.parse(path).getroot().iter("testcase"):
                   for problem in case.findall("failure") + case.findall("error"):
                       print(f"::group::{case.get('classname')}.{case.get('name')}")
-                      print((problem.get("message") or problem.text or "")[:8000])
+                      # The text holds the stack, including suppressed and cause exceptions the message leaves out.
+                      print((problem.text or problem.get("message") or "")[:12000])
                       print("::endgroup::")
           PY

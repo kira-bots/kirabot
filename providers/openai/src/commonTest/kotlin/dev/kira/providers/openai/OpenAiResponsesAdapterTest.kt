@@ -40,6 +40,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -240,6 +241,35 @@ class OpenAiResponsesAdapterTest {
         assertEquals("auto", body["reasoning"]!!.jsonObject["summary"]!!.jsonPrimitive.content)
         assertTrue("reasoning.encrypted_content" in body["include"].toString())
         assertTrue(""""type":"web_search"""" in body["tools"].toString())
+        broker.close()
+    }
+
+    @Test fun toolsAreStrictOnlyWhenOpenAiAcceptsTheirSchema() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = OpenAiResponsesAdapter(broker, creds)
+        // OpenAI rejects the whole request (HTTP 400) for a strict schema with an optional property or without
+        // additionalProperties=false, so such a tool goes out non-strict.
+        val optionalArgument = Json.parseToJsonElement(
+            """{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}""",
+        ).jsonObject
+        val compliant = Json.parseToJsonElement(
+            """{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"],"additionalProperties":false}""",
+        ).jsonObject
+        val req = InferenceRequest(
+            route = route,
+            account = account,
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Hi")))),
+            tools = listOf(
+                ToolDefinition("search", "Search", optionalArgument),
+                ToolDefinition("calculator", "Calculate", compliant),
+                ToolDefinition("loose", "Opted out", compliant, strict = false),
+            ),
+        )
+        val tools = adapter.buildResponsesRequestBody(req)["tools"]!!.jsonArray.associate {
+            it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["strict"]!!.jsonPrimitive.boolean
+        }
+        assertEquals(mapOf("search" to false, "calculator" to true, "loose" to false), tools)
         broker.close()
     }
 }

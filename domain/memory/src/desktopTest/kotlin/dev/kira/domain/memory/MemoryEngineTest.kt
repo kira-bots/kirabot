@@ -217,7 +217,8 @@ class MemoryEngineTest {
                 pricing = null,
             )
 
-            val extractor = AutomaticMemoryExtractor(fakeInference, processor, service)
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
+            val extractor = AutomaticMemoryExtractor(fakeInference, processor, service, usageSink = { billed += it })
             val turn1 = listOf(
                 UserTurnSample("m1", "I live in Cairo and love coding. I was diagnosed with type 2 diabetes."),
                 UserTurnSample("m2", "أفضل التحدث باللغة العربية في العمل"),
@@ -246,6 +247,11 @@ class MemoryEngineTest {
             val active2 = service.listActive(spaceId)
             assertEquals(setOf("Alexandria", "العربية"), active2.map { it.valueText }.toSet())
             assertTrue(active2.none { it.valueText == "Cairo" })
+
+            // Each extraction call is billed to the space, with the provider's usage.
+            assertEquals(2, billed.size)
+            assertTrue(billed.all { it.purpose == AutomaticMemoryExtractor.EXTRACTION_PURPOSE && it.spaceId == spaceId })
+            assertTrue(billed.all { it.usage == TokenUsage(10, 0, 0, 20) })
         } finally {
             store.close()
             dir.deleteRecursively()

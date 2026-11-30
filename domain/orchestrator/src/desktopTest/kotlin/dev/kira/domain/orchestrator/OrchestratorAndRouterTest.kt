@@ -160,7 +160,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.WEB, ToolScope.T3) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.WEB, ToolScope.T3) },
             )
 
             val userMsg = Message(
@@ -265,7 +265,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.WEB) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.WEB) },
             )
             val userMsg = Message(
                 id = MessageId("m1"),
@@ -397,7 +397,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.MCP) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.MCP) },
                 preApprovedExecutor = { kind ->
                     if (kind == "mcp.call") {
                         EffectExecutor {
@@ -469,14 +469,17 @@ class OrchestratorAndRouterTest {
                         InferenceEvent.TextDelta(
                             """{"retrieveMemory":true,"retrieveHistory":false,"memoryQueries":["coffee"],"historyQueries":[],"t3Machines":[],"mcpServers":[],"enableWeb":false,"enableCalendar":false}""",
                         ),
+                        InferenceEvent.Usage(dev.kira.domain.providers.TokenUsage(inputTokens = 412, cachedInputTokens = 128, outputTokens = 37)),
                         InferenceEvent.Completed(StopReason.END_TURN),
                     ),
                 ),
             )
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
             val planner = ContextPlanner(
                 routeSelector = selector,
                 dialects = DialectRegistry(listOf(port)),
                 onFallback = { fallbacks += it },
+                usageSink = { billed += it },
             )
             val fallbackPlan = RetrievalPlan(retrieveMemory = false)
             val chatId = ChatId("c-plan-1")
@@ -497,6 +500,12 @@ class OrchestratorAndRouterTest {
             assertTrue(second.retrieveMemory)
             assertEquals(listOf("coffee"), second.memoryQueries)
             assertEquals(null, planner.lastFallback)
+
+            // Both calls reach the usage sink, the truncated one too: it was billed even though it fell back.
+            assertEquals(listOf(ChatId("c-plan-1"), ChatId("c-plan-2")), billed.map { it.chatId })
+            assertTrue(billed.all { it.purpose == ContextPlanner.PLANNER_PURPOSE && it.route.route.modelId == "gpt-5-nano" })
+            assertEquals(null, billed[0].usage)
+            assertEquals(dev.kira.domain.providers.TokenUsage(inputTokens = 412, cachedInputTokens = 128, outputTokens = 37), billed[1].usage)
         } finally {
             store.close()
             dir.deleteRecursively()

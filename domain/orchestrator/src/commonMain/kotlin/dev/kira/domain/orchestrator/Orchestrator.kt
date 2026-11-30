@@ -71,7 +71,8 @@ class Orchestrator(
     private val taintTracker: TaintTracker,
     private val clock: KiraClock = KiraClock.System,
     private val limits: OrchestratorLimits = OrchestratorLimits(),
-    private val allowedScopesProvider: (SpaceId, String) -> Set<ToolScope> = { _, _ ->
+    /** The tool scopes offered for a turn, from its space, chat and text; production uses [TurnRouter.scopesFor]. */
+    private val allowedScopesProvider: suspend (SpaceId, ChatId, String) -> Set<ToolScope> = { _, _, _ ->
         setOf(ToolScope.BASE, ToolScope.MEMORY)
     },
     private val preApprovedExecutor: ((String) -> EffectExecutor?) = { null },
@@ -101,7 +102,7 @@ class Orchestrator(
         val runId = RunId(runRow.id)
         val startedAt = clock.nowMillis()
 
-        val scopes = allowedScopesProvider(spaceId, userMessage.text)
+        val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
         val toolDefs = registry.definitionsFor(scopes)
         val activeHistory = ActiveBranchResolver.resolve(
             history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },

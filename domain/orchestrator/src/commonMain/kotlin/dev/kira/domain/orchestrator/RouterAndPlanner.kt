@@ -5,6 +5,8 @@ import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
+import dev.kira.domain.providers.BackgroundCall
+import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -14,6 +16,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -57,12 +60,18 @@ object DeterministicRouter {
         "المره الماضيه", "قبل كده", "سبق", "ناقشنا", "قلت لي",
     )
     private val T3_SIGNALS = listOf("t3", "agent", "thread", "machine", "pr ", "worktree", "الجهاز", "وكيل")
-    private val CALENDAR_SIGNALS = listOf("calendar", "schedule", "meeting", "today", "tomorrow", "تقويم", "اجتماع", "مواعيد")
+    private val CALENDAR_SIGNALS = listOf(
+        "calendar", "schedule", "meeting", "appointment", "event", "today", "tomorrow", "this week", "next week",
+        "am i free", "am i busy",
+        "تقويم", "اجتماع", "مواعيد", "موعد", "النهارده", "بكره", "الاسبوع",
+    )
 
     fun route(
         rawMessage: String,
         knownEntities: Set<String> = emptySet(),
         chatBoundToT3: Boolean = false,
+        /** T3 machine and project names: naming one brings in the T3 tools (memory plan §5). */
+        knownT3Names: Set<String> = emptySet(),
     ): T0Decision {
         val trimmed = rawMessage.trim()
         val norm = ArabicNormalizer.normalizeText(trimmed)
@@ -78,7 +87,8 @@ object DeterministicRouter {
         val entityHits = knownEntities.filter { e -> e.isNotBlank() && ArabicNormalizer.normalizeText(e) in norm }
         val wantsMemory = MEMORY_SIGNALS.any { it in norm } || entityHits.isNotEmpty()
         val wantsHistory = HISTORY_SIGNALS.any { it in norm }
-        val wantsT3 = chatBoundToT3 || T3_SIGNALS.any { it in norm }
+        val t3NameHit = knownT3Names.any { n -> n.isNotBlank() && ArabicNormalizer.normalizeText(n) in norm }
+        val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
@@ -122,7 +132,13 @@ class TopicHashCache(private val maxTurnsValid: Int = 3) {
         normalized.split(' ').filter { it.length > 3 }.sorted().distinct().take(6).joinToString("|")
 }
 
-/** Computes the minimal tool-scope set for a turn to keep prompt schemas small & cacheable (T-R1-ORCH-02). */
+/**
+ * Computes the minimal tool-scope set for a turn to keep prompt schemas small & cacheable (T-R1-ORCH-02,
+ * memory plan §6 "Tool subsetting"): the base and memory tools always; web tools when web is enabled; T3 tools
+ * when T3 is mentioned or the chat is bound and a machine is paired; MCP tools when a server is in scope; calendar
+ * tools when the plan asks for the calendar. R1 has no per-space server assignment, so every enabled MCP server is
+ * in scope.
+ */
 object ToolSubsetter {
     fun scopesFor(
         plan: RetrievalPlan,
@@ -132,10 +148,10 @@ object ToolSubsetter {
     ): Set<ToolScope> = buildSet {
         add(ToolScope.BASE)
         add(ToolScope.MEMORY)
-        if (webEnabledInSpace && plan.enableWeb) add(ToolScope.WEB)
+        if (webEnabledInSpace) add(ToolScope.WEB)
         if (plan.enableCalendar) add(ToolScope.CALENDAR)
         if (hasT3Machines && plan.t3Machines.isNotEmpty()) add(ToolScope.T3)
-        if (hasMcpServers && plan.mcpServers.isNotEmpty()) add(ToolScope.MCP)
+        if (hasMcpServers) add(ToolScope.MCP)
     }
 }
 
@@ -171,6 +187,8 @@ class ContextPlanner(
     private val dialects: DialectRegistry,
     private val topicCache: TopicHashCache = TopicHashCache(),
     private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
+    /** Records each planner call's token usage, so planning is counted like the turn it serves. */
+    private val usageSink: BackgroundUsageSink? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -231,14 +249,17 @@ class ContextPlanner(
         val out = StringBuilder()
         var failureDetail: String? = null
         var stopReason: StopReason? = null
+        var usage: TokenUsage? = null
         port.stream(req).collect { ev ->
             when (ev) {
                 is InferenceEvent.TextDelta -> out.append(ev.text)
                 is InferenceEvent.Failed -> failureDetail = ev.error.detail
                 is InferenceEvent.Completed -> stopReason = ev.stopReason
+                is InferenceEvent.Usage -> usage = ev.usage
                 else -> Unit
             }
         }
+        usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId))
         if (failureDetail != null) {
             recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.STREAM_FAILED, failureDetail)
             return fallback
@@ -263,6 +284,7 @@ class ContextPlanner(
     }
 
     companion object {
+        const val PLANNER_PURPOSE: String = "context_planner"
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
 

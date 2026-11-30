@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Workflow policy
         run: python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
-      - name: UI flow schema (ui-test-actions v4.4.3 replay rules)
+      - name: UI flow schema (ui-test-actions v4.4.4 replay rules)
         run: python3 testing/ci/check-ui-flows.py --self-test && python3 testing/ci/check-ui-flows.py
       - name: actionlint
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12

@@ -28,8 +28,9 @@ class LocalBackupVaultTest {
 
     @Test fun exportForgetAndRestoreRoundTripWhileAWrongPassphraseChangesNothing() = runTest {
         val app = isolatedKira(testPlatform(directory, InMemorySecretStore()))
+        val backupApp = KiraAppController(app.koin, backgroundScope)
         try {
-            val rt = assertNotNull(KiraAppController(app.koin, backgroundScope).start())
+            val rt = assertNotNull(backupApp.start())
             val sid = SpaceId(rt.store.spaces.list().first().id)
             val memory = rt.store.memories.create(
                 spaceId = sid.value,
@@ -71,7 +72,7 @@ class LocalBackupVaultTest {
             // Restoring again is idempotent.
             assertEquals(0, assertIs<Outcome.Success<RestoreReport>>(vault.restore("correct horse battery")).value.memoriesRestored)
         } finally {
-            app.koin.get<StoreSession>().close()
+            backupApp.shutdown()
         }
     }
 }

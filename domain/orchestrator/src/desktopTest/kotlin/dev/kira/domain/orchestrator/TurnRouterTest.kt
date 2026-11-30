@@ -1,0 +1,150 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKeyProvider
+import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.providers.AccountRepository
+import dev.kira.domain.providers.AuthKind
+import dev.kira.domain.providers.CatalogService
+import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.EmbedRequest
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.RouteRepository
+import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.StopReason
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.runTest
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Each turn's retrieval and tools come from one T0/T1 decision (T-R1-ORCH-02, AT-ORCH-01, memory plan §5–6).
+ * Before this the app offered every turn only the base and memory tools, whatever was paired or enabled.
+ */
+class TurnRouterTest {
+    private val space = SpaceId("s1")
+    private val chat = ChatId("c1")
+
+    private class PlannerPort(private val reply: List<InferenceEvent>) : InferencePort {
+        override val dialect = Dialect.OPENAI_RESPONSES
+        var calls = 0
+        override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+        override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+            calls++
+            reply.forEach { emit(it) }
+        }
+        override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+    }
+
+    /** A planner on a Fast route whose every call answers [reply]. */
+    private fun withPlanner(reply: List<InferenceEvent>, block: suspend (ContextPlanner, PlannerPort) -> Unit) = runTest {
+        val dir = Files.createTempDirectory("kira-turn-router").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(account.id, "gpt-4.1-mini", "Fast", ModelRole.FAST)
+            val port = PlannerPort(reply)
+            val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = KiraClock.System))
+            block(ContextPlanner(selector, DialectRegistry(listOf(port))), port)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun plannerAnswer(json: String) = listOf(InferenceEvent.TextDelta(json), InferenceEvent.Completed(StopReason.END_TURN))
+
+    @Test fun smallTalkRetrievesNothingCallsNoPlannerAndOffersTheBaseTools() = withPlanner(plannerAnswer("{}")) { planner, port ->
+        val router = TurnRouter(planner = planner)
+
+        assertFalse(router.decide(space, chat, "hi there!").memory)
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, "hi there!"))
+        assertEquals(0, port.calls, "small talk skips the planner (AT-ORCH-01)")
+    }
+
+    @Test fun thePlannersPlanDecidesRetrievalAndToolsWithOneCall() = withPlanner(
+        plannerAnswer(
+            """{"retrieveMemory":true,"retrieveHistory":false,"memoryQueries":["coffee order"],"historyQueries":[],""" +
+                """"t3Machines":[],"mcpServers":[],"enableWeb":false,"enableCalendar":true}""",
+        ),
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val text = "Could you book a coffee with Sara sometime around my usual order and slot?"
+
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory)
+        assertEquals(listOf("coffee order"), decision.queries)
+        assertTrue(ToolScope.CALENDAR in router.scopesFor(space, chat, text))
+        assertEquals(1, port.calls, "the orchestrator reuses the plan the engine asked for")
+    }
+
+    @Test fun aFailedPlannerFallsBackToTheHeuristicPlan() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val text = "What did I tell you about my favourite coffee drink last time we spoke?"
+
+        val decision = router.decide(space, chat, text)
+        assertEquals(1, port.calls)
+        assertTrue(decision.memory, "a personal question still retrieves memories")
+        assertEquals(listOf(text), decision.queries)
+    }
+
+    @Test fun aSpaceWithThePlannerOffUsesTheHeuristicsOnly() = withPlanner(plannerAnswer("{}")) { planner, port ->
+        val router = TurnRouter(planner = planner, plannerEnabled = { false })
+
+        assertTrue(router.decide(space, chat, "What do I usually order when we go out for coffee together?").memory)
+        assertEquals(0, port.calls)
+    }
+
+    @Test fun t3ToolsNeedAPairedMachineAndAMentionOrItsName() = runTest {
+        val paired = TurnRouter(hasT3Machines = { true }, knownT3Names = { setOf("studio-mac") })
+        val unpaired = TurnRouter(hasT3Machines = { false })
+
+        assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "Which agent threads are still running?"))
+        assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "how is studio-mac doing"))
+        assertFalse(ToolScope.T3 in paired.scopesFor(space, chat, "Write me a haiku about autumn"))
+        assertFalse(ToolScope.T3 in unpaired.scopesFor(space, chat, "Which agent threads are still running?"))
+    }
+
+    @Test fun enabledMcpServersAndWebAreInScopeForEveryTurn() = runTest {
+        assertTrue(ToolScope.MCP in TurnRouter(hasMcpServers = { true }).scopesFor(space, chat, "hello"))
+        assertFalse(ToolScope.MCP in TurnRouter(hasMcpServers = { false }).scopesFor(space, chat, "hello"))
+        assertFalse(ToolScope.WEB in TurnRouter(webEnabled = { false }).scopesFor(space, chat, "hello"))
+    }
+
+    @Test fun namingAKnownSubjectRetrievesItsMemories() = runTest {
+        val router = TurnRouter(knownEntities = { setOf("lisbon trip") })
+
+        assertTrue(router.decide(space, chat, "Any tips for the Lisbon trip?").memory)
+        assertFalse(router.decide(space, chat, "Any tips for Rome?").memory)
+    }
+
+    @Test fun commandsAndMathRetrieveNothing() = runTest {
+        val router = TurnRouter(knownEntities = { setOf("lisbon trip") })
+
+        assertFalse(router.decide(space, chat, "/search lisbon trip").memory)
+        assertFalse(router.decide(space, chat, "12 * 7").memory)
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, "12 * 7"))
+    }
+}

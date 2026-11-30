@@ -1,0 +1,165 @@
+package dev.kira.core.database
+
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import java.sql.DriverManager
+import java.util.Collections
+import java.util.Properties
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.random.Random
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * The desktop driver opens a connection per thread ([KiraJdbcSqliteDriver]). These tests hold it to what that
+ * needs: a write waits for another connection's write lock instead of failing with `SQLITE_BUSY` (seen on CI
+ * while the app seeded data), every connection is durable and waits for locks, and a closed store stays closed.
+ */
+class JvmStoreConnectionsTest {
+    private val directory = Files.createTempDirectory("kira-store-connections").toFile().apply { deleteOnExit() }
+    private val factory = JvmEncryptedDriverFactory(directory)
+    private val key = StoreKey(Random.nextBytes(StoreKey.SIZE))
+    private val name = "connections.db"
+    private var nowMillis = 1_800_000_000_000L
+
+    private fun open(): KiraStore = runBlocking {
+        val keys = storeKeySource { StoreKeyResult.Ready(StoreKey(key.bytes()), created = false) }
+        val opener = KiraStoreOpener(factory, keys, appVersion = "test", name = name, clock = { nowMillis++ })
+        assertIs<StoreOpenResult.Opened>(opener.open()).store
+    }
+
+    @AfterTest fun cleanUp() {
+        factory.delete(name)
+    }
+
+    @Test fun aWriteThatReadsFirstWaitsForAnotherConnectionsWriteLock() {
+        val store = open()
+        try {
+            val locked = CountDownLatch(1)
+            val holder = thread(name = "lock-holder") {
+                val properties = Properties().apply {
+                    setProperty("cipher", "sqlcipher")
+                    setProperty("legacy", "4")
+                    setProperty("key", key.rawKeyLiteral())
+                }
+                DriverManager.getConnection("jdbc:sqlite:${factory.path(name)}", properties).use { connection ->
+                    connection.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+                    locked.countDown()
+                    Thread.sleep(HOLD_MILLIS)
+                    connection.createStatement().use { it.execute("COMMIT") }
+                }
+            }
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "the other connection took the write lock")
+
+            // Read, then write, in one transaction: the shape of most repository writes (attachPart, for one).
+            val started = System.nanoTime()
+            store.write {
+                assertNull(db.settingsQueries.getSetting("after.lock").executeAsOneOrNull())
+                db.settingsQueries.putSetting("after.lock", "written", now)
+            }
+            val waitedMillis = (System.nanoTime() - started) / 1_000_000
+            holder.join()
+
+            assertEquals("written", store.settings.get("after.lock"))
+            assertTrue(waitedMillis >= HOLD_MILLIS / 2, "the write waited for the lock (waited $waitedMillis ms)")
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test fun concurrentWritersAndReadersAllSucceed() {
+        val store = open()
+        try {
+            val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+            val writersDone = CountDownLatch(WRITERS)
+            val writers = (0 until WRITERS).map { w ->
+                thread(name = "writer-$w") {
+                    try {
+                        repeat(WRITES_EACH) { i ->
+                            store.write {
+                                val previous = db.settingsQueries.getSetting("w$w.last").executeAsOneOrNull()
+                                db.settingsQueries.putSetting("w$w.i$i", previous.orEmpty(), now)
+                                db.settingsQueries.putSetting("w$w.last", "$i", now)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        failures += t
+                    } finally {
+                        writersDone.countDown()
+                    }
+                }
+            }
+            val readers = (0 until READERS).map { r ->
+                thread(name = "reader-$r") {
+                    try {
+                        while (writersDone.count > 0) {
+                            store.settings.listAll()
+                            store.read { store.settings.get("w0.last") }
+                        }
+                    } catch (t: Throwable) {
+                        failures += t
+                    }
+                }
+            }
+            (writers + readers).forEach { it.join(60_000) }
+
+            if (failures.isNotEmpty()) fail("${failures.size} failure(s), first: ${failures.first()}")
+            for (w in 0 until WRITERS) {
+                assertEquals("${WRITES_EACH - 1}", store.settings.get("w$w.last"))
+                assertEquals("${WRITES_EACH - 2}", store.settings.get("w$w.i${WRITES_EACH - 1}"))
+            }
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test fun everyConnectionIsDurableAndWaitsForLocks() {
+        val store = open()
+        try {
+            // Each thread has its own connection; ask from a thread the store has not used.
+            var synchronous: String? = null
+            var busyTimeout: String? = null
+            thread {
+                synchronous = store.rawDriver().queryString("PRAGMA synchronous")
+                busyTimeout = store.rawDriver().queryString("PRAGMA busy_timeout")
+            }.join()
+            assertEquals("2", synchronous, "synchronous=FULL")
+            assertEquals(JvmEncryptedDriverFactory.BUSY_TIMEOUT_MILLIS.toString(), busyTimeout)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test fun aClosedStoreRefusesReadsAndWrites() {
+        val store = open()
+        store.settings.put("before.close", "kept")
+        store.close()
+
+        val write = assertFailsWith<IllegalStateException> { store.settings.put("after.close", "lost") }
+        assertEquals(KiraJdbcSqliteDriver.CLOSED, write.message)
+        assertFailsWith<IllegalStateException> { store.settings.get("before.close") }
+
+        val reopened = open()
+        try {
+            assertEquals("kept", reopened.settings.get("before.close"))
+            assertNull(reopened.settings.get("after.close"), "nothing was written after close")
+        } finally {
+            reopened.close()
+        }
+    }
+
+    private companion object {
+        const val HOLD_MILLIS = 800L
+        const val WRITERS = 6
+        const val WRITES_EACH = 60
+        const val READERS = 3
+    }
+}

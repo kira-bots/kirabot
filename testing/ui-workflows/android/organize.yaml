@@ -511,6 +511,16 @@
       }
     },
     {
+      "summary": "Let the sheet finish shrinking after the delete, so the Archive button has stopped moving.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
       "summary": "Archive the open chat; the sheet closes.",
       "action": {
         "selector": {

@@ -14,4 +14,4 @@
 - **Microphone:** Used only while recording a voice message or during an active live voice session (with a visible live indicator).
 - **Notifications & Exact Alarms:** Used only for user-created reminders and watched T3 milestones; lock-screen previews are redacted by default.
 - **Calendar (Read-Only):** Optional, requested in context to populate the Today card and `calendar_read`.
-- **Biometrics:** Optional app lock (`AppLockController`).
+- **Biometrics and device credential:** Optional app lock (T-R1-SEC-02). When it is on, the store key is sealed by the platform (Android Keystore key that needs user authentication, unlocked by `BiometricPrompt` with the PIN/pattern/password fallback; iOS Keychain item with user-presence access control) and released only after the user authenticates. Kira never sees fingerprint or face data, only the platform's yes or no. Removing the device's screen lock makes the sealed key unreadable, so Settings warns to keep a backup. Desktop builds do not offer app lock.

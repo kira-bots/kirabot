@@ -2,6 +2,7 @@ package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.SearchQuery
+import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
 import dev.kira.core.database.toModel
 import dev.kira.core.logging.LogLevel
@@ -16,6 +17,8 @@ import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.map
 import dev.kira.core.secrets.SecretRef
+import dev.kira.core.secrets.UserAuthAvailability
+import dev.kira.core.secrets.UserAuthResult
 import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
@@ -35,6 +38,7 @@ import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
+import dev.kira.ui.designsystem.security.BiometricAuthenticator
 import dev.kira.ui.inbox.InboxItemUi
 import dev.kira.ui.inbox.InboxScreenState
 import dev.kira.ui.inbox.ReminderUi
@@ -49,6 +53,8 @@ import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
+import dev.kira.ui.settings.AppLockFailure
+import dev.kira.ui.settings.AppLockSupport
 import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.EgressRowUi
 import dev.kira.ui.settings.MIN_BACKUP_PASSPHRASE
@@ -80,6 +86,8 @@ import kotlin.time.Instant
 data class KiraUiSnapshot(
     val ready: Boolean = false,
     val locked: Boolean = false,
+    /** The last unlock attempt could not verify the user (a cancelled prompt is not a failure). */
+    val unlockFailed: Boolean = false,
     val darkTheme: Boolean = true,
     val language: KiraLanguage = KiraLanguage.EN,
     val chat: ChatScreenState = ChatScreenState(),
@@ -99,6 +107,9 @@ data class KiraUiSnapshot(
     /** The open chat's organize state and the archived and trashed chats of the space (C-04, C-11). */
     val chatOrganize: ChatOrganizeUi = ChatOrganizeUi(),
 )
+
+/** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
+private const val LOCK_TIMEOUT_MILLIS = 60_000L
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -142,6 +153,10 @@ class KiraAppController(
     suspend fun start(seedPopulated: Boolean = false): KiraRuntime? =
         startMutex.withLock { startLocked(seedPopulated) }
 
+    /** Shows the user-presence prompt and, once the user is verified, opens the locked store (AT-SEC-18). */
+    private suspend fun startUnlocking(reason: String): KiraRuntime? =
+        startMutex.withLock { startLocked(seedRequested, unlockReason = reason) }
+
     /** Retries opening the store, for the Retry action on the store banner. */
     fun retryStart(): Job = scope.launch { start(seedRequested) }
 
@@ -153,22 +168,50 @@ class KiraAppController(
         if (runtime == null && _ui.value.storeIssue != null) retryStart()
     }
 
-    private suspend fun startLocked(seedPopulated: Boolean): KiraRuntime? {
+    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02). */
+    fun onAppBackgrounded() {
+        appLock?.onBackground()
+    }
+
+    /** The app came back: locks again when it stayed in the background past the timeout. */
+    fun onAppForegrounded() {
+        appLock?.onForeground()
+    }
+
+    private fun lockAuthenticator(): BiometricAuthenticator {
+        val keyLock = koin.get<StoreKeyLock>()
+        return BiometricAuthenticator { reason ->
+            val result = keyLock.authenticate(reason)
+            _ui.update { it.copy(unlockFailed = result is UserAuthResult.Failed || result is UserAuthResult.Invalidated) }
+            result is UserAuthResult.Success
+        }
+    }
+
+    private suspend fun startLocked(seedPopulated: Boolean, unlockReason: String? = null): KiraRuntime? {
         if (seedPopulated) seedRequested = true
         runtime?.let {
             if (seedPopulated) seedPopulatedWorkspace()
             return it
         }
         val session = koin.get<StoreSession>()
-        val opened = session.open()
+        val opened = if (unlockReason != null) session.unlock(unlockReason) else session.open()
+        if (opened is StoreSession.State.Locked) {
+            // App lock is on: the store key stays sealed until the user authenticates on the lock screen.
+            val failure = opened.failure
+            if (failure != null) {
+                koin.getOrNull<LogRingBuffer>()?.log(LogLevel.INFO, "store", "unlock not completed: cancelled=${failure.cancelled}")
+            }
+            _ui.update { it.copy(locked = true, unlockFailed = failure != null && !failure.cancelled, storeIssue = null) }
+            return null
+        }
         if (opened !is StoreSession.State.Ready) {
             val issue = StoreIssue.from(opened) ?: StoreIssue.FAILED
             koin.getOrNull<LogRingBuffer>()?.log(LogLevel.WARN, "store", "open failed: ${StoreIssue.diagnostic(opened)}")
             _ui.update { it.copy(storeIssue = issue, chat = it.chat.copy(issue = issue.chatIssue())) }
             return null
         }
-        _ui.update { it.copy(storeIssue = null) }
-        val rt = KiraRuntime.create(koin, opened.data.store, scope)
+        _ui.update { it.copy(storeIssue = null, unlockFailed = false) }
+        val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope)
         runtime = rt
         rt.startup()
         val picker = ChatModelPicker(
@@ -180,10 +223,11 @@ class KiraAppController(
         modelPicker = picker
         scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
-        val lockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
+        val lockEnabled = koin.get<StoreKeyLock>().isOn()
         val dark = rt.store.settings.get("ui.theme.dark")?.toBooleanStrictOrNull() ?: true
         val lang = if (rt.store.settings.get("ui.language") == "ar") KiraLanguage.AR else KiraLanguage.EN
-        val lock = AppLockController(enabled = lockEnabled, timeoutMillis = 60_000L, nowMillis = rt.clock::nowMillis)
+        // With app lock on, the store opened only because the user just authenticated, so this launch starts unlocked.
+        val lock = AppLockController(enabled = lockEnabled, timeoutMillis = LOCK_TIMEOUT_MILLIS, nowMillis = rt.clock::nowMillis, startLocked = false)
         appLock = lock
 
         val spaces = rt.store.spaces.list()
@@ -213,9 +257,7 @@ class KiraAppController(
         scope.launch {
             rt.store.changes.collect { refreshAll() }
         }
-        scope.launch {
-            lock.locked.collect { isLocked -> _ui.update { it.copy(locked = isLocked) } }
-        }
+        observeLock(lock)
         return rt
     }
 
@@ -503,11 +545,25 @@ class KiraAppController(
         }
     }
 
-    /** Unlocks the app lock gate using the platform [BiometricAuthenticator]. */
-    fun unlockApp(reason: String) {
-        val rt = runtime ?: return
-        val lock = appLock ?: return
-        scope.launch { lock.unlock(rt.biometricAuthenticator, reason) }
+    private var lockObserver: Job? = null
+
+    private fun observeLock(lock: AppLockController) {
+        lockObserver?.cancel()
+        lockObserver = scope.launch {
+            lock.locked.collect { isLocked -> _ui.update { it.copy(locked = isLocked) } }
+        }
+    }
+
+    /**
+     * The lock screen's Unlock action. At launch with app lock on, the store itself is sealed: the prompt releases its
+     * key and the store opens. After a background timeout the store is already open and the prompt only lifts the gate.
+     */
+    fun unlockApp(reason: String): Job = scope.launch {
+        if (runtime == null) {
+            startUnlocking(reason)
+        } else {
+            appLock?.unlock(lockAuthenticator(), reason)
+        }
     }
 
     fun selectSpace(spaceName: String) {
@@ -925,11 +981,33 @@ class KiraAppController(
         _ui.update { it.copy(language = language) }
     }
 
-    fun setAppLockEnabled(enabled: Boolean) {
-        val rt = runtime ?: return
-        rt.store.settings.put("app_lock.enabled", enabled.toString())
-        appLock = AppLockController(enabled = enabled, timeoutMillis = 60_000L, nowMillis = rt.clock::nowMillis)
-        _ui.update { it.copy(settings = it.settings.copy(appLockEnabled = enabled)) }
+    /**
+     * Turns app lock on or off (T-R1-SEC-02, AT-SEC-18). Either way the user authenticates first. Turning it on moves the
+     * store key into the user-presence vault, so the next launch cannot open the store without the user.
+     */
+    fun setAppLockEnabled(enabled: Boolean, reason: String): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val keyLock = koin.get<StoreKeyLock>()
+        val result = if (enabled) keyLock.turnOn(reason) else keyLock.turnOff(reason)
+        val on = keyLock.isOn()
+        val status = when (result) {
+            is UserAuthResult.Success -> SettingsStatus.AppLockChanged(on)
+            UserAuthResult.Cancelled -> SettingsStatus.AppLockUnchanged(AppLockFailure.CANCELLED)
+            is UserAuthResult.Failed, UserAuthResult.Invalidated -> SettingsStatus.AppLockUnchanged(
+                if (enabled && keyLock.availability() == UserAuthAvailability.NO_DEVICE_CREDENTIAL) {
+                    AppLockFailure.NEEDS_SCREEN_LOCK
+                } else {
+                    AppLockFailure.NOT_VERIFIED
+                },
+            )
+        }
+        if (result is UserAuthResult.Failed) {
+            koin.getOrNull<LogRingBuffer>()?.log(LogLevel.WARN, "applock", "switch to $enabled not completed: ${result.reason}")
+        }
+        val lock = AppLockController(enabled = on, timeoutMillis = LOCK_TIMEOUT_MILLIS, nowMillis = rt.clock::nowMillis, startLocked = false)
+        appLock = lock
+        observeLock(lock)
+        _ui.update { it.copy(settings = it.settings.copy(appLockEnabled = on, status = status)) }
     }
 
     fun setQuietHoursEnabled(enabled: Boolean) {
@@ -1170,7 +1248,13 @@ class KiraAppController(
 
         val today = rt.todayBuilder.build(sid)
         val quietPolicy = QuietHoursPolicy.loadFrom(rt.store)
-        val appLockEnabled = rt.store.settings.get("app_lock.enabled")?.toBooleanStrictOrNull() ?: false
+        val keyLock = koin.get<StoreKeyLock>()
+        val appLockEnabled = keyLock.isOn()
+        val appLockSupport = when (keyLock.availability()) {
+            UserAuthAvailability.AVAILABLE -> AppLockSupport.AVAILABLE
+            UserAuthAvailability.NO_DEVICE_CREDENTIAL -> AppLockSupport.NEEDS_SCREEN_LOCK
+            UserAuthAvailability.UNSUPPORTED -> AppLockSupport.UNSUPPORTED
+        }
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
@@ -1225,6 +1309,7 @@ class KiraAppController(
                     activeModel = activeRouteLabel,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,
+                    appLockSupport = appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
                     egressLog = egressRows,
                     backupAvailable = rt.backupVault.hasBackup(),

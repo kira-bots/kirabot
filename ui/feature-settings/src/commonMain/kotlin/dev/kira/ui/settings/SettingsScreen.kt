@@ -45,6 +45,8 @@ import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.app_lock
+import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
+import dev.kira.ui.designsystem.resources.app_lock_warning
 import dev.kira.ui.designsystem.resources.create_a_redacted_troubleshooting_report_wit
 import dev.kira.ui.designsystem.resources.dark_appearance
 import dev.kira.ui.designsystem.resources.export_an_encrypted_snapshot_of_your
@@ -87,13 +89,34 @@ sealed interface SettingsStatus {
     data class BackupRestored(val chats: Int, val memories: Int, val notes: Int, val quarantined: Int) : SettingsStatus
 
     data class BackupFailed(val reason: BackupFailure) : SettingsStatus
+
+    /** App lock was switched; [on] is the new state. */
+    data class AppLockChanged(val on: Boolean) : SettingsStatus
+
+    /** App lock was left as it was. */
+    data class AppLockUnchanged(val reason: AppLockFailure) : SettingsStatus
 }
+
+/** Whether this device can offer app lock (T-R1-SEC-02). */
+enum class AppLockSupport {
+    AVAILABLE,
+
+    /** The platform supports it, but the device has no screen lock. The switch is shown disabled with a hint. */
+    NEEDS_SCREEN_LOCK,
+
+    /** No user-authentication prompt on this platform build. The switch is not shown. */
+    UNSUPPORTED,
+}
+
+/** Why an app lock change did not happen. */
+enum class AppLockFailure { CANCELLED, NOT_VERIFIED, NEEDS_SCREEN_LOCK }
 
 @Immutable
 data class SettingsScreenState(
     val appVersion: String = "1.0.0-rc.2",
     val darkTheme: Boolean = true,
     val appLockEnabled: Boolean = false,
+    val appLockSupport: AppLockSupport = AppLockSupport.UNSUPPORTED,
     val quietHoursEnabled: Boolean = false,
     val egressLog: List<EgressRowUi> = emptyList(),
     val status: SettingsStatus? = null,
@@ -195,14 +218,29 @@ fun SettingsScreen(
                             onCheckedChange = onToggleDarkTheme,
                             testTag = "settings.dark",
                         )
-                        KiraDivider()
-                        SettingsToggleRow(
-                            title = stringResource(Res.string.app_lock),
-                            subtitle = stringResource(Res.string.require_biometric_or_device_unlock_when),
-                            checked = state.appLockEnabled,
-                            onCheckedChange = onToggleAppLock,
-                            testTag = "settings.applock",
-                        )
+                        // A lock that is on stays visible so it can always be turned off.
+                        if (state.appLockSupport != AppLockSupport.UNSUPPORTED || state.appLockEnabled) {
+                            KiraDivider()
+                            val needsScreenLock = state.appLockSupport == AppLockSupport.NEEDS_SCREEN_LOCK && !state.appLockEnabled
+                            SettingsToggleRow(
+                                title = stringResource(Res.string.app_lock),
+                                subtitle = stringResource(
+                                    if (needsScreenLock) Res.string.app_lock_needs_screen_lock else Res.string.require_biometric_or_device_unlock_when,
+                                ),
+                                checked = state.appLockEnabled,
+                                onCheckedChange = onToggleAppLock,
+                                testTag = "settings.applock",
+                                enabled = !needsScreenLock,
+                            )
+                            if (state.appLockEnabled) {
+                                Text(
+                                    text = stringResource(Res.string.app_lock_warning),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.testTag("settings.applock.warning"),
+                                )
+                            }
+                        }
                         KiraDivider()
                         SettingsToggleRow(
                             title = stringResource(Res.string.quiet_hours),
@@ -354,6 +392,7 @@ private fun SettingsToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -375,6 +414,6 @@ private fun SettingsToggleRow(
                 color = Kira.colors.onSurfaceVariant,
             )
         }
-        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag), label = title)
+        KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag), enabled = enabled, label = title)
     }
 }

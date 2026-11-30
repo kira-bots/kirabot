@@ -27,6 +27,11 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.app_lock_cancelled
+import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
+import dev.kira.ui.designsystem.resources.app_lock_not_verified
+import dev.kira.ui.designsystem.resources.app_lock_turned_off
+import dev.kira.ui.designsystem.resources.app_lock_turned_on
 import dev.kira.ui.designsystem.resources.backup_export
 import dev.kira.ui.designsystem.resources.backup_passphrase_hint
 import dev.kira.ui.designsystem.resources.backup_restore
@@ -77,6 +82,15 @@ internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Mod
                 BackupFailure.WRONG_PASSPHRASE -> Res.string.settings_backup_wrong_passphrase
                 BackupFailure.NO_BACKUP -> Res.string.settings_backup_none
                 BackupFailure.FAILED -> Res.string.settings_backup_failed
+            },
+        ) to KiraPillTone.DANGER
+        is SettingsStatus.AppLockChanged ->
+            stringResource(if (status.on) Res.string.app_lock_turned_on else Res.string.app_lock_turned_off) to KiraPillTone.SUCCESS
+        is SettingsStatus.AppLockUnchanged -> stringResource(
+            when (status.reason) {
+                AppLockFailure.CANCELLED -> Res.string.app_lock_cancelled
+                AppLockFailure.NOT_VERIFIED -> Res.string.app_lock_not_verified
+                AppLockFailure.NEEDS_SCREEN_LOCK -> Res.string.app_lock_needs_screen_lock
             },
         ) to KiraPillTone.DANGER
     }

@@ -1,11 +1,13 @@
 package dev.kira.app
 
 import dev.kira.app.di.PlatformServices
+import dev.kira.core.common.KiraClock
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.secrets.SecretStore
+import dev.kira.core.secrets.UserPresenceVault
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarPort
@@ -20,7 +22,12 @@ import kotlinx.coroutines.flow.emptyFlow
 import java.io.File
 
 /** Real encrypted JVM store in [directory] with inert OS adapters, for app-level tests. */
-fun testPlatform(directory: File, secrets: SecretStore) = PlatformServices(
+fun testPlatform(
+    directory: File,
+    secrets: SecretStore,
+    userPresence: UserPresenceVault = UserPresenceVault.Unsupported,
+    clock: KiraClock = KiraClock.System,
+) = PlatformServices(
     driverFactory = JvmEncryptedDriverFactory(directory),
     secrets = secrets,
     blobs = FileBlobStorage(File(directory, "blobs")),
@@ -46,5 +53,7 @@ fun testPlatform(directory: File, secrets: SecretStore) = PlatformServices(
         override fun stopPlaybackNow() {}
         override fun stopCapture() {}
     },
+    userPresence = userPresence,
+    clock = clock,
     appVersion = "test",
 )

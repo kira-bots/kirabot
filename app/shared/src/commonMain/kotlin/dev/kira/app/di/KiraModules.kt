@@ -8,8 +8,9 @@ import dev.kira.core.database.BlobStorage
 import dev.kira.core.database.EncryptedDriverFactory
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.KiraStoreOpener
+import dev.kira.core.database.StoreKey
+import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreKeyProvider
-import dev.kira.core.database.StoreKeyResult
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
 import dev.kira.core.logging.LogRingBuffer
@@ -25,6 +26,7 @@ import dev.kira.core.net.InMemoryEgressLog
 import dev.kira.core.net.Origin
 import dev.kira.core.net.UrlReader
 import dev.kira.core.secrets.SecretStore
+import dev.kira.core.secrets.UserPresenceVault
 import dev.kira.domain.backup.BackupService
 import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
@@ -90,7 +92,6 @@ import dev.kira.providers.openai.OpenAiRealtimeSecrets
 import dev.kira.providers.openai.OpenAiResponsesAdapter
 import dev.kira.providers.openai.OpenAiTranscription
 import dev.kira.providers.openaicompat.OpenAiCompatAdapter
-import dev.kira.ui.designsystem.security.BiometricAuthenticator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -123,7 +124,11 @@ class PlatformServices(
     val audio: AudioIOPort,
     val appVersion: String,
     val shareIntake: ShareIntakeBridge = ShareIntakeBridge(),
-    val biometricAuthenticator: BiometricAuthenticator = BiometricAuthenticator { true },
+    /**
+     * Biometric or device-credential prompt with a hardware-bound vault for the store key (T-R1-SEC-02). Hosts without
+     * one keep [UserPresenceVault.Unsupported], which never reports a successful authentication, so app lock is hidden.
+     */
+    val userPresence: UserPresenceVault = UserPresenceVault.Unsupported,
     val clock: KiraClock = KiraClock.System,
     val catalogPublicKey: ByteArray? = null,
 )
@@ -177,7 +182,6 @@ class KiraRuntime(
     val audio: AudioIOPort,
     val backgroundScheduler: BackgroundSchedulerPort,
     val shareIntake: ShareIntakeBridge,
-    val biometricAuthenticator: BiometricAuthenticator,
     val blobs: BlobStorage,
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
@@ -211,7 +215,12 @@ class KiraRuntime(
         private val json = Json { ignoreUnknownKeys = true }
 
         @OptIn(ExperimentalEncodingApi::class)
-        suspend fun create(koin: Koin, store: KiraStore, scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)): KiraRuntime {
+        suspend fun create(
+            koin: Koin,
+            store: KiraStore,
+            masterKey: StoreKey,
+            scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        ): KiraRuntime {
             val platform = koin.get<PlatformServices>()
             val clock = koin.get<KiraClock>()
             val policy = koin.get<DestinationPolicy>()
@@ -373,7 +382,6 @@ class KiraRuntime(
                 retriever = hybridRetriever,
             )
 
-            val masterKey = (koin.get<StoreKeySource>().obtain(storeFileExists = true) as StoreKeyResult.Ready).key
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
             val voiceToolBridge = VoiceToolBridge(toolRegistry, effectBroker.proposer, taintTracker)
@@ -429,7 +437,6 @@ class KiraRuntime(
                 audio = platform.audio,
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
-                biometricAuthenticator = platform.biometricAuthenticator,
                 blobs = platform.blobs,
             )
         }
@@ -449,11 +456,12 @@ fun foundationModule(platform: PlatformServices): Module = module {
     single { platform.calendar }
     single { platform.audio }
     single { platform.shareIntake }
-    single { platform.biometricAuthenticator }
+    single { platform.userPresence }
     single { DestinationPolicy() }
     single { LogRingBuffer() }
     single { InMemoryEgressLog() }
-    single<StoreKeySource> { StoreKeyProvider(get()) }
+    single<StoreKeySource> { StoreKeyProvider(get(), platform.userPresence) }
+    single { StoreKeyLock(get(), platform.userPresence) }
     single {
         KiraStoreOpener(
             factory = get(),

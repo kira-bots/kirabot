@@ -16,6 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
@@ -30,21 +33,26 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.jetbrains.compose.resources.stringResource
 
-/** Platform biometric / device-credential authenticator SPI (T-R1-SEC-02). */
+/**
+ * Platform biometric / device-credential authenticator SPI (T-R1-SEC-02). The app adapts the platform's user-presence
+ * vault to it; there is no default that succeeds without a real prompt.
+ */
 fun interface BiometricAuthenticator {
     suspend fun authenticate(reason: String): Boolean
 }
 
 /**
  * App lock state machine: locks on background timeout or explicit lock, gates deep links until unlocked
- * (T-R1-SEC-02, T-R1-UI-03, AT-SEC-18).
+ * (T-R1-SEC-02, T-R1-UI-03, AT-SEC-18). [startLocked] is false when the user has just authenticated to open the
+ * store, so the same launch does not ask twice.
  */
 class AppLockController(
     private val enabled: Boolean = false,
     private val timeoutMillis: Long = 60_000L,
     private val nowMillis: () -> Long = { 0L },
+    startLocked: Boolean = enabled,
 ) {
-    private val _locked = MutableStateFlow(enabled)
+    private val _locked = MutableStateFlow(enabled && startLocked)
     val locked: StateFlow<Boolean> = _locked.asStateFlow()
     private var backgroundedAt: Long? = null
 
@@ -78,6 +86,7 @@ class AppLockController(
 fun KiraLockScreen(
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
+    message: String? = null,
 ) {
     val strings = LocalKiraStrings.current
     Column(
@@ -97,6 +106,14 @@ fun KiraLockScreen(
         }
         Text(strings.lockedTitle, style = Kira.typography.display, color = Kira.colors.onSurface)
         Text(stringResource(Res.string.lock_unlock_to_continue), style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+        if (message != null) {
+            Text(
+                message,
+                style = Kira.typography.caption,
+                color = Kira.colors.danger,
+                modifier = Modifier.testTag("kira.lockscreen.message").semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         Spacer(Modifier.height(8.dp))
         KiraPrimaryPillButton(
             text = strings.unlock,

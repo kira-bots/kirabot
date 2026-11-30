@@ -54,6 +54,8 @@ enum class StoreIssue {
                 SecretStoreException.Kind.CORRUPTED -> KEY_UNREADABLE
                 SecretStoreException.Kind.PLATFORM, null -> FAILED
             }
+            // App lock is on: the lock screen asks the user, so there is no store problem to report.
+            is StoreSession.State.Locked -> null
             StoreSession.State.Closed, StoreSession.State.Opening -> FAILED
         }
 
@@ -77,7 +79,24 @@ object KiraAppEvents {
     private val resumedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val resumed: SharedFlow<Unit> = resumedEvents.asSharedFlow()
 
+    private val backgroundEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val foregroundEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** The app left the foreground (Android `onStop`, iOS did-enter-background, desktop window minimized). */
+    val background: SharedFlow<Unit> = backgroundEvents.asSharedFlow()
+
+    /** The app is visible again (Android `onStart`, iOS will-enter-foreground, desktop window restored). */
+    val foreground: SharedFlow<Unit> = foregroundEvents.asSharedFlow()
+
     fun notifyResumed() {
         resumedEvents.tryEmit(Unit)
+    }
+
+    fun notifyBackground() {
+        backgroundEvents.tryEmit(Unit)
+    }
+
+    fun notifyForeground() {
+        foregroundEvents.tryEmit(Unit)
     }
 }

@@ -25,10 +25,17 @@ class StoreSession(
 
         data object Opening : State
 
-        class Ready(val data: KiraData, val recovery: RecoveryReport, val created: Boolean) : State
+        /** [key] is the store key for deriving attachment keys; see [StoreOpenResult.Opened.key]. */
+        class Ready(val data: KiraData, val recovery: RecoveryReport, val created: Boolean, val key: StoreKey) : State
 
         /** The key is gone: offer restore from backup or an explicit reset. */
         data object KeyLost : State
+
+        /**
+         * App lock is on and the store key is sealed until the user authenticates (AT-SEC-18). [failure] holds
+         * the last unlock attempt when it did not succeed. Call [unlock].
+         */
+        data class Locked(val failure: StoreKeyResult.AuthFailed? = null) : State
 
         /** Written by a newer app version: the user must update. Nothing was changed. */
         data class NewerSchema(val found: Long, val supported: Long) : State
@@ -48,11 +55,17 @@ class StoreSession(
     private val current = MutableStateFlow<State>(State.Closed)
     val state: StateFlow<State> = current.asStateFlow()
 
-    suspend fun open(): State = mutex.withLock {
+    suspend fun open(): State = openWith(unlockReason = null)
+
+    /** Opens a locked store after showing the platform prompt with [reason]. */
+    suspend fun unlock(reason: String): State = openWith(unlockReason = reason)
+
+    private suspend fun openWith(unlockReason: String?): State = mutex.withLock {
         val now = current.value
         if (now is State.Ready) return@withLock now
         current.value = State.Opening
-        val next = withContext(dispatcher) { openStore() }
+        // The prompt runs on the caller's dispatcher (platform prompts need the main thread); file work does not.
+        val next = openStore(unlockReason)
         current.value = next
         next
     }
@@ -63,11 +76,12 @@ class StoreSession(
         current.value = State.Closed
     }
 
-    private suspend fun openStore(): State = try {
-        when (val result = opener.open()) {
+    private suspend fun openStore(unlockReason: String?): State = try {
+        when (val result = opener.open(unlockReason, dispatcher)) {
             is StoreOpenResult.Opened ->
-                State.Ready(KiraData(result.store, dispatcher), result.recovery, result.created)
+                State.Ready(KiraData(result.store, dispatcher), result.recovery, result.created, result.key)
             StoreOpenResult.KeyLost -> State.KeyLost
+            is StoreOpenResult.Locked -> State.Locked(result.failure)
             is StoreOpenResult.NewerSchema -> State.NewerSchema(result.found, result.supported)
             is StoreOpenResult.MigrationFailed -> State.MigrationFailed(result.from, result.to, result.restored)
         }

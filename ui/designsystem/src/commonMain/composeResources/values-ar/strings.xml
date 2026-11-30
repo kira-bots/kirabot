@@ -343,4 +343,13 @@
     <string name="chat_export_space_json">نسخ مساحة العمل بصيغة JSON</string>
     <string name="chat_export_space_markdown">نسخ مساحة العمل بصيغة Markdown</string>
     <string name="chat_move_to_space">نقل إلى مساحة عمل</string>
+    <string name="app_lock_needs_screen_lock">اضبط قفل شاشة (رمز PIN أو نمط أو كلمة مرور) على هذا الجهاز لاستخدام قفل التطبيق.</string>
+    <string name="app_lock_warning">تُختم بيانات كيرا بقفل شاشة هذا الجهاز. إذا أزلت قفل الشاشة فلن يمكن فتح البيانات مجدداً، لذا احتفظ بنسخة احتياطية.</string>
+    <string name="app_lock_turned_on">قفل التطبيق مفعّل. سيطلب كيرا بصمتك أو رمز فتح الجهاز.</string>
+    <string name="app_lock_turned_off">تم إيقاف قفل التطبيق.</string>
+    <string name="app_lock_cancelled">لم يتغيّر قفل التطبيق لأن التحقق أُلغي.</string>
+    <string name="app_lock_not_verified">لم يتغيّر قفل التطبيق لأن كيرا لم يتمكّن من التحقق منك.</string>
+    <string name="app_lock_on_reason">تفعيل قفل التطبيق</string>
+    <string name="app_lock_off_reason">إيقاف قفل التطبيق</string>
+    <string name="lock_not_verified">تعذّر التحقق منك. حاول مجدداً.</string>
 </resources>

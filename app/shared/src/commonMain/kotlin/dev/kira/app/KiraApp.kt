@@ -68,6 +68,8 @@ import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.active_model
 import dev.kira.ui.designsystem.resources.agents_tools
+import dev.kira.ui.designsystem.resources.app_lock_off_reason
+import dev.kira.ui.designsystem.resources.app_lock_on_reason
 import dev.kira.ui.designsystem.resources.back
 import dev.kira.ui.designsystem.resources.dark_mode
 import dev.kira.ui.designsystem.resources.encrypted_local_first_vault
@@ -76,6 +78,7 @@ import dev.kira.ui.designsystem.resources.inspector_memory_count
 import dev.kira.ui.designsystem.resources.inspector_today_count
 import dev.kira.ui.designsystem.resources.light_mode
 import dev.kira.ui.designsystem.resources.load_sample_workspace
+import dev.kira.ui.designsystem.resources.lock_not_verified
 import dev.kira.ui.designsystem.resources.lock_unlock_reason
 import dev.kira.ui.designsystem.resources.more_options
 import dev.kira.ui.designsystem.resources.needs_setup
@@ -142,6 +145,13 @@ fun KiraApp(
     LaunchedEffect(controller) {
         KiraAppEvents.resumed.collect { controller?.onAppResumed() }
     }
+    // App lock timer (T-R1-SEC-02): background and foreground transitions from the platform host.
+    LaunchedEffect(controller) {
+        KiraAppEvents.background.collect { controller?.onAppBackgrounded() }
+    }
+    LaunchedEffect(controller) {
+        KiraAppEvents.foreground.collect { controller?.onAppForegrounded() }
+    }
 
     KiraTheme(dark = ui.darkTheme) {
         ProvideKiraLocale(ui.language) {
@@ -163,7 +173,10 @@ fun KiraApp(
             when {
                 ui.locked -> {
                     val reason = stringResource(Res.string.lock_unlock_reason)
-                    KiraLockScreen(onUnlock = { controller?.unlockApp(reason) })
+                    KiraLockScreen(
+                        onUnlock = { controller?.unlockApp(reason) },
+                        message = if (ui.unlockFailed) stringResource(Res.string.lock_not_verified) else null,
+                    )
                 }
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = { route = KiraRoute.Chat() })
                 route is KiraRoute.Onboarding -> OnboardingScreen(
@@ -288,23 +301,27 @@ fun KiraApp(
                                         onDoneReminder = { controller?.markReminderDone(it) },
                                         onDismissInbox = { controller?.dismissInboxItem(it) },
                                     )
-                                    KiraRoute.Settings -> SettingsScreen(
-                                        state = ui.settings,
-                                        onSelectLanguage = { controller?.setLanguage(it) },
-                                        onToggleDarkTheme = { controller?.setDarkTheme(it) },
-                                        onToggleAppLock = { controller?.setAppLockEnabled(it) },
-                                        onToggleQuietHours = { controller?.setQuietHoursEnabled(it) },
-                                        onExportBackup = { controller?.exportEncryptedBackup(it) },
-                                        onRestoreBackup = { controller?.restoreEncryptedBackup(it) },
-                                        onExportDiagnostics = { controller?.exportDiagnosticsSummary() },
-                                        onOpenMcp = {
-                                            agentsSubTab = 1
-                                            route = KiraRoute.Mcp
-                                        },
-                                        onOpenGallery = { if (showGallery) route = KiraRoute.Gallery },
-                                        onSaveModel = { controller?.configureModel(it) == true },
-                                        showGallery = showGallery,
-                                    )
+                                    KiraRoute.Settings -> {
+                                        val lockOnReason = stringResource(Res.string.app_lock_on_reason)
+                                        val lockOffReason = stringResource(Res.string.app_lock_off_reason)
+                                        SettingsScreen(
+                                            state = ui.settings,
+                                            onSelectLanguage = { controller?.setLanguage(it) },
+                                            onToggleDarkTheme = { controller?.setDarkTheme(it) },
+                                            onToggleAppLock = { on -> controller?.setAppLockEnabled(on, if (on) lockOnReason else lockOffReason) },
+                                            onToggleQuietHours = { controller?.setQuietHoursEnabled(it) },
+                                            onExportBackup = { controller?.exportEncryptedBackup(it) },
+                                            onRestoreBackup = { controller?.restoreEncryptedBackup(it) },
+                                            onExportDiagnostics = { controller?.exportDiagnosticsSummary() },
+                                            onOpenMcp = {
+                                                agentsSubTab = 1
+                                                route = KiraRoute.Mcp
+                                            },
+                                            onOpenGallery = { if (showGallery) route = KiraRoute.Gallery },
+                                            onSaveModel = { controller?.configureModel(it) == true },
+                                            showGallery = showGallery,
+                                        )
+                                    }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit
                                 }
                             }

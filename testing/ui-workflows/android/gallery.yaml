@@ -329,6 +329,28 @@
       }
     },
     {
+      "summary": "Scroll one more page up: the top row (Close, RTL, Dark) wraps, and scroll_into_view stops while the RTL switch is still clipped under the status bar (run 46413936084).",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "scroll_backward",
+          "selector": {
+            "resource_id": "gallery.root"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
       "action": {
         "command": "screenshot.capture",

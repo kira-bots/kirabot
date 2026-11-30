@@ -6,7 +6,6 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.fragment.app.FragmentActivity
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.AndroidEncryptedDriverFactory
@@ -29,21 +29,25 @@ import dev.kira.platform.audio.AndroidAudioIO
 import dev.kira.platform.background.AndroidBackgroundScheduler
 import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
+import dev.kira.platform.keystore.AndroidUserPresenceVault
 import dev.kira.platform.notifications.AndroidLocalNotifier
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
+/** A [FragmentActivity] so `BiometricPrompt` can host the app-lock prompt (T-R1-SEC-02). */
+class MainActivity : FragmentActivity() {
     private var foreground by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applySystemBars(dark = true)
         super.onCreate(savedInstanceState)
+        current = WeakReference(this)
 
         val appCtx = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -60,6 +64,9 @@ class MainActivity : ComponentActivity() {
                 backgroundScheduler = AndroidBackgroundScheduler(appCtx),
                 calendar = AndroidCalendarPort(appCtx),
                 audio = AndroidAudioIO(appCtx),
+                // Koin starts once per process, so the prompt host is looked up per call: a recreated activity
+                // (rotation, process restore) replaces the old one.
+                userPresence = AndroidUserPresenceVault(appCtx, activity = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } }),
                 appVersion = appVersion,
             ),
         )
@@ -99,12 +106,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        current = WeakReference(this)
         foreground = true
+        KiraAppEvents.notifyForeground()
     }
 
     override fun onStop() {
         foreground = false
+        // A configuration change restarts the activity at once; only a real trip to the background starts the lock timer.
+        if (!isChangingConfigurations) KiraAppEvents.notifyBackground()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (current?.get() === this) current = null
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -131,5 +147,10 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
         val payloads = AndroidShareIntake.parseIntent(applicationContext, intent)
         bridge.submitAll(payloads)
+    }
+
+    private companion object {
+        /** The activity that hosts system prompts. Weak, so a destroyed activity is never kept alive. */
+        @Volatile var current: WeakReference<MainActivity>? = null
     }
 }

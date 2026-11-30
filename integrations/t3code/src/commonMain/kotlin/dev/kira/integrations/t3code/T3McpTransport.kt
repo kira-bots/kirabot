@@ -74,7 +74,7 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                         T3EnvironmentInfo(
                             environmentId = envId,
                             label = obj["label"]?.jsonPrimitive?.contentOrNull ?: envId,
-                            serverVersion = obj["version"]?.jsonPrimitive?.contentOrNull ?: "unknown",
+                            serverVersion = (obj["serverVersion"] ?: obj["version"])?.jsonPrimitive?.contentOrNull ?: "unknown",
                         ),
                     )
                 }

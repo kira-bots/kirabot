@@ -58,6 +58,9 @@ tasks.named<Test>("desktopTest") {
         "kira.chat.durability.iterations",
         providers.gradleProperty("kira.chat.durability.iterations").getOrElse("20"),
     )
+    // AT-CHAT-05 benchmark: a quick correctness run by default; integration.yml raises it to 100k messages.
+    systemProperty("kira.search.bench.messages", providers.gradleProperty("kira.search.bench.messages").getOrElse("2000"))
+    providers.gradleProperty("kira.search.bench.report").orNull?.let { systemProperty("kira.search.bench.report", it) }
 }
 
 // iOS: SQLite3MultipleCiphers is compiled from a pinned source archive and embedded through cinterop,

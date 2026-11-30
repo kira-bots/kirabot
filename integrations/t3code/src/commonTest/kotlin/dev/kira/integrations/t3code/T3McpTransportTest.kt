@@ -72,7 +72,14 @@ class T3McpTransportTest {
 
         val transport = T3McpTransport(fakeMcp)
         val env = assertIs<Outcome.Success<*>>(transport.readEnvironment(target))
-        assertEquals("approval-required", seenCalls.last().second["T3-Mode-Limit"])
+        assertEquals("approval-required/default", seenCalls.last().second["T3-Mode-Limit"])
+        // T3 parses `<runtimeMode>/<interactionMode>` and refuses anything else with 400 (#57).
+        val t3RuntimeModes = setOf("approval-required", "auto-accept-edits", "auto", "full-access")
+        val t3InteractionModes = setOf("default", "plan")
+        for (limit in dev.kira.domain.t3.T3ModeLimit.entries) {
+            val (runtime, interaction) = limit.headerValue.split('/').also { assertEquals(2, it.size, limit.name) }
+            assertTrue(runtime in t3RuntimeModes && interaction in t3InteractionModes, "${limit.name}: ${limit.headerValue}")
+        }
         assertTrue(env.value.toString().contains("env-1"))
 
         val launched = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(

@@ -34,6 +34,10 @@ on:
         description: "Run Kira against a real T3 Code server"
         type: boolean
         default: true
+      run_bench:
+        description: "Run the 100k-message search benchmark (AT-CHAT-05)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -327,4 +331,37 @@ jobs:
           path: |
             ${{ runner.temp }}/t3-report.md
             testing/fixtures/build/reports/tests/
+          retention-days: 14
+
+  search-benchmark:
+    name: Search benchmark (100k messages, AT-CHAT-05)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_bench }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Benchmark
+        run: >-
+          ./gradlew :core:database:desktopTest --tests 'dev.kira.core.database.SearchBenchmarkTest' --rerun --no-build-cache
+          -Pkira.search.bench.messages=100000 -Pkira.search.bench.report="$RUNNER_TEMP/search-bench.md"
+      - name: Publish the report
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/search-bench.md" ]; then cat "$RUNNER_TEMP/search-bench.md" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-benchmark
+          path: |
+            ${{ runner.temp }}/search-bench.md
+            core/database/build/reports/tests/
           retention-days: 14

@@ -39,10 +39,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+/**
+ * Per-machine ceiling. [headerValue] is the `T3-Mode-Limit` header, `<runtimeMode>/<interactionMode>` as T3 parses it
+ * (#57). T3 has no read-only runtime mode, so read-only narrows to its lowest one in plan mode; the read-only OAuth
+ * grant is what blocks writes on the server.
+ */
 enum class T3ModeLimit(val wire: String, val headerValue: String, val rank: Int) {
-    READ_ONLY("read_only", "read-only", 0),
-    SUPERVISED("supervised", "approval-required", 1),
-    FULL_ACCESS("full_access", "full-access", 2),
+    READ_ONLY("read_only", "approval-required/plan", 0),
+    SUPERVISED("supervised", "approval-required/default", 1),
+    FULL_ACCESS("full_access", "full-access/default", 2),
     ;
 
     fun allows(requestedRuntimeMode: String): Boolean {

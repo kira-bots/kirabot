@@ -193,6 +193,15 @@ The requested model `gpt-4.1-nano` is not listed for this key, so the test used 
 
 The key never appears in logs or artifacts: the report holds model output and token counts only.
 
+**Voice**, run [46376080172](https://github.com/kira-bots/kirabot/actions/runs/46376080172) on `c8d2daf` (suite `openai-voice`). Runners have no microphone, so the input is the phrase "Kira, please remind me to water the plants at six this evening", synthesized as speech. Every check passed:
+
+1. **Voice-message transcription:** `OpenAiTranscription` with `gpt-4o-mini-transcribe` returned "Kira, please remind me to water the plants at 6 this evening."
+2. **Ephemeral secret:** `OpenAiRealtimeSecrets` minted a short-lived client secret. It is not the API key, and it is not logged.
+3. **Speech to speech:** over `OpenAiRealtimeTransport` with `gpt-realtime-mini`, server VAD detected the speech. The model answered with 3.4 s of audio, the transcript "Sure, I'll remind you to water the plants at 6 this evening." and usage.
+4. **Timing (indicative):** end of speech to first audio was 4.8 s here and 1.1 s in run [46375251551](https://github.com/kira-bots/kirabot/actions/runs/46375251551). Almost all of it is semantic VAD's end-of-turn wait. The device latency target (AT-LIVE-01) stays a hardware row, and this spread is a risk to it.
+
+Earlier attempts failed on the test, not on Kira: a "six" versus "6" check, and a probe that stopped sending audio, so VAD could not end the turn.
+
 ## 5. Issues found and fixed in this qualification
 
 | Issue | Root cause | Fix and regression |
@@ -256,4 +265,6 @@ Upstream ui-test-actions reports (duplicate check done first):
 | Live OpenAI (picker included) | [46267364010](https://github.com/kira-bots/kirabot/actions/runs/46267364010) | `074a586` | All checks passed |
 | Real MCP reference server | [46371708152](https://github.com/kira-bots/kirabot/actions/runs/46371708152) | `3d05e58` | 17/17 checks; server log shows 2 sessions and 1 idle expiry |
 | Real T3 Code 0.1.13 | [46374706833](https://github.com/kira-bots/kirabot/actions/runs/46374706833) | `5428c0f` | Every check passed. Earlier runs found #57 ([46372758544](https://github.com/kira-bots/kirabot/actions/runs/46372758544)), then #59 and #60 ([46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093)). |
+| Live voice (OpenAI) | [46376080172](https://github.com/kira-bots/kirabot/actions/runs/46376080172) | `c8d2daf` | All checks passed (§4) |
+| Unit and contract tests for #59 and #60 | [46375246774](https://github.com/kira-bots/kirabot/actions/runs/46375246774) | `3f2c5d0` | `mcp-client`, `t3code`, `domain:t3`, `domain:mcp` and `testing:fixtures` desktop tests passed |
 | Search benchmark, 100k messages | [46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093) | `ec1e763` | Worst p95 125.3 ms (target ≤ 300 ms) |

@@ -17,6 +17,7 @@ import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.core.model.map
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogEntry
@@ -52,6 +53,7 @@ import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.providers.AccountRepository
+import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CatalogPersistence
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
@@ -59,6 +61,7 @@ import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.StoredAttachment
 import dev.kira.domain.providers.syncProviderDestinations
 import dev.kira.domain.t3.MachineService
 import dev.kira.domain.t3.T3EffectAdapter
@@ -363,6 +366,7 @@ class KiraRuntime(
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
             val contextPlanner = ContextPlanner(routeSelector, dialects)
+            val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val orchestrator = Orchestrator(
                 store = store,
                 dialects = dialects,
@@ -370,6 +374,14 @@ class KiraRuntime(
                 effectBroker = effectBroker,
                 taintTracker = taintTracker,
                 clock = clock,
+                // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
+                attachments = AttachmentSource { space, sha256 ->
+                    val meta = attachmentStore.getMetadata(sha256, space.value)
+                        ?: return@AttachmentSource Outcome.Failure(KiraError.InvalidRequest("attachment not in this space"))
+                    attachmentStore.getBytes(sha256, space.value).map { bytes ->
+                        StoredAttachment(mimeType = meta.mime, bytes = bytes, pageCount = meta.pages?.toInt())
+                    }
+                },
             )
             val conversationEngine = ConversationEngine(
                 store = store,
@@ -382,7 +394,6 @@ class KiraRuntime(
                 retriever = hybridRetriever,
             )
 
-            val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
             val voiceToolBridge = VoiceToolBridge(toolRegistry, effectBroker.proposer, taintTracker)
             val voiceSessionManager = VoiceSessionManager(platform.audio, voiceToolBridge, clock, usageService)

@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,7 @@ import dev.kira.ui.search.SearchScreen
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -122,7 +124,10 @@ fun KiraApp(
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
     requestMicrophone: suspend () -> Boolean = { true },
     voiceForeground: Boolean = true,
+    /** The host's file picker for chat attachments (AT-CHAT-02); null hides the attach button. */
+    pickFile: (suspend () -> FilePickResult)? = null,
 ) {
+    val attachScope = rememberCoroutineScope()
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
     var agentsSubTab by remember { mutableStateOf(0) } // 0 = Workspaces, 1 = Tools
@@ -216,6 +221,23 @@ fun KiraApp(
                                         onOpenVoice = { route = KiraRoute.Voice },
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenSearch = { route = KiraRoute.Search() },
+                                        onAttach = pickFile?.takeIf { controller != null }?.let { pick ->
+                                            val attach: () -> Unit = {
+                                                attachScope.launch {
+                                                    when (val picked = pick()) {
+                                                        is FilePickResult.Picked -> controller?.addAttachment(picked.file)
+                                                        FilePickResult.Unreadable -> controller?.reportUnreadableAttachment()
+                                                        FilePickResult.Cancelled -> Unit
+                                                    }
+                                                }
+                                            }
+                                            attach
+                                        },
+                                        onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        onCreateSpace = controller?.let { c ->
+                                            val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }
+                                            create
+                                        },
                                         showRecentChats = !expanded,
                                         modelPicker = ui.modelPicker,
                                         modelActions = controller?.modelPicker ?: ModelPickerActions.None,

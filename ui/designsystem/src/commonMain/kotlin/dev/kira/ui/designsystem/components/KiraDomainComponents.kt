@@ -547,6 +547,8 @@ fun KiraComposerBox(
     onOpenVoice: () -> Unit,
     streaming: Boolean,
     onSend: () -> Unit,
+    /** True when there is something to send besides the typed text, such as attached files. */
+    canSend: Boolean = false,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     inputModifier: Modifier = Modifier,
@@ -616,7 +618,7 @@ fun KiraComposerBox(
                 sizeDp = 34,
                 modifier = Modifier.testTag("chat.composer.stop"),
             )
-            value.text.isNotBlank() -> KiraCircleIconButton(
+            value.text.isNotBlank() || canSend -> KiraCircleIconButton(
                 icon = KiraIconKind.ARROW_UP,
                 contentDescriptionText = sendLabel,
                 onClick = onSend,

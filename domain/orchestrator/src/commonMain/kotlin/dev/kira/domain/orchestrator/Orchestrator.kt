@@ -18,9 +18,11 @@ import dev.kira.core.model.ToolCallStatus
 import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.TurnExecutor
 import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
@@ -73,6 +75,8 @@ class Orchestrator(
         setOf(ToolScope.BASE, ToolScope.MEMORY)
     },
     private val preApprovedExecutor: ((String) -> EffectExecutor?) = { null },
+    /** Reads attachments on user messages so they reach the model (T-R1-CORE-05). */
+    private val attachments: AttachmentSource? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -115,13 +119,17 @@ class Orchestrator(
             maxContextTokens = route.capabilities.contextWindow,
         )
         val effectiveSystemPrompt = assembled.systemPrompt
-        val conversation = assembled.historyMessages
-            .mapNotNull { msg ->
-                val text = msg.text
-                if (text.isBlank()) null
-                else InferenceMessage(role = msg.role, parts = listOf(InferencePart.Text(text)))
+        val conversation = when (
+            val built = InferenceHistory.build(assembled.historyMessages, route, attachments, userMessage.id)
+        ) {
+            is Outcome.Success -> built.value.toMutableList()
+            is Outcome.Failure -> {
+                // The turn's own attachment can't be read or this model can't take it: nothing is sent.
+                store.runs.transition(runId.value, RunState.RUNNING.wire, RunState.FAILED.wire)
+                emit(InferenceEvent.Failed(built.error))
+                return@flow
             }
-            .toMutableList()
+        }
 
         val callCache = mutableMapOf<String, String>()
         val toolErrors = mutableMapOf<String, Int>()

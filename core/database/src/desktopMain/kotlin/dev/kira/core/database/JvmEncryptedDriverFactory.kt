@@ -42,8 +42,8 @@ class JvmEncryptedDriverFactory(private val directory: File) : EncryptedDriverFa
         listOf("", "-wal", "-shm", "-journal").forEach { File(directory, name + it).delete() }
     }
 
-    private companion object {
-        const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
+    internal companion object {
+        private const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
 
         /** How long a connection waits for a lock another connection holds before reporting `SQLITE_BUSY`. */
         const val BUSY_TIMEOUT_MILLIS = 10_000

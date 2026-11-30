@@ -1,0 +1,106 @@
+package dev.kira.app
+
+import dev.kira.app.di.KiraRuntime
+import dev.kira.core.database.toModel
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.memory.ExtractionOutcome
+import dev.kira.domain.memory.UserTurnSample
+import dev.kira.domain.providers.ModelRole
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Automatic memory after each turn (T-R1-MEM-02, ADR-015). A turn starts a [debounceMillis] window for its chat;
+ * when the window closes without another turn, one Fast-route call reads the user's messages since the last
+ * extraction. [dev.kira.domain.memory.AutomaticMemoryExtractor] then saves only what the user stated, verified
+ * against a quote, with sensitive items held for confirmation. Assistant text is never read.
+ *
+ * A failed call is retried once after [retryMillis] and then skipped, so memory never blocks chat. The position
+ * is stored per chat, so messages from a run that ended before its window closed are read after the next turn.
+ */
+class PostTurnMemoryExtraction(
+    private val runtime: KiraRuntime,
+    private val scope: CoroutineScope,
+    private val debounceMillis: Long = DEBOUNCE_MILLIS,
+    private val retryMillis: Long = RETRY_MILLIS,
+    /** Called after a window that saved or proposed at least one memory. */
+    private val onSaved: () -> Unit = {},
+) {
+    private val lock = Mutex()
+    private val windows = mutableMapOf<String, Job>()
+
+    /** Starts or restarts [chatId]'s window. */
+    fun schedule(spaceId: SpaceId, chatId: ChatId) {
+        scope.launch {
+            lock.withLock {
+                windows.remove(chatId.value)?.cancel()
+                windows[chatId.value] = scope.launch {
+                    delay(debounceMillis)
+                    extractWithRetry(spaceId, chatId)
+                }
+            }
+        }
+    }
+
+    private suspend fun extractWithRetry(spaceId: SpaceId, chatId: ChatId) {
+        if (extractOnce(spaceId, chatId)) return
+        delay(retryMillis)
+        if (!extractOnce(spaceId, chatId)) skipTo(chatId, lastUserMessage(chatId))
+    }
+
+    /** One extraction call. False only when the model call failed and may be retried. */
+    internal suspend fun extractOnce(spaceId: SpaceId, chatId: ChatId): Boolean {
+        val store = runtime.store
+        val chat = store.chats.get(chatId.value) ?: return true
+        val turns = unreadUserTurns(chatId)
+        if (turns.isEmpty()) return true
+        // Without a usable route the position stays put, so these messages are read once one is configured.
+        val route = (runtime.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return true
+        val port = (runtime.dialects.requirePort(route.account.dialect) as? Outcome.Success)?.value ?: return true
+        val result = runtime.automaticExtractor(port).extractAfterTurn(
+            spaceId = spaceId,
+            route = route,
+            userTurns = turns,
+            chatIncognito = chat.incognito != 0L,
+        )
+        return when (result) {
+            is Outcome.Failure -> false
+            is Outcome.Success -> {
+                skipTo(chatId, turns.last().messageId)
+                if (result.value.any { it is ExtractionOutcome.Applied }) onSaved()
+                true
+            }
+        }
+    }
+
+    private fun unreadUserTurns(chatId: ChatId): List<UserTurnSample> {
+        val store = runtime.store
+        val messages = store.messages.list(chatId.value)
+        val read = store.settings.get(positionKey(chatId))?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
+        return messages.drop(read + 1)
+            .filter { it.role == "user" }
+            .map { UserTurnSample(it.id, it.toModel(store.messages.parts(it.id)).text) }
+            .filter { it.text.isNotBlank() }
+    }
+
+    private fun lastUserMessage(chatId: ChatId): String? =
+        runtime.store.messages.list(chatId.value).lastOrNull { it.role == "user" }?.id
+
+    private fun skipTo(chatId: ChatId, messageId: String?) {
+        if (messageId != null) runtime.store.settings.put(positionKey(chatId), messageId)
+    }
+
+    companion object {
+        const val DEBOUNCE_MILLIS: Long = 20_000
+        const val RETRY_MILLIS: Long = 60_000
+        const val POSITION_PREFIX: String = "memory.extracted."
+
+        fun positionKey(chatId: ChatId): String = POSITION_PREFIX + chatId.value
+    }
+}

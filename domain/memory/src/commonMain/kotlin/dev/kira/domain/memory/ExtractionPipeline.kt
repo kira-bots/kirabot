@@ -5,6 +5,8 @@ import dev.kira.core.database.KiraStore
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.BackgroundCall
+import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
@@ -12,6 +14,7 @@ import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
+import dev.kira.domain.providers.TokenUsage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -457,6 +460,8 @@ class AutomaticMemoryExtractor(
     private val inference: InferencePort,
     private val processor: MemoryExtractionProcessor,
     private val memoryService: MemoryService,
+    /** Records each extraction call's token usage in the ledger, like the turn it follows. */
+    private val usageSink: BackgroundUsageSink? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -498,13 +503,16 @@ class AutomaticMemoryExtractor(
         )
         val raw = StringBuilder()
         var streamError: dev.kira.core.model.KiraError? = null
+        var usage: TokenUsage? = null
         inference.stream(request).collect { event ->
             when (event) {
                 is InferenceEvent.TextDelta -> raw.append(event.text)
                 is InferenceEvent.Failed -> streamError = event.error
+                is InferenceEvent.Usage -> usage = event.usage
                 else -> Unit
             }
         }
+        usageSink?.record(BackgroundCall(EXTRACTION_PURPOSE, route, usage, spaceId = spaceId))
         streamError?.let { return Outcome.Failure(it) }
         val text = raw.toString().trim()
         if (text.isEmpty()) return Outcome.Success(emptyList())
@@ -521,6 +529,8 @@ class AutomaticMemoryExtractor(
     }
 
     companion object {
+        const val EXTRACTION_PURPOSE: String = "memory_extraction"
+
         val EXTRACTION_SCHEMA = buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)

@@ -61,3 +61,17 @@ jobs:
           else
             ./gradlew compileCheck --continue
           fi
+      - name: Show failed test messages
+        if: failure()
+        run: |
+          # Gradle prints only the failing test's name; the assertion text is in the JUnit XML.
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in glob.glob("**/build/test-results/**/*.xml", recursive=True):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  for problem in case.findall("failure") + case.findall("error"):
+                      print(f"::group::{case.get('classname')}.{case.get('name')}")
+                      print((problem.get("message") or problem.text or "")[:8000])
+                      print("::endgroup::")
+          PY

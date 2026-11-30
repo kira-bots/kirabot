@@ -23,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * Usage reaches the ledger in the running app (T-R1-PROV-07, AT-PROV-05, AT-TOK-05): a chat turn records both the
@@ -96,10 +97,10 @@ class UsageLedgerFlowTest {
                     delay(100)
                     rows = rt.store.usage.listSince(since)
                 }
-                assertTrue(rows.size >= 2) {
+                if (rows.size < 2) {
                     val jobs = listOf("pending", "running", "done", "dead").joinToString { "$it=${rt.store.outbox.count(it)}" }
                     val logs = rt.logs.snapshot().takeLast(15).joinToString("\n") { "${it.tag}: ${it.message}" }
-                    "usage rows: ${rows.size} (${rows.map { it.tokens_in }}); outbox jobs: $jobs\n$logs"
+                    fail("usage rows: ${rows.size} (${rows.map { it.tokens_in }}); outbox jobs: $jobs\n$logs")
                 }
                 val planner = rows.single { it.tokens_in == 140L }
                 val reply = rows.single { it.tokens_in == 520L }

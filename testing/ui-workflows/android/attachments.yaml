@@ -125,11 +125,10 @@
       }
     },
     {
-      "summary": "Pick the document by tapping its card; DocumentsUI activates the card, not the file name text (run 46414485408).",
+      "summary": "Pick the document. DocumentsUI acts only on finger taps, which ui-test-actions sends from v4.4.3 (ui-test-actions#51).",
       "action": {
         "selector": {
-          "role": "cardview",
-          "label_contains": "kira-notes.md",
+          "text": "kira-notes.md",
           "visible": true
         }
       }

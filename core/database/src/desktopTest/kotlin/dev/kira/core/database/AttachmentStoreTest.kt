@@ -129,6 +129,42 @@ class AttachmentStoreTest {
         }
     }
 
+    @Test fun aHoldSettingKeepsAnUnsentAttachmentUntilItIsReleased() = runTest {
+        // An unsent voice draft names its recording in an attachment.hold.* setting, so the recording survives an
+        // app kill however long the draft waits for review (AT-VMSG-02, #61).
+        val dir = Files.createTempDirectory("kira-att-hold").toFile()
+        val key = StoreKey(Random.nextBytes(StoreKey.SIZE))
+        var now = 1_760_000_000_000L
+        val clock = KiraClock { now }
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test", clock = { now })
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val space = store.spaces.list().first()
+            val attachments = AttachmentStore(store, key, InMemoryBlobStorage(), clock = clock)
+            val held = assertIs<Outcome.Success<dev.kira.core.database.db.Attachment>>(
+                attachments.put(space.id, "audio/wav", "held-recording".encodeToByteArray(), stripExif = false),
+            ).value
+            val loose = assertIs<Outcome.Success<dev.kira.core.database.db.Attachment>>(
+                attachments.put(space.id, "audio/wav", "loose-recording".encodeToByteArray(), stripExif = false),
+            ).value
+            store.settings.put(AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft", """{"sha256":"${held.sha256}"}""")
+            // A setting outside the prefix holds nothing.
+            store.settings.put("ui.note", loose.sha256)
+
+            now += AttachmentStore.DEFAULT_GC_GRACE_MILLIS * 100
+            assertEquals(1, attachments.runGc())
+            assertNull(attachments.getMetadata(loose.sha256, space.id))
+            assertTrue(attachments.getMetadata(held.sha256, space.id) != null)
+
+            store.settings.delete(AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft")
+            assertEquals(1, attachments.runGc())
+            assertNull(attachments.getMetadata(held.sha256, space.id))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun stripsMetadataFromJpegMpfPngWebpAndHeic() {
         // 1. JPEG with primary APP1 + trailing MPF embedded JPEG with its own APP1 GPS
         val gps1 = "Exif\u0000\u0000GPS_PRIMARY_30.0".encodeToByteArray()

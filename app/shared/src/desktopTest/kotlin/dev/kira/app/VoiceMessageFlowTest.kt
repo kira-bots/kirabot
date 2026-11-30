@@ -3,6 +3,7 @@ package dev.kira.app
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.StoreSession
 import dev.kira.core.model.PartKind
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.voice.AudioIOPort
@@ -191,6 +192,65 @@ class VoiceMessageFlowTest {
         controller.playVoiceMessage(sent.id).join()
         controller.ui.first { it.chat.voice.playingMessageId == null }
         assertEquals(16_000 * 2 * 2, audio.played.sumOf { it.pcm16Le.size })
+    }
+
+    @Test fun anUnsentDraftSurvivesAnAppKillAndIsTranscribedOnTheNextLaunch() = flowTest { scope ->
+        // AT-VMSG-02: the recording is stored before transcription and the draft is kept in the encrypted store, so a
+        // kill before review loses nothing. The relaunch reopens the same chat and finishes the transcription.
+        val secrets = InMemorySecretStore()
+        val killed = Files.createTempDirectory("kira-voice-kill").toFile().apply { deleteOnExit() }
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val first = isolatedKira(testPlatform(killed, secrets, audio = ToneAudio()))
+        val before = KiraAppController(first.koin, firstScope)
+        val firstRuntime = assertNotNull(before.start())
+        assertTrue(
+            before.configureModel(
+                ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "", "fixture-transcribe"),
+            ),
+        )
+        val errands = firstRuntime.store.spaces.create("Errands")
+        before.refreshAll()
+        before.selectSpace("Errands")
+        val chatBefore = assertNotNull(
+            before.ui.first { ui -> ui.chat.activeChatId?.let { firstRuntime.store.chats.get(it)?.space_id } == errands.id }
+                .chat.activeChatId,
+        )
+
+        before.startVoiceRecording()
+        before.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        before.stopVoiceRecording().join()
+        assertEquals(VoiceDraftFailure.FAILED, before.ui.value.chat.voice.draft?.failure, "the provider is down")
+
+        // The app is killed with the draft unsent.
+        firstScope.cancel()
+        first.koin.get<StoreSession>().close()
+
+        fixture.failTranscription = false
+        val app = isolatedKira(testPlatform(killed, secrets, audio = ToneAudio()))
+        val controller = KiraAppController(app.koin, scope)
+        val rt = assertNotNull(controller.start())
+        val restored = controller.ui.first { it.chat.voice.draft?.transcript?.isNotEmpty() == true }
+        assertEquals("Remind me to water the plants", restored.chat.voice.draft?.transcript)
+        assertEquals(2_000L, restored.chat.voice.draft?.durationMillis)
+        assertEquals(chatBefore, restored.chat.activeChatId, "the draft reopens in the chat it was recorded in")
+        assertEquals(2, fixture.transcriptionBodies.size, "the stored recording was transcribed again, not re-recorded")
+
+        // However long the draft waits, garbage collection keeps its recording.
+        rt.attachmentStore.runGc(minAgeMillis = 0L)
+        controller.sendVoiceMessage("Remind me to water the plants").join()
+        controller.refreshAll()
+        val sent = controller.ui.value.chat.messages.single { it.isUser }
+        assertEquals(2_000L, sent.voiceDurationMillis)
+        val audioPart = rt.store.messages.parts(sent.id).single { it.kind == PartKind.AUDIO.wire }
+        assertNotNull(rt.attachmentStore.getMetadata(assertNotNull(audioPart.ref)), "the recording outlived GC")
+        assertNull(rt.store.settings.get("attachment.hold.voice_draft"), "sending releases the draft")
+
+        // A further launch has no draft to restore.
+        app.koin.get<StoreSession>().close()
+        val again = KiraAppController(isolatedKira(testPlatform(killed, secrets, audio = ToneAudio())).koin, scope)
+        assertNotNull(again.start())
+        assertNull(again.ui.value.chat.voice.draft)
+        assertEquals(2, fixture.transcriptionBodies.size)
     }
 
     @Test fun discardingStopsTheMicrophoneAndExplainsMissingTranscription() = flowTest { scope ->

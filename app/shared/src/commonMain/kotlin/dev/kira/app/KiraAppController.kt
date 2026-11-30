@@ -2,6 +2,7 @@ package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
 import dev.kira.app.di.PlatformServices
+import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
@@ -106,6 +107,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import org.koin.core.Koin
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -152,6 +160,8 @@ private const val MAX_VOICE_PCM_BYTES = VOICE_SAMPLE_RATE * 2 * 300
 private const val MIN_VOICE_MILLIS = 500L
 private const val WAV_HEADER_BYTES = 44L
 private const val VOICE_FILE_NAME = "voice-message.wav"
+/** The unsent voice draft, kept in the encrypted store so it survives an app kill; it also holds the recording from GC. */
+private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft"
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -296,6 +306,7 @@ class KiraAppController(
         if (seedPopulated) {
             seedPopulatedWorkspace()
         } else {
+            restoreVoiceDraft(rt)
             refreshAll()
         }
 
@@ -806,6 +817,7 @@ class KiraAppController(
             mimeType = WavCodec.MIME_TYPE,
             durationMillis = duration,
             transcriber = rt.transcriber,
+            onStored = { sha256 -> holdVoiceDraft(recording.spaceId, sha256, duration, transcript = null) },
         )
         showVoiceDraft(recording.spaceId, result)
     }
@@ -814,11 +826,13 @@ class KiraAppController(
         when (result) {
             is Outcome.Failure -> {
                 pendingVoice = null
+                releaseVoiceDraft()
                 _ui.update { it.copy(chat = it.chat.copy(voice = VoiceComposerUi(), issue = ChatIssue.VOICE_UNAVAILABLE)) }
             }
             is Outcome.Success -> {
                 val draft = result.value
                 pendingVoice = PendingVoice(spaceId, draft.attachmentSha256, draft.durationMillis)
+                holdVoiceDraft(spaceId, draft.attachmentSha256, draft.durationMillis, draft.transcript)
                 val failure = draft.transcriptionError?.let(::voiceFailure)
                 updateVoice { VoiceComposerUi(draft = VoiceDraftUi(draft.transcript.orEmpty(), draft.durationMillis, failure)) }
             }
@@ -853,7 +867,67 @@ class KiraAppController(
         }
         pendingVoice = null
         updateVoice { VoiceComposerUi() }
-        sendMessage(text, voiceClip = OutgoingAttachment(pending.sha256, VOICE_FILE_NAME, WavCodec.MIME_TYPE))
+        try {
+            sendMessage(text, voiceClip = OutgoingAttachment(pending.sha256, VOICE_FILE_NAME, WavCodec.MIME_TYPE))
+        } finally {
+            // Released only once the message refers to the recording, so GC never sees it unreferenced and unheld.
+            releaseVoiceDraft()
+        }
+    }
+
+    /**
+     * Records the unsent draft in the encrypted store (AT-VMSG-02): after an app kill the next launch reopens it for
+     * review, and the setting keeps its recording from garbage collection however long it waits.
+     */
+    private fun holdVoiceDraft(spaceId: SpaceId, sha256: String, durationMillis: Long, transcript: String?) {
+        val chat = conversationSelection.value.takeIf { it.spaceId == spaceId }?.chatId?.value
+        val value = buildJsonObject {
+            put("space", spaceId.value)
+            put("sha256", sha256)
+            put("duration", durationMillis)
+            if (chat != null) put("chat", chat)
+            if (transcript != null) put("transcript", transcript)
+        }
+        runCatching { runtime?.store?.settings?.put(VOICE_DRAFT_SETTING, value.toString()) }
+    }
+
+    private fun releaseVoiceDraft() {
+        runCatching { runtime?.store?.settings?.delete(VOICE_DRAFT_SETTING) }
+    }
+
+    /**
+     * Reopens a draft that an app kill interrupted: its chat is selected and the transcript is shown for review, or
+     * transcribed again when the kill came first. A draft whose recording or space is gone is dropped.
+     */
+    private fun restoreVoiceDraft(rt: KiraRuntime) {
+        val saved = rt.store.settings.get(VOICE_DRAFT_SETTING) ?: return
+        val draft = runCatching { Json.parseToJsonElement(saved).jsonObject }.getOrNull()
+        if (draft == null) {
+            releaseVoiceDraft()
+            return
+        }
+        val space = draft["space"]?.jsonPrimitive?.contentOrNull
+        val sha256 = draft["sha256"]?.jsonPrimitive?.contentOrNull
+        val duration = draft["duration"]?.jsonPrimitive?.longOrNull
+        if (space == null || sha256 == null || duration == null || rt.store.spaces.get(space) == null ||
+            rt.attachmentStore.getMetadata(sha256, space) == null
+        ) {
+            releaseVoiceDraft()
+            return
+        }
+        val chat = draft["chat"]?.jsonPrimitive?.contentOrNull
+            ?.let { id -> rt.store.chats.get(id) }
+            ?.takeIf { it.space_id == space && it.state == "active" }?.id
+            ?: rt.store.chats.list(space, state = "active", limit = 1).firstOrNull()?.id
+            ?: rt.store.chats.create(space, "General").id
+        conversationSelection.value = ConversationSelection(SpaceId(space), ChatId(chat))
+        pendingVoice = PendingVoice(SpaceId(space), sha256, duration)
+        val transcript = draft["transcript"]?.jsonPrimitive?.contentOrNull
+        if (transcript != null) {
+            updateVoice { VoiceComposerUi(draft = VoiceDraftUi(transcript, duration)) }
+        } else {
+            retryVoiceTranscription()
+        }
     }
 
     /** Stops a recording or drops a draft. The encrypted audio is no longer referenced and is collected later. */
@@ -864,6 +938,7 @@ class KiraAppController(
             recording.job.cancel()
         }
         pendingVoice = null
+        releaseVoiceDraft()
         if (_ui.value.chat.voice.let { it.recording || it.transcribing || it.draft != null }) {
             updateVoice { it.copy(recording = false, transcribing = false, draft = null, elapsedMillis = 0L) }
         }

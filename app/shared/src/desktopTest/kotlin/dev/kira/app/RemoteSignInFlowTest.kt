@@ -12,6 +12,7 @@ import dev.kira.ui.machines.MachinePairingInput
 import dev.kira.ui.machines.MachinePairingProblem
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.mcp.McpConnectProblem
+import dev.kira.ui.mcp.McpConnectUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

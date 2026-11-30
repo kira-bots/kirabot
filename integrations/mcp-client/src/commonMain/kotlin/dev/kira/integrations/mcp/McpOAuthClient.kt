@@ -90,6 +90,8 @@ class McpOAuthClient(
      * the URL from, so it tries these.
      */
     fun protectedResourceMetadataUrls(resourceUrl: String): List<String> {
+        // Only an absolute URL: the URL parser reads a bare word as a path on localhost.
+        if ("://" !in resourceUrl) return emptyList()
         val origin = Origin.parse(resourceUrl) ?: return emptyList()
         val defaultPort = (origin.scheme == "https" && origin.port == 443) || (origin.scheme == "http" && origin.port == 80)
         val host = if (':' in origin.host && !origin.host.startsWith("[")) "[${origin.host}]" else origin.host

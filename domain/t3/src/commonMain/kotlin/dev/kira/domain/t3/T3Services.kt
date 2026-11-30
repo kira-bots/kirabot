@@ -39,10 +39,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+/**
+ * Per-machine ceiling. [headerValue] is the `T3-Mode-Limit` header, `<runtimeMode>/<interactionMode>` as T3 parses it
+ * (#57). T3 has no read-only runtime mode, so read-only narrows to its lowest one in plan mode; the read-only OAuth
+ * grant is what blocks writes on the server.
+ */
 enum class T3ModeLimit(val wire: String, val headerValue: String, val rank: Int) {
-    READ_ONLY("read_only", "read-only", 0),
-    SUPERVISED("supervised", "approval-required", 1),
-    FULL_ACCESS("full_access", "full-access", 2),
+    READ_ONLY("read_only", "approval-required/plan", 0),
+    SUPERVISED("supervised", "approval-required/default", 1),
+    FULL_ACCESS("full_access", "full-access/default", 2),
     ;
 
     fun allows(requestedRuntimeMode: String): Boolean {
@@ -705,9 +710,12 @@ class T3EffectAdapter(
     /**
      * Any error after request bytes left the device (network, 5xx, parse error, JSON-RPC error) leaves the
      * effect in `outcome_unknown` so Kira never falsely claims a remote write did not happen (Issue #15).
+     * The exceptions are answers that prove T3 did not act: authentication and permission refusals, and T3's
+     * own refusal codes, which the transport reports as [KiraError.InvalidRequest] (#60).
      */
     private fun mapPostSendFailure(error: KiraError): DispatchResult = when (error) {
-        is KiraError.Policy, is KiraError.Auth -> DispatchResult.Failed(error.detail ?: "rejected before execution")
+        is KiraError.Policy, is KiraError.Auth, is KiraError.InvalidRequest ->
+            DispatchResult.Failed(error.detail ?: "rejected before execution")
         else -> DispatchResult.Unknown(error.detail ?: "outcome unknown after send")
     }
 

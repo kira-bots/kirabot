@@ -18,7 +18,9 @@ import dev.kira.domain.t3.T3ThreadItem
 import dev.kira.domain.t3.T3TransportPort
 import dev.kira.domain.t3.T3WaitResult
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -27,13 +29,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * T3 Code MCP transport adapter implementing [T3TransportPort] over [McpClientPort] (T-R1-T3-02..05, ADR-017).
  * - Sends `T3-Mode-Limit` header on every request.
  * - Maps MCP `isError=true` to [Outcome.Failure] so failed remote writes are never reported as succeeded (Issue #26).
  * - Never invents missing `threadId` or `runId` values.
- * - Supports `t3_thread_wait`, `t3_pending_request`, and raw JSON-RPC `events/poll` (Issue #15).
+ * - Supports `t3_thread_wait`, `t3_pending_request`, and SEP-3415 `events/poll` in the per-request form (#59).
  */
 class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
     private val json = Json { ignoreUnknownKeys = true }
@@ -50,7 +54,7 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
     private fun parseSuccessPayload(result: McpCallResult): Outcome<JsonObject> {
         if (result.isError) {
             val detail = result.text.ifBlank { result.structured.toString() }.ifBlank { "T3 tool returned isError=true" }
-            return Outcome.Failure(KiraError.ProviderUnavailable(detail))
+            return Outcome.Failure(classifyToolError(result, detail))
         }
         val obj = if (result.structured.isNotEmpty()) {
             result.structured
@@ -59,6 +63,24 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                 ?: return Outcome.Failure(KiraError.Unknown("unparseable T3 MCP tool payload"))
         }
         return Outcome.Success(obj)
+    }
+
+    /**
+     * T3 answers a refused call with an `OrchestratorMcpFailure` whose `code` says why. Every code except
+     * `orchestration_error` is a refusal decided before T3 acts, so it is a definite failure ([KiraError.Policy]
+     * for permission refusals, [KiraError.InvalidRequest] otherwise). Anything else stays a provider error, which
+     * leaves a write's outcome unknown (#60).
+     */
+    private fun classifyToolError(result: McpCallResult, detail: String): KiraError {
+        val failure = result.structured.takeIf { it.isNotEmpty() }
+            ?: runCatching { json.parseToJsonElement(result.text) as? JsonObject }.getOrNull()
+        val code = failure?.takeIf { it["_tag"]?.jsonPrimitive?.contentOrNull == "OrchestratorMcpFailure" }
+            ?.get("code")?.jsonPrimitive?.contentOrNull
+        return when (code) {
+            in PERMISSION_REFUSALS -> KiraError.Policy(detail)
+            null, "orchestration_error" -> KiraError.ProviderUnavailable(detail)
+            else -> KiraError.InvalidRequest(detail)
+        }
     }
 
     override suspend fun readEnvironment(target: T3MachineTarget): Outcome<T3EnvironmentInfo> =
@@ -74,7 +96,7 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                         T3EnvironmentInfo(
                             environmentId = envId,
                             label = obj["label"]?.jsonPrimitive?.contentOrNull ?: envId,
-                            serverVersion = obj["version"]?.jsonPrimitive?.contentOrNull ?: "unknown",
+                            serverVersion = (obj["serverVersion"] ?: obj["version"])?.jsonPrimitive?.contentOrNull ?: "unknown",
                         ),
                     )
                 }
@@ -167,35 +189,68 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
         }
     }
 
+    /**
+     * Polls T3's milestone events (SEP-3415). T3 serves `events/poll` only as a per-request `2026-07-28` call
+     * naming one event type, so Kira polls each type it acts on and keeps one hub cursor per type, stored as a
+     * single opaque JSON cursor (#59). A missing or unreadable cursor starts from now, as T3 does.
+     */
     override suspend fun pollEvents(target: T3MachineTarget, cursor: String?): Outcome<T3PollResult> {
-        val params = buildJsonObject {
-            if (cursor != null) put("cursor", cursor)
-        }
-        return when (val res = mcp.callExtension(target.toMcpEndpoint(), "events/poll", params)) {
-            is Outcome.Failure -> res
-            is Outcome.Success -> {
-                val obj = res.value as? JsonObject ?: return Outcome.Failure(KiraError.Unknown("invalid events/poll response"))
-                val events = obj["events"]?.jsonArray.orEmpty().mapNotNull { el ->
-                    val ev = el as? JsonObject ?: return@mapNotNull null
-                    val tid = ev["threadId"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    T3MilestoneEvent(
-                        eventId = ev["id"]?.jsonPrimitive?.contentOrNull ?: "$tid:${ev["position"]}",
-                        threadId = tid,
-                        kind = ev["kind"]?.jsonPrimitive?.contentOrNull ?: ev["type"]?.jsonPrimitive?.contentOrNull ?: "updated",
-                        summary = ev["summary"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        position = ev["position"]?.jsonPrimitive?.longOrNull ?: 0L,
-                        at = ev["at"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    )
-                }
-                Outcome.Success(
-                    T3PollResult(
-                        nextCursor = obj["cursor"]?.jsonPrimitive?.contentOrNull ?: obj["nextCursor"]?.jsonPrimitive?.contentOrNull,
-                        truncated = obj["truncated"]?.jsonPrimitive?.booleanOrNull == true,
-                        events = events,
-                    ),
-                )
+        val cursors = decodeCursors(cursor)
+        val next = mutableMapOf<String, String>()
+        val events = mutableListOf<T3MilestoneEvent>()
+        var truncated = false
+        for (name in POLLED_EVENTS) {
+            val params = buildJsonObject {
+                put("name", name)
+                put("cursor", cursors[name]?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("maxEvents", MAX_EVENTS_PER_POLL)
             }
+            val res = mcp.callStateless(target.toMcpEndpoint(), "events/poll", params, name = name, extensions = setOf(EVENTS_EXTENSION))
+            val obj = when (res) {
+                is Outcome.Failure -> return res
+                is Outcome.Success -> res.value as? JsonObject
+                    ?: return Outcome.Failure(KiraError.Unknown("invalid events/poll response"))
+            }
+            obj["cursor"]?.jsonPrimitive?.contentOrNull?.let { next[name] = it } ?: cursors[name]?.let { next[name] = it }
+            if (obj["truncated"]?.jsonPrimitive?.booleanOrNull == true) truncated = true
+            obj["events"]?.jsonArray.orEmpty().mapNotNullTo(events) { el -> milestoneOf(el as? JsonObject) }
         }
+        return Outcome.Success(
+            T3PollResult(
+                nextCursor = JsonObject(next.mapValues { JsonPrimitive(it.value) }).toString(),
+                truncated = truncated,
+                events = events.sortedBy { it.at },
+            ),
+        )
+    }
+
+    private fun decodeCursors(cursor: String?): Map<String, String> {
+        val obj = cursor?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return emptyMap()
+        return obj.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+    }
+
+    /** One SEP-3415 occurrence `{eventId, timestamp, data}` whose data is a T3 milestone; null when not about a thread. */
+    @OptIn(ExperimentalTime::class)
+    private fun milestoneOf(occurrence: JsonObject?): T3MilestoneEvent? {
+        val data = occurrence?.get("data") as? JsonObject ?: return null
+        val threadId = data["threadId"]?.jsonPrimitive?.contentOrNull ?: return null
+        val type = data["type"]?.jsonPrimitive?.contentOrNull ?: return null
+        fun field(key: String) = data[key]?.jsonPrimitive?.contentOrNull
+        val (kind, summary) = when (type) {
+            "thread.run_settled" -> (field("outcome") ?: "updated") to "Run ${field("runId").orEmpty()} ${field("outcome") ?: "settled"}".trim()
+            "thread.needs_input" -> "needs_input" to if (field("kind") == "approval") "Waiting for your approval" else "Waiting for your answer"
+            "thread.input_resolved" -> "input_resolved" to "Request ${field("resolution") ?: "resolved"}"
+            else -> type.substringAfter('.') to type
+        }
+        val timestamp = occurrence["timestamp"]?.jsonPrimitive?.contentOrNull ?: field("occurredAt")
+        return T3MilestoneEvent(
+            eventId = occurrence["eventId"]?.jsonPrimitive?.contentOrNull ?: field("id") ?: return null,
+            threadId = threadId,
+            kind = kind,
+            summary = summary,
+            position = 0L,
+            at = timestamp?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() } ?: 0L,
+        )
     }
 
     override suspend fun launchThread(
@@ -355,5 +410,18 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                 is Outcome.Success -> Outcome.Success(Unit)
             }
         }
+    }
+
+    private companion object {
+        /** The milestone types Kira acts on: a run ended, an agent waits on the user, a wait was answered. */
+        val POLLED_EVENTS = listOf("thread.run_settled", "thread.needs_input", "thread.input_resolved")
+        const val MAX_EVENTS_PER_POLL = 100
+        const val EVENTS_EXTENSION = "io.modelcontextprotocol/events"
+        val PERMISSION_REFUSALS = setOf(
+            "capability_denied",
+            "runtime_mode_escalation_denied",
+            "interaction_mode_escalation_denied",
+            "thread_credential_required",
+        )
     }
 }

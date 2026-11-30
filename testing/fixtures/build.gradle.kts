@@ -34,6 +34,10 @@ kotlin {
             implementation(projects.core.testing)
             implementation(projects.providers.openai)
             implementation(projects.providers.gemini)
+            implementation(projects.providers.anthropic)
+            implementation(projects.providers.openaiCompatible)
+            implementation(projects.integrations.mcpClient)
+            implementation(projects.integrations.t3code)
             implementation(libs.ktor.client.mock)
         }
     }

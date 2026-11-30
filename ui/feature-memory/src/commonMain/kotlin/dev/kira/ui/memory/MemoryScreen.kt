@@ -46,6 +46,7 @@ import dev.kira.ui.designsystem.resources.commitments
 import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_saving
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
 import dev.kira.ui.designsystem.resources.facts
+import dev.kira.ui.designsystem.resources.memory_confirm_named
 import dev.kira.ui.designsystem.resources.memory_filter_all
 import dev.kira.ui.designsystem.resources.memory_forget_named
 import dev.kira.ui.designsystem.resources.no_matches_in_this_category
@@ -119,7 +120,8 @@ fun MemoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
+                .testTag("memory.list"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
@@ -203,16 +205,23 @@ fun MemoryScreen(
                         }
                         Text(mem.displayText, style = Kira.typography.body, color = Kira.colors.onSurface)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Each button names its memory, so a screen reader doesn't hear several identical buttons.
+                            val confirmLabel = stringResource(Res.string.memory_confirm_named, mem.displayText)
+                            val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
                                 text = strings.confirm,
                                 onClick = { onConfirmMemory(mem.id) },
-                                modifier = Modifier.testTag("memory.confirm.${mem.id}"),
+                                modifier = Modifier
+                                    .testTag("memory.confirm.${mem.id}")
+                                    .semantics { contentDescription = confirmLabel },
                             )
                             KiraButton(
                                 text = strings.forget,
                                 onClick = { memoryToForget = mem.id },
                                 style = KiraButtonStyle.Destructive,
-                                modifier = Modifier.testTag("memory.forget.pending.${mem.id}"),
+                                modifier = Modifier
+                                    .testTag("memory.forget.pending.${mem.id}")
+                                    .semantics { contentDescription = forgetLabel },
                             )
                         }
                     }

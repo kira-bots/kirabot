@@ -10,7 +10,9 @@ import dev.kira.domain.mcp.McpToolSpec
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3ModeLimit
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -72,7 +74,14 @@ class T3McpTransportTest {
 
         val transport = T3McpTransport(fakeMcp)
         val env = assertIs<Outcome.Success<*>>(transport.readEnvironment(target))
-        assertEquals("approval-required", seenCalls.last().second["T3-Mode-Limit"])
+        assertEquals("approval-required/default", seenCalls.last().second["T3-Mode-Limit"])
+        // T3 parses `<runtimeMode>/<interactionMode>` and refuses anything else with 400 (#57).
+        val t3RuntimeModes = setOf("approval-required", "auto-accept-edits", "auto", "full-access")
+        val t3InteractionModes = setOf("default", "plan")
+        for (limit in dev.kira.domain.t3.T3ModeLimit.entries) {
+            val (runtime, interaction) = limit.headerValue.split('/').also { assertEquals(2, it.size, limit.name) }
+            assertTrue(runtime in t3RuntimeModes && interaction in t3InteractionModes, "${limit.name}: ${limit.headerValue}")
+        }
         assertTrue(env.value.toString().contains("env-1"))
 
         val launched = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(
@@ -110,5 +119,80 @@ class T3McpTransportTest {
         assertIs<KiraError.Unknown>(noTid.error)
         val noRid = assertIs<Outcome.Failure>(transport.sendMessage(target, "th-99", "Continue", "auto", "req-6"))
         assertIs<KiraError.Unknown>(noRid.error)
+    }
+
+    /** T3 0.1.13 serves `events/poll` only per request (MCP 2026-07-28), one event type per call (#59). */
+    @Test fun pollsEachMilestoneTypeInThePerRequestFormAndKeepsACursorPerType() = runTest {
+        data class Call(val method: String, val name: String?, val extensions: Set<String>, val params: JsonObject)
+        val calls = mutableListOf<Call>()
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
+                Outcome.Success(McpCallResult("{}"))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
+                error("the session form of events/poll is not served by T3")
+            override suspend fun callStateless(
+                server: McpServerEndpoint,
+                method: String,
+                params: JsonObject,
+                name: String?,
+                extensions: Set<String>,
+            ): Outcome<JsonElement> {
+                calls += Call(method, name, extensions, params)
+                val events = when (name) {
+                    "thread.run_settled" -> """[{"eventId":"evt_a","timestamp":"2026-11-30T10:00:02Z","data":{"id":"m1","type":"thread.run_settled","threadId":"th-1","runId":"run-1","outcome":"completed","occurredAt":"2026-11-30T10:00:02Z"}}]"""
+                    "thread.needs_input" -> """[{"eventId":"evt_b","timestamp":"2026-11-30T10:00:01Z","data":{"id":"m2","type":"thread.needs_input","threadId":"th-1","requestId":"r1","kind":"approval"}},{"eventId":"evt_c","timestamp":"2026-11-30T10:00:03Z","data":{"id":"m3","type":"thread.needs_input","threadId":null,"requestId":"r2","kind":"user_input"}}]"""
+                    else -> "[]"
+                }
+                return Outcome.Success(Json.parseToJsonElement("""{"cursor":"boot.$name","truncated":${name == "thread.input_resolved"},"hasMore":false,"events":$events}"""))
+            }
+        }
+        val transport = T3McpTransport(fakeMcp)
+
+        // A cursor from before #59 is not one Kira can read: start from now, as T3 does for a null cursor.
+        val first = assertIs<Outcome.Success<dev.kira.domain.t3.T3PollResult>>(transport.pollEvents(target, "legacy-cursor")).value
+        assertEquals(listOf("thread.run_settled", "thread.needs_input", "thread.input_resolved"), calls.map { it.name })
+        calls.forEach { call ->
+            assertEquals("events/poll", call.method)
+            assertEquals(call.name, call.params["name"]?.jsonPrimitive?.content)
+            assertEquals(JsonNull, call.params["cursor"])
+            assertTrue("io.modelcontextprotocol/events" in call.extensions)
+        }
+        // Ordered by time, the threadless milestone dropped, kinds in the monitor's vocabulary.
+        assertEquals(listOf("evt_b" to "needs_input", "evt_a" to "completed"), first.events.map { it.eventId to it.kind })
+        assertEquals("Waiting for your approval", first.events.first().summary)
+        assertTrue(first.events.all { it.threadId == "th-1" && it.at > 0L })
+        assertTrue(first.truncated)
+
+        // The next poll hands each type its own cursor back.
+        calls.clear()
+        transport.pollEvents(target, first.nextCursor)
+        assertEquals(calls.map { "boot.${it.name}" }, calls.map { it.params["cursor"]?.jsonPrimitive?.content })
+    }
+
+    /** T3's refusal codes are definite failures; only `orchestration_error` and unparsed errors stay unknown (#60). */
+    @Test fun classifiesT3RefusalCodes() = runTest {
+        var body = ""
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
+                Outcome.Success(McpCallResult(text = body, isError = true))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
+                Outcome.Success(JsonObject(emptyMap()))
+        }
+        val transport = T3McpTransport(fakeMcp)
+        suspend fun errorFor(text: String): KiraError {
+            body = text
+            return assertIs<Outcome.Failure>(transport.launchThread(target, "p1", "T", "M", "approval-required", "req")).error
+        }
+        fun failure(code: String) = """{"_tag":"OrchestratorMcpFailure","code":"$code","message":"refused"}"""
+        assertIs<KiraError.InvalidRequest>(errorFor(failure("invalid_request")))
+        assertIs<KiraError.InvalidRequest>(errorFor(failure("model_unavailable")))
+        assertIs<KiraError.Policy>(errorFor(failure("capability_denied")))
+        assertIs<KiraError.Policy>(errorFor(failure("runtime_mode_escalation_denied")))
+        assertIs<KiraError.ProviderUnavailable>(errorFor(failure("orchestration_error")))
+        assertIs<KiraError.ProviderUnavailable>(errorFor("something broke"))
     }
 }

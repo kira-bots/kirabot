@@ -153,4 +153,99 @@ class McpClientTest {
         assertNull(null)
         broker.close()
     }
+    /** #54: the first request to a server performs the lifecycle handshake; callers never call initialize. */
+    @Test fun firstRequestInitializesTheSessionOnce() = runTest {
+        val methods = mutableListOf<String>()
+        val mockEngine = MockEngine { req ->
+            val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            val method = Regex("\"method\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+            methods += method
+            val json = headersOf(HttpHeaders.ContentType, "application/json")
+            when {
+                method == "initialize" -> respond(
+                    """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType to listOf("application/json"), "Mcp-Session-Id" to listOf("s-1")),
+                )
+                req.headers["Mcp-Session-Id"] != "s-1" -> respond(
+                    """{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: No valid session ID provided"},"id":null}""",
+                    HttpStatusCode.BadRequest,
+                    json,
+                )
+                method == "notifications/initialized" -> respond("", HttpStatusCode.Accepted)
+                method == "tools/list" -> respond(
+                    """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+                else -> respond(
+                    """{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Echo: hi"}]}}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+
+        val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
+        assertEquals(listOf("echo"), tools.map { it.name })
+        val call = assertIs<Outcome.Success<McpCallResult>>(client.callTool(server, "echo", JsonObject(emptyMap()))).value
+        assertEquals("Echo: hi", call.text)
+        assertEquals(listOf("initialize", "notifications/initialized", "tools/list", "tools/call"), methods)
+        broker.close()
+    }
+
+    /** The per-request form (MCP 2026-07-28) T3 needs for `events/poll`: no initialize, no session, metadata in `_meta` (#59). */
+    @Test fun statelessRequestsCarryTheirOwnProtocolMetadata() = runTest {
+        val seen = mutableListOf<Pair<Map<String, String?>, JsonObject>>()
+        val mockEngine = MockEngine { req ->
+            val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            val headers = listOf("MCP-Protocol-Version", "Mcp-Method", "Mcp-Name", "Mcp-Session-Id", "T3-Mode-Limit")
+                .associateWith { req.headers[it] }
+            seen += headers to kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject
+            respond(
+                """{"jsonrpc":"2.0","id":1,"result":{"cursor":"boot.1","truncated":false,"hasMore":false,"events":[]}}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), "Mcp-Session-Id" to listOf("ignored")),
+            )
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint(
+            "t3", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null,
+            extraHeaders = mapOf("T3-Mode-Limit" to "approval-required/default"),
+        )
+        val params = buildJsonObject { put("name", "thread.run_settled") }
+        repeat(2) {
+            val result = assertIs<Outcome.Success<*>>(
+                client.callStateless(server, "events/poll", params, name = "thread.run_settled", extensions = setOf("io.modelcontextprotocol/events")),
+            ).value
+            assertEquals("boot.1", (result as JsonObject)["cursor"]?.jsonPrimitive?.content)
+        }
+
+        assertEquals(2, seen.size) // no initialize, no notifications/initialized
+        for ((headers, body) in seen) {
+            assertEquals("2026-07-28", headers["MCP-Protocol-Version"])
+            assertEquals("events/poll", headers["Mcp-Method"])
+            assertEquals("thread.run_settled", headers["Mcp-Name"])
+            assertNull(headers["Mcp-Session-Id"], "a stateless request never reuses a session id")
+            assertEquals("approval-required/default", headers["T3-Mode-Limit"])
+            assertEquals("events/poll", body["method"]?.jsonPrimitive?.content)
+            val p = body["params"]!!.jsonObject
+            assertEquals("thread.run_settled", p["name"]?.jsonPrimitive?.content)
+            val meta = p["_meta"]!!.jsonObject
+            assertEquals("2026-07-28", meta["io.modelcontextprotocol/protocolVersion"]?.jsonPrimitive?.content)
+            assertTrue("io.modelcontextprotocol/events" in meta["io.modelcontextprotocol/clientCapabilities"]!!.jsonObject["extensions"]!!.jsonObject)
+            assertEquals("kira-bot", meta["io.modelcontextprotocol/clientInfo"]!!.jsonObject["name"]?.jsonPrimitive?.content)
+        }
+        broker.close()
+    }
 }

@@ -79,18 +79,17 @@
       }
     },
     {
-      "summary": "Open the native iOS alert for a memory awaiting review.",
+      "summary": "Open the native iOS alert for a memory awaiting review (its Forget button names the memory).",
       "action": {
         "command": "element.perform_action",
         "params": {
           "action": "click",
           "selector": {
             "role": "button",
-            "label": "Forget",
             "visible": true,
-            "enabled": true
-          },
-          "index": 0
+            "enabled": true,
+            "label_contains": "Forget: Prefers Arabic summaries"
+          }
         }
       },
       "expect": {

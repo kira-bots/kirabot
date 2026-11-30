@@ -1,37 +1,47 @@
-Owner: Sol 6.2 (lead) · Date: 2026-11-29 (Africa/Cairo) · Status: In review. CI evidence only; physical hardware and owner credentials pending.
+Owner: Sol 6.2 (lead) · Date: 2026-11-30 (Africa/Cairo) · Status: In review. CI evidence only; physical hardware and owner credentials pending.
 
 # Kira Bot R1: end-to-end qualification report
 
-This report records what the R1 app was shown to do through its real UI, driven by [ui-test-actions](https://github.com/ui-test-actions/ui-test-actions) on GitHub-hosted runners. It also records what is proven only below the UI, and what is not proven. It supplements [r1-report.md](r1-report.md) and the [physical-device matrix](r1-device-matrix.md).
+This report records what the R1 app was shown to do through its real UI, driven by [ui-test-actions](https://github.com/ui-test-actions/ui-test-actions) on GitHub-hosted runners. It also records what is proven only below the UI, and what is not proven. It supplements [r1-report.md](r1-report.md) and the [physical-device matrix](r1-device-matrix.md). What is still needed to finish qualification, and from whom, is in [r1-remaining-dependencies.md](r1-remaining-dependencies.md).
 
 **Bottom line:** R1 is **not fully qualified**.
-- **Shown working:** the chat, model selection, chat management, search, memory, reminders and encrypted backup paths work end to end on the Android emulator. The model picker and chat management are partly exercised on macOS and Windows, and model selection on the iOS simulator.
+- **Shown working:**
+  - The chat, model selection, chat management, search, memory, reminders and encrypted backup paths work end to end on the Android emulator. The model picker is partly exercised on macOS, Windows and Linux, and model selection on the iOS simulator.
+  - Kira's MCP client and tool policy work against the official MCP reference server.
+  - Kira's T3 pairing, reads, events and refusal handling work against a real T3 Code 0.1.13 server.
+  - Search meets its 100k-message target on a runner.
+  - The MCP and T3 runs found five real bugs, all fixed (#53, #54, #57, #59, #60).
 - **Not shown:**
   - voice on real audio hardware;
   - reminders firing with the app killed;
-  - T3 against a real T3 server;
-  - MCP against a real server;
-  - the Anthropic, Gemini and OpenRouter APIs;
-  - Linux interaction;
+  - a successful T3 launch (needs an agent provider on the T3 host);
+  - the Anthropic, Gemini and OpenRouter APIs (keys not provisioned);
+  - Linux beyond the model picker (no send, no settings flows);
   - every physical-device row.
+- **Not reachable in the app yet** (R1 scope, open issues):
+  - adding an MCP server or pairing a T3 machine ([#55](https://github.com/kira-bots/kirabot/issues/55));
+  - a real app-lock authentication ([#56](https://github.com/kira-bots/kirabot/issues/56), security);
+  - attaching files or creating spaces ([#58](https://github.com/kira-bots/kirabot/issues/58));
+  - voice messages ([#61](https://github.com/kira-bots/kirabot/issues/61)).
 
 A green CI run is not, by itself, evidence that a feature works. Each claim below names the flow or test, the commit and the run.
 
-All work is on branch `e2e/r1-qualification`, merged with the redesign branch `ui/redesign` at `f191786`.
+All work is on branch `e2e/r1-qualification`. It was merged with the redesign branch `ui/redesign` at `f191786`, `7abe1ee` and `a15c279`, so the final runs test the redesigned app with the qualification fixes. The final evidence is from commit `67bd138`: every flow on all five targets passed in UI run [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) (iOS on its second attempt, see §5).
 
 ## 1. How it was tested
 
 | Layer | What runs | Where |
 | --- | --- | --- |
-| UI end to end | ui-test-actions **v4.4.0** pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
+| UI end to end | ui-test-actions **v4.4.0** (latest stable, released 2026-11-29) pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Earlier runs in this report used v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
-| Live provider | `live-openai.yml` (dispatch only, repository secret, cheap models). It runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. | ubuntu runner |
-| Unit, contract and red-team | `pr.yml`: 342 JVM tests in 41 modules plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
+| Live provider | `live-openai.yml` (dispatch only, repository secrets, cheap models). Suite `openai` runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. Suite `openai-voice` runs `VoiceLiveSmokeTest`. Suites `anthropic`, `gemini`, `openrouter` and `other-providers` run `ProviderLiveSmokeTest` once their secrets exist. | ubuntu runner |
+| Real protocol servers | `integration.yml` jobs `mcp-reference` and `t3-real`. They start the official MCP reference server (`@modelcontextprotocol/server-everything` 2.4.0) and the published T3 Code server (`t3` 0.1.13) on the runner. Kira's production client, services and effect broker talk to them over HTTP, through the egress broker. | ubuntu runner |
+| Unit, contract and red-team | `pr.yml`: 357 JVM tests plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
 | Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
 - Every UI chat reply below comes from the local fixture, not a real provider.
-- The only real provider calls in this qualification are the OpenAI calls in §4.
+- The only real provider calls in this qualification are the OpenAI calls in §4, chat and voice.
 - No result for Anthropic, Gemini or OpenRouter is a live result.
 
 ## 2. Platform results
@@ -44,11 +54,11 @@ Classification:
 
 | Target | Engine | Flows (steps) | Classification | Run |
 | --- | --- | --- | --- | --- |
-| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (49), gallery (22), streaming (18), picker (46), organize (34), workspace (69) | Interactive | ANDROID_RUN |
-| iOS simulator | AXe | smoke (10), tour (16), picker (44) | Interactive, except that selection state isn't exposed (see §6) | IOS_RUN |
-| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | MACOS_RUN |
-| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | WINDOWS_RUN |
-| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (6) | **Read-only.** Clicks in the chat pane miss (see §6). | LINUX_RUN |
+| Android API 36 emulator | `a11y_daemon` | smoke (3), keyboard (7), tour (60), gallery (28), streaming (20), picker (50), organize (35), turns (23), workspace (93) | Interactive | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| iOS simulator | AXe | smoke (13), tour (16), picker (46) | Interactive, except that selection state isn't exposed (see §6) | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| macOS 15 | `macos_ax` | smoke (6), picker (16) | Partial: the picker opens, search, setup form, chat options and copy as JSON; no send | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| Windows Server 2025 | `windows_jab` | smoke (6), picker (16) | Partial: same as macOS | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
+| Linux (Ubuntu 24.04) | AT-SPI through the Java ATK Wrapper (CI-only experiment, #36) | smoke (1), store-open (6), picker (17) | Partial: same as macOS. Clicks use the AT-SPI `Action` interface (v4.4.0); text focus still uses coordinates (see §6). | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) |
 
 Each target's `initial.tree.json` and every flow's `report.json` are in the run's `ui-*` artifacts. Screenshots are kept as evidence of layout only, never of function.
 
@@ -75,7 +85,8 @@ Status per feature:
 | Rename, pin, archive, restore, trash, delete forever (with confirmation) | E2E, Android. Pin and options exist on macOS and Windows. | `organize.yaml` (rename and pin survive a restart), desktop `picker.yaml`. Fixed in [#41](https://github.com/kira-bots/kirabot/issues/41). |
 | Export a chat or a space as Markdown or JSON | Chat E2E on Android, macOS, and Windows. Space tested in `ConversationManagementTest`. | Export copies to the clipboard. JSON includes version ancestry and an attachment manifest. |
 | Move a chat between spaces | Logic | `ConversationManagementTest` verifies the move updates search visibility and retains attachments and message history. |
-| Search: Arabic ignoring tashkeel, English prefix, open a hit at the matched message | E2E, Android | `workspace.yaml` (لخص finds لخّص; "Nativ" finds NativeCmpKit; the opened chat shows the match). Fixed in [#45](https://github.com/kira-bots/kirabot/issues/45): the hit's message was dropped. Logic: `SearchTest`, `SearchTextTest`. The ≤ 300 ms at 100k messages target was not measured. |
+| Search: Arabic ignoring tashkeel, English prefix, open a hit at the matched message | E2E, Android | `workspace.yaml` (لخص finds لخّص; "Nativ" finds NativeCmpKit; the opened chat shows the match). Fixed in [#45](https://github.com/kira-bots/kirabot/issues/45): the hit's message was dropped. Logic: `SearchTest`, `SearchTextTest`. |
+| Search time at 100k messages (AT-CHAT-05, ≤ 300 ms) | **Measured on a runner** | `SearchBenchmarkTest`, `integration.yml` job `search-benchmark`, run [46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093). 100,000 Arabic and English messages in the encrypted store, 25 timed runs per query. Rare words, Arabic variants and English prefixes: p95 2.2–2.8 ms. Common words with 50 hits: p95 123–125 ms. The worst p95 of 125.3 ms meets the target on a 4-CPU runner. A phone is slower; that number stays a device row. |
 | Attachments (image, PDF, text) to capable routes | Logic | The UI shows a seeded attachment only. No upload flow. |
 | Markdown and code rendering | Screenshot only | Populated tour screenshots. |
 
@@ -84,10 +95,10 @@ Status per feature:
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | Chip in the chat header shows the current provider and model, or "Auto · <model>" | E2E, all five targets read it | Android and iOS `picker.yaml` ("Model: Auto · kira-fixture-alpha"); desktop and Linux `picker.yaml` |
-| Opens from the chat; sections for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenAI-compatible and local | E2E: Android, iOS, macOS, Windows | `picker.sheet`, `picker.section.*`. Linux read-only. |
+| Opens from the chat; sections for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenAI-compatible and local | E2E: all five targets | `picker.sheet`, `picker.section.*` on Android and iOS; desktop and Linux open it from the chip and read the OpenAI and Anthropic sections. |
 | Search; filters for vision, tools, reasoning, audio, long context and ready-only | E2E (search); Logic (filters) | Search in all four interactive picker flows. While searching, sections without a match are hidden (Android and iOS assert it). Filters in `ModelPickerTest`. Fixed in [#46](https://github.com/kira-bots/kirabot/issues/46): empty provider sections pushed the matches below the fold. |
 | Capability, availability and price indicators | E2E (visible); Logic (values) | Rows show the capability badges and price per 1M tokens from the signed catalog, plus availability pills ("Set up", "Not set up"). |
-| Unconfigured or unavailable providers explained, setup from the picker | E2E: Android, iOS, macOS, Windows | "Set up provider" opens the provider form. |
+| Unconfigured or unavailable providers explained, setup from the picker | E2E: Android, iOS, macOS, Windows, Linux | "Set up provider" opens the provider form. |
 | Models come from the catalog and live discovery, not a hard-coded list | E2E (fixture) and **live** | The fixture's `/v1/models` drives the list, and its embedding model is filtered out. Live: discovery listed 62 OpenAI chat models (§4). |
 | Manual choice is used for the request | E2E (fixture) and **live** | `check-fixture-log.py` proves the answer request used `kira-fixture-beta`. Live: the selector resolved the manual `gpt-5-nano`, which answered. |
 | Manual choice persists across navigation and restart | E2E, Android and iOS; live store reopen | `picker.yaml`; live §4 |
@@ -100,7 +111,7 @@ Status per feature:
 | --- | --- | --- |
 | Memories listed, forget one, others kept, deletion survives a restart | E2E, Android | `workspace.yaml` |
 | Forget removes FTS, vectors, sources and history and writes a deletion log | Logic | `MemoryRepository.forget`, `MemoryEngineTest` |
-| Isolated spaces never receive personal memories (#35 revalidation) | Logic, through the real controller | `KiraModulesTest.realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces` passed in run 46265644146. No UI flow creates an isolated space. |
+| Isolated spaces never receive personal memories (#35 revalidation) | Logic, through the real controller | `KiraModulesTest.realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces` passed in run 46265644146. No UI creates a space ([#58](https://github.com/kira-bots/kirabot/issues/58)). |
 | Automatic extraction precision and recall (AT-AMEM-01/03/04) | Not measured | Needs the eval sets (EV). |
 
 ### Providers, orchestration, tools and budgets
@@ -118,9 +129,11 @@ Status per feature:
 
 | Behavior | Status | Evidence |
 | --- | --- | --- |
-| A rejected T3 action is never reported as successful | Logic | `T3McpTransportTest`: `isError` maps to failure for launch, send and interrupt. `T3ServicesTest`: an unknown outcome stays `OUTCOME_UNKNOWN` until reconciled. |
-| Pairing, interrupt, notifications against a real T3 | **Not tested** | No T3 server in CI. AT-T3-01 is a hardware row. |
-| MCP add server, allow/ask/deny, digest reset, taint | Logic | `McpServiceTest`, `McpClientTest`. The UI shows seeded servers and policy chips only. |
+| A rejected T3 action is never reported as successful | **Real T3** and Logic | Against real T3, a launch T3 refused ended `failed` with no thread created ([#60](https://github.com/kira-bots/kirabot/issues/60)), and a read-only grant's launch was refused. `T3McpTransportTest` and `T3ServicesTest` cover the same. |
+| T3 pairing (OAuth discovery, registration, PKCE, owner approval), health, reads, events, revocation | **Real T3** (protocol) | `T3RealServerTest` against T3 Code 0.1.13 on the runner, run [46374706833](https://github.com/kira-bots/kirabot/actions/runs/46374706833): every check passed, including identity mismatch, a forged token, revocation and a reused pairing code. It found [#57](https://github.com/kira-bots/kirabot/issues/57) (every call refused: wrong `T3-Mode-Limit`) and [#59](https://github.com/kira-bots/kirabot/issues/59) (events need the per-request MCP form). |
+| A successful T3 launch, send, interrupt and milestone notification | **Not tested** | The CI T3 has no agent provider, so it refuses every launch ("no default model"). Kira sends no `modelSelection` (#60). Mobile pairing through App Links (AT-T3-01) is a hardware row and needs the pairing UI ([#55](https://github.com/kira-bots/kirabot/issues/55)). |
+| MCP discovery, allow/ask/deny, digest pinning, writes through the broker, session expiry, egress confinement | **Real MCP server** and Logic | `McpReferenceServerTest` against the official reference server, run [46371708152](https://github.com/kira-bots/kirabot/actions/runs/46371708152): 17/17. It found [#54](https://github.com/kira-bots/kirabot/issues/54) (no `initialize`, so real servers refused every call) and [#53](https://github.com/kira-bots/kirabot/issues/53) (tool errors recorded as succeeded writes). |
+| Add an MCP server or pair a T3 machine in the app | **Not reachable** | No UI ([#55](https://github.com/kira-bots/kirabot/issues/55)). The app shows seeded servers and policy chips only. |
 | Restored MCP servers and T3 machines are quarantined | Logic | `BackupAndDiagnosticsTest`; the restore message reports the count. |
 
 ### Voice
@@ -129,7 +142,9 @@ Status per feature:
 | --- | --- | --- |
 | Live voice opens; without a voice model it offers setup | E2E, Android and iOS | `tour.yaml` |
 | Microphone denial shows a recovery path | Logic | `KiraModulesTest` asserts `VoiceIssue.MICROPHONE` |
-| Recording, transcription, read aloud, live latency, barge-in, AEC | **HW** | Simulators and emulators have no real microphone path. See the [device matrix](r1-device-matrix.md). |
+| Transcription, ephemeral Realtime secret, one speech-to-speech turn (provider paths) | **Live** (synthesized speech) | §4: `OpenAiTranscription` returned the spoken words. The Realtime transport got VAD, an audio reply, a transcript and usage. |
+| Record and send a voice message in the app | **Not reachable** | No UI path and no production `TranscriptionPort` ([#61](https://github.com/kira-bots/kirabot/issues/61)) |
+| Recording, read aloud, live latency, barge-in, AEC | **HW** | Simulators and emulators have no real microphone path. See the [device matrix](r1-device-matrix.md). |
 
 ### Reminders, notifications, Inbox and background work
 
@@ -148,7 +163,7 @@ Status per feature:
 | Encrypted backup: export, then wrong passphrase refused with nothing changed, then correct restore | E2E, Android; Logic | `workspace.yaml` and `LocalBackupVaultTest`. Fixed in [#43](https://github.com/kira-bots/kirabot/issues/43): the old button only counted rows. |
 | Redacted diagnostics; failure shown as a failure | E2E, Android; Logic | `workspace.yaml`. #42 fixed a failure that showed as a success pill. |
 | Egress only to configured destinations; SSRF vectors blocked | Logic | `integration.yml` security suites |
-| App lock with biometrics | **HW** | AT-SEC-18 |
+| App lock with biometrics | **Not reachable**, then HW | The lock unlocks without authentication: no platform authenticator is wired ([#56](https://github.com/kira-bots/kirabot/issues/56), security). AT-SEC-18 needs hardware after the fix. |
 
 ### UI, accessibility and localization
 
@@ -178,6 +193,15 @@ The requested model `gpt-4.1-nano` is not listed for this key, so the test used 
 
 The key never appears in logs or artifacts: the report holds model output and token counts only.
 
+**Voice**, run [46376080172](https://github.com/kira-bots/kirabot/actions/runs/46376080172) on `c8d2daf` (suite `openai-voice`). Runners have no microphone, so the input is the phrase "Kira, please remind me to water the plants at six this evening", synthesized as speech. Every check passed:
+
+1. **Voice-message transcription:** `OpenAiTranscription` with `gpt-4o-mini-transcribe` returned "Kira, please remind me to water the plants at 6 this evening."
+2. **Ephemeral secret:** `OpenAiRealtimeSecrets` minted a short-lived client secret. It is not the API key, and it is not logged.
+3. **Speech to speech:** over `OpenAiRealtimeTransport` with `gpt-realtime-mini`, server VAD detected the speech. The model answered with 3.4 s of audio, the transcript "Sure, I'll remind you to water the plants at 6 this evening." and usage.
+4. **Timing (indicative):** end of speech to first audio was 4.8 s here and 1.1 s in run [46375251551](https://github.com/kira-bots/kirabot/actions/runs/46375251551). Almost all of it is semantic VAD's end-of-turn wait. The device latency target (AT-LIVE-01) stays a hardware row, and this spread is a risk to it.
+
+Earlier attempts failed on the test, not on Kira: a "six" versus "6" check, and a probe that stopped sending audio, so VAD could not end the turn.
+
 ## 5. Issues found and fixed in this qualification
 
 | Issue | Root cause | Fix and regression |
@@ -189,28 +213,41 @@ The key never appears in logs or artifacts: the report holds model output and to
 | [#44](https://github.com/kira-bots/kirabot/issues/44) New chats never auto-named | `chats.create(sid, "New chat")` stored a *user* title, which auto-titles may not replace | Untitled chats store no title; the UI shows the localized "New chat". `KiraModulesTest` and `organize.yaml`. |
 | [#45](https://github.com/kira-bots/kirabot/issues/45) A search hit opened at the newest message | `onOpenHit` dropped the message ID | `KiraRoute.Chat.focusMessageId`; the chat scrolls to it. `workspace.yaml`. |
 | [#46](https://github.com/kira-bots/kirabot/issues/46) Picker search buried the matches | `sections()` returned every family during a search | Sections without a match are hidden while searching; "No matching models." when nothing matches. `ModelPickerTest` and the mobile picker flows. |
-| [#48](https://github.com/kira-bots/kirabot/issues/48) iOS changed model IDs and URLs | System capitalization and correction were active in technical fields | The iOS picker workflow types and verifies the lowercase model ID. |
-| [#49](https://github.com/kira-bots/kirabot/issues/49) Fast typing skipped letters | The picker field used the query echoed back by the controller | The field keeps the current input as the controller publishes filtered results. The iOS picker workflow types the query natively. |
-| [#50](https://github.com/kira-bots/kirabot/issues/50) Refresh replaced the chosen chat | A store refresh could publish a selection superseded by a user action | The space, chat, and branch are updated together; a refresh can only replace the snapshot it read. Covered by `KiraModulesTest` and the Android populated workspace flow. |
-| [#51](https://github.com/kira-bots/kirabot/issues/51) Diagnostics showed 0 characters | The status counted only log text | The result counts the manifest, logs, and egress table. Covered by the diagnostics JVM test and Android workspace flow. |
-| Flow schema errors (test-side) | Expectations used states and timeouts the replay schema rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
+| [#48](https://github.com/kira-bots/kirabot/issues/48) iOS capitalized model IDs and URLs | `KiraTextField` always used default keyboard options, so iOS applied sentence capitalization and auto-correct | URI/ASCII keyboards with no capitalization or auto-correct on the endpoint, model ID, live-voice model and picker search fields. iOS `picker.yaml` checks the exact lowercase ID. |
+| [#49](https://github.com/kira-bots/kirabot/issues/49) Fast typing lost characters (picker search kept "te" of "kira-fixture") | The picker publishes its query a frame late, and each late echo reset the field | `TextFieldSync` in `KiraTextField` keeps the typed text and treats echoes of its own edits as echoes. `TextFieldSyncTest` and the iOS picker flow. |
+| [#50](https://github.com/kira-bots/kirabot/issues/50) Load sample workspace stayed on an empty chat | A refresh read the active chat, an action chose another one, and the refresh wrote its stale choice back | The space, chat and branch are one selection updated atomically; a refresh replaces only the selection it read (compare-and-set). `KiraModulesTest.aChosenChatIsNotReplacedByARefreshThatWasAlreadyRunning`, Android `tour.yaml` |
+| [#51](https://github.com/kira-bots/kirabot/issues/51) Diagnostics said "ready (0 chars)" | The status counted only the log text, which is empty on a healthy app | `RedactedDiagnosticsBundle.characters` counts the whole report. `BackupAndDiagnosticsTest`; `workspace.yaml` asserts it is never "0 chars" |
+| [#53](https://github.com/kira-bots/kirabot/issues/53) MCP tool errors recorded as succeeded writes | The effect executor returned `Succeeded` for any tool result, including `isError: true` | `Failed` with the tool's error text; the read path returns `mcp_tool_error`. `McpServiceTest.toolResultsWithIsErrorAreFailuresNotSuccesses`; real-server check "a refused write is FAILED". |
+| [#54](https://github.com/kira-bots/kirabot/issues/54) Real MCP servers refused every call | Kira never sent `initialize`, so there was no session | `initialize` runs once per server before the first request, behind a mutex. `McpClientTest.firstRequestInitializesTheSessionOnce`; the reference server run. |
+| [#57](https://github.com/kira-bots/kirabot/issues/57) Real T3 refused every call (`invalid_mode_limit`) | `T3-Mode-Limit` was `supervised`, not T3's `<runtimeMode>/<interactionMode>`; the unit test asserted the wrong value | Mode limits map to `approval-required/plan`, `approval-required/default` and `full-access/default`. `T3McpTransportTest` checks every limit against T3's modes. |
+| [#59](https://github.com/kira-bots/kirabot/issues/59) T3 milestone polling failed ("method not found") | T3 serves SEP-3415 `events/poll` only per request (MCP `2026-07-28`), one event type per call | `McpClientPort.callStateless`, plus per-type polling with one cursor per type. `McpClientTest.statelessRequestsCarryTheirOwnProtocolMetadata`, `T3McpTransportTest`, the real T3 run. |
+| [#60](https://github.com/kira-bots/kirabot/issues/60) A launch T3 refused stayed "outcome unknown" | Every T3 tool error was a provider error, which may mean the write ran | T3's refusal codes are definite failures; only `orchestration_error` stays unknown. `T3McpTransportTest.classifiesT3RefusalCodes`, `T3ServicesTest`, the real T3 run. |
+| Merge with `ui/redesign` | Both branches added `memory_forget_named`; the duplicate key failed every build | One key kept; caught by the first merged run before any result was recorded |
+| Flow schema errors (test-side) | Expectations used states and timeouts the v4.3.2 replay rejects | Flows rewritten; `check-ui-flows.py` in the PR policy job |
 
 Upstream ui-test-actions reports (duplicate check done first):
-- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): v4.4.0 respects `selector.index` during workflow replay.
-- [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): v4.4.0 can click Linux controls through the AT-SPI `Action` interface when the Java ATK Wrapper reports incorrect coordinates.
+- [#39](https://github.com/ui-test-actions/ui-test-actions/issues/39): workflow replay ignores `selector.index` on clicks, and refuses `element.click` command steps. Workaround (passed on macOS and Windows): an `element.perform_action` step with `action: click`, commented on the issue.
+- [#42](https://github.com/ui-test-actions/ui-test-actions/issues/42): feature request for a Linux click through the AT-SPI `Action` interface, because extents from the Java ATK Wrapper are unreliable.
+- [#50](https://github.com/ui-test-actions/ui-test-actions/issues/50): on iOS a lost command response kept the session lock, so the next two workflows failed with 429 `session_busy` before running a step (run 46313968076, attempt 1). The rerun passed. Reported rather than retried silently.
+- Both #39 and #42 were fixed in **v4.4.0**, which this report now uses. On Linux the AT-SPI click is turned on with `UI_TEST_LINUX_ATSPI_ACTION_CLICK=1`, because toolkit detection did not pick the Java ATK Wrapper path. Text focus there still uses coordinates, so the Linux flow focuses fields with a click action and then types.
 
 ## 6. Known limitations and open items
 
-1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)). The Linux picker uses AT-SPI actions from ui-test-actions v4.4.0 to activate controls. Linux screen-reader support remains experimental.
+1. **Linux interaction.** `testing/ci/atspi-probe.py` showed the model chip at desktop x=673 while it is drawn near x=432. Centre-pane extents are offset by the pane's own x under the Java ATK Wrapper, so coordinate clicks miss. With v4.4.0 clicks go through AT-SPI `Action.doAction` instead, and the Linux picker flow passes. Typing still needs a coordinate focus click, so the flow focuses the search field with an action click first. Compose has no supported Linux accessibility ([#36](https://github.com/kira-bots/kirabot/issues/36)): the Java ATK Wrapper is a CI-only experiment, and Linux screen-reader support is not claimed.
 2. **iOS selection state.** AXe trees carry no element states, so on iOS the picker's selected row is verified through the chip label and the "Answered by" line, not a selected flag.
-3. **Desktop sends.** The macOS and Windows flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
+3. **Desktop sends.** The macOS, Windows and Linux flows do not configure a provider or send a message; the desktop chat send path is covered by JVM tests only.
 4. **Not implemented:**
+   - adding an MCP server or pairing a T3 machine ([#55](https://github.com/kira-bots/kirabot/issues/55));
+   - a real app-lock authentication ([#56](https://github.com/kira-bots/kirabot/issues/56), security: the lock currently unlocks without one);
+   - attaching files and creating spaces ([#58](https://github.com/kira-bots/kirabot/issues/58));
+   - voice messages, and a production `TranscriptionPort` ([#61](https://github.com/kira-bots/kirabot/issues/61));
+   - choosing the model for a T3 launch: Kira sends no `modelSelection` (#60);
    - saving an export or backup to a user-chosen file or another device (clipboard and app-private storage only);
    - showing deep-link `ResolvedLink.notice`.
 5. **No outbox worker.** The 30-day trash purge runs at app start.
 6. **Hardware and credentials.** Every row in [r1-device-matrix.md](r1-device-matrix.md) is pending: live voice latency and AEC, background recording, killed-app reminders, mobile T3 pairing, biometrics, store installs. Live Anthropic, Gemini and OpenRouter runs need owner keys. Signed release artifacts need owner store credentials.
 7. **Not measured:**
-   - performance targets: AT-ORCH-06 latency, AT-CHAT-05 search time at 100k messages, token benchmarks;
+   - performance targets: AT-ORCH-06 latency and token benchmarks (AT-CHAT-05 search is now measured on a runner, §3);
    - evaluation suites (EV rows).
 
    They stay hypotheses with their named proof gates.
@@ -220,5 +257,14 @@ Upstream ui-test-actions reports (duplicate check done first):
 | What | Run | Commit | Result |
 | --- | --- | --- | --- |
 | PR gate | [46265644146](https://github.com/kira-bots/kirabot/actions/runs/46265644146) | `cfb0f9d` | 5/5 jobs; 342 JVM tests, 0 failed, 0 skipped |
+| PR gate | [46310740514](https://github.com/kira-bots/kirabot/actions/runs/46310740514) | `d9b2e9d` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
+| UI, all five targets | [46310735590](https://github.com/kira-bots/kirabot/actions/runs/46310735590) | `d9b2e9d` | 19 of 19 flows passed |
+| PR gate (final) | [46313971408](https://github.com/kira-bots/kirabot/actions/runs/46313971408) | `67bd138` | 5/5 jobs; 357 JVM tests, 0 failed, 0 skipped |
+| UI, all five targets (final) | [46313968076](https://github.com/kira-bots/kirabot/actions/runs/46313968076) | `67bd138` | 19 of 19 flows passed: Android 9, iOS 3, macOS 2, Windows 2, Linux 3. Every report's step count equals its flow's. Fixture log: the manual request used `kira-fixture-beta` on Android and iOS. iOS passed on attempt 2 (upstream #50). |
 | Redesign merge checks | [PR #47](https://github.com/kira-bots/kirabot/pull/47/checks) | See PR head | GitHub Actions build, functional and UI evidence |
 | Live OpenAI (picker included) | [46267364010](https://github.com/kira-bots/kirabot/actions/runs/46267364010) | `074a586` | All checks passed |
+| Real MCP reference server | [46371708152](https://github.com/kira-bots/kirabot/actions/runs/46371708152) | `3d05e58` | 17/17 checks; server log shows 2 sessions and 1 idle expiry |
+| Real T3 Code 0.1.13 | [46374706833](https://github.com/kira-bots/kirabot/actions/runs/46374706833) | `5428c0f` | Every check passed. Earlier runs found #57 ([46372758544](https://github.com/kira-bots/kirabot/actions/runs/46372758544)), then #59 and #60 ([46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093)). |
+| Live voice (OpenAI) | [46376080172](https://github.com/kira-bots/kirabot/actions/runs/46376080172) | `c8d2daf` | All checks passed (§4) |
+| Unit and contract tests for #59 and #60 | [46375246774](https://github.com/kira-bots/kirabot/actions/runs/46375246774) | `3f2c5d0` | `mcp-client`, `t3code`, `domain:t3`, `domain:mcp` and `testing:fixtures` desktop tests passed |
+| Search benchmark, 100k messages | [46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093) | `ec1e763` | Worst p95 125.3 ms (target ≤ 300 ms) |

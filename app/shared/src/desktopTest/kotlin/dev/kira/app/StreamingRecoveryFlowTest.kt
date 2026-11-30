@@ -1,0 +1,214 @@
+package dev.kira.app
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.StoreSession
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Streaming stop, retry and recovery through the controller and the real OpenAI-compatible client and egress broker
+ * (AT-CHAT-02/03, T-R1-DATA-02): the provider is an in-process SSE fixture on loopback that can hold a reply open,
+ * drop the connection mid-reply, or answer in full.
+ */
+class StreamingRecoveryFlowTest {
+    private enum class Mode { HOLD, DROP, ANSWER }
+
+    private class Fixture {
+        val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        @Volatile var mode = Mode.ANSWER
+        val firstChunk = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        @Volatile var answers = 0
+
+        init {
+            server.createContext("/v1/models") { it.json("""{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
+            server.createContext("/v1/chat/completions") { exchange ->
+                val body = exchange.requestBody.readBytes().decodeToString()
+                exchange.responseHeaders.add("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                val out = exchange.responseBody
+                fun chunk(text: String) {
+                    val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+                    out.write("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"$escaped\"}}]}\n\n".encodeToByteArray())
+                    out.flush()
+                }
+                fun done() {
+                    out.write("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".encodeToByteArray())
+                    out.write("data: [DONE]\n\n".encodeToByteArray())
+                }
+                try {
+                    if ("response_format" in body) {
+                        // The planner: no memory, history or tools.
+                        chunk("""{"retrieveMemory":false,"retrieveHistory":false,"memoryQueries":[],"historyQueries":[],"t3Machines":[],"mcpServers":[],"enableWeb":false,"enableCalendar":false}""")
+                        done()
+                        return@createContext
+                    }
+                    when (mode) {
+                        Mode.HOLD -> {
+                            chunk("Partial answer")
+                            firstChunk.countDown()
+                            release.await(30, TimeUnit.SECONDS)
+                        }
+                        Mode.DROP -> {
+                            chunk("Before the drop")
+                            firstChunk.countDown()
+                            // Closing without [DONE] or finish_reason is a connection lost mid-reply.
+                            exchange.close()
+                            return@createContext
+                        }
+                        Mode.ANSWER -> {
+                            answers++
+                            chunk("Full answer")
+                            done()
+                        }
+                    }
+                } catch (_: java.io.IOException) {
+                    // The client went away (Stop, or the app was killed).
+                } finally {
+                    runCatching { out.close() }
+                }
+            }
+            // A held reply must not block the next request (the default executor is a single thread).
+            server.executor = Executors.newCachedThreadPool()
+            server.start()
+        }
+
+        val baseUrl get() = "http://127.0.0.1:${server.address.port}/v1"
+
+        private fun HttpExchange.json(json: String) {
+            val bytes = json.encodeToByteArray()
+            responseHeaders.add("Content-Type", "application/json")
+            sendResponseHeaders(200, bytes.size.toLong())
+            responseBody.use { it.write(bytes) }
+        }
+    }
+
+    private val fixture = Fixture()
+
+    @AfterTest fun stop() {
+        fixture.release.countDown()
+        fixture.server.stop(0)
+    }
+
+    private fun flowTest(body: suspend (CoroutineScope) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) { body(scope) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private suspend fun KiraAppController.useFixture() {
+        assertTrue(configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+    }
+
+    private fun KiraAppController.reply() = ui.value.chat.messages.lastOrNull { !it.isUser }
+
+    private fun awaitFirstChunk() = assertTrue(fixture.firstChunk.await(20, TimeUnit.SECONDS), "the fixture sent the first chunk")
+
+    @Test fun stopKeepsThePartialReplyAndRetryAnswersInFull() = flowTest { scope ->
+        val dir = Files.createTempDirectory("kira-stream-stop").toFile().apply { deleteOnExit() }
+        val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+        assertNotNull(controller.start())
+        controller.useFixture()
+
+        fixture.mode = Mode.HOLD
+        controller.sendMessageAsync("Write the release notes")
+        awaitFirstChunk()
+        controller.ui.first { it.chat.streaming }
+        delay(300) // let the client read the chunk the fixture flushed
+        controller.stopActiveTurn()
+        val stopped = controller.ui.first { !it.chat.streaming && it.chat.messages.any { m -> !m.isUser } }
+        val partial = assertNotNull(stopped.chat.messages.lastOrNull { !it.isUser })
+        assertEquals("stopped", partial.stateLabel)
+        assertEquals("Partial answer", partial.text, "Stop keeps what already arrived")
+        assertNull(stopped.chat.issue, "stopping is not an error")
+
+        fixture.mode = Mode.ANSWER
+        controller.retryLastTurn()
+        val answered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
+        assertNull(answered.chat.messages.last { !it.isUser }.stateLabel, "the retried reply is complete")
+        assertEquals(1, answered.chat.messages.count { it.isUser }, "retry answers the same prompt; nothing is resent as new")
+        assertEquals(1, fixture.answers)
+    }
+
+    @Test fun aDroppedConnectionIsInterruptedAndRetryRecovers() = flowTest { scope ->
+        val dir = Files.createTempDirectory("kira-stream-drop").toFile().apply { deleteOnExit() }
+        val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+        assertNotNull(controller.start())
+        controller.useFixture()
+
+        fixture.mode = Mode.DROP
+        controller.sendMessageAsync("Summarize the meeting")
+        awaitFirstChunk()
+        val dropped = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.stateLabel != null }
+        val interrupted = assertNotNull(dropped.chat.messages.lastOrNull { !it.isUser })
+        assertEquals("interrupted", interrupted.stateLabel, "a lost connection is never shown as a finished reply")
+        assertEquals(0, fixture.answers, "Kira does not resend on its own")
+
+        fixture.mode = Mode.ANSWER
+        controller.retryLastTurn()
+        val recovered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
+        assertNull(recovered.chat.messages.last { !it.isUser }.stateLabel)
+        assertEquals(1, fixture.answers)
+    }
+
+    @Test fun aReplyStreamingWhenTheAppIsKilledIsInterruptedOnRelaunchAndCanBeRetried() = flowTest { scope ->
+        val dir = Files.createTempDirectory("kira-stream-kill").toFile().apply { deleteOnExit() }
+        val secrets = InMemorySecretStore()
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val first = isolatedKira(testPlatform(dir, secrets))
+        val before = KiraAppController(first.koin, firstScope)
+        assertNotNull(before.start())
+        before.useFixture()
+
+        fixture.mode = Mode.HOLD
+        before.sendMessageAsync("Plan the trip")
+        awaitFirstChunk()
+        before.ui.first { it.chat.streaming }
+        val chat = assertNotNull(before.ui.value.chat.activeChatId)
+
+        // A kill: the store goes away first, so no shutdown code can record the reply as stopped.
+        first.koin.get<StoreSession>().close()
+        firstScope.cancel()
+        fixture.release.countDown()
+
+        fixture.mode = Mode.ANSWER
+        val controller = KiraAppController(isolatedKira(testPlatform(dir, secrets)).koin, scope)
+        assertNotNull(controller.start())
+        controller.selectChat(chat)
+        val relaunched = controller.ui.first { ui -> ui.chat.activeChatId == chat && ui.chat.messages.any { !it.isUser } }
+        assertFalse(relaunched.chat.streaming, "nothing is left streaming after a restart")
+        assertEquals("interrupted", relaunched.chat.messages.last { !it.isUser }.stateLabel)
+        assertEquals(0, fixture.answers, "startup recovery resends nothing")
+
+        controller.retryLastTurn()
+        val recovered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
+        assertNull(recovered.chat.messages.last { !it.isUser }.stateLabel)
+        assertEquals(1, fixture.answers)
+    }
+}

@@ -125,10 +125,11 @@
       }
     },
     {
-      "summary": "Pick the document.",
+      "summary": "Pick the document by tapping its card; DocumentsUI activates the card, not the file name text (run 46414485408).",
       "action": {
         "selector": {
-          "text": "kira-notes.md",
+          "role": "cardview",
+          "label_contains": "kira-notes.md",
           "visible": true
         }
       }

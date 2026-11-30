@@ -15,6 +15,8 @@ simulator run. This mirrors the rules of the pinned release (workflow.py and exp
 - A replayed selector click needs exactly one match unless it gives `index` (honoured since v4.4.0,
   ui-test-actions#39). Replay refuses `element.click` commands; use a selector click or
   `element.perform_action` with `action: click`.
+- Replay also refuses `ui.settle` ("This command cannot be replayed directly", run 46413936084); wait for a
+  stable screen with `screenshot.capture` and `wait_stable_ms` instead.
 
 Run with --self-test to check the checker.
 """
@@ -33,6 +35,10 @@ SELECTOR_KEYS = {"id", "role", "name", "name_contains", "text", "text_contains",
 PROPERTY_FLAGS = {"focused", "selected", "checked", "editable", "checkable", "clickable",
                   "scrollable", "password", "adjustable", "expanded", "modal"}
 TARGETS = {"android", "ios", "macos", "windows", "linux"}
+NOT_REPLAYABLE = {
+    "element.click": "use a selector click or element.perform_action with action click",
+    "ui.settle": "wait with screenshot.capture and wait_stable_ms",
+}
 
 
 def selector_errors(sel, where, depth=2):
@@ -117,8 +123,8 @@ def flow_errors(flow, name):
                     and (params.get("replace") or params.get("method") != "native")):
                 errors.append(f"{where}: on iOS use text.insert with method native and no replace; "
                               "the clipboard paste doesn't reach Compose fields")
-            if action["command"] == "element.click":
-                errors.append(f"{where}: replay refuses element.click commands; use element.perform_action with action click")
+            if action["command"] in NOT_REPLAYABLE:
+                errors.append(f"{where}: replay refuses {action['command']} commands; {NOT_REPLAYABLE[action['command']]}")
             if action["command"] == "element.wait":
                 t = params.get("timeout_ms")
                 if t is not None and not (isinstance(t, int) and 100 <= t <= 30000):
@@ -143,13 +149,14 @@ def self_test():
         {"action": {"selector": {"color": "red"}}},
         {"action": {"selector": {"label": "Set up", "index": -1}}},
         {"action": {"command": "element.click", "params": {"selector": {"label": "Set up", "index": 0}}}},
+        {"action": {"command": "ui.settle", "params": {"mode": "fast"}}},
     ]}
     errs = flow_errors(bad, "bad")
     ios = {"target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
     assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
     ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}
     assert flow_errors(ios, "ios") == [], flow_errors(ios, "ios")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click", "replay refuses ui.settle"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

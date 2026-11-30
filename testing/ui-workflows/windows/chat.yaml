@@ -146,21 +146,25 @@
       }
     },
     {
-      "summary": "Save the provider; the form closes.",
+      "summary": "Save the provider.",
       "action": {
         "selector": {
           "label": "Save provider",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
+      }
+    },
+    {
+      "summary": "The setup form closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
           "selector": {
             "label_contains": "Connect a model provider"
           },
-          "state": "absent"
-        },
-        "timeout_ms": 15000
+          "state": "absent",
+          "timeout_ms": 15000
+        }
       }
     },
     {
@@ -186,21 +190,25 @@
       }
     },
     {
-      "summary": "Send it: the reply streams in from the local provider.",
+      "summary": "Send it.",
       "action": {
         "selector": {
           "label": "Send",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
+      }
+    },
+    {
+      "summary": "The reply streams in from the local provider.",
+      "action": {
+        "command": "element.wait",
+        "params": {
           "selector": {
             "label_contains": "The response is arriving in chunks."
           },
-          "state": "present"
-        },
-        "timeout_ms": 15000
+          "state": "present",
+          "timeout_ms": 15000
+        }
       }
     },
     {
@@ -227,14 +235,15 @@
     },
     {
       "summary": "The reply finishes with the streamed code block.",
-      "expect": {
-        "element": {
+      "action": {
+        "command": "element.wait",
+        "params": {
           "selector": {
             "label_contains": "val releaseReady = true"
           },
-          "state": "present"
-        },
-        "timeout_ms": 20000
+          "state": "present",
+          "timeout_ms": 20000
+        }
       }
     },
     {

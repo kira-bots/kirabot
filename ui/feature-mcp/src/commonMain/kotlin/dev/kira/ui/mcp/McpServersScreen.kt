@@ -50,6 +50,7 @@ import dev.kira.ui.designsystem.resources.mcp_empty_remote_local
 import dev.kira.ui.designsystem.resources.mcp_policy_allow
 import dev.kira.ui.designsystem.resources.mcp_policy_ask
 import dev.kira.ui.designsystem.resources.mcp_policy_deny
+import dev.kira.ui.designsystem.resources.mcp_refresh_tools
 import dev.kira.ui.designsystem.resources.no_external_tools_connected
 import dev.kira.ui.designsystem.resources.off
 import dev.kira.ui.designsystem.resources.paused
@@ -92,6 +93,7 @@ fun McpServersScreen(
     onApproveDigest: (serverId: String, toolName: String) -> Unit,
     onRemoveServer: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onRefreshTools: (String) -> Unit = {},
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
@@ -228,12 +230,21 @@ fun McpServersScreen(
                                 }
                             }
                         }
-                        KiraButton(
-                            text = strings.disconnect,
-                            onClick = { serverToDisconnect = srv.id },
-                            style = KiraButtonStyle.Destructive,
-                            modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KiraButton(
+                                text = stringResource(Res.string.mcp_refresh_tools),
+                                onClick = { onRefreshTools(srv.id) },
+                                enabled = !srv.quarantined,
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("mcp.refresh.${srv.id}"),
+                            )
+                            KiraButton(
+                                text = strings.disconnect,
+                                onClick = { serverToDisconnect = srv.id },
+                                style = KiraButtonStyle.Destructive,
+                                modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
+                            )
+                        }
                         if (idx < state.servers.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()

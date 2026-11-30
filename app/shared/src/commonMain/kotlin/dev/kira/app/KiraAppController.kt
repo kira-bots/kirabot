@@ -1,6 +1,7 @@
 package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
+import dev.kira.app.di.PlatformServices
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
@@ -31,11 +32,13 @@ import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.RouteTranscriber
 import dev.kira.domain.voice.TranscriptionRouting
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.WavCodec
+import dev.kira.platform.oauth.OAuthBrowser
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
@@ -56,9 +59,15 @@ import dev.kira.ui.designsystem.security.BiometricAuthenticator
 import dev.kira.ui.inbox.InboxItemUi
 import dev.kira.ui.inbox.InboxScreenState
 import dev.kira.ui.inbox.ReminderUi
+import dev.kira.ui.machines.MachinePairingInput
+import dev.kira.ui.machines.MachinePairingProblem
+import dev.kira.ui.machines.MachinePairingUi
 import dev.kira.ui.machines.MachineUi
 import dev.kira.ui.machines.MachinesScreenState
 import dev.kira.ui.machines.T3ThreadUi
+import dev.kira.ui.mcp.McpConnectInput
+import dev.kira.ui.mcp.McpConnectProblem
+import dev.kira.ui.mcp.McpConnectUi
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
@@ -124,6 +133,10 @@ data class KiraUiSnapshot(
     val modelSetupRequest: ModelSetupRequest? = null,
     /** The open chat's organize state and the archived and trashed chats of the space (C-04, C-11). */
     val chatOrganize: ChatOrganizeUi = ChatOrganizeUi(),
+    /** The pair-a-machine sheet while it is open (#55). */
+    val machinePairing: MachinePairingUi? = null,
+    /** The add-MCP-server sheet while it is open (#55). */
+    val mcpConnect: McpConnectUi? = null,
 )
 
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
@@ -1227,6 +1240,103 @@ class KiraAppController(
         }
     }
 
+    private var pairingJob: Job? = null
+    private var mcpConnectJob: Job? = null
+
+    fun openMachinePairing() {
+        if (runtime == null) return
+        _ui.update { it.copy(machinePairing = it.machinePairing ?: MachinePairingUi()) }
+    }
+
+    /** Pairs a T3 Code machine through its approval page in the browser (#55); [donePage] is shown there afterwards. */
+    fun pairMachine(input: MachinePairingInput, donePage: String) {
+        val rt = runtime ?: return
+        if (pairingJob?.isActive == true) return
+        val mode = T3ModeLimit.entries.firstOrNull { it.wire == input.access.wire } ?: return
+        _ui.update { it.copy(machinePairing = MachinePairingUi(busy = true)) }
+        pairingJob = scope.launch {
+            val result = try {
+                rt.t3Pairing.pair(input.name, input.address, mode, input.fullAccessConfirmed, oauthBrowser(), donePage)
+            } catch (e: CancellationException) {
+                _ui.update { s -> s.copy(machinePairing = s.machinePairing?.let { MachinePairingUi(problem = MachinePairingProblem.CANCELLED) }) }
+                throw e
+            }
+            when (result) {
+                is T3PairingFlow.Result.Paired -> {
+                    _ui.update { it.copy(machinePairing = null) }
+                    refreshAll()
+                }
+                is T3PairingFlow.Result.Failed -> {
+                    rt.logs.log(LogLevel.INFO, "t3", "pairing stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
+                    val problem = result.reason.toMachineProblem()
+                    _ui.update { s -> s.copy(machinePairing = s.machinePairing?.let { MachinePairingUi(problem = problem) }) }
+                }
+            }
+        }
+    }
+
+    /** Stops waiting for the browser; the sheet stays open and says pairing was cancelled. */
+    fun cancelMachinePairing() {
+        pairingJob?.cancel()
+    }
+
+    fun dismissMachinePairing() {
+        pairingJob?.cancel()
+        _ui.update { it.copy(machinePairing = null) }
+    }
+
+    fun openMcpConnect() {
+        if (runtime == null) return
+        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi()) }
+    }
+
+    /** Adds a remote MCP server, signing in through the browser when it asks (#55). */
+    fun connectMcpServer(input: McpConnectInput, donePage: String) {
+        val rt = runtime ?: return
+        if (mcpConnectJob?.isActive == true) return
+        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true)) }
+        mcpConnectJob = scope.launch {
+            val result = try {
+                rt.mcpConnect.connect(input.name, input.address, input.token.ifEmpty { null }, oauthBrowser(), donePage)
+            } catch (e: CancellationException) {
+                _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = McpConnectProblem.CANCELLED) }) }
+                throw e
+            }
+            when (result) {
+                is McpConnectFlow.Result.Connected -> {
+                    _ui.update { it.copy(mcpConnect = null) }
+                    refreshAll()
+                }
+                is McpConnectFlow.Result.Failed -> {
+                    rt.logs.log(LogLevel.INFO, "mcp", "connect stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
+                    val problem = result.reason.toMcpProblem()
+                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem) }) }
+                }
+            }
+        }
+    }
+
+    fun cancelMcpConnect() {
+        mcpConnectJob?.cancel()
+    }
+
+    fun dismissMcpConnect() {
+        mcpConnectJob?.cancel()
+        _ui.update { it.copy(mcpConnect = null) }
+    }
+
+    /** Lists the server's tools again; changed tools go back to Ask until approved (AT-MCP-04). */
+    fun refreshMcpTools(serverId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            val synced = rt.mcpService.syncTools(serverId)
+            if (synced is Outcome.Failure) rt.logs.log(LogLevel.INFO, "mcp", "tool refresh failed: ${synced.error}")
+            refreshAll()
+        }
+    }
+
+    private fun oauthBrowser(): OAuthBrowser = koin.getOrNull<PlatformServices>()?.oauthBrowser ?: OAuthBrowser.Unsupported
+
     fun setMcpToolPolicy(serverId: String, toolName: String, policyWire: String) {
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
@@ -1666,4 +1776,26 @@ class KiraAppController(
             )
         }
     }
+}
+
+private fun RemoteSignInFailure.toMachineProblem(): MachinePairingProblem = when (this) {
+    RemoteSignInFailure.INVALID_URL -> MachinePairingProblem.INVALID_URL
+    RemoteSignInFailure.NEEDS_HTTPS -> MachinePairingProblem.NEEDS_HTTPS
+    RemoteSignInFailure.UNREACHABLE -> MachinePairingProblem.UNREACHABLE
+    RemoteSignInFailure.NO_SIGN_IN, RemoteSignInFailure.NOT_SUPPORTED -> MachinePairingProblem.NOT_T3
+    RemoteSignInFailure.BROWSER_UNAVAILABLE -> MachinePairingProblem.BROWSER_UNAVAILABLE
+    RemoteSignInFailure.CANCELLED -> MachinePairingProblem.CANCELLED
+    RemoteSignInFailure.DENIED -> MachinePairingProblem.DENIED
+    RemoteSignInFailure.FAILED -> MachinePairingProblem.FAILED
+}
+
+private fun RemoteSignInFailure.toMcpProblem(): McpConnectProblem = when (this) {
+    RemoteSignInFailure.INVALID_URL -> McpConnectProblem.INVALID_URL
+    RemoteSignInFailure.NEEDS_HTTPS -> McpConnectProblem.NEEDS_HTTPS
+    RemoteSignInFailure.UNREACHABLE -> McpConnectProblem.UNREACHABLE
+    RemoteSignInFailure.NOT_SUPPORTED -> McpConnectProblem.NOT_MCP
+    RemoteSignInFailure.NO_SIGN_IN, RemoteSignInFailure.DENIED -> McpConnectProblem.DENIED
+    RemoteSignInFailure.BROWSER_UNAVAILABLE -> McpConnectProblem.BROWSER_UNAVAILABLE
+    RemoteSignInFailure.CANCELLED -> McpConnectProblem.CANCELLED
+    RemoteSignInFailure.FAILED -> McpConnectProblem.FAILED
 }

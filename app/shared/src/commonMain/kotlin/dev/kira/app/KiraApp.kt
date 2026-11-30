@@ -82,6 +82,8 @@ import dev.kira.ui.designsystem.resources.light_mode
 import dev.kira.ui.designsystem.resources.load_sample_workspace
 import dev.kira.ui.designsystem.resources.lock_not_verified
 import dev.kira.ui.designsystem.resources.lock_unlock_reason
+import dev.kira.ui.designsystem.resources.machines_pair_done_page
+import dev.kira.ui.designsystem.resources.mcp_add_done_page
 import dev.kira.ui.designsystem.resources.more_options
 import dev.kira.ui.designsystem.resources.needs_setup
 import dev.kira.ui.designsystem.resources.no_conversations_yet
@@ -96,6 +98,8 @@ import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraTheme
 import dev.kira.ui.inbox.InboxScreen
 import dev.kira.ui.machines.MachinesScreen
+import dev.kira.ui.machines.PairMachineSheet
+import dev.kira.ui.mcp.AddMcpServerSheet
 import dev.kira.ui.mcp.McpServersScreen
 import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
@@ -186,6 +190,27 @@ fun KiraApp(
                         initialEndpoint = setupRequest.endpoint,
                     )
                 }
+            }
+            // Pairing a T3 machine and adding an MCP server both finish in the browser (#55).
+            val pairing = ui.machinePairing
+            if (pairing != null && !ui.locked) {
+                val donePage = stringResource(Res.string.machines_pair_done_page)
+                PairMachineSheet(
+                    state = pairing,
+                    onPair = { input -> controller?.pairMachine(input, donePage) },
+                    onCancelPairing = { controller?.cancelMachinePairing() },
+                    onDismiss = { controller?.dismissMachinePairing() },
+                )
+            }
+            val mcpConnect = ui.mcpConnect
+            if (mcpConnect != null && !ui.locked) {
+                val donePage = stringResource(Res.string.mcp_add_done_page)
+                AddMcpServerSheet(
+                    state = mcpConnect,
+                    onConnect = { input -> controller?.connectMcpServer(input, donePage) },
+                    onCancelConnect = { controller?.cancelMcpConnect() },
+                    onDismiss = { controller?.dismissMcpConnect() },
+                )
             }
             when {
                 ui.locked -> {
@@ -302,7 +327,7 @@ fun KiraApp(
                                             if (selectedTab == 0) {
                                                 MachinesScreen(
                                                     state = ui.machines,
-                                                    onAddMachine = { route = KiraRoute.Settings },
+                                                    onAddMachine = { controller?.openMachinePairing() },
                                                     onRefreshMachine = { controller?.refreshMachine(it) },
                                                     onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                     onRemoveMachine = { controller?.removeMachine(it) },
@@ -311,10 +336,11 @@ fun KiraApp(
                                             } else {
                                                 McpServersScreen(
                                                     state = ui.mcp,
-                                                    onAddServer = { route = KiraRoute.Settings },
+                                                    onAddServer = { controller?.openMcpConnect() },
                                                     onSetPolicy = { sid, tool, pol -> controller?.setMcpToolPolicy(sid, tool, pol) },
                                                     onApproveDigest = { sid, tool -> controller?.approveMcpDigest(sid, tool) },
                                                     onRemoveServer = { controller?.removeMcpServer(it) },
+                                                    onRefreshTools = { controller?.refreshMcpTools(it) },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }

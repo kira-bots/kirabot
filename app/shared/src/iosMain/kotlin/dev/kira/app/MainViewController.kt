@@ -18,6 +18,7 @@ import dev.kira.platform.calendar.IosCalendarPort
 import dev.kira.platform.keystore.IosUserPresenceVault
 import dev.kira.platform.keystore.KeychainSecretStore
 import dev.kira.platform.notifications.IosLocalNotifier
+import dev.kira.platform.oauth.IosOAuthBrowser
 import kotlin.coroutines.resume
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
@@ -48,12 +49,14 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             audio = IosAudioIO(),
             userPresence = IosUserPresenceVault(),
             appVersion = "0.1.0",
+            oauthBrowser = iosOAuthBrowser,
         ),
     )
     registerResumeObservers()
     return ComposeUIViewController {
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
+        remember(host) { iosOAuthBrowser.host = { host } }
         var foreground by remember { mutableStateOf(true) }
         DisposableEffect(Unit) {
             val center = NSNotificationCenter.defaultCenter
@@ -86,6 +89,9 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
         )
     }
 }
+
+/** One per process, like Koin: the sign-in sheet is presented from the current Compose host (#55). */
+private val iosOAuthBrowser = IosOAuthBrowser()
 
 @OptIn(ExperimentalForeignApi::class)
 @Suppress("DEPRECATION")

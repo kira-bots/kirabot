@@ -23,10 +23,11 @@ import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.ProfileBlockBuilder
 import dev.kira.domain.memory.toDomain
+import dev.kira.domain.providers.AttachmentSource
+import dev.kira.domain.providers.CapabilityRequirements
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
-import dev.kira.domain.providers.InferenceMessage
-import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResolvedRoute
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -158,6 +160,7 @@ fun interface TurnExecutor {
 /** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
 class DirectProviderTurnExecutor(
     private val dialects: DialectRegistry,
+    private val attachments: AttachmentSource? = null,
 ) : TurnExecutor {
     override fun execute(
         spaceId: SpaceId,
@@ -184,21 +187,28 @@ class DirectProviderTurnExecutor(
             retrievedMemories = emptyList(),
             maxContextTokens = route.capabilities.contextWindow,
         )
-        val messages = assembled.historyMessages.mapNotNull { msg ->
-            val text = msg.text
-            if (text.isBlank()) null
-            else InferenceMessage(role = msg.role, parts = listOf(InferencePart.Text(text)))
+        return flow {
+            val messages = when (val built = InferenceHistory.build(assembled.historyMessages, route, attachments, userMessage.id)) {
+                is Outcome.Success -> built.value
+                is Outcome.Failure -> {
+                    emit(InferenceEvent.Failed(built.error))
+                    return@flow
+                }
+            }
+            val req = InferenceRequest(
+                route = route.route,
+                account = route.account,
+                systemPrompt = assembled.systemPrompt,
+                messages = messages,
+                promptCacheKey = chatId.value,
+            )
+            emitAll(port.stream(req))
         }
-        val req = InferenceRequest(
-            route = route.route,
-            account = route.account,
-            systemPrompt = assembled.systemPrompt,
-            messages = messages,
-            promptCacheKey = chatId.value,
-        )
-        return port.stream(req)
     }
 }
+
+/** A file already saved in the space's encrypted attachment store, to send with a message (T-R1-CORE-05). */
+data class OutgoingAttachment(val sha256: String, val fileName: String, val mimeType: String)
 
 data class SendResult(
     val userMessage: Message,
@@ -243,7 +253,8 @@ class ConversationEngine(
         clientMessageId: ClientMessageId = ClientMessageId(store.newId()),
         explicitRouteId: RouteId? = null,
         parentId: MessageId? = null,
-    ): Outcome<SendResult> = sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId)
+        attachments: List<OutgoingAttachment> = emptyList(),
+    ): Outcome<SendResult> = sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId, attachments = attachments)
 
     /** Creates a new version of a user turn with the same parent, preserving the prior branch. */
     suspend fun edit(
@@ -256,9 +267,13 @@ class ConversationEngine(
         val original = store.messages.get(messageId.value)?.takeIf {
             it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire
         } ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
+        // An edited prompt keeps the files of the version it replaces.
+        val kept = store.messages.parts(original.id).filter { it.kind == PartKind.ATTACHMENT.wire && it.ref != null }
+        val mimes = store.messages.attachmentsForChat(spaceId.value, chatId.value).associate { it.sha256 to it.mime }
         sendTurn(
             spaceId, chatId, text, ClientMessageId(store.newId()), explicitRouteId,
             parentId = original.parent_id?.let(::MessageId), versionOf = messageId,
+            attachments = kept.mapNotNull { part -> mimes[part.ref]?.let { OutgoingAttachment(part.ref!!, part.body, it) } },
         )
     }
 
@@ -270,8 +285,11 @@ class ConversationEngine(
         explicitRouteId: RouteId?,
         parentId: MessageId?,
         versionOf: MessageId? = null,
+        attachments: List<OutgoingAttachment> = emptyList(),
     ): Outcome<SendResult> = withContext(io) {
-        if (text.isBlank()) return@withContext Outcome.Failure(KiraError.InvalidRequest("message text is blank"))
+        if (text.isBlank() && attachments.isEmpty()) {
+            return@withContext Outcome.Failure(KiraError.InvalidRequest("message text is blank"))
+        }
         val chat = store.chats.get(chatId.value)?.takeIf { it.space_id == spaceId.value }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("chat not found in space"))
         val space = store.spaces.get(spaceId.value)
@@ -295,10 +313,13 @@ class ConversationEngine(
             parentId = resolvedParentId,
             versionOf = versionOf?.value,
         )
-        val userMsg = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
         if (insertResult is UserMessageInsert.Duplicate) {
-            return@withContext Outcome.Success(SendResult(userMessage = userMsg, assistantMessage = null))
+            val duplicate = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
+            return@withContext Outcome.Success(SendResult(userMessage = duplicate, assistantMessage = null))
         }
+        // The files are already encrypted in the attachment store; the message refers to them by hash.
+        attachments.forEach { store.messages.attachPart(insertResult.message.id, PartKind.ATTACHMENT.wire, it.fileName, it.sha256) }
+        val userMsg = insertResult.message.toModel(store.messages.parts(insertResult.message.id))
 
         if (!isOnline()) {
             store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.QUEUED.wire)
@@ -306,13 +327,7 @@ class ConversationEngine(
             return@withContext Outcome.Success(SendResult(userMessage = queued, assistantMessage = null, queuedOffline = true))
         }
 
-        val resolved = when (
-            val r = routeSelector.select(
-                role = ModelRole.MAIN,
-                explicitRouteId = explicitRouteId,
-                spaceDefaultRouteId = space.default_route_id?.let(::RouteId),
-            )
-        ) {
+        val resolved = when (val r = selectRoute(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
             is Outcome.Failure -> {
                 store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, r.error.messageKey)
                 return@withContext r
@@ -366,13 +381,7 @@ class ConversationEngine(
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
-        val resolved = when (
-            val r = routeSelector.select(
-                role = ModelRole.MAIN,
-                explicitRouteId = explicitRouteId,
-                spaceDefaultRouteId = space.default_route_id?.let(::RouteId),
-            )
-        ) {
+        val resolved = when (val r = selectRoute(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
@@ -435,6 +444,39 @@ class ConversationEngine(
             }
         }
         stale
+    }
+
+    /**
+     * Picks the model for a turn. A turn with files needs a model that reads them (vision for images, PDF input). A
+     * manual choice is never switched silently, so a chosen model that can't read the file fails with
+     * [ATTACHMENT_NOT_SUPPORTED], as does a turn that no configured model can read.
+     */
+    private fun selectRoute(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMsg: Message,
+        explicitRouteId: RouteId?,
+        spaceDefault: String?,
+    ): Outcome<ResolvedRoute> {
+        val requirements = requirementsFor(spaceId, chatId, userMsg)
+        fun select(req: CapabilityRequirements) = routeSelector.select(
+            role = ModelRole.MAIN,
+            requirements = req,
+            explicitRouteId = explicitRouteId,
+            spaceDefaultRouteId = spaceDefault?.let(::RouteId),
+        )
+        val chosen = select(requirements)
+        if (chosen is Outcome.Failure && requirements != CapabilityRequirements() && select(CapabilityRequirements()) is Outcome.Success) {
+            return Outcome.Failure(KiraError.InvalidRequest(ATTACHMENT_NOT_SUPPORTED))
+        }
+        return chosen
+    }
+
+    private fun requirementsFor(spaceId: SpaceId, chatId: ChatId, userMsg: Message): CapabilityRequirements {
+        val refs = userMsg.parts.filter { it.kind == PartKind.ATTACHMENT }.mapNotNull { it.ref }.toSet()
+        if (refs.isEmpty()) return CapabilityRequirements()
+        val mimes = store.messages.attachmentsForChat(spaceId.value, chatId.value).filter { it.sha256 in refs }.map { it.mime }
+        return InferenceHistory.requirementsFor(mimes)
     }
 
     private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
@@ -634,5 +676,8 @@ class ConversationEngine(
     companion object {
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000
+
+        /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
+        const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"
     }
 }

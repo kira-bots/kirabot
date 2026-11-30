@@ -352,4 +352,19 @@
     <string name="app_lock_on_reason">Turn on app lock</string>
     <string name="app_lock_off_reason">Turn off app lock</string>
     <string name="lock_not_verified">Kira couldn't verify you. Try again.</string>
+    <string name="chat_attach_destination">Attached files are sent with your message to %1$s.</string>
+    <string name="chat_attachment_remove">Remove %1$s</string>
+    <string name="chat_attachment_adding">Adding the file…</string>
+    <string name="chat_issue_attachment_model">The model for this chat can't read the attached file. Choose a model that can, or remove the file.</string>
+    <string name="chat_issue_attachment_too_large">That file is too large to attach. Images can be up to 10 MB and other files up to 25 MB.</string>
+    <string name="chat_issue_attachment_type">Kira can't send this type of file. Attach an image, a PDF, audio or a text file.</string>
+    <string name="chat_issue_attachment_unreadable">Kira couldn't read that file. Nothing was attached.</string>
+    <string name="space_new">New space</string>
+    <string name="space_new_body">Spaces keep chats apart. A separate space also keeps its own memories.</string>
+    <string name="space_name">Space name</string>
+    <string name="space_isolated">Keep this space's memories separate</string>
+    <string name="space_isolated_hint">Kira won't use your other memories here, and what it remembers here stays here.</string>
+    <string name="space_create">Create space</string>
+    <string name="space_name_taken">You already have a space with this name.</string>
+    <string name="space_create_failed">The space couldn't be created. Try again.</string>
 </resources>

@@ -2,7 +2,7 @@
 """Local OpenAI-compatible provider for the model-picker workflows.
 
 It lists two chat models and one embedding model, answers with the model ID it was asked for, and appends one JSON
-line per chat request (model, streaming, planner) to the log named by KIRA_FIXTURE_LOG, so a workflow can check which
+line per chat request (model, streaming, planner, attachment marker seen) to the log named by KIRA_FIXTURE_LOG, so a workflow can check which
 model Kira actually called. No credentials are read or logged.
 """
 
@@ -15,6 +15,8 @@ PORT = int(os.environ.get("KIRA_FIXTURE_PORT", "8766"))
 LOG = os.environ.get("KIRA_FIXTURE_LOG")
 CHAT_MODELS = ("kira-fixture-alpha", "kira-fixture-beta")
 ALL_MODELS = CHAT_MODELS + ("text-embedding-fixture",)
+# Written into the document the attachment workflow picks (ui.yml); its presence proves the file reached the model.
+ATTACHMENT_MARKER = "kira-attach-marker-5150"
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -46,13 +48,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if not 0 < length <= 262_144:
             self.send_error(400)
             return
-        request = json.loads(self.rfile.read(length))
+        raw = self.rfile.read(length)
+        request = json.loads(raw)
         model = request.get("model")
+        # Only whether the attachment workflow's marker reached the provider is logged, never the request content.
+        attachment = ATTACHMENT_MARKER in raw.decode("utf-8", "replace")
         planner = bool(request.get("response_format"))
         stream = bool(request.get("stream"))
         if LOG:
             with open(LOG, "a", encoding="utf-8") as log:
-                log.write(json.dumps({"t": round(time.time(), 3), "model": model, "stream": stream, "planner": planner}) + "\n")
+                log.write(json.dumps({"t": round(time.time(), 3), "model": model, "stream": stream, "planner": planner, "attachment": attachment}) + "\n")
         if model not in CHAT_MODELS:
             self.send_json(404, {"error": {"message": f"model {model} not found", "type": "invalid_request_error", "code": "model_not_found"}})
             return

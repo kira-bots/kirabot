@@ -126,6 +126,7 @@ fun main() {
                 showGallery = showGallery,
                 seedPopulated = seedPopulated,
                 voiceForeground = visible && !windowState.isMinimized,
+                pickFile = { pickDesktopFile(window, "Kira") },
             )
         }
     }

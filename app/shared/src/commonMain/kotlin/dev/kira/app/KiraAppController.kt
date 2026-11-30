@@ -20,11 +20,14 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.UserAuthAvailability
 import dev.kira.core.secrets.UserAuthResult
 import dev.kira.domain.conversations.ActiveBranchResolver
+import dev.kira.domain.conversations.ConversationEngine
+import dev.kira.domain.conversations.OutgoingAttachment
 import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.ui.chat.ChatActions
@@ -36,6 +39,7 @@ import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.chat.ModelPickerUi
+import dev.kira.ui.chat.PendingAttachmentUi
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.designsystem.security.BiometricAuthenticator
@@ -123,6 +127,9 @@ class KiraAppController(
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
     private var runtime: KiraRuntime? = null
+
+    /** The space the pending attachments were stored in; they are only ever sent there. */
+    private var pendingSpace: SpaceId? = null
     private val startMutex = Mutex()
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
@@ -572,8 +579,84 @@ class KiraAppController(
         val chats = rt.store.chats.list(match.id, state = "active", limit = 50)
         val cid = chats.firstOrNull()?.let { ChatId(it.id) }
             ?: ChatId(rt.store.chats.create(match.id, "General").id)
+        if (conversationSelection.value.spaceId?.value != match.id) clearPendingAttachments()
         conversationSelection.value = ConversationSelection(SpaceId(match.id), cid)
         scope.launch { refreshAll() }
+    }
+
+    /**
+     * Creates a space and opens it (C-05). [isolated] keeps its memories apart from every other space (#35). Names
+     * are unique without regard to case, because the switcher tells spaces apart by name.
+     */
+    fun createSpace(name: String, isolated: Boolean): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val trimmed = name.trim()
+        val taken = rt.store.spaces.list().any { it.name.equals(trimmed, ignoreCase = true) }
+        val created = if (trimmed.isEmpty() || taken) {
+            null
+        } else {
+            runCatching { rt.store.spaces.create(trimmed, memoryScope = if (isolated) "isolated" else "shared") }.getOrNull()
+        }
+        if (created != null) {
+            val chat = rt.store.chats.create(created.id)
+            clearPendingAttachments()
+            conversationSelection.value = ConversationSelection(SpaceId(created.id), ChatId(chat.id))
+            _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+        } else {
+            _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.SPACE_CREATE_FAILED)) }
+        }
+        refreshAll()
+    }
+
+    /**
+     * Stores a picked file encrypted in the active space and lists it for the next message (AT-CHAT-02). Nothing
+     * leaves the device until the user sends. Types no model path can read and files over the size limits are
+     * refused here, before anything is stored.
+     */
+    fun addAttachment(file: PickedFile): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val sid = conversationSelection.value.spaceId ?: return@launch
+        val mime = file.mimeType.lowercase()
+        val limit = if (mime.startsWith("image/")) MAX_IMAGE_BYTES else MAX_FILE_BYTES
+        val issue = when {
+            InferenceHistory.checkSupported(mime) is Outcome.Failure -> ChatIssue.ATTACHMENT_TYPE
+            file.bytes.size > limit -> ChatIssue.ATTACHMENT_TOO_LARGE
+            else -> null
+        }
+        if (issue != null) {
+            _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
+            return@launch
+        }
+        _ui.update { it.copy(chat = it.chat.copy(attachmentBusy = true, issue = null)) }
+        val stored = rt.attachmentStore.put(spaceId = sid.value, mimeType = mime, rawBytes = file.bytes)
+        _ui.update { prev ->
+            val chat = prev.chat.copy(attachmentBusy = false)
+            when {
+                // The user moved to another space while the file was stored; it belongs to the old one.
+                conversationSelection.value.spaceId != sid -> prev.copy(chat = chat)
+                stored is Outcome.Success -> {
+                    val name = file.name.ifBlank { stored.value.sha256.take(12) }
+                    val item = PendingAttachmentUi(stored.value.sha256, name, mime)
+                    pendingSpace = sid
+                    prev.copy(chat = chat.copy(pendingAttachments = (chat.pendingAttachments.filter { it.id != item.id } + item)))
+                }
+                else -> prev.copy(chat = chat.copy(issue = ChatIssue.ATTACHMENT_UNREADABLE))
+            }
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id != id })) }
+    }
+
+    /** Shows a failure to read a picked file, such as a document provider that could not open it. */
+    fun reportUnreadableAttachment() {
+        _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.ATTACHMENT_UNREADABLE, attachmentBusy = false)) }
+    }
+
+    private fun clearPendingAttachments() {
+        pendingSpace = null
+        _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = emptyList(), attachmentBusy = false)) }
     }
 
     fun selectChat(chatId: String, focusMessageId: String? = null) {
@@ -668,6 +751,9 @@ class KiraAppController(
         val rt = runtime ?: return
         val selection = conversationSelection.value
         val sid = selection.spaceId ?: return
+        val attachments = _ui.value.chat.pendingAttachments.takeIf { pendingSpace == sid }.orEmpty()
+            .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
+        if (text.isBlank() && attachments.isEmpty()) return
         val cid = selection.chatId ?: ChatId(rt.store.chats.create(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
         }
@@ -677,7 +763,16 @@ class KiraAppController(
             }
             rt.conversationEngine.send(
                 sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
+                attachments = attachments,
             )
+        }
+        // Once the message is stored the files belong to it, even when no model can read them, so they are not
+        // listed again. A message that was never stored keeps them for the next try.
+        val stored = res is Outcome.Success ||
+            (res is Outcome.Failure && res.error == KiraError.InvalidRequest(ConversationEngine.ATTACHMENT_NOT_SUPPORTED))
+        if (attachments.isNotEmpty() && stored) {
+            val sent = attachments.map { it.sha256 }.toSet()
+            _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id !in sent })) }
         }
         // A provider failure can still leave the first prompt safely persisted.
         val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
@@ -784,6 +879,7 @@ class KiraAppController(
 
     private fun chatIssue(error: KiraError): ChatIssue? = when {
         error == KiraError.Cancelled -> null
+        error is KiraError.InvalidRequest && error.detail == ConversationEngine.ATTACHMENT_NOT_SUPPORTED -> ChatIssue.ATTACHMENT_MODEL
         // A manual model that can't answer is reported as such; Kira never reroutes it silently (§7.4).
         RouteSelector.isSelectedRouteUnavailable(error) -> ChatIssue.MODEL_UNAVAILABLE
         else -> genericChatIssue(error)

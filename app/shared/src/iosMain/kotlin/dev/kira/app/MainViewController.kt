@@ -53,6 +53,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
     registerResumeObservers()
     return ComposeUIViewController {
         val host = LocalUIViewController.current
+        val filePicker = remember(host) { IosFilePicker { host } }
         var foreground by remember { mutableStateOf(true) }
         DisposableEffect(Unit) {
             val center = NSNotificationCenter.defaultCenter
@@ -81,6 +82,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             },
             requestMicrophone = ::requestMicrophonePermission,
             voiceForeground = foreground,
+            pickFile = filePicker::pick,
         )
     }
 }

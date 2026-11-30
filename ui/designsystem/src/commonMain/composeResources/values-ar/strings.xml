@@ -352,4 +352,19 @@
     <string name="app_lock_on_reason">تفعيل قفل التطبيق</string>
     <string name="app_lock_off_reason">إيقاف قفل التطبيق</string>
     <string name="lock_not_verified">تعذّر التحقق منك. حاول مجدداً.</string>
+    <string name="chat_attach_destination">تُرسل الملفات المرفقة مع رسالتك إلى %1$s.</string>
+    <string name="chat_attachment_remove">إزالة %1$s</string>
+    <string name="chat_attachment_adding">جارٍ إضافة الملف…</string>
+    <string name="chat_issue_attachment_model">لا يستطيع نموذج هذه المحادثة قراءة الملف المرفق. اختر نموذجاً يستطيع ذلك، أو أزل الملف.</string>
+    <string name="chat_issue_attachment_too_large">الملف أكبر من أن يُرفق. الحد الأقصى للصور 10 ميغابايت وللملفات الأخرى 25 ميغابايت.</string>
+    <string name="chat_issue_attachment_type">لا يستطيع كيرا إرسال هذا النوع من الملفات. أرفق صورة أو ملف PDF أو صوتاً أو ملفاً نصياً.</string>
+    <string name="chat_issue_attachment_unreadable">تعذّر على كيرا قراءة الملف. لم يُرفق شيء.</string>
+    <string name="space_new">مساحة جديدة</string>
+    <string name="space_new_body">تفصل المساحات بين المحادثات. والمساحة المنفصلة تحتفظ أيضاً بذكرياتها الخاصة.</string>
+    <string name="space_name">اسم المساحة</string>
+    <string name="space_isolated">افصل ذكريات هذه المساحة</string>
+    <string name="space_isolated_hint">لن يستخدم كيرا ذكرياتك الأخرى هنا، وما يتذكره هنا يبقى هنا.</string>
+    <string name="space_create">إنشاء المساحة</string>
+    <string name="space_name_taken">لديك مساحة بهذا الاسم بالفعل.</string>
+    <string name="space_create_failed">تعذّر إنشاء المساحة. حاول مجدداً.</string>
 </resources>

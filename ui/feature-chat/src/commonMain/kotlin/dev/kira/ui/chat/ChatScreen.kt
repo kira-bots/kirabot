@@ -67,6 +67,10 @@ import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
 import dev.kira.ui.designsystem.resources.chat_answered_by
 import dev.kira.ui.designsystem.resources.chat_answered_by_removed
 import dev.kira.ui.designsystem.resources.chat_choose_model
+import dev.kira.ui.designsystem.resources.chat_issue_attachment_model
+import dev.kira.ui.designsystem.resources.chat_issue_attachment_too_large
+import dev.kira.ui.designsystem.resources.chat_issue_attachment_type
+import dev.kira.ui.designsystem.resources.chat_issue_attachment_unreadable
 import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_network
@@ -92,6 +96,8 @@ import dev.kira.ui.designsystem.resources.shortcut_today
 import dev.kira.ui.designsystem.resources.shortcut_today_prompt
 import dev.kira.ui.designsystem.resources.shortcut_translate
 import dev.kira.ui.designsystem.resources.shortcut_translate_prompt
+import dev.kira.ui.designsystem.resources.space_create_failed
+import dev.kira.ui.designsystem.resources.space_new
 import dev.kira.ui.designsystem.resources.space_personal
 import dev.kira.ui.designsystem.resources.untitled_conversation
 import dev.kira.ui.designsystem.resources.what_can_i_help_with
@@ -138,6 +144,10 @@ data class ChatScreenState(
     val messages: List<ChatMessageUi> = emptyList(),
     val streaming: Boolean = false,
     val issue: ChatIssue? = null,
+    /** Files picked for the next message, already stored encrypted in the active space. */
+    val pendingAttachments: List<PendingAttachmentUi> = emptyList(),
+    /** True while a picked file is being read and stored. */
+    val attachmentBusy: Boolean = false,
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -154,6 +164,13 @@ enum class ChatIssue(val message: StringResource) {
 
     /** The chat's manual model can't answer; Kira never switches it silently (architecture §7.4). */
     MODEL_UNAVAILABLE(Res.string.chat_issue_model_unavailable),
+
+    /** The chat's model can't read an attached file type, so the user picks one that can. */
+    ATTACHMENT_MODEL(Res.string.chat_issue_attachment_model),
+    ATTACHMENT_TOO_LARGE(Res.string.chat_issue_attachment_too_large),
+    ATTACHMENT_TYPE(Res.string.chat_issue_attachment_type),
+    ATTACHMENT_UNREADABLE(Res.string.chat_issue_attachment_unreadable),
+    SPACE_CREATE_FAILED(Res.string.space_create_failed),
 }
 
 private data class PromptShortcut(
@@ -181,6 +198,9 @@ fun ChatScreen(
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
+    onRemoveAttachment: (String) -> Unit = {},
+    /** Creates a space from its name and whether it is kept separate; null hides space creation. */
+    onCreateSpace: ((name: String, isolated: Boolean) -> Unit)? = null,
     showRecentChats: Boolean = true,
     modelPicker: ModelPickerUi = ModelPickerUi(),
     modelActions: ModelPickerActions = ModelPickerActions.None,
@@ -194,6 +214,8 @@ fun ChatScreen(
 ) {
     var showChatActions by remember { mutableStateOf(false) }
     var showSpaces by remember { mutableStateOf(false) }
+    var showNewSpace by remember { mutableStateOf(false) }
+    val spaceMenu = state.spaceNames.size > 1 || onCreateSpace != null
     var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
@@ -246,19 +268,22 @@ fun ChatScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("chat.space").then(
-                            if (state.spaceNames.size > 1) {
+                            if (spaceMenu) {
                                 Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
                                     .padding(vertical = 10.dp)
                             } else Modifier,
                         ),
                     )
-                    if (state.spaceNames.size > 1) {
+                    if (spaceMenu) {
+                        val newSpaceLabel = stringResource(Res.string.space_new)
                         KiraMenu(
                             expanded = showSpaces,
                             onDismiss = { showSpaces = false },
                             items = state.spaceNames.map { space ->
                                 KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
-                            },
+                            } + listOfNotNull(
+                                onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                            ),
                         )
                     }
                 }
@@ -287,7 +312,10 @@ fun ChatScreen(
                 val action = when (issue) {
                     ChatIssue.STORE_UPDATE_REQUIRED -> null
                     ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
-                    ChatIssue.MODEL_UNAVAILABLE -> stringResource(Res.string.chat_choose_model) to modelActions::open
+                    ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
+                        stringResource(Res.string.chat_choose_model) to modelActions::open
+                    ChatIssue.ATTACHMENT_TOO_LARGE, ChatIssue.ATTACHMENT_TYPE, ChatIssue.ATTACHMENT_UNREADABLE,
+                    ChatIssue.SPACE_CREATE_FAILED -> null
                     else -> strings.retry to onRetry
                 }
                 KiraErrorBanner(
@@ -464,6 +492,13 @@ fun ChatScreen(
                 }
             }
 
+            PendingAttachmentsRow(
+                attachments = state.pendingAttachments,
+                busy = state.attachmentBusy,
+                destination = state.activeRouteLabel,
+                onRemove = onRemoveAttachment,
+                modifier = Modifier.padding(top = 6.dp),
+            )
             // Sleek single-row pill composer
             KiraComposerBox(
                 value = draft,
@@ -477,9 +512,10 @@ fun ChatScreen(
                 onOpenVoice = onOpenVoice,
                 onAttach = onAttach,
                 streaming = state.streaming,
+                canSend = state.pendingAttachments.isNotEmpty() && !state.attachmentBusy,
                 onSend = {
                     val text = draft.text.trim()
-                    if (text.isNotEmpty()) {
+                    if (text.isNotEmpty() || (state.pendingAttachments.isNotEmpty() && !state.attachmentBusy)) {
                         draft = TextFieldValue()
                         onSend(text)
                     }
@@ -495,6 +531,13 @@ fun ChatScreen(
                 actions = chatActions,
                 streaming = state.streaming,
                 onDismiss = { showChatActions = false },
+            )
+        }
+        if (showNewSpace && onCreateSpace != null) {
+            NewSpaceSheet(
+                existingNames = state.spaceNames,
+                onCreate = onCreateSpace,
+                onDismiss = { showNewSpace = false },
             )
         }
         editing?.let { message ->

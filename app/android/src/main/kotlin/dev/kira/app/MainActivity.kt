@@ -5,7 +5,9 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -33,7 +35,9 @@ import dev.kira.platform.keystore.AndroidUserPresenceVault
 import dev.kira.platform.notifications.AndroidLocalNotifier
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +82,11 @@ class MainActivity : FragmentActivity() {
                 microphoneResult?.invoke(granted)
                 microphoneResult = null
             }
+            var documentResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+            val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                documentResult?.invoke(uri)
+                documentResult = null
+            }
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
@@ -85,6 +94,15 @@ class MainActivity : FragmentActivity() {
                     seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
                     voiceForeground = foreground,
+                    pickFile = {
+                        val uri = withContext(Dispatchers.Main) {
+                            suspendCancellableCoroutine { continuation ->
+                                documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
+                                document.launch(PICKABLE_MIME_TYPES.toTypedArray())
+                            }
+                        }
+                        if (uri == null) FilePickResult.Cancelled else withContext(Dispatchers.IO) { readPickedDocument(uri) }
+                    },
                     requestMicrophone = {
                         withContext(Dispatchers.Main) {
                             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -129,6 +147,18 @@ class MainActivity : FragmentActivity() {
         KiraAppEvents.notifyResumed()
     }
 
+    /** Reads a picked document through the content resolver; the app never needs storage permissions. */
+    private fun readPickedDocument(uri: Uri): FilePickResult = runCatching {
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }.orEmpty()
+        val type = contentResolver.getType(uri)?.takeUnless { it == "application/octet-stream" }
+            ?: mimeTypeForFileName(name)
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readAtMost(PICK_READ_LIMIT) }
+            ?: return FilePickResult.Unreadable
+        FilePickResult.Picked(PickedFile(name, type, bytes))
+    }.getOrElse { FilePickResult.Unreadable }
+
     private fun applySystemBars(dark: Boolean) {
         val style = if (dark) {
             SystemBarStyle.dark(Color.TRANSPARENT)
@@ -147,6 +177,19 @@ class MainActivity : FragmentActivity() {
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
         val payloads = AndroidShareIntake.parseIntent(applicationContext, intent)
         bridge.submitAll(payloads)
+    }
+
+    private fun InputStream.readAtMost(limit: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        while (total < limit) {
+            val n = read(buffer, 0, minOf(buffer.size, limit - total))
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            total += n
+        }
+        return out.toByteArray()
     }
 
     private companion object {

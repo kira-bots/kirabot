@@ -168,6 +168,16 @@
       }
     },
     {
+      "summary": "Let the chat settle after saving the provider (the route, banner and chip update) before clicking: a click on a changing tree is refused as stale.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
       "summary": "Focus the Message Kira field.",
       "action": {
         "selector": {

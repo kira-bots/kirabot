@@ -69,6 +69,24 @@ class UsageServiceTest {
         assertEquals(0L, missing.costMicros)
     }
 
+    /**
+     * The live suite's models are priced from the bundled catalog. The usage is the 20-turn live benchmark's total
+     * (run 46486477875), which was recorded at $0 as an estimate before these entries existed:
+     * 5,195 uncached × $0.15 + 66,176 cached × $0.075 + 5,670 output × $0.60 per 1M = 779 + 4,963 + 3,402 micros.
+     */
+    @Test fun liveSuiteModelsArePricedFromTheBundledCatalog() {
+        val catalog = CatalogService(pinnedPublicKey = null)
+        val usage = TokenUsage(inputTokens = 71_371, cachedInputTokens = 66_176, outputTokens = 5_670)
+        val mini = catalog.lookup(Dialect.OPENAI_RESPONSES, "gpt-4o-mini")?.pricing
+        val calc = CostCalculator.calculate(usage, mini, BundledCatalog.default.version)
+        assertEquals(9_144L, calc.costMicros)
+        assertFalse(calc.estimated)
+
+        val nano = catalog.lookup(Dialect.OPENAI_RESPONSES, "gpt-5-nano")?.pricing
+        // 5,195 × $0.05 + 66,176 × $0.005 + 5,670 × $0.40 per 1M = 260 + 331 + 2,268 micros.
+        assertEquals(2_859L, CostCalculator.calculate(usage, nano, BundledCatalog.default.version).costMicros)
+    }
+
     @Test fun outboxUsageRecordingAndBudgetGuardWarnAndBlock() = runTest {
         val now = BundledCatalog.GENERATED_AT_MILLIS + 10_000L
         withStore(now) { store ->

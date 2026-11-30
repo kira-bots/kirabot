@@ -238,7 +238,7 @@ class InjectionRedTeamTest {
                 registry = registry,
                 effectBroker = broker,
                 taintTracker = taint,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.BASE, ToolScope.WEB, ToolScope.T3) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE, ToolScope.WEB, ToolScope.T3) },
             )
 
             val seenRunIds = mutableSetOf<String>()
@@ -373,7 +373,7 @@ class InjectionRedTeamTest {
                 registry = registry,
                 effectBroker = broker,
                 taintTracker = taint,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.CALENDAR, ToolScope.WEB) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.CALENDAR, ToolScope.WEB) },
             )
             val prompt = "What is on my calendar?"
             val uRow = store.messages.insertUserMessage(chat.id, "chain-u1", prompt).message

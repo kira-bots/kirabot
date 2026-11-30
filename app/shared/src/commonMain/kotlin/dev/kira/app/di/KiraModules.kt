@@ -44,6 +44,7 @@ import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.HybridRetriever
 import dev.kira.domain.memory.MemoryExtractionProcessor
 import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.notifications.BackgroundSchedulerPort
@@ -57,6 +58,7 @@ import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.ContextPlanner
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.TurnRouter
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
@@ -423,6 +425,20 @@ class KiraRuntime(
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
             val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService))
+            // T0 then, when needed, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
+            // got only the base and memory tools, so paired T3 machines, MCP servers, the calendar and url_read were
+            // never offered to the model.
+            val turnRouter = TurnRouter(
+                planner = contextPlanner,
+                hasMcpServers = { store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L } },
+                hasT3Machines = { t3Machines.listMachines().any { it.quarantined == 0L } },
+                knownEntities = { space ->
+                    store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire)
+                        .mapTo(mutableSetOf()) { it.subject }
+                        .filterTo(mutableSetOf()) { it.length >= 3 && it != "user" }
+                },
+                knownT3Names = { t3Machines.listMachines().mapTo(mutableSetOf()) { it.label } },
+            )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val orchestrator = Orchestrator(
                 store = store,
@@ -431,6 +447,7 @@ class KiraRuntime(
                 effectBroker = effectBroker,
                 taintTracker = taintTracker,
                 clock = clock,
+                allowedScopesProvider = turnRouter::scopesFor,
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 attachments = AttachmentSource { space, sha256 ->
                     val meta = attachmentStore.getMetadata(sha256, space.value)
@@ -449,6 +466,7 @@ class KiraRuntime(
                 scope = scope,
                 // Without the retriever the engine never adds relevant memories to the prompt (Issue #35).
                 retriever = hybridRetriever,
+                retrievalGate = turnRouter,
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore)

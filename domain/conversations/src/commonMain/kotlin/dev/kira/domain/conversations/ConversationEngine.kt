@@ -22,6 +22,7 @@ import dev.kira.domain.memory.HybridRetriever
 import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.ProfileBlockBuilder
+import dev.kira.domain.memory.RetrievedMemory
 import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CapabilityRequirements
@@ -157,6 +158,17 @@ fun interface TurnExecutor {
     ): Flow<InferenceEvent>
 }
 
+/** Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5). */
+data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList())
+
+/**
+ * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner (T-R1-ORCH-02, architecture
+ * §6.2). The orchestrator layer implements it; without one the engine retrieves for every turn.
+ */
+fun interface RetrievalGate {
+    suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision
+}
+
 /** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
 class DirectProviderTurnExecutor(
     private val dialects: DialectRegistry,
@@ -234,6 +246,8 @@ class ConversationEngine(
     private val io: CoroutineDispatcher = storeDispatcher,
     private val isOnline: () -> Boolean = { true },
     private val retriever: HybridRetriever? = null,
+    /** Skips retrieval on turns that need none, such as small talk; null retrieves for every turn. */
+    private val retrievalGate: RetrievalGate? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -341,7 +355,7 @@ class ConversationEngine(
         }
 
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow)
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow)
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -391,7 +405,7 @@ class ConversationEngine(
             is Outcome.Success -> r.value
         }
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow)
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow)
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -491,8 +505,9 @@ class ConversationEngine(
         return ActiveBranchResolver.resolve(all, leafUserMessageId)
     }
 
-    private fun buildEnrichedSystemPrompt(
+    private suspend fun buildEnrichedSystemPrompt(
         spaceId: SpaceId,
+        chatId: ChatId,
         spaceInstructions: String?,
         userText: String,
         activeHistory: List<Message>,
@@ -504,7 +519,7 @@ class ConversationEngine(
         val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
             .map { it.toDomain() }
         val profileBlock = ProfileBlockBuilder.build(activeMemories)
-        val retrieved = retriever?.retrieve(spaceId, userText, matchAnyTerm = true).orEmpty()
+        val retrieved = retrieveFor(spaceId, chatId, userText)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
             profileBlock = profileBlock,
@@ -520,6 +535,23 @@ class ConversationEngine(
                 append(block)
             }
         }
+    }
+
+    /**
+     * Memories for this turn. With a [retrievalGate], turns it judges need none (small talk, a question with no
+     * personal reference) add only the always-on profile block, and the planner's queries replace the raw text.
+     */
+    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): List<RetrievedMemory> {
+        val retriever = retriever ?: return emptyList()
+        val gate = retrievalGate ?: return retriever.retrieve(spaceId, userText, matchAnyTerm = true)
+        val decision = gate.decide(spaceId, chatId, userText)
+        if (!decision.memory) return emptyList()
+        val queries = decision.queries.filter { it.isNotBlank() }.ifEmpty { listOf(userText) }
+        return queries
+            .flatMap { retriever.retrieve(spaceId, it, matchAnyTerm = true) }
+            .sortedByDescending { it.rrfScore }
+            .distinctBy { it.item.id }
+            .take(HybridRetriever.DEFAULT_MAX_RESULTS)
     }
 
     private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {

@@ -160,7 +160,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.WEB, ToolScope.T3) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.WEB, ToolScope.T3) },
             )
 
             val userMsg = Message(
@@ -265,7 +265,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.WEB) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.WEB) },
             )
             val userMsg = Message(
                 id = MessageId("m1"),
@@ -397,7 +397,7 @@ class OrchestratorAndRouterTest {
                 effectBroker = broker,
                 taintTracker = taint,
                 clock = clock,
-                allowedScopesProvider = { _, _ -> setOf(ToolScope.MCP) },
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.MCP) },
                 preApprovedExecutor = { kind ->
                     if (kind == "mcp.call") {
                         EffectExecutor {

@@ -25,6 +25,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.io.Buffer
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
@@ -58,6 +60,7 @@ class StreamableHttpMcpClient(
     private val sessions = mutableMapOf<String, String>()
     private val negotiatedVersions = mutableMapOf<String, String>()
     private var nextId = 1L
+    private val initMutex = Mutex()
 
     private fun clientFor(origin: Origin): HttpClient = broker.client(purpose, origin)
 
@@ -96,6 +99,7 @@ class StreamableHttpMcpClient(
             return stdioFallback?.listTools(server)
                 ?: Outcome.Failure(KiraError.Policy("stdio MCP transport is only available on desktop"))
         }
+        ensureInitialized(server)?.let { return it }
         val allTools = mutableListOf<McpToolSpec>()
         var cursor: String? = null
         val seenCursors = mutableSetOf<String>()
@@ -129,6 +133,7 @@ class StreamableHttpMcpClient(
             return stdioFallback?.callTool(server, toolName, arguments)
                 ?: Outcome.Failure(KiraError.Policy("stdio MCP transport is only available on desktop"))
         }
+        ensureInitialized(server)?.let { return it }
         val params = buildJsonObject {
             put("name", toolName)
             put("arguments", arguments)
@@ -179,7 +184,24 @@ class StreamableHttpMcpClient(
             return stdioFallback?.callExtension(server, method, params)
                 ?: Outcome.Failure(KiraError.Policy("stdio MCP transport is only available on desktop"))
         }
+        ensureInitialized(server)?.let { return it }
         return rpc(server, method, params, allowReinit = true)
+    }
+
+    /**
+     * MCP lifecycle: a session must be initialized before any other request (#54). Runs `initialize` once per
+     * server the first time it is used; a later 404 (expired session) re-initializes inside [rpc].
+     * Returns the failure to hand back to the caller, or null when the server is ready.
+     */
+    private suspend fun ensureInitialized(server: McpServerEndpoint): Outcome.Failure? {
+        if (lock.withLock { server.serverId in negotiatedVersions }) return null
+        return initMutex.withLock {
+            if (lock.withLock { server.serverId in negotiatedVersions }) {
+                null
+            } else {
+                initialize(server) as? Outcome.Failure
+            }
+        }
     }
 
     private suspend fun sendNotification(server: McpServerEndpoint, method: String, params: JsonObject) {

@@ -153,4 +153,50 @@ class McpClientTest {
         assertNull(null)
         broker.close()
     }
+    /** #54: the first request to a server performs the lifecycle handshake; callers never call initialize. */
+    @Test fun firstRequestInitializesTheSessionOnce() = runTest {
+        val methods = mutableListOf<String>()
+        val mockEngine = MockEngine { req ->
+            val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            val method = Regex("\"method\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+            methods += method
+            val json = headersOf(HttpHeaders.ContentType, "application/json")
+            when {
+                method == "initialize" -> respond(
+                    """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType to listOf("application/json"), "Mcp-Session-Id" to listOf("s-1")),
+                )
+                req.headers["Mcp-Session-Id"] != "s-1" -> respond(
+                    """{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: No valid session ID provided"},"id":null}""",
+                    HttpStatusCode.BadRequest,
+                    json,
+                )
+                method == "notifications/initialized" -> respond("", HttpStatusCode.Accepted)
+                method == "tools/list" -> respond(
+                    """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+                else -> respond(
+                    """{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Echo: hi"}]}}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+
+        val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
+        assertEquals(listOf("echo"), tools.map { it.name })
+        val call = assertIs<Outcome.Success<McpCallResult>>(client.callTool(server, "echo", JsonObject(emptyMap()))).value
+        assertEquals("Echo: hi", call.text)
+        assertEquals(listOf("initialize", "notifications/initialized", "tools/list", "tools/call"), methods)
+        broker.close()
+    }
 }

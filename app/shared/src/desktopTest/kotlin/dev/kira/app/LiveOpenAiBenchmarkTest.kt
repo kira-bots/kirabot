@@ -1,0 +1,198 @@
+package dev.kira.app
+
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.db.Usage_record
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * Live 20-turn conversation through the real app against OpenAI (AT-TOK-01/02/05, workload W1 of the memory
+ * plan). It measures what a user waits for and what the conversation costs: time to the first visible reply text
+ * (planner included), turn time, tokens per call from the usage ledger, prompt-cache hits, background calls
+ * (planner, memory extraction) and cost from the signed catalog prices.
+ *
+ * It runs only when `KIRA_LIVE_OPENAI_KEY` is set and `KIRA_LIVE_BENCH=1`, which only the dispatch-only
+ * `live-openai.yml` (suite `openai-bench`) does. Times come from a GitHub runner and include network distance to
+ * the provider; they are indicative, not device figures. Targets are reported, not asserted: they are hypotheses
+ * until measurements like this one settle them.
+ */
+class LiveOpenAiBenchmarkTest {
+    private data class Turn(val index: Int, val firstTextMillis: Long, val totalMillis: Long, val startedAt: Long, val endedAt: Long)
+
+    @Test fun twentyTurnConversation() {
+        val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
+        if (key.isEmpty() || System.getenv("KIRA_LIVE_BENCH") != "1") return
+        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+        val report = StringBuilder("## Live conversation benchmark\n\n- Model: `$model` (OpenAI Responses, through the app controller)\n")
+        val failures = mutableListOf<String>()
+
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                withTimeout(15 * 60_000) {
+                    val dir = Files.createTempDirectory("kira-live-bench").toFile().apply { deleteOnExit() }
+                    val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                    val rt = assertNotNull(controller.start())
+                    if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) {
+                        fail("the OpenAI account could not be added")
+                    }
+                    val benchStart = System.currentTimeMillis()
+                    val turns = mutableListOf<Turn>()
+                    for ((i, prompt) in PROMPTS.withIndex()) {
+                        val repliesBefore = controller.ui.value.chat.messages.count { !it.isUser }
+                        val started = System.currentTimeMillis()
+                        val t0 = System.nanoTime()
+                        controller.sendMessageAsync(prompt)
+                        val firstText = withTimeoutOrNull(90_000) {
+                            controller.ui.first { ui ->
+                                val replies = ui.chat.messages.filter { !it.isUser }
+                                replies.size > repliesBefore && replies.last().text.isNotBlank()
+                            }
+                            (System.nanoTime() - t0) / 1_000_000
+                        }
+                        val done = withTimeoutOrNull(120_000) {
+                            controller.ui.first { ui ->
+                                !ui.chat.streaming && ui.chat.messages.count { !it.isUser } > repliesBefore
+                            }
+                        }
+                        val total = (System.nanoTime() - t0) / 1_000_000
+                        val reply = done?.chat?.messages?.lastOrNull { !it.isUser }
+                        if (firstText == null || reply == null || reply.text.isBlank() || done.chat.issue != null) {
+                            failures += "turn ${i + 1}: no complete reply (issue ${done?.chat?.issue})"
+                        }
+                        turns += Turn(i + 1, firstText ?: -1, total, started, System.currentTimeMillis())
+                    }
+
+                    // Memory extraction runs once the chat has been quiet for its window; wait for it.
+                    val lastEnd = turns.last().endedAt
+                    var rows = rt.store.usage.listSince(benchStart)
+                    val deadline = System.currentTimeMillis() + PostTurnMemoryExtraction.DEBOUNCE_MILLIS + 60_000
+                    while (rows.none { it.created_at > lastEnd } && System.currentTimeMillis() < deadline) {
+                        delay(1_000)
+                        rows = rt.store.usage.listSince(benchStart)
+                    }
+                    report.appendResults(turns, rows, lastEnd, failures)
+                    val memories = rt.memoryService.listActive(
+                        dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id),
+                    ) + rt.memoryService.listPendingConfirmation(
+                        dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id),
+                    )
+                    report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memories.size}\n")
+                    memories.forEach { report.append("  - ${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})\n") }
+                }
+            } finally {
+                scope.cancel()
+            }
+        }
+
+        report.append(if (failures.isEmpty()) "\n**Result: all 20 turns answered and recorded.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
+        System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
+        println(report)
+        if (failures.isNotEmpty()) fail(failures.joinToString("; "))
+    }
+
+    private fun StringBuilder.appendResults(turns: List<Turn>, rows: List<Usage_record>, lastEnd: Long, failures: MutableList<String>) {
+        // Within a turn the planner call is recorded before the reply; the reply is the turn's last record.
+        val replies = mutableListOf<Usage_record>()
+        val planners = mutableListOf<Usage_record>()
+        for (turn in turns) {
+            val inTurn = rows.filter { it.created_at in turn.startedAt..turn.endedAt }.sortedBy { it.created_at }
+            if (inTurn.isEmpty()) {
+                failures += "turn ${turn.index}: no usage was recorded"
+                continue
+            }
+            replies += inTurn.last()
+            planners += inTurn.dropLast(1)
+        }
+        val background = rows.filter { it.created_at > lastEnd }
+
+        append("\n### Latency (GitHub runner to OpenAI; indicative)\n\n")
+        append("| Measure | p50 | p95 | max |\n| --- | --- | --- | --- |\n")
+        append(row("First reply text visible, planner included (ms)", turns.map { it.firstTextMillis }.filter { it >= 0 }))
+        append(row("Whole turn (ms)", turns.map { it.totalMillis }))
+
+        append("\n### Tokens per reply call (usage ledger)\n\n")
+        append("| Turn | Input | Cached | Uncached | Output | First text (ms) | Turn (ms) |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+        turns.forEach { turn ->
+            val r = replies.getOrNull(turn.index - 1)
+            append("| ${turn.index} | ${r?.tokens_in} | ${r?.tokens_cached} | ${r?.let { it.tokens_in - it.tokens_cached }} | ${r?.tokens_out} | ${turn.firstTextMillis} | ${turn.totalMillis} |\n")
+        }
+
+        val inputs = replies.map { it.tokens_in }
+        val uncachedLate = replies.takeLast(3).map { it.tokens_in - it.tokens_cached }
+        val cacheRatio = if (inputs.sum() == 0L) 0.0 else replies.sumOf { it.tokens_cached }.toDouble() / inputs.sum()
+        append("\n### Against the R1 targets (memory plan §9)\n\n")
+        append("| Target | Measured | Met |\n| --- | --- | --- |\n")
+        append("| AT-TOK-01 uncached input at turn ~20, median ≤ 2,500 | median of turns 18–20: ${median(uncachedLate)} | ${yes(median(uncachedLate) <= 2_500)} |\n")
+        append("| AT-TOK-01 total input per turn, median ≤ 5,000 | ${median(inputs)} | ${yes(median(inputs) <= 5_000)} |\n")
+        append("| AT-TOK-01 total input per turn, p95 ≤ 9,000 | ${percentile(inputs, 95)} | ${yes(percentile(inputs, 95) <= 9_000)} |\n")
+        append("| AT-TOK-02 prompt-cache hit ratio ≥ 60% | ${"%.1f".format(cacheRatio * 100)}% | ${yes(cacheRatio >= 0.60)} |\n")
+
+        append("\n### Background calls\n\n")
+        append("- Planner calls recorded during turns: ${planners.size}, input ${planners.sumOf { it.tokens_in }}, output ${planners.sumOf { it.tokens_out }} tokens\n")
+        append("- Calls recorded after the last turn (memory extraction): ${background.size}, input ${background.sumOf { it.tokens_in }}, output ${background.sumOf { it.tokens_out }} tokens\n")
+
+        val all = rows
+        append("\n### Cost (AT-TOK-05)\n\n")
+        append("- Calls: ${all.size}; input ${all.sumOf { it.tokens_in }} (cached ${all.sumOf { it.tokens_cached }}), output ${all.sumOf { it.tokens_out }} tokens\n")
+        append("- Cost from the signed catalog: $${"%.6f".format(all.sumOf { it.cost_micros } / 1_000_000.0)}")
+        append(if (all.any { it.estimated != 0L }) " (some calls estimated: no catalog price or no usage)\n" else "\n")
+        append("- Price version: ${all.map { it.price_version }.distinct().joinToString()}\n")
+    }
+
+    private fun row(label: String, values: List<Long>) =
+        "| $label | ${median(values)} | ${percentile(values, 95)} | ${values.maxOrNull()} |\n"
+
+    private fun median(values: List<Long>): Long = percentile(values, 50)
+
+    private fun percentile(values: List<Long>, p: Int): Long {
+        if (values.isEmpty()) return -1
+        val sorted = values.sorted()
+        val rank = kotlin.math.ceil(p / 100.0 * sorted.size).toInt().coerceIn(1, sorted.size)
+        return sorted[rank - 1]
+    }
+
+    private fun yes(met: Boolean) = if (met) "yes" else "no"
+
+    private companion object {
+        /** An ordinary planning conversation (W1): follow-ups depend on earlier turns, a few state durable facts. */
+        val PROMPTS = listOf(
+            "Hi! I'm planning a four-day trip to Lisbon in March with my partner. Can you help me plan it?",
+            "We like food, history and walking. We don't like crowded tourist traps. What areas should we stay in?",
+            "Alfama sounds good. What are three things we shouldn't miss there?",
+            "I'm vegetarian, by the way. Any restaurant styles in Lisbon I should look for?",
+            "What's a sensible plan for day one if we land at 11 am?",
+            "And day two? We'd like a day trip if it's worth it.",
+            "Is Sintra or Cascais better for a first visit, given what I told you we like?",
+            "OK, Sintra. How do we get there by public transport, and how early should we leave?",
+            "What should day three look like? Something slower, please.",
+            "Remind me which neighbourhood we said we'd stay in?",
+            "For day four we fly out at 6 pm. What can we do in the morning near the centre?",
+            "Roughly what daily budget should we plan for two people, excluding the hotel?",
+            "My partner has a mild nut allergy. Anything to watch out for in Portuguese desserts?",
+            "Can you suggest one fado evening that isn't too touristy?",
+            "What's the weather usually like in March, and what should we pack?",
+            "Do we need to book any of these places in advance?",
+            "Summarise the four days in a short list, one line per day.",
+            "Swap day two and day three in that plan, please.",
+            "What are two phrases in Portuguese that would be polite to learn?",
+            "Thanks. Anything we've forgotten?",
+        )
+    }
+}

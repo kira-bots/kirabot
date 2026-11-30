@@ -393,6 +393,13 @@ jobs:
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
+      - name: Start the loopback streaming fixture
+        shell: bash
+        # chat.yaml sets up an OpenAI-compatible provider at this address and streams a reply from it.
+        run: |
+          py="$(command -v python3 || command -v python)"
+          nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
       - name: Start the observer
         env:
           UI_TARGET: ${{ matrix.target }}

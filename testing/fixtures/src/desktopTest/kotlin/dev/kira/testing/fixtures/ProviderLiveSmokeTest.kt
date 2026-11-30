@@ -48,7 +48,7 @@ import kotlin.test.fail
 /**
  * Opt-in live smoke test for Anthropic, Google Gemini and OpenRouter through Kira's own adapters (AT-PROV-01/02).
  *
- * Runs only when `KIRA_LIVE_PROVIDER` and `KIRA_LIVE_KEY` are set, which only the dispatch-only `live-providers.yml`
+ * Runs only when `KIRA_LIVE_PROVIDER` and `KIRA_LIVE_KEY` are set, which only the dispatch-only `live-openai.yml` (suites anthropic, gemini, openrouter)
  * does, one provider per job, from that provider's repository secret. Elsewhere it returns at once and makes no
  * network call. It never prints the key. Spend is a few short generations on a cheap model with small output caps.
  */

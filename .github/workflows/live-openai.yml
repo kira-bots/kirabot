@@ -1,17 +1,29 @@
-# Opt-in live smoke test against the real OpenAI API, through Kira's own adapter and egress broker.
-# Manual dispatch only: it never runs on push, pull_request, merge_group or a schedule, so it spends
-# the owner's credits only when someone runs it. One free /models call plus three short generations
-# on a cheap model (default gpt-4.1-nano, small max_output_tokens). The key comes from a repository
-# secret and is never printed.
+# Opt-in live tests against real provider APIs, through Kira's own adapters and egress broker.
+# Manual dispatch only: it never runs on push, pull_request, merge_group or a schedule, so it spends the owner's
+# credit only when someone runs it. Each suite reads only its own repository secret, and a suite whose secret is
+# missing fails at once with a clear message and makes no API call. Keys are never printed.
+#
+# Suites:
+# - openai: one free /models call plus three short generations on a cheap model (default gpt-4.1-nano).
+# - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
+#   Kira's Realtime transport, using synthesized speech because runners have no microphone.
+# - anthropic, gemini, openrouter, or other-providers (all three): AT-PROV-01/02 smoke through each adapter.
+#
+# The file keeps its original name because GitHub dispatches only workflows that exist on the default branch.
 name: live-openai
 
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: "Which live suite to run"
+        type: choice
+        options: [openai, openai-voice, anthropic, gemini, openrouter, other-providers]
+        default: openai
       model:
-        description: "Cheap OpenAI model to probe (falls back to the cheapest listed nano/mini model if unavailable)"
+        description: "Optional model ID (each suite defaults to a cheap model)"
         required: false
-        default: "gpt-4.1-nano"
+        default: ""
         type: string
 
 permissions:
@@ -26,7 +38,8 @@ env:
 
 jobs:
   smoke:
-    name: OpenAI live smoke (${{ inputs.model }})
+    name: OpenAI live smoke (${{ inputs.model || 'gpt-4.1-nano' }})
+    if: ${{ inputs.suite == 'openai' || inputs.suite == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -51,7 +64,7 @@ jobs:
       - name: Run the live smoke test
         env:
           KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4.1-nano' }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-openai-report.md
         run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.OpenAiLiveSmokeTest' --rerun --no-build-cache
       - name: Publish the report to the run summary
@@ -61,4 +74,85 @@ jobs:
         run: |
           # The report holds model output and token counts only (never the key). Print it to the log too,
           # because run summaries are not readable through the API.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  voice:
+    name: OpenAI voice live probe
+    if: ${{ inputs.suite == 'openai-voice' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the API key secret
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the live voice probe
+        env:
+          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_VOICE: "1"
+          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-voice-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.VoiceLiveSmokeTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-voice-report.md
+        run: |
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  providers:
+    name: ${{ matrix.provider }} live smoke
+    if: ${{ contains(fromJSON('["anthropic","gemini","openrouter","other-providers"]'), inputs.suite) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: ${{ fromJSON(inputs.suite == 'other-providers' && '["anthropic","gemini","openrouter"]' || format('["{0}"]', inputs.suite)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the provider secret
+        env:
+          KEY: ${{ secrets[fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider]] }}
+          SECRET_NAME: ${{ fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider] }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No $SECRET_NAME repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the live smoke test
+        env:
+          KIRA_LIVE_PROVIDER: ${{ matrix.provider }}
+          KIRA_LIVE_KEY: ${{ secrets[fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider]] }}
+          KIRA_LIVE_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.ProviderLiveSmokeTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-report.md
+        run: |
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi

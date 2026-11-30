@@ -51,7 +51,7 @@ import kotlin.test.fail
  *    must answer with audio and a transcript. Time from the end of speech to the first audio is reported as an
  *    indicative runner-network number, never as the device latency target (that stays a hardware row).
  *
- * Runs only when `KIRA_LIVE_OPENAI_KEY` and `KIRA_LIVE_VOICE=1` are set, which only `live-voice.yml` does. The
+ * Runs only when `KIRA_LIVE_OPENAI_KEY` and `KIRA_LIVE_VOICE=1` are set, which only the `openai-voice` suite of `live-openai.yml` does. The
  * speech synthesis used to make the test input is test setup, not a Kira code path. Spend: a few seconds of audio.
  */
 class VoiceLiveSmokeTest {

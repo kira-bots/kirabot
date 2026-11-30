@@ -5,6 +5,8 @@
 #
 # Suites:
 # - openai: one free /models call plus three short generations on a cheap model (default gpt-4.1-nano).
+# - openai-bench: a 20-turn conversation through the app controller (default gpt-4o-mini): latency, tokens per
+#   call, prompt-cache hits, background calls and cost, against the R1 token targets.
 # - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
 #   Kira's Realtime transport, using synthesized speech because runners have no microphone.
 # - anthropic, gemini, openrouter, or other-providers (all three): AT-PROV-01/02 smoke through each adapter.
@@ -18,7 +20,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -74,6 +76,45 @@ jobs:
         run: |
           # The report holds model output and token counts only (never the key). Print it to the log too,
           # because run summaries are not readable through the API.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  bench:
+    name: OpenAI live conversation benchmark (${{ inputs.model || 'gpt-4o-mini' }})
+    if: ${{ inputs.suite == 'openai-bench' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Require the API key secret
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the 20-turn conversation through the app
+        env:
+          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_BENCH: "1"
+          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-bench-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveOpenAiBenchmarkTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-bench-report.md
+        run: |
+          # Token counts, timings and model output only; never the key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
   voice:

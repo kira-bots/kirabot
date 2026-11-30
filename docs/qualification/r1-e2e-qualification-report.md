@@ -34,14 +34,14 @@ All work is on branch `e2e/r1-qualification`. It was merged with the redesign br
 | --- | --- | --- |
 | UI end to end | ui-test-actions **v4.4.0** (latest stable, released 2026-11-29) pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Earlier runs in this report used v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
-| Live provider | `live-openai.yml` (dispatch only, repository secret, cheap models). It runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. | ubuntu runner |
+| Live provider | `live-openai.yml` (dispatch only, repository secrets, cheap models). Suite `openai` runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. Suite `openai-voice` runs `VoiceLiveSmokeTest`. Suites `anthropic`, `gemini`, `openrouter` and `other-providers` run `ProviderLiveSmokeTest` once their secrets exist. | ubuntu runner |
 | Real protocol servers | `integration.yml` jobs `mcp-reference` and `t3-real`. They start the official MCP reference server (`@modelcontextprotocol/server-everything` 2.4.0) and the published T3 Code server (`t3` 0.1.13) on the runner. Kira's production client, services and effect broker talk to them over HTTP, through the egress broker. | ubuntu runner |
 | Unit, contract and red-team | `pr.yml`: 357 JVM tests plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
 | Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
 - Every UI chat reply below comes from the local fixture, not a real provider.
-- The only real provider calls in this qualification are the OpenAI calls in §4.
+- The only real provider calls in this qualification are the OpenAI calls in §4, chat and voice.
 - No result for Anthropic, Gemini or OpenRouter is a live result.
 
 ## 2. Platform results
@@ -142,7 +142,9 @@ Status per feature:
 | --- | --- | --- |
 | Live voice opens; without a voice model it offers setup | E2E, Android and iOS | `tour.yaml` |
 | Microphone denial shows a recovery path | Logic | `KiraModulesTest` asserts `VoiceIssue.MICROPHONE` |
-| Recording, transcription, read aloud, live latency, barge-in, AEC | **HW** | Simulators and emulators have no real microphone path. See the [device matrix](r1-device-matrix.md). |
+| Transcription, ephemeral Realtime secret, one speech-to-speech turn (provider paths) | **Live** (synthesized speech) | §4: `OpenAiTranscription` returned the spoken words. The Realtime transport got VAD, an audio reply, a transcript and usage. |
+| Record and send a voice message in the app | **Not reachable** | No UI path and no production `TranscriptionPort` ([#61](https://github.com/kira-bots/kirabot/issues/61)) |
+| Recording, read aloud, live latency, barge-in, AEC | **HW** | Simulators and emulators have no real microphone path. See the [device matrix](r1-device-matrix.md). |
 
 ### Reminders, notifications, Inbox and background work
 

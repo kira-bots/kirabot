@@ -169,10 +169,15 @@ class VoiceLiveSmokeTest {
                         delay(100)
                     }
                     speechEndedAt = System.nanoTime()
-                    repeat(20) {
+                    // Keep the microphone open with silence, as the app does. Server VAD measures time in received
+                    // audio, so it cannot end the turn if the client stops sending (up to 15 s of silence).
+                    var silentFrames = 0
+                    while (firstAudioAt == 0L && !collector.isCompleted && silentFrames < 150) {
                         transport.sendAudio(PcmFrame(24_000, 1, ByteArray(frameBytes)))
                         delay(100)
+                        silentFrames++
                     }
+                    report.append("| trailing silence sent | INFO | ${silentFrames * 100} ms before the reply began |\n")
                     collector.await()
                     transport.close()
 

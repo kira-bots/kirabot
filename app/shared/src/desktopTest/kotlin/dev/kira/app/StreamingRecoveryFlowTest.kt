@@ -192,23 +192,27 @@ class StreamingRecoveryFlowTest {
         before.ui.first { it.chat.streaming }
         val chat = assertNotNull(before.ui.value.chat.activeChatId)
 
-        // A kill: the store goes away first, so no shutdown code can record the reply as stopped.
+        // A kill: the first app freezes mid-stream and never runs again, so nothing can record the reply as stopped.
+        // Its store is closed and its turn stays blocked on the held response until the checks below are done;
+        // cancelling it now would run its cancellation path, which a killed process never does.
         first.koin.get<StoreSession>().close()
-        firstScope.cancel()
-        fixture.release.countDown()
+        try {
+            fixture.mode = Mode.ANSWER
+            val controller = KiraAppController(isolatedKira(testPlatform(dir, secrets)).koin, scope)
+            assertNotNull(controller.start())
+            controller.selectChat(chat)
+            val relaunched = controller.ui.first { ui -> ui.chat.activeChatId == chat && ui.chat.messages.any { !it.isUser } }
+            assertFalse(relaunched.chat.streaming, "nothing is left streaming after a restart")
+            assertEquals("interrupted", relaunched.chat.messages.last { !it.isUser }.stateLabel)
+            assertEquals(0, fixture.answers, "startup recovery resends nothing")
 
-        fixture.mode = Mode.ANSWER
-        val controller = KiraAppController(isolatedKira(testPlatform(dir, secrets)).koin, scope)
-        assertNotNull(controller.start())
-        controller.selectChat(chat)
-        val relaunched = controller.ui.first { ui -> ui.chat.activeChatId == chat && ui.chat.messages.any { !it.isUser } }
-        assertFalse(relaunched.chat.streaming, "nothing is left streaming after a restart")
-        assertEquals("interrupted", relaunched.chat.messages.last { !it.isUser }.stateLabel)
-        assertEquals(0, fixture.answers, "startup recovery resends nothing")
-
-        controller.retryLastTurn()
-        val recovered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
-        assertNull(recovered.chat.messages.last { !it.isUser }.stateLabel)
-        assertEquals(1, fixture.answers)
+            controller.retryLastTurn()
+            val recovered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
+            assertNull(recovered.chat.messages.last { !it.isUser }.stateLabel)
+            assertEquals(1, fixture.answers)
+        } finally {
+            firstScope.cancel()
+            fixture.release.countDown()
+        }
     }
 }

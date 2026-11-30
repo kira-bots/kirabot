@@ -124,6 +124,29 @@ class StoreKeyLockTest {
         assertEquals(original.decodeToString(), ready.key.rawKeyLiteral())
     }
 
+    @Test fun eachSwitchAsksExactlyOnceEvenRightAfterAnUnlock() = runTest {
+        // The platform vaults release sealed values for a few seconds after any prompt. Turning the lock off must still
+        // ask: otherwise a recent unlock lets it pass silently (seen on the Android emulator, run 46386920664).
+        vault.reusesRecentAuthentication = true
+        createdKey()
+        var before = vault.prompts
+        assertIs<UserAuthResult.Success<Unit>>(lock.turnOn("on"))
+        assertEquals(before + 1, vault.prompts, "turning on asks once; the read-back check reuses that prompt")
+
+        assertIs<UserAuthResult.Success<Unit>>(lock.authenticate("Unlock Kira"))
+        before = vault.prompts
+        vault.nextAnswer = FakeUserPresenceVault.Answer.CANCEL
+        assertEquals(UserAuthResult.Cancelled, lock.turnOff("off"))
+        assertEquals(before + 1, vault.prompts, "turning off asks even right after an unlock")
+        assertTrue(lock.isOn())
+
+        vault.nextAnswer = FakeUserPresenceVault.Answer.AUTHENTICATE
+        before = vault.prompts
+        assertIs<UserAuthResult.Success<Unit>>(lock.turnOff("off"))
+        assertEquals(before + 1, vault.prompts)
+        assertFalse(lock.isOn())
+    }
+
     @Test fun anInterruptedSwitchResolvesToLockedAndDropsThePlainCopy() = runTest {
         val original = createdKey()
         // Crash between sealing and deleting the plain copy: both exist.

@@ -136,9 +136,15 @@ class StoreKeyLock(
         }
     }
 
-    /** Asks the user to authenticate, then moves the store key back to the plain secret store. */
+    /**
+     * Asks the user to authenticate, then moves the store key back to the plain secret store. Turning the lock off
+     * always asks, even right after an unlock: the platform's short re-use window would otherwise let the sealed read
+     * pass silently, and whether the user is asked would depend on timing.
+     */
     suspend fun turnOff(reason: String): UserAuthResult<Unit> {
         if (!isOn()) return UserAuthResult.Success(Unit)
+        val auth = vault.authenticate(reason)
+        if (auth !is UserAuthResult.Success) return auth
         val opened = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)
         if (opened !is UserAuthResult.Success) return opened.notSuccess()
         val plain = opened.value ?: return UserAuthResult.Failed("the sealed key is missing")

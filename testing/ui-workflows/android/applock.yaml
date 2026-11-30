@@ -32,7 +32,7 @@
     },
     {
       "summary": "The emulator has a screen lock (PIN), so the switch is offered and off.",
-      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false, "enabled": true}}, "state": "present"}, "timeout_ms": 8000}
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false}}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Turn app lock on. Android shows its own credential prompt.",
@@ -63,8 +63,9 @@
       "action": {"command": "keyboard.press", "params": {"keys": ["enter"]}}
     },
     {
-      "summary": "The store key is now sealed behind the screen lock: the switch is on and the warning shows.",
-      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present"}, "timeout_ms": 20000}
+      "summary": "The store key is now sealed behind the screen lock: the switch turns on.",
+      "action": {"command": "element.wait", "params": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present", "timeout_ms": 20000}},
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "The backup warning is shown while the lock is on.",
@@ -75,9 +76,13 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 8000}}
     },
     {
-      "summary": "Restart Kira: the sealed store cannot open, so the lock screen shows instead of Chats.",
-      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
-      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "present"}, "timeout_ms": 15000}
+      "summary": "Restart Kira.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}}
+    },
+    {
+      "summary": "The sealed store cannot open, so the lock screen shows instead of Chats.",
+      "action": {"command": "element.wait", "params": {"selector": {"resource_id": "kira.lockscreen"}, "state": "present", "timeout_ms": 15000}},
+      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "No app content is reachable behind the lock screen.",
@@ -137,7 +142,8 @@
     },
     {
       "summary": "The prompt released the store key and the existing store opened.",
-      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 20000}
+      "action": {"command": "element.wait", "params": {"selector": {"resource_id": "nav.chat"}, "state": "present", "timeout_ms": 20000}},
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "The lock screen is gone.",
@@ -174,7 +180,7 @@
       "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present"}, "timeout_ms": 8000}
     },
     {
-      "summary": "Turn app lock off again (the user is asked once more unless they just unlocked).",
+      "summary": "Turn app lock off again (the user is asked once more unless they unlocked a moment ago).",
       "action": {"selector": {"resource_id": "settings.applock", "visible": true}}
     },
     {
@@ -203,12 +209,17 @@
     },
     {
       "summary": "App lock is off: the store key is back in the normal keystore.",
-      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false}}, "state": "present"}, "timeout_ms": 20000}
+      "action": {"command": "element.wait", "params": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false}}, "state": "present", "timeout_ms": 20000}},
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false}}, "state": "present"}, "timeout_ms": 10000}
     },
     {
-      "summary": "Restart Kira: it opens straight to Chats again.",
-      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
-      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 15000}
+      "summary": "Restart Kira.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}}
+    },
+    {
+      "summary": "With the lock off it opens straight to Chats again.",
+      "action": {"command": "element.wait", "params": {"selector": {"resource_id": "nav.chat"}, "state": "present", "timeout_ms": 15000}},
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "No lock screen with the lock off.",

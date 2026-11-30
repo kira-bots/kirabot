@@ -1,0 +1,175 @@
+package dev.kira.app
+
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.DesktopComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.StoreSession
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import kotlinx.coroutines.runBlocking
+import org.koin.core.Koin
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * The whole app shell at phone, tablet and desktop widths, in English and in Arabic (AT-UI-01/02/04): each main
+ * destination is checked for labelled controls, touch targets and horizontal overflow, and the shell must switch
+ * layout at its breakpoints and mirror in right-to-left.
+ *
+ * Touch targets: every control must be at least 24 x 24 dp (WCAG 2.2 SC 2.5.8, level AA). On touch screens Compose
+ * also widens the hit area of smaller nodes to the platform minimum (48 dp on Android), so the visual size is the
+ * part this test can hold to a rule.
+ */
+@OptIn(ExperimentalTestApi::class)
+class AdaptiveLayoutA11yUiTest {
+    private enum class Width(val dp: Int) { PHONE(360), TABLET(800), DESKTOP(1280) }
+
+    private class App(val koin: Koin) {
+        val controller = KiraAppController(koin)
+        fun close() = runBlocking { koin.get<StoreSession>().close() }
+    }
+
+    private fun app(): App {
+        val directory = Files.createTempDirectory("kira-adaptive-ui").toFile().apply { deleteOnExit() }
+        return App(isolatedKira(testPlatform(directory, InMemorySecretStore())).koin)
+    }
+
+    private fun shell(width: Width, language: KiraLanguage, block: DesktopComposeUiTest.(App) -> Unit) =
+        runDesktopComposeUiTest(width = width.dp, height = 900) {
+            val app = app()
+            setContent { KiraApp(controller = app.controller, seedPopulated = true) }
+            waitUntil(timeoutMillis = 20_000) { app.controller.ui.value.ready }
+            runOnIdle { app.controller.setLanguage(language) }
+            waitUntil(timeoutMillis = 10_000) { app.controller.ui.value.language == language }
+            waitForIdle()
+            try {
+                block(app)
+            } finally {
+                app.close()
+            }
+        }
+
+    // Breakpoints (KiraApp: expanded at 720 dp, inspector at 900 dp).
+
+    @Test fun phoneUsesTheFloatingBarAndNoSidebar() = shell(Width.PHONE, KiraLanguage.EN) {
+        onNodeWithTag("nav.floating-bar").assertExists()
+        onNodeWithTag("shell.more").assertExists()
+        onNodeWithTag("sidebar.new-chat").assertDoesNotExist()
+        onNodeWithTag("desktop.inspector.toggle").assertDoesNotExist()
+    }
+
+    @Test fun tabletUsesTheSidebarWithoutTheInspector() = shell(Width.TABLET, KiraLanguage.EN) {
+        onNodeWithTag("sidebar.new-chat").assertExists()
+        onNodeWithTag("nav.floating-bar").assertDoesNotExist()
+        onNodeWithTag("desktop.inspector.toggle").assertDoesNotExist()
+    }
+
+    @Test fun desktopAddsTheInspector() = shell(Width.DESKTOP, KiraLanguage.EN) {
+        onNodeWithTag("sidebar.new-chat").assertExists()
+        onNodeWithTag("desktop.inspector.toggle").assertExists()
+    }
+
+    // Right-to-left mirroring.
+
+    @Test fun theSidebarMovesToTheRightInArabic() {
+        shell(Width.TABLET, KiraLanguage.EN) { assertTrue(centerX("nav.chat") < rootWidth() / 2, "English sidebar is on the left") }
+        shell(Width.TABLET, KiraLanguage.AR) {
+            assertTrue(centerX("nav.chat") > rootWidth() / 2, "Arabic sidebar is on the right")
+            assertArabic("nav.chat")
+        }
+    }
+
+    @Test fun theFloatingBarIsMirroredInArabic() {
+        shell(Width.PHONE, KiraLanguage.EN) { assertTrue(centerX("nav.chat") < centerX("nav.inbox"), "English: Chat comes first from the left") }
+        shell(Width.PHONE, KiraLanguage.AR) {
+            assertTrue(centerX("nav.chat") > centerX("nav.inbox"), "Arabic: Chat comes first from the right")
+            assertArabic("nav.chat")
+        }
+    }
+
+    // Every main destination, at every width, in both languages.
+
+    @Test fun phoneEnglish() = audit(Width.PHONE, KiraLanguage.EN)
+    @Test fun phoneArabic() = audit(Width.PHONE, KiraLanguage.AR)
+    @Test fun tabletEnglish() = audit(Width.TABLET, KiraLanguage.EN)
+    @Test fun tabletArabic() = audit(Width.TABLET, KiraLanguage.AR)
+    @Test fun desktopEnglish() = audit(Width.DESKTOP, KiraLanguage.EN)
+    @Test fun desktopArabic() = audit(Width.DESKTOP, KiraLanguage.AR)
+
+    private fun audit(width: Width, language: KiraLanguage) = shell(width, language) {
+        val problems = mutableListOf<String>()
+        problems += auditScreen("chat")
+        for (destination in listOf("memory", "machines", "inbox")) {
+            onNodeWithTag("nav.$destination").performClick()
+            waitForIdle()
+            problems += auditScreen(destination)
+        }
+        if (width == Width.PHONE) onNodeWithTag("shell.more").performClick().also { waitForIdle() }
+        onNodeWithTag("nav.settings").performClick()
+        waitForIdle()
+        problems += auditScreen("settings")
+        if (problems.isNotEmpty()) fail("${width.name} ${language.name}: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+    }
+
+    /** Labels, target sizes and overflow for every clickable control on the current screen. */
+    private fun DesktopComposeUiTest.auditScreen(screen: String): List<String> {
+        val minimum = with(density) { 24.dp.toPx() }
+        val rootWidth = rootWidth()
+        return onAllNodes(hasClickAction()).fetchSemanticsNodes().flatMap { node ->
+            if (!node.layoutInfo.isPlaced) return@flatMap emptyList()
+            val where = "$screen: ${describe(node)}"
+            buildList {
+                if (label(node).isBlank()) add("$where has no accessible label")
+                if (node.size.width < minimum || node.size.height < minimum) {
+                    add("$where is ${node.size.width}x${node.size.height} px, under 24 dp")
+                }
+                val left = node.positionInRoot.x
+                val right = left + node.size.width
+                if (!insideHorizontalScroll(node) && (left < -1f || right > rootWidth + 1f)) {
+                    add("$where spans x=$left..$right outside the ${rootWidth}px window")
+                }
+            }
+        }
+    }
+
+    private fun label(node: SemanticsNode): String = buildString {
+        node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { append(it) }
+        node.config.getOrNull(SemanticsProperties.Text)?.forEach { append(it.text) }
+        node.config.getOrNull(SemanticsProperties.EditableText)?.let { append(it.text) }
+    }
+
+    private fun describe(node: SemanticsNode): String {
+        val tag = node.config.getOrNull(SemanticsProperties.TestTag)
+        val text = label(node).take(40)
+        return listOfNotNull(tag?.let { "[$it]" }, text.ifBlank { null }?.let { "\"$it\"" }, "#${node.id}").joinToString(" ")
+    }
+
+    private fun insideHorizontalScroll(node: SemanticsNode): Boolean {
+        var current: SemanticsNode? = node
+        while (current != null) {
+            if (current.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null) return true
+            current = current.parent
+        }
+        return false
+    }
+
+    private fun DesktopComposeUiTest.rootWidth(): Float = onNodeWithTag("kira.root").fetchSemanticsNode().size.width.toFloat()
+
+    private fun DesktopComposeUiTest.centerX(tag: String): Float =
+        onNodeWithTag(tag).fetchSemanticsNode().let { it.positionInRoot.x + it.size.width / 2f }
+
+    private fun DesktopComposeUiTest.assertArabic(tag: String) {
+        val text = label(onNodeWithTag(tag).fetchSemanticsNode())
+        assertTrue(text.any { it in '؀'..'ۿ' }, "[$tag] is labelled in Arabic, was \"$text\"")
+    }
+}

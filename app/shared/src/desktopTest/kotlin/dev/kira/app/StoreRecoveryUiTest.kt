@@ -34,7 +34,7 @@ class StoreRecoveryUiTest {
     private class LockedApp(val secrets: InMemorySecretStore, val koin: Koin) {
         val controller = KiraAppController(koin)
 
-        fun close() = runBlocking { koin.get<StoreSession>().close() }
+        fun close() = runBlocking { controller.shutdown() }
     }
 
     private fun lockedApp(): LockedApp {

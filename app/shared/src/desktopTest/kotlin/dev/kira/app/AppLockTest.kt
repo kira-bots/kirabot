@@ -54,7 +54,7 @@ class AppLockTest {
         assertEquals(SettingsStatus.AppLockChanged(true), setup.ui.value.settings.status)
         assertTrue(setup.ui.value.settings.appLockEnabled)
         assertNull(secrets.get(SecretRef.STORE_KEY), "the store key left the plain secret store")
-        first.koin.get<StoreSession>().close()
+        setup.shutdown()
         val sizeBefore = dbFile.length()
 
         // Next launch: the store stays sealed and the lock screen shows, without any prompt yet.
@@ -95,7 +95,7 @@ class AppLockTest {
         assertEquals(SettingsStatus.AppLockChanged(false), controller.ui.value.settings.status)
         assertFalse(app.koin.get<StoreKeyLock>().isOn())
         assertNotNull(secrets.get(SecretRef.STORE_KEY))
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun backgroundPastTheTimeoutLocksAgainAndOnlyTheUserUnlocks() = runTest {
@@ -126,7 +126,7 @@ class AppLockTest {
         controller.unlockApp("Unlock Kira").join()
         withTimeout(10_000) { controller.ui.first { !it.locked } }
         assertFalse(controller.ui.value.unlockFailed)
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun platformsWithoutAPromptHideTheSwitchAndDevicesWithoutAScreenLockExplainIt() = runTest {
@@ -137,7 +137,7 @@ class AppLockTest {
         assertEquals(AppLockSupport.UNSUPPORTED, plain.ui.value.settings.appLockSupport)
         plain.setAppLockEnabled(true, "Turn on app lock").join()
         assertFalse(plain.ui.value.settings.appLockEnabled, "no prompt, no lock: nothing claims an authentication")
-        unsupported.koin.get<StoreSession>().close()
+        plain.shutdown()
 
         val other = Files.createTempDirectory("kira-applock-nolock").toFile().apply { deleteOnExit() }
         val vault = FakeUserPresenceVault(availabilityValue = UserAuthAvailability.NO_DEVICE_CREDENTIAL)
@@ -149,6 +149,6 @@ class AppLockTest {
         controller.setAppLockEnabled(true, "Turn on app lock").join()
         assertEquals(SettingsStatus.AppLockUnchanged(AppLockFailure.NEEDS_SCREEN_LOCK), controller.ui.value.settings.status)
         assertFalse(controller.ui.value.settings.appLockEnabled)
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 }

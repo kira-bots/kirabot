@@ -164,7 +164,7 @@ class KiraModulesTest {
         assertEquals(2, msgs1.size)
         assertEquals("Remember my trip to Cairo", msgs1[0].text)
         assertEquals("Hello from wired Kira runtime!", msgs1[1].text)
-        app1.koin.get<StoreSession>().close()
+        controller1.shutdown()
 
         // 2. Restart fresh app graph + controller on same encrypted store -> messages survive restart!
         val app2 = isolatedKira(platform(secrets), extra = listOf(fakeDialectModule))
@@ -174,7 +174,7 @@ class KiraModulesTest {
         assertEquals(2, msgs2.size)
         assertEquals("Remember my trip to Cairo", msgs2[0].text)
         assertEquals("Hello from wired Kira runtime!", msgs2[1].text)
-        app2.koin.get<StoreSession>().close()
+        controller2.shutdown()
     }
 
     /** C-04: a chat made with New chat is named after its first prompt; later prompts and user names are kept. */
@@ -212,7 +212,7 @@ class KiraModulesTest {
         controller.refreshAll()
         controller.sendMessage("Book the felucca")
         assertEquals("Trip notes", controller.ui.value.chatOrganize.title)
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun aChosenChatIsNotReplacedByARefreshThatWasAlreadyRunning() = runTest {
@@ -236,7 +236,7 @@ class KiraModulesTest {
             controller.refreshAll()
             assertEquals(target.id, controller.ui.value.chat.activeChatId, "iteration $it")
         }
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 
     @Test fun realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces() = runTest {
@@ -285,6 +285,6 @@ class KiraModulesTest {
         assertFalse("[m:${trip.id}]" in isolatedPrompt, "personal memory was retrieved into an isolated space")
         assertFalse("cardamom" in isolatedPrompt, "personal memory text leaked into an isolated space")
         assertFalse("Booked a felucca" in isolatedPrompt, "personal memory text leaked into an isolated space")
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
     }
 }

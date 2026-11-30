@@ -221,9 +221,10 @@ class VoiceMessageFlowTest {
         before.stopVoiceRecording().join()
         assertEquals(VoiceDraftFailure.FAILED, before.ui.value.chat.voice.draft?.failure, "the provider is down")
 
-        // The app is killed with the draft unsent.
+        // The app is killed with the draft unsent. Its work stops before the store closes: cancel alone does not
+        // wait for a store read already running, which then hit the closed store.
+        before.shutdown()
         firstScope.cancel()
-        first.koin.get<StoreSession>().close()
 
         fixture.failTranscription = false
         val app = isolatedKira(testPlatform(killed, secrets, audio = ToneAudio()))
@@ -246,7 +247,7 @@ class VoiceMessageFlowTest {
         assertNull(rt.store.settings.get("attachment.hold.voice_draft"), "sending releases the draft")
 
         // A further launch has no draft to restore.
-        app.koin.get<StoreSession>().close()
+        controller.shutdown()
         val again = KiraAppController(isolatedKira(testPlatform(killed, secrets, audio = ToneAudio())).koin, scope)
         assertNotNull(again.start())
         assertNull(again.ui.value.chat.voice.draft)

@@ -169,10 +169,23 @@ private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "v
  */
 class KiraAppController(
     private val koin: Koin,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** How long a chat stays quiet before its new messages are read for memories (T-R1-MEM-02). */
     private val memoryDebounceMillis: Long = PostTurnMemoryExtraction.DEBOUNCE_MILLIS,
 ) {
+    /** All of the controller's work runs under [work], a child of [parentScope], so [shutdown] can stop it. */
+    private val work = SupervisorJob(parentScope.coroutineContext[Job])
+    private val scope = CoroutineScope(parentScope.coroutineContext + work)
+
+    /**
+     * An orderly exit: stops the controller's work (store observers, the outbox worker, memory windows), then closes
+     * the store. Work left running would read a store that is closed, which the driver refuses.
+     */
+    suspend fun shutdown() {
+        work.cancelAndJoin()
+        koin.get<StoreSession>().close()
+    }
+
     private val _ui = MutableStateFlow(KiraUiSnapshot())
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 

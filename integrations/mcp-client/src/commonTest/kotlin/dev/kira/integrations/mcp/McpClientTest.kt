@@ -153,6 +153,51 @@ class McpClientTest {
         assertNull(null)
         broker.close()
     }
+    /** A token refresh has no 401 challenge, so it finds the metadata from the resource URL (RFC 9728 §3.1, #55). */
+    @Test fun protectedResourceMetadataIsFoundFromTheResourceUrl() = runTest {
+        val requested = mutableListOf<String>()
+        val mockEngine = MockEngine { req ->
+            requested += req.url.encodedPath
+            when (req.url.encodedPath) {
+                "/.well-known/oauth-protected-resource" -> respond(
+                    """{"resource":"https://t3.example.com:8443/mcp","authorization_servers":["https://t3.example.com:8443"]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "t3.example.com", 8443), setOf(EgressPurpose.T3), label = "T3")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val oauth = McpOAuthClient(broker, purpose = EgressPurpose.T3)
+
+        assertEquals(
+            listOf(
+                "https://t3.example.com:8443/.well-known/oauth-protected-resource/mcp",
+                "https://t3.example.com:8443/.well-known/oauth-protected-resource",
+            ),
+            oauth.protectedResourceMetadataUrls("https://t3.example.com:8443/mcp/"),
+        )
+        assertEquals(
+            listOf("https://h.example/.well-known/oauth-protected-resource"),
+            oauth.protectedResourceMetadataUrls("https://h.example"),
+        )
+        assertEquals(emptyList<String>(), oauth.protectedResourceMetadataUrls("not a url"))
+
+        val found = assertIs<Outcome.Success<ProtectedResourceMetadata>>(
+            oauth.discoverProtectedResourceFor("https://t3.example.com:8443/mcp"),
+        ).value
+        assertEquals(listOf("https://t3.example.com:8443"), found.authorizationServers)
+        assertEquals(
+            listOf("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"),
+            requested,
+            "the path-specific document is tried first, then the host-level one",
+        )
+        broker.close()
+    }
+
     /** #54: the first request to a server performs the lifecycle handshake; callers never call initialize. */
     @Test fun firstRequestInitializesTheSessionOnce() = runTest {
         val methods = mutableListOf<String>()

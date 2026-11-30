@@ -17,6 +17,7 @@ import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
+import dev.kira.platform.oauth.OAuthBrowser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import java.io.File
@@ -28,6 +29,7 @@ fun testPlatform(
     userPresence: UserPresenceVault = UserPresenceVault.Unsupported,
     clock: KiraClock = KiraClock.System,
     audio: AudioIOPort = InertAudio,
+    oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
 ) = PlatformServices(
     driverFactory = JvmEncryptedDriverFactory(directory),
     secrets = secrets,
@@ -50,6 +52,7 @@ fun testPlatform(
     userPresence = userPresence,
     clock = clock,
     appVersion = "test",
+    oauthBrowser = oauthBrowser,
 )
 
 /** No microphone and no speaker. */

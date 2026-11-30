@@ -14,6 +14,11 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.designsystem.i18n.KiraLanguage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.koin.core.Koin
 import java.nio.file.Files
@@ -35,8 +40,14 @@ class AdaptiveLayoutA11yUiTest {
     private enum class Width(val dp: Int) { PHONE(360), TABLET(800), DESKTOP(1280) }
 
     private class App(val koin: Koin) {
-        val controller = KiraAppController(koin)
-        fun close() = runBlocking { koin.get<StoreSession>().close() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = KiraAppController(koin, scope)
+
+        /** The controller's work stops before the store closes, as when the app exits. */
+        fun close() = runBlocking {
+            scope.coroutineContext.job.cancelAndJoin()
+            koin.get<StoreSession>().close()
+        }
     }
 
     private fun app(): App {
@@ -49,6 +60,8 @@ class AdaptiveLayoutA11yUiTest {
             val app = app()
             setContent { KiraApp(controller = app.controller, seedPopulated = true) }
             waitUntil(timeoutMillis = 20_000) { app.controller.ui.value.ready }
+            // Seeding sets the voice captions last; audit the populated screens, not a half-seeded one.
+            waitUntil(timeoutMillis = 30_000) { app.controller.ui.value.voice.captionsText.isNotEmpty() }
             runOnIdle { app.controller.setLanguage(language) }
             waitUntil(timeoutMillis = 10_000) { app.controller.ui.value.language == language }
             waitForIdle()

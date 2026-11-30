@@ -18,6 +18,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.parseSseEvents
@@ -406,7 +407,7 @@ class OpenAiCompatAdapter(
                         buildJsonObject {
                             put("name", schema.name)
                             put("schema", schema.schema)
-                            put("strict", schema.strict)
+                            put("strict", schema.strict && StrictJsonSchema.accepts(schema.schema))
                         },
                     )
                 },

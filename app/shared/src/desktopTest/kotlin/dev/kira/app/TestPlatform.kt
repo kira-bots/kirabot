@@ -30,15 +30,12 @@ fun testPlatform(
     clock: KiraClock = KiraClock.System,
     audio: AudioIOPort = InertAudio,
     oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
+    notifier: LocalNotifierPort = InertNotifier,
 ) = PlatformServices(
     driverFactory = JvmEncryptedDriverFactory(directory),
     secrets = secrets,
     blobs = FileBlobStorage(File(directory, "blobs")),
-    notifier = object : LocalNotifierPort {
-        override suspend fun permissionState() = NotificationPermissionState.GRANTED
-        override suspend fun replaceScheduled(items: List<ScheduledOsNotification>) = Outcome.Success(items.size)
-        override suspend fun cancelAll() {}
-    },
+    notifier = notifier,
     backgroundScheduler = object : BackgroundSchedulerPort {
         override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
         override suspend fun cancel(kind: BackgroundJobKind) {}
@@ -63,4 +60,11 @@ object InertAudio : AudioIOPort {
     override suspend fun playPcm(frame: PcmFrame) {}
     override fun stopPlaybackNow() {}
     override fun stopCapture() {}
+}
+
+/** Notifications are allowed and every schedule is accepted. */
+object InertNotifier : LocalNotifierPort {
+    override suspend fun permissionState() = NotificationPermissionState.GRANTED
+    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>) = Outcome.Success(items.size)
+    override suspend fun cancelAll() {}
 }

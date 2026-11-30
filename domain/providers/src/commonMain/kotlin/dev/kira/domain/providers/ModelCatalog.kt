@@ -58,6 +58,7 @@ object BundledCatalog {
     /** Epoch millis for 2026-11-28T00:00:00Z. */
     const val GENERATED_AT_MILLIS: Long = 1_795_824_000_000L
     const val EVIDENCE_DATE: String = "2026-11-28"
+    const val LIVE_MODELS_EVIDENCE_DATE: String = "2026-11-30"
 
     val default: ModelCatalog = ModelCatalog(
         schemaVersion = ModelCatalog.CURRENT_SCHEMA_VERSION,
@@ -94,6 +95,39 @@ object BundledCatalog {
                     outputMicrosPerMillion = 1_600_000,
                 ),
                 evidenceDate = EVIDENCE_DATE,
+            ),
+            // The two models the live OpenAI suite runs on. Without entries their calls were recorded at $0 as
+            // estimates. Prices and limits from developers.openai.com/api/docs/pricing and the model pages, read
+            // 2026-11-30; OpenAI lists both as deprecated but gives no shutdown date, so deprecatedAt stays unset.
+            CatalogModel(
+                id = "gpt-4o-mini",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-4o mini",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, contextWindow = 128_000, maxOutputTokens = 16_384,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 150_000,
+                    cachedInputMicrosPerMillion = 75_000,
+                    outputMicrosPerMillion = 600_000,
+                ),
+                evidenceDate = LIVE_MODELS_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gpt-5-nano",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-5 nano",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true,
+                    promptCaching = true, contextWindow = 400_000, maxOutputTokens = 128_000,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 50_000,
+                    cachedInputMicrosPerMillion = 5_000,
+                    outputMicrosPerMillion = 400_000,
+                ),
+                evidenceDate = LIVE_MODELS_EVIDENCE_DATE,
             ),
             CatalogModel(
                 id = "gpt-4o-mini-transcribe",

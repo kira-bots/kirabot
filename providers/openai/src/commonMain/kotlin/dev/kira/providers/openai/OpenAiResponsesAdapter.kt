@@ -17,6 +17,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.parseSseEvents
@@ -319,7 +320,8 @@ class OpenAiResponsesAdapter(
                         put("name", tool.name)
                         put("description", tool.description)
                         put("parameters", tool.inputSchema)
-                        put("strict", tool.strict)
+                        // A strict schema OpenAI would reject fails the whole request (HTTP 400); send it non-strict.
+                        put("strict", tool.strict && StrictJsonSchema.accepts(tool.inputSchema))
                     },
                 )
             }
@@ -349,7 +351,7 @@ class OpenAiResponsesAdapter(
                             put("type", "json_schema")
                             put("name", schema.name)
                             put("schema", schema.schema)
-                            put("strict", schema.strict)
+                            put("strict", schema.strict && StrictJsonSchema.accepts(schema.schema))
                         },
                     )
                 },

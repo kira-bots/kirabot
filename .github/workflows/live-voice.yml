@@ -1,0 +1,68 @@
+# Live probe of Kira's voice provider paths against the real OpenAI API: voice-message transcription, the
+# ephemeral Realtime secret, and a speech-to-speech turn over Kira's Realtime WebSocket transport. Hosted runners
+# have no microphone, so the input is synthesized speech. Manual dispatch only: it spends a few cents of the
+# owner's credit. The key comes from the existing OPENAI_API_KEY repository secret and is never printed.
+name: live-voice
+
+on:
+  workflow_dispatch:
+    inputs:
+      transcribe_model:
+        description: "Transcription model"
+        required: false
+        default: "gpt-4o-mini-transcribe"
+        type: string
+      realtime_model:
+        description: "Realtime model"
+        required: false
+        default: "gpt-realtime-mini"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-voice
+  cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  voice:
+    name: OpenAI voice live probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the API key secret
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the live voice probe
+        env:
+          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_VOICE: "1"
+          KIRA_LIVE_TRANSCRIBE_MODEL: ${{ inputs.transcribe_model }}
+          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.realtime_model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-voice-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.VoiceLiveSmokeTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-voice-report.md
+        run: |
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi

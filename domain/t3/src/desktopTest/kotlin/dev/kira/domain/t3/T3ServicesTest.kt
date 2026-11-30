@@ -187,7 +187,7 @@ class T3ServicesTest {
 
             // T3's own refusal code proves nothing ran, so the launch is FAILED, never OUTCOME_UNKNOWN (#60).
             // A transport error after send still leaves it unknown.
-            fun launch(title: String): dev.kira.core.model.Effect {
+            suspend fun launch(title: String): dev.kira.core.model.Effect {
                 val p = assertIs<Outcome.Success<Proposal>>(
                     broker.propose(
                         EffectRequest(

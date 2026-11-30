@@ -28,8 +28,8 @@ class LocalBackupVaultTest {
 
     @Test fun exportForgetAndRestoreRoundTripWhileAWrongPassphraseChangesNothing() = runTest {
         val app = isolatedKira(testPlatform(directory, InMemorySecretStore()))
+        val backupApp = KiraAppController(app.koin, backgroundScope)
         try {
-            val backupApp = KiraAppController(app.koin, backgroundScope)
             val rt = assertNotNull(backupApp.start())
             val sid = SpaceId(rt.store.spaces.list().first().id)
             val memory = rt.store.memories.create(

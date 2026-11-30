@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start with app lock off: the app opens straight to Chats.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "nav.settings"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 400, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Bring the app lock switch into view.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "settings.applock"}}}
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 400, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "The emulator has a screen lock (PIN), so the switch is offered and off.",
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false, "enabled": true}}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Turn app lock on. Android shows its own credential prompt.",
+      "action": {"selector": {"resource_id": "settings.applock", "visible": true}}
+    },
+    {
+      "summary": "Let the system credential prompt come up.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 1500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Type PIN digit 1 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["1"]}}
+    },
+    {
+      "summary": "Type PIN digit 2 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["2"]}}
+    },
+    {
+      "summary": "Type PIN digit 3 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["3"]}}
+    },
+    {
+      "summary": "Type PIN digit 4 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["4"]}}
+    },
+    {
+      "summary": "Confirm the PIN.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["enter"]}}
+    },
+    {
+      "summary": "The store key is now sealed behind the screen lock: the switch is on and the warning shows.",
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present"}, "timeout_ms": 20000}
+    },
+    {
+      "summary": "The backup warning is shown while the lock is on.",
+      "expect": {"element": {"selector": {"resource_id": "settings.applock.warning"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Settings with app lock on.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Restart Kira: the sealed store cannot open, so the lock screen shows instead of Chats.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "present"}, "timeout_ms": 15000}
+    },
+    {
+      "summary": "No app content is reachable behind the lock screen.",
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "absent"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture the lock screen.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Ask to unlock, then dismiss the system prompt.",
+      "action": {"selector": {"resource_id": "kira.unlock", "visible": true}}
+    },
+    {
+      "summary": "Let the system prompt come up.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 1500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Cancel the prompt with Back.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["back"]}}
+    },
+    {
+      "summary": "A cancelled prompt keeps Kira locked.",
+      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Still no app content after the cancel.",
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "absent"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Unlock with the device PIN.",
+      "action": {"selector": {"resource_id": "kira.unlock", "visible": true}}
+    },
+    {
+      "summary": "Let the system credential prompt come up.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 1500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Type PIN digit 1 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["1"]}}
+    },
+    {
+      "summary": "Type PIN digit 2 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["2"]}}
+    },
+    {
+      "summary": "Type PIN digit 3 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["3"]}}
+    },
+    {
+      "summary": "Type PIN digit 4 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["4"]}}
+    },
+    {
+      "summary": "Confirm the PIN.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["enter"]}}
+    },
+    {
+      "summary": "The prompt released the store key and the existing store opened.",
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 20000}
+    },
+    {
+      "summary": "The lock screen is gone.",
+      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "absent"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Capture Chats after the unlock.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {"selector": {"resource_id": "shell.more", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "nav.settings"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 400, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {"selector": {"resource_id": "nav.settings", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "settings.root"}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Bring the app lock switch into view.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "settings.applock"}}}
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 400, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "The switch reports the lock as on after the restart.",
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": true}}, "state": "present"}, "timeout_ms": 8000}
+    },
+    {
+      "summary": "Turn app lock off again (the user is asked once more unless they just unlocked).",
+      "action": {"selector": {"resource_id": "settings.applock", "visible": true}}
+    },
+    {
+      "summary": "Let the system credential prompt come up.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 1500, "timeout_ms": 8000}}
+    },
+    {
+      "summary": "Type PIN digit 1 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["1"]}}
+    },
+    {
+      "summary": "Type PIN digit 2 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["2"]}}
+    },
+    {
+      "summary": "Type PIN digit 3 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["3"]}}
+    },
+    {
+      "summary": "Type PIN digit 4 into the system prompt.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["4"]}}
+    },
+    {
+      "summary": "Confirm the PIN.",
+      "action": {"command": "keyboard.press", "params": {"keys": ["enter"]}}
+    },
+    {
+      "summary": "App lock is off: the store key is back in the normal keystore.",
+      "expect": {"element": {"selector": {"resource_id": "settings.applock", "properties": {"checked": false}}, "state": "present"}, "timeout_ms": 20000}
+    },
+    {
+      "summary": "Restart Kira: it opens straight to Chats again.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "present"}, "timeout_ms": 15000}
+    },
+    {
+      "summary": "No lock screen with the lock off.",
+      "expect": {"element": {"selector": {"resource_id": "kira.lockscreen"}, "state": "absent"}, "timeout_ms": 8000}
+    }
+  ]
+}

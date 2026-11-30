@@ -7,6 +7,7 @@ import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.secrets.UserAuthAvailability
 import dev.kira.core.secrets.UserAuthResult
 import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.core.secrets.notSuccess
 import kotlin.random.Random
 
 sealed interface StoreKeyResult {
@@ -139,7 +140,7 @@ class StoreKeyLock(
     suspend fun turnOff(reason: String): UserAuthResult<Unit> {
         if (!isOn()) return UserAuthResult.Success(Unit)
         val opened = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)
-        if (opened !is UserAuthResult.Success) return opened
+        if (opened !is UserAuthResult.Success) return opened.notSuccess()
         val plain = opened.value ?: return UserAuthResult.Failed("the sealed key is missing")
         try {
             secrets.put(SecretRef.STORE_KEY, plain)

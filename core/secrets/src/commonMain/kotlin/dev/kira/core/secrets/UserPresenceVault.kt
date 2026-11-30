@@ -29,6 +29,14 @@ sealed interface UserAuthResult<out T> {
     data object Invalidated : UserAuthResult<Nothing>
 }
 
+/** Carries a result that is not a success over to a step with another value type. A success cannot be retyped. */
+fun <T> UserAuthResult<*>.notSuccess(): UserAuthResult<T> = when (this) {
+    is UserAuthResult.Success -> error("a successful result carries a value of its own type")
+    UserAuthResult.Cancelled -> UserAuthResult.Cancelled
+    is UserAuthResult.Failed -> this
+    UserAuthResult.Invalidated -> UserAuthResult.Invalidated
+}
+
 /**
  * Keeps small secrets that can be read only after the user authenticates with a biometric or the device
  * credential (T-R1-SEC-02, AT-SEC-18). With app lock on, the store key lives only here, so the encrypted store

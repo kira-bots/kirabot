@@ -17,6 +17,7 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.UserAuthAvailability
 import dev.kira.core.secrets.UserAuthResult
 import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.core.secrets.notSuccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -137,7 +138,7 @@ class AndroidUserPresenceVault(
     private suspend fun <T> withFreshAuthentication(reason: String, block: () -> T): UserAuthResult<T> {
         if (!recentlyAuthenticated()) {
             val auth = authenticate(reason)
-            if (auth !is UserAuthResult.Success) return auth.retype()
+            if (auth !is UserAuthResult.Success) return auth.notSuccess()
         }
         repeat(2) { attempt ->
             try {
@@ -145,7 +146,7 @@ class AndroidUserPresenceVault(
             } catch (_: UserNotAuthenticatedException) {
                 if (attempt == 1) return UserAuthResult.Failed("the device did not accept the authentication")
                 val auth = authenticate(reason)
-                if (auth !is UserAuthResult.Success) return auth.retype()
+                if (auth !is UserAuthResult.Success) return auth.notSuccess()
             } catch (_: KeyPermanentlyInvalidatedException) {
                 return UserAuthResult.Invalidated
             } catch (_: AEADBadTagException) {
@@ -251,13 +252,5 @@ class AndroidUserPresenceVault(
             } else {
                 Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL
             }
-
-        /** A prompt result that is not a success, carried over to a step with another value type. */
-        fun <T> UserAuthResult<Unit>.retype(): UserAuthResult<T> = when (this) {
-            is UserAuthResult.Success -> error("a successful prompt carries no value to retype")
-            UserAuthResult.Cancelled -> UserAuthResult.Cancelled
-            is UserAuthResult.Failed -> this
-            UserAuthResult.Invalidated -> UserAuthResult.Invalidated
-        }
     }
 }

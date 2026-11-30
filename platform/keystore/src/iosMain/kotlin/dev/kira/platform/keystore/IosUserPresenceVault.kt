@@ -4,6 +4,7 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.UserAuthAvailability
 import dev.kira.core.secrets.UserAuthResult
 import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.core.secrets.notSuccess
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -140,13 +141,7 @@ class IosUserPresenceVault(
         if (!contains(ref)) return UserAuthResult.Success(null)
         val context = freshContext() ?: LAContext().also { fresh ->
             val auth = evaluate(fresh, reason)
-            if (auth !is UserAuthResult.Success) {
-                return when (auth) {
-                    UserAuthResult.Cancelled -> UserAuthResult.Cancelled
-                    is UserAuthResult.Failed -> auth
-                    else -> UserAuthResult.Failed("authentication failed")
-                }
-            }
+            if (auth !is UserAuthResult.Success) return auth.notSuccess()
             lastContext = fresh
             lastAuthenticatedAt = now()
         }

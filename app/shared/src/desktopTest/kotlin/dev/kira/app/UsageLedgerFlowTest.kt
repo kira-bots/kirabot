@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.Executors
@@ -83,13 +84,22 @@ class UsageLedgerFlowTest {
                 val since = System.currentTimeMillis() - 1_000
 
                 controller.sendMessageAsync("What is two plus two?")
-                controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Four." }
+                val answered = withTimeoutOrNull(20_000) {
+                    controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Four." }
+                }
+                assertNotNull(answered, "no reply; last messages: ${controller.ui.value.chat.messages.takeLast(2)}")
 
                 // The outbox worker writes the queued records shortly after the turn commits.
                 var rows = rt.store.usage.listSince(since)
-                while (rows.size < 2) {
+                val deadline = System.currentTimeMillis() + 20_000
+                while (rows.size < 2 && System.currentTimeMillis() < deadline) {
                     delay(100)
                     rows = rt.store.usage.listSince(since)
+                }
+                assertTrue(rows.size >= 2) {
+                    val jobs = listOf("pending", "running", "done", "dead").joinToString { "$it=${rt.store.outbox.count(it)}" }
+                    val logs = rt.logs.snapshot().takeLast(15).joinToString("\n") { "${it.tag}: ${it.message}" }
+                    "usage rows: ${rows.size} (${rows.map { it.tokens_in }}); outbox jobs: $jobs\n$logs"
                 }
                 val planner = rows.single { it.tokens_in == 140L }
                 val reply = rows.single { it.tokens_in == 520L }

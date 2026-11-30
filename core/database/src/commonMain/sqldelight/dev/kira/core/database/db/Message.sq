@@ -145,11 +145,16 @@ WHERE NOT EXISTS (
     SELECT 1 FROM message_part p WHERE p.kind IN ('attachment', 'audio') AND p.ref = a.sha256 AND p.space_id = a.space_id
 );
 
+-- An `attachment.hold.*` app setting whose value names the hash keeps it too: an unsent voice draft survives an
+-- app kill however long it waits (AttachmentStore.HOLD_SETTING_PREFIX, AT-VMSG-02).
 unreferencedAttachmentsBefore:
 SELECT a.* FROM attachment a
 WHERE a.created_at <= :cutoff
   AND NOT EXISTS (
       SELECT 1 FROM message_part p WHERE p.kind IN ('attachment', 'audio') AND p.ref = a.sha256 AND p.space_id = a.space_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM app_setting s WHERE s.key LIKE 'attachment.hold.%' AND instr(s.value, a.sha256) > 0
   );
 
 countAttachmentRows:

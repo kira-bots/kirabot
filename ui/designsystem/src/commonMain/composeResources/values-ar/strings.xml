@@ -367,4 +367,25 @@
     <string name="space_create">إنشاء المساحة</string>
     <string name="space_name_taken">لديك مساحة بهذا الاسم بالفعل.</string>
     <string name="space_create_failed">تعذّر إنشاء المساحة. حاول مجدداً.</string>
+    <string name="chat_record_voice">تسجيل رسالة صوتية</string>
+    <string name="voice_recording">جارٍ التسجيل %1$s</string>
+    <string name="voice_stop_recording">إيقاف ومراجعة</string>
+    <string name="voice_discard">تجاهل</string>
+    <string name="voice_transcribing">جارٍ تحويل صوتك إلى نص…</string>
+    <string name="voice_review_title">راجع رسالتك الصوتية</string>
+    <string name="voice_review_body">يرسل Kira النص أدناه. يبقى التسجيل مشفّرًا على هذا الجهاز.</string>
+    <string name="voice_transcript">النص</string>
+    <string name="voice_send">إرسال</string>
+    <string name="voice_retry">حاول مرة أخرى</string>
+    <string name="voice_failed_no_route">لتحويل الصوت إلى نص، أضف حساب OpenAI أو Gemini أو نموذجًا للتفريغ الصوتي. تم حفظ تسجيلك.</string>
+    <string name="voice_failed_no_speech">لم يُسمع أي كلام. حاول مرة أخرى أو تجاهل التسجيل.</string>
+    <string name="voice_failed_network">تعذّر الوصول إلى خدمة التفريغ الصوتي. تم حفظ تسجيلك؛ حاول مرة أخرى.</string>
+    <string name="voice_failed">فشل تحويل الصوت إلى نص. تم حفظ تسجيلك؛ حاول مرة أخرى.</string>
+    <string name="voice_message_label">رسالة صوتية · %1$s</string>
+    <string name="voice_play">تشغيل الرسالة الصوتية</string>
+    <string name="voice_stop_playback">إيقاف التشغيل</string>
+    <string name="chat_issue_microphone">يحتاج Kira إلى إذن الميكروفون للتسجيل. اسمح به من إعدادات النظام.</string>
+    <string name="chat_issue_microphone_failed">توقف الميكروفون أو تعذّر تشغيله. حاول التسجيل مرة أخرى.</string>
+    <string name="chat_issue_voice_unavailable">تعذّر حفظ التسجيل أو تشغيله.</string>
+    <string name="model_setup_transcription">نموذج التفريغ الصوتي (اختياري)</string>
 </resources>

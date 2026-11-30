@@ -2,8 +2,10 @@
 """Local OpenAI-compatible provider for the model-picker workflows.
 
 It lists two chat models and one embedding model, answers with the model ID it was asked for, and appends one JSON
-line per chat request (model, streaming, planner, attachment marker seen) to the log named by KIRA_FIXTURE_LOG, so a workflow can check which
-model Kira actually called. No credentials are read or logged.
+line per chat request (model, streaming, planner, attachment marker seen, voice transcript seen, audio seen) to the log
+named by KIRA_FIXTURE_LOG, so a workflow can check which model Kira actually called. `/v1/audio/transcriptions` turns any
+WAV upload into a fixed transcript for the voice message workflow and logs a `transcription` row. No credentials or
+request content are read into the log.
 """
 
 import json
@@ -17,6 +19,10 @@ CHAT_MODELS = ("kira-fixture-alpha", "kira-fixture-beta")
 ALL_MODELS = CHAT_MODELS + ("text-embedding-fixture",)
 # Written into the document the attachment workflow picks (ui.yml); its presence proves the file reached the model.
 ATTACHMENT_MARKER = "kira-attach-marker-5150"
+TRANSCRIPTION_MODEL = "kira-fixture-transcribe"
+# The voice workflow sends this transcript; seeing it in a chat request proves the reviewed text reached the model.
+TRANSCRIPT = "Remind me to water the plants"
+MAX_AUDIO_BYTES = 12 * 1024 * 1024
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -40,7 +46,47 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def log_row(self, row):
+        if LOG:
+            with open(LOG, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"t": round(time.time(), 3), **row}) + "\n")
+
+    def read_body(self, limit):
+        """The request body, chunked or with a length; None when missing or over the limit."""
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            body = bytearray()
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                body += self.rfile.read(size)
+                self.rfile.readline()
+                if len(body) > limit:
+                    return None
+            return bytes(body) or None
+        length = int(self.headers.get("Content-Length", "0"))
+        return self.rfile.read(length) if 0 < length <= limit else None
+
+    def transcribe(self):
+        raw = self.read_body(MAX_AUDIO_BYTES)
+        if raw is None:
+            self.send_error(400)
+            return
+        length = len(raw)
+        # Multipart form: only whether a WAV and the model name are present is logged.
+        model = TRANSCRIPTION_MODEL if TRANSCRIPTION_MODEL.encode() in raw else None
+        wav = b"RIFF" in raw and b"WAVE" in raw
+        self.log_row({"kind": "transcription", "model": model, "wav": wav, "bytes": length})
+        if model is None or not wav:
+            self.send_json(400, {"error": {"message": "expected a WAV for the fixture model", "type": "invalid_request_error"}})
+            return
+        self.send_json(200, {"text": TRANSCRIPT})
+
     def do_POST(self):
+        if self.path == "/v1/audio/transcriptions":
+            self.transcribe()
+            return
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
@@ -52,12 +98,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
         request = json.loads(raw)
         model = request.get("model")
         # Only whether the attachment workflow's marker reached the provider is logged, never the request content.
-        attachment = ATTACHMENT_MARKER in raw.decode("utf-8", "replace")
+        decoded = raw.decode("utf-8", "replace")
+        attachment = ATTACHMENT_MARKER in decoded
+        voice = TRANSCRIPT in decoded
+        # A voice message sends its transcript; the recording itself must never reach the chat model.
+        audio = "RIFF" in decoded or "audio/wav" in decoded
         planner = bool(request.get("response_format"))
         stream = bool(request.get("stream"))
-        if LOG:
-            with open(LOG, "a", encoding="utf-8") as log:
-                log.write(json.dumps({"t": round(time.time(), 3), "model": model, "stream": stream, "planner": planner, "attachment": attachment}) + "\n")
+        self.log_row({"kind": "chat", "model": model, "stream": stream, "planner": planner, "attachment": attachment,
+                      "voice": voice, "audio": audio})
         if model not in CHAT_MODELS:
             self.send_json(404, {"error": {"message": f"model {model} not found", "type": "invalid_request_error", "code": "model_not_found"}})
             return

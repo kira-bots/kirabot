@@ -81,6 +81,8 @@ import dev.kira.domain.usage.UsageService
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.OpenAiRealtimeTransport
+import dev.kira.domain.voice.RouteTranscriber
+import dev.kira.domain.voice.TranscriptionEngine
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.VoiceSessionManager
 import dev.kira.domain.voice.VoiceToolBridge
@@ -172,6 +174,8 @@ class KiraRuntime(
     val t3Monitor: T3Monitor,
     val attachmentStore: AttachmentStore,
     val voiceMessageService: VoiceMessageService,
+    /** Turns voice messages into text with the user's own provider (T-R1-VOICE-03, #61). */
+    val transcriber: RouteTranscriber,
     val voiceToolBridge: VoiceToolBridge,
     val voiceSessionManager: VoiceSessionManager,
     val openAiRealtimeTransport: OpenAiRealtimeTransport,
@@ -395,6 +399,18 @@ class KiraRuntime(
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
+            val openAiTranscription = koin.get<OpenAiTranscription>()
+            val geminiTranscription = koin.get<GeminiAudioTranscription>()
+            val transcriber = RouteTranscriber(
+                accounts = accounts::listCached,
+                routes = routes::listCached,
+                openAi = TranscriptionEngine { account, model, audio, mime, language, vocabulary ->
+                    openAiTranscription.transcribe(account, model, audio, "voice-message.${mime.substringAfter('/')}", mime, language, vocabulary)
+                },
+                gemini = TranscriptionEngine { account, model, audio, mime, language, vocabulary ->
+                    geminiTranscription.transcribe(account, model, Base64.encode(audio), mime, language, vocabulary)
+                },
+            )
             val voiceToolBridge = VoiceToolBridge(toolRegistry, effectBroker.proposer, taintTracker)
             val voiceSessionManager = VoiceSessionManager(platform.audio, voiceToolBridge, clock, usageService)
             val openAiRealtimeTransport = OpenAiRealtimeTransport(broker)
@@ -435,6 +451,7 @@ class KiraRuntime(
                 t3Monitor = t3Monitor,
                 attachmentStore = attachmentStore,
                 voiceMessageService = voiceMessageService,
+                transcriber = transcriber,
                 voiceToolBridge = voiceToolBridge,
                 voiceSessionManager = voiceSessionManager,
                 openAiRealtimeTransport = openAiRealtimeTransport,

@@ -107,12 +107,15 @@ class VoiceMessageService(
         transcriber: TranscriptionPort,
         languageHint: String? = null,
         vocabularyHints: List<String> = emptyList(),
+        onStored: (sha256: String) -> Unit = {},
     ): Outcome<RecordedVoiceDraft> {
         // Persist encrypted audio BEFORE network/transcription so crashes or failures never lose recording (AT-VMSG-02)
         val saved = when (val put = attachments.put(spaceId.value, mimeType, audioBytes, stripExif = false)) {
             is Outcome.Failure -> return put
             is Outcome.Success -> put.value
         }
+        // The caller records the stored recording before transcription starts, so an app kill during it loses nothing.
+        onStored(saved.sha256)
         return when (val tx = transcriber.transcribe(TranscriptionRequest(audioBytes, mimeType, languageHint, vocabularyHints))) {
             is Outcome.Success -> Outcome.Success(
                 RecordedVoiceDraft(

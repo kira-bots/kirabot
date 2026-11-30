@@ -66,6 +66,12 @@
     <string name="chat_model_id">Chat model ID</string>
     <string name="chat_new_title">New chat</string>
     <string name="chat_role_kira">Kira</string>
+    <string name="chat_state_queued">Queued</string>
+    <string name="chat_state_sending">Sending</string>
+    <string name="chat_state_streaming">Writing</string>
+    <string name="chat_state_stopped">Stopped</string>
+    <string name="chat_state_interrupted">Interrupted</string>
+    <string name="chat_state_failed">Failed</string>
     <string name="chat_role_you">You</string>
     <string name="chat_set_up">Set up</string>
     <string name="check_your_voice_provider_in_settings">Check your voice provider in Settings and try again.</string>

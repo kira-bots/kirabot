@@ -66,6 +66,12 @@
     <string name="chat_model_id">معرّف نموذج المحادثة</string>
     <string name="chat_new_title">محادثة جديدة</string>
     <string name="chat_role_kira">كيرا</string>
+    <string name="chat_state_queued">في الانتظار</string>
+    <string name="chat_state_sending">جارٍ الإرسال</string>
+    <string name="chat_state_streaming">يكتب</string>
+    <string name="chat_state_stopped">أُوقف</string>
+    <string name="chat_state_interrupted">انقطع</string>
+    <string name="chat_state_failed">تعذّر الرد</string>
     <string name="chat_role_you">أنت</string>
     <string name="chat_set_up">إعداد</string>
     <string name="check_your_voice_provider_in_settings">تحقّق من مزوّد الصوت في الإعدادات وحاول مجدداً.</string>

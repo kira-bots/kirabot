@@ -872,10 +872,13 @@ fun KiraMessageBubble(
     roleLabel: String,
     text: String,
     isUser: Boolean,
+    /** The reply's state, already localized, shown as a pill; null for a complete message. */
     stateLabel: String? = null,
     citations: List<String> = emptyList(),
     attachments: List<String> = emptyList(),
     modifier: Modifier = Modifier,
+    /** True while the reply streams: shows the progress indicator and an accent pill. */
+    streaming: Boolean = false,
 ) {
     val colors = Kira.colors
     if (isUser) {
@@ -906,7 +909,7 @@ fun KiraMessageBubble(
             }
         }
     } else {
-        val isStreaming = stateLabel.equals("streaming", ignoreCase = true)
+        val isStreaming = streaming
         val blocks = remember(text) { parseMarkdownBlocks(text) }
         val inlineCodeBg = colors.surfaceVariant
         val inlineCodeFg = colors.primary

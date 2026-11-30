@@ -62,6 +62,12 @@ import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_state_queued
+import dev.kira.ui.designsystem.resources.chat_state_sending
+import dev.kira.ui.designsystem.resources.chat_state_streaming
+import dev.kira.ui.designsystem.resources.chat_state_stopped
+import dev.kira.ui.designsystem.resources.chat_state_interrupted
+import dev.kira.ui.designsystem.resources.chat_state_failed
 import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
 import dev.kira.ui.designsystem.resources.chat_answered_by
@@ -477,10 +483,11 @@ fun ChatScreen(
                                 roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
                                 text = msg.text,
                                 isUser = msg.isUser,
-                                stateLabel = msg.stateLabel,
+                                stateLabel = msg.stateLabel?.let { stateText(it) },
                                 citations = msg.citations,
                                 attachments = msg.attachments,
                                 modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                                streaming = msg.stateLabel == "streaming",
                             )
                             msg.voiceDurationMillis?.let { duration ->
                                 VoiceMessageChip(
@@ -583,4 +590,16 @@ fun ChatScreen(
 @Composable
 private fun ChatModelPickerHost(picker: ModelPickerUi, actions: ModelPickerActions) {
     if (picker.open) ModelPickerSheet(picker = picker, actions = actions)
+}
+
+/** The localized label for a message state's wire value (`message.state`); unknown values show as they are. */
+@Composable
+private fun stateText(wire: String): String = when (wire) {
+    "queued" -> stringResource(Res.string.chat_state_queued)
+    "sending" -> stringResource(Res.string.chat_state_sending)
+    "streaming" -> stringResource(Res.string.chat_state_streaming)
+    "stopped" -> stringResource(Res.string.chat_state_stopped)
+    "interrupted" -> stringResource(Res.string.chat_state_interrupted)
+    "failed" -> stringResource(Res.string.chat_state_failed)
+    else -> wire
 }

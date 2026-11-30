@@ -1130,6 +1130,7 @@ class KiraAppController(
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
+                reportFailedReply(rt, cid)
                 memoryExtraction?.schedule(sid, cid)
             }
             is Outcome.Failure -> {
@@ -1176,6 +1177,7 @@ class KiraAppController(
                         _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                     }
                     rt.conversationEngine.awaitTurn(cid)
+                    reportFailedReply(rt, cid)
                 }
                 is Outcome.Failure -> _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(result.error))) }
             }
@@ -1222,10 +1224,30 @@ class KiraAppController(
             refreshAll()
             if (result is Outcome.Success) {
                 rt.conversationEngine.awaitTurn(cid)
+                reportFailedReply(rt, cid)
                 memoryExtraction?.schedule(sid, cid)
             }
             refreshAll()
         }
+    }
+
+    /**
+     * A reply that fails while streaming (the provider refused it, the connection dropped) keeps its error code on
+     * the stored message. Without this the chat showed an empty reply and no reason; now it gets the same banner,
+     * with the same next step, as a send that failed before streaming.
+     */
+    private fun reportFailedReply(rt: KiraRuntime, cid: ChatId) {
+        val reply = rt.store.messages.list(cid.value).lastOrNull { it.role == "assistant" } ?: return
+        if (reply.state != MessageState.FAILED.wire) return
+        val issue = when (reply.error_code) {
+            KiraError.Cancelled.messageKey -> null
+            "error.network" -> ChatIssue.NETWORK
+            "error.rate_limit" -> ChatIssue.RATE_LIMIT
+            "error.auth", "error.quota", "error.policy", "error.provider_unavailable" -> ChatIssue.PROVIDER_SETTINGS
+            "error.storage" -> ChatIssue.STORE_UNAVAILABLE
+            else -> ChatIssue.SEND_FAILED
+        }
+        if (conversationSelection.value.chatId == cid) _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
     }
 
     private fun chatIssue(error: KiraError): ChatIssue? = when {

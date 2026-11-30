@@ -1,0 +1,486 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the attachment workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "The app shell is ready.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Attach a file: the system document picker opens.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.attach",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The staged document is offered by the system picker.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text": "kira-notes.md"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "kira-notes.md"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the system document picker.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Pick the document.",
+      "action": {
+        "selector": {
+          "text": "kira-notes.md",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Back in Kira, the file is listed above the composer.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.attachment.0"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.attachment.0"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The file shows its name.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "kira-notes.md"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Kira says which model the file will go to before it is sent.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.attachment.destination"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the pending attachment and its destination.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Ask about the file.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "What changed in these notes?",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send the message with the file.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The model answers.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The sent file is no longer pending.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.attachments"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the answered message.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Open the space menu.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.space",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "New space"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the space menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Choose New space.",
+      "action": {
+        "selector": {
+          "text": "New space",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Name the space.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Travel",
+          "replace": true,
+          "selector": {
+            "resource_id": "space.new.name"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.create",
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Keep this space's memories separate.",
+      "action": {
+        "selector": {
+          "resource_id": "space.new.isolated",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.isolated",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the new space sheet.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Create the space.",
+      "action": {
+        "selector": {
+          "resource_id": "space.new.create",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The sheet closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "absent",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Kira switched to the new space.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.space",
+            "text": "Travel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the new space.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Open the space menu again.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.space",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Personal"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the space menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Go back to the Personal space for the next workflows.",
+      "action": {
+        "selector": {
+          "text": "Personal",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Kira is back in the Personal space.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.space",
+            "text": "Personal"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

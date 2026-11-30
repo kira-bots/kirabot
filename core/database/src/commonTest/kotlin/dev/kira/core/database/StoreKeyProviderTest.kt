@@ -2,6 +2,10 @@ package dev.kira.core.database
 
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStoreException
+import dev.kira.core.secrets.UserAuthAvailability
+import dev.kira.core.secrets.UserAuthResult
+import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.core.testing.FakeUserPresenceVault
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -9,6 +13,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StoreKeyProviderTest {
@@ -46,5 +52,85 @@ class StoreKeyProviderTest {
     @Test fun keyIsRedactedInText() = runTest {
         val ready = provider.obtain(storeFileExists = false) as StoreKeyResult.Ready
         assertEquals("StoreKey(redacted)", ready.key.toString())
+    }
+}
+
+/** App lock binds the store key to user authentication (T-R1-SEC-02, AT-SEC-18, #56). */
+class StoreKeyLockTest {
+    private val secrets = InMemorySecretStore()
+    private val vault = FakeUserPresenceVault()
+    private val provider = StoreKeyProvider(secrets, vault)
+    private val lock = StoreKeyLock(secrets, vault)
+
+    private suspend fun createdKey(): ByteArray =
+        (provider.obtain(storeFileExists = false) as StoreKeyResult.Ready).key.rawKeyLiteral().encodeToByteArray()
+
+    @Test fun withLockOnTheKeyIsReleasedOnlyAfterTheUserAuthenticates() = runTest {
+        val original = createdKey()
+        assertIs<UserAuthResult.Success<Unit>>(lock.turnOn("Turn on app lock"))
+        assertTrue(lock.isOn())
+        assertNull(secrets.get(SecretRef.STORE_KEY), "no plain copy of the store key may remain")
+
+        // A cold start without a prompt gets nothing.
+        val before = vault.prompts
+        assertEquals(StoreKeyResult.NeedsUserAuth, provider.obtain(storeFileExists = true))
+        assertEquals(before, vault.prompts)
+
+        // A cancelled or failed prompt releases nothing.
+        vault.nextAnswer = FakeUserPresenceVault.Answer.CANCEL
+        assertEquals(StoreKeyResult.AuthFailed(cancelled = true, reason = "cancelled"), provider.obtain(true, "Unlock Kira"))
+        vault.nextAnswer = FakeUserPresenceVault.Answer.FAIL
+        assertIs<StoreKeyResult.AuthFailed>(provider.obtain(true, "Unlock Kira")).also { assertFalse(it.cancelled) }
+
+        // Authentication releases the same key.
+        vault.nextAnswer = FakeUserPresenceVault.Answer.AUTHENTICATE
+        val unlocked = assertIs<StoreKeyResult.Ready>(provider.obtain(true, "Unlock Kira"))
+        assertEquals(original.decodeToString(), unlocked.key.rawKeyLiteral())
+        assertEquals("Unlock Kira", vault.reasons.last())
+    }
+
+    @Test fun turningOnNeedsAWorkingPromptAndKeepsThePlainKeyWhenItFails() = runTest {
+        createdKey()
+        vault.nextAnswer = FakeUserPresenceVault.Answer.CANCEL
+        assertEquals(UserAuthResult.Cancelled, lock.turnOn("Turn on app lock"))
+        assertFalse(lock.isOn())
+        assertNotNull(secrets.get(SecretRef.STORE_KEY))
+
+        vault.nextAnswer = FakeUserPresenceVault.Answer.AUTHENTICATE
+        vault.availabilityValue = UserAuthAvailability.NO_DEVICE_CREDENTIAL
+        assertIs<UserAuthResult.Failed>(lock.turnOn("Turn on app lock"))
+        assertFalse(lock.isOn())
+        assertNotNull(secrets.get(SecretRef.STORE_KEY))
+    }
+
+    @Test fun unsupportedPlatformsNeverClaimAnAuthentication() = runTest {
+        val unsupported = StoreKeyLock(secrets, UserPresenceVault.Unsupported)
+        createdKey()
+        assertIs<UserAuthResult.Failed>(unsupported.turnOn("Turn on app lock"))
+        assertIs<UserAuthResult.Failed>(UserPresenceVault.Unsupported.authenticate("Unlock"))
+        assertFalse(unsupported.isOn())
+    }
+
+    @Test fun turningOffNeedsTheUserAndRestoresThePlainKey() = runTest {
+        val original = createdKey()
+        lock.turnOn("on")
+        vault.nextAnswer = FakeUserPresenceVault.Answer.CANCEL
+        assertEquals(UserAuthResult.Cancelled, lock.turnOff("off"))
+        assertTrue(lock.isOn())
+        vault.nextAnswer = FakeUserPresenceVault.Answer.AUTHENTICATE
+        assertIs<UserAuthResult.Success<Unit>>(lock.turnOff("off"))
+        assertFalse(lock.isOn())
+        val ready = assertIs<StoreKeyResult.Ready>(provider.obtain(storeFileExists = true))
+        assertEquals(original.decodeToString(), ready.key.rawKeyLiteral())
+    }
+
+    @Test fun anInterruptedSwitchResolvesToLockedAndDropsThePlainCopy() = runTest {
+        val original = createdKey()
+        // Crash between sealing and deleting the plain copy: both exist.
+        vault.seal(SecretRef.STORE_KEY_LOCKED, secrets.get(SecretRef.STORE_KEY)!!, "on")
+        assertEquals(StoreKeyResult.NeedsUserAuth, provider.obtain(storeFileExists = true))
+        val ready = assertIs<StoreKeyResult.Ready>(provider.obtain(true, "Unlock Kira"))
+        assertEquals(original.decodeToString(), ready.key.rawKeyLiteral())
+        assertNull(secrets.get(SecretRef.STORE_KEY))
     }
 }

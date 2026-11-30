@@ -4,6 +4,9 @@ import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStore
 import dev.kira.core.secrets.SecretStoreException
+import dev.kira.core.secrets.UserAuthAvailability
+import dev.kira.core.secrets.UserAuthResult
+import dev.kira.core.secrets.UserPresenceVault
 import kotlin.random.Random
 
 sealed interface StoreKeyResult {
@@ -16,23 +19,52 @@ sealed interface StoreKeyResult {
      * new empty store over the old file.
      */
     data object Lost : StoreKeyResult
+
+    /** App lock is on: the key is in the [UserPresenceVault] and needs the user (AT-SEC-18). */
+    data object NeedsUserAuth : StoreKeyResult
+
+    /** The user did not authenticate. [cancelled] when they dismissed the prompt. The key stays sealed. */
+    data class AuthFailed(val cancelled: Boolean, val reason: String) : StoreKeyResult
 }
 
 /**
  * Obtains the 256-bit store key (architecture §5.2). The key is generated once with the platform CSPRNG
  * and kept only in the platform [SecretStore], which wraps it with a hardware-backed key where available.
+ *
+ * With app lock on (T-R1-SEC-02, AT-SEC-18) the key is kept only in the [vault] under
+ * [SecretRef.STORE_KEY_LOCKED], so the store cannot be opened until the user authenticates.
  */
 class StoreKeyProvider(
     private val secrets: SecretStore,
+    private val vault: UserPresenceVault = UserPresenceVault.Unsupported,
     private val random: Random = SecureRandomSource.random,
 ) : StoreKeySource {
-    override suspend fun obtain(storeFileExists: Boolean): StoreKeyResult {
+    override suspend fun obtain(storeFileExists: Boolean, unlockReason: String?): StoreKeyResult {
+        if (vault.contains(SecretRef.STORE_KEY_LOCKED)) {
+            val reason = unlockReason ?: return StoreKeyResult.NeedsUserAuth
+            when (val opened = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)) {
+                UserAuthResult.Cancelled -> return StoreKeyResult.AuthFailed(cancelled = true, reason = "cancelled")
+                is UserAuthResult.Failed -> return StoreKeyResult.AuthFailed(cancelled = false, reason = opened.reason)
+                is UserAuthResult.Success -> {
+                    val sealed = opened.value
+                    if (sealed != null) {
+                        try {
+                            checkSize(sealed)
+                            // A plain copy next to the sealed one is left by an interrupted switch. Lock stays on,
+                            // so the plain copy goes: fail closed, and the user can turn the lock off again.
+                            secrets.delete(SecretRef.STORE_KEY)
+                            return StoreKeyResult.Ready(StoreKey(sealed), created = false)
+                        } finally {
+                            sealed.fill(0)
+                        }
+                    }
+                }
+            }
+        }
         val existing = secrets.get(SecretRef.STORE_KEY)
         if (existing != null) {
             try {
-                if (existing.size != StoreKey.SIZE) {
-                    throw SecretStoreException(SecretStoreException.Kind.CORRUPTED, "store key has the wrong length")
-                }
+                checkSize(existing)
                 return StoreKeyResult.Ready(StoreKey(existing), created = false)
             } finally {
                 existing.fill(0)
@@ -55,4 +87,71 @@ class StoreKeyProvider(
             fresh.fill(0)
         }
     }
+
+    private fun checkSize(key: ByteArray) {
+        if (key.size != StoreKey.SIZE) {
+            throw SecretStoreException(SecretStoreException.Kind.CORRUPTED, "store key has the wrong length")
+        }
+    }
+}
+
+/**
+ * Turns app lock on and off by moving the store key between the plain [SecretStore] and the [UserPresenceVault]
+ * (T-R1-SEC-02, AT-SEC-18). Each switch writes the new copy and checks it before removing the old one, so an
+ * interruption never loses the key; [StoreKeyProvider] resolves a leftover pair in favour of the lock.
+ */
+class StoreKeyLock(
+    private val secrets: SecretStore,
+    private val vault: UserPresenceVault,
+) {
+    suspend fun availability(): UserAuthAvailability = vault.availability()
+
+    suspend fun isOn(): Boolean = vault.contains(SecretRef.STORE_KEY_LOCKED)
+
+    /** Asks the user to authenticate, then seals the store key. The store must already be open. */
+    suspend fun turnOn(reason: String): UserAuthResult<Unit> {
+        if (isOn()) return UserAuthResult.Success(Unit)
+        if (vault.availability() != UserAuthAvailability.AVAILABLE) return UserAuthResult.Failed("no device credential")
+        val auth = vault.authenticate(reason)
+        if (auth !is UserAuthResult.Success) return auth
+        val plain = secrets.get(SecretRef.STORE_KEY) ?: return UserAuthResult.Failed("the store key is not available")
+        try {
+            val sealed = vault.seal(SecretRef.STORE_KEY_LOCKED, plain, reason)
+            if (sealed !is UserAuthResult.Success) return sealed
+            val check = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)
+            val same = (check as? UserAuthResult.Success)?.value?.let { readBack ->
+                readBack.contentEquals(plain).also { readBack.fill(0) }
+            } == true
+            if (!same) {
+                vault.delete(SecretRef.STORE_KEY_LOCKED)
+                return (check as? UserAuthResult.Failed) ?: UserAuthResult.Failed("the sealed key could not be read back")
+            }
+            secrets.delete(SecretRef.STORE_KEY)
+            return UserAuthResult.Success(Unit)
+        } finally {
+            plain.fill(0)
+        }
+    }
+
+    /** Asks the user to authenticate, then moves the store key back to the plain secret store. */
+    suspend fun turnOff(reason: String): UserAuthResult<Unit> {
+        if (!isOn()) return UserAuthResult.Success(Unit)
+        val opened = vault.unseal(SecretRef.STORE_KEY_LOCKED, reason)
+        if (opened !is UserAuthResult.Success) return opened
+        val plain = opened.value ?: return UserAuthResult.Failed("the sealed key is missing")
+        try {
+            secrets.put(SecretRef.STORE_KEY, plain)
+            val readBack = secrets.get(SecretRef.STORE_KEY)
+            val same = readBack?.contentEquals(plain) == true
+            readBack?.fill(0)
+            if (!same) return UserAuthResult.Failed("the store key did not persist")
+            vault.delete(SecretRef.STORE_KEY_LOCKED)
+            return UserAuthResult.Success(Unit)
+        } finally {
+            plain.fill(0)
+        }
+    }
+
+    /** Re-locks the open app: the user authenticates again (used after the app was in the background). */
+    suspend fun authenticate(reason: String): UserAuthResult<Unit> = vault.authenticate(reason)
 }

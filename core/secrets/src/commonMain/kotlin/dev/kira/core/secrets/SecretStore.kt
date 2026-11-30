@@ -40,6 +40,9 @@ data class SecretRef(val value: String) {
         /** The SQLCipher store key. */
         val STORE_KEY = SecretRef("store/key-v1")
 
+        /** The store key while app lock is on, kept only in the [UserPresenceVault] (AT-SEC-18). */
+        val STORE_KEY_LOCKED = SecretRef("store/key-v1-locked")
+
         fun provider(accountId: String) = SecretRef("provider/$accountId")
 
         fun t3Machine(machineId: String) = SecretRef("t3/$machineId")

@@ -5,17 +5,23 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
 import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.db.KiraDatabase
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 /** Supplies the store key; [StoreKeyProvider] is the production implementation. */
 interface StoreKeySource {
-    suspend fun obtain(storeFileExists: Boolean): StoreKeyResult
+    /**
+     * Returns the store key. With app lock on, the key needs user authentication: without [unlockReason] the
+     * result is [StoreKeyResult.NeedsUserAuth], and with it the platform prompt is shown with that reason.
+     */
+    suspend fun obtain(storeFileExists: Boolean, unlockReason: String? = null): StoreKeyResult
 }
 
 /** A [StoreKeySource] from a function, for tests and fixed-key tools. */
 fun storeKeySource(block: suspend (storeFileExists: Boolean) -> StoreKeyResult): StoreKeySource = object : StoreKeySource {
-    override suspend fun obtain(storeFileExists: Boolean): StoreKeyResult = block(storeFileExists)
+    override suspend fun obtain(storeFileExists: Boolean, unlockReason: String?): StoreKeyResult = block(storeFileExists)
 }
 
 /** The outcome of opening the store. Only [Opened] lets the app continue. */
@@ -24,6 +30,9 @@ sealed interface StoreOpenResult {
 
     /** The key is gone; offer restore from backup or an explicit reset. */
     data object KeyLost : StoreOpenResult
+
+    /** App lock is on: the key is released only after the user authenticates. Nothing was opened. */
+    data class Locked(val failure: StoreKeyResult.AuthFailed? = null) : StoreOpenResult
 
     /** Written by a newer app. The user must update; the store is left untouched. */
     data class NewerSchema(val found: Long, val supported: Long) : StoreOpenResult
@@ -53,15 +62,21 @@ class KiraStoreOpener(
 ) {
     private val ids = UlidFactory(nowMillis = clock)
 
-    suspend fun open(): StoreOpenResult {
+    /**
+     * Opens the store. The key is obtained on the caller's context, because an app-lock prompt must be shown
+     * from the platform's UI thread; the file work then runs on [io] when given.
+     */
+    suspend fun open(unlockReason: String? = null, io: CoroutineDispatcher? = null): StoreOpenResult {
         val path = factory.path(name)
-        val exists = StoreFiles.exists(path)
-        val key = when (val k = keys.obtain(exists)) {
+        val exists = if (io == null) StoreFiles.exists(path) else withContext(io) { StoreFiles.exists(path) }
+        val key = when (val k = keys.obtain(exists, unlockReason)) {
             StoreKeyResult.Lost -> return StoreOpenResult.KeyLost
+            StoreKeyResult.NeedsUserAuth -> return StoreOpenResult.Locked()
+            is StoreKeyResult.AuthFailed -> return StoreOpenResult.Locked(k)
             is StoreKeyResult.Ready -> k.key
         }
         try {
-            return openWithKey(path, exists, key)
+            return if (io == null) openWithKey(path, exists, key) else withContext(io) { openWithKey(path, exists, key) }
         } finally {
             key.destroy()
         }

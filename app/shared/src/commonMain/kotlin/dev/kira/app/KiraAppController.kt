@@ -170,6 +170,8 @@ private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "v
 class KiraAppController(
     private val koin: Koin,
     parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** How long a chat stays quiet before its new messages are read for memories (T-R1-MEM-02). */
+    private val memoryDebounceMillis: Long = PostTurnMemoryExtraction.DEBOUNCE_MILLIS,
 ) {
     /** All of the controller's work runs under [work], a child of [parentScope], so [shutdown] can stop it. */
     private val work = SupervisorJob(parentScope.coroutineContext[Job])
@@ -211,6 +213,7 @@ class KiraAppController(
 
     /** The model picker for the active chat; null until the store is open. */
     var modelPicker: ChatModelPicker? = null
+    private var memoryExtraction: PostTurnMemoryExtraction? = null
         private set
 
     /**
@@ -283,6 +286,9 @@ class KiraAppController(
         runtime = rt
         rt.startup()
         rt.startOutbox(scope)
+        memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
+            scope.launch { refreshAll() }
+        })
         val picker = ChatModelPicker(
             rt = rt,
             scope = scope,
@@ -1124,6 +1130,7 @@ class KiraAppController(
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
+                memoryExtraction?.schedule(sid, cid)
             }
             is Outcome.Failure -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
@@ -1213,7 +1220,10 @@ class KiraAppController(
                 _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
             }
             refreshAll()
-            if (result is Outcome.Success) rt.conversationEngine.awaitTurn(cid)
+            if (result is Outcome.Success) {
+                rt.conversationEngine.awaitTurn(cid)
+                memoryExtraction?.schedule(sid, cid)
+            }
             refreshAll()
         }
     }

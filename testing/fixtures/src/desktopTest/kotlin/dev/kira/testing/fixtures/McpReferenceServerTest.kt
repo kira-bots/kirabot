@@ -66,7 +66,9 @@ class McpReferenceServerTest {
 
         val dir = Files.createTempDirectory("kira-mcp-reference").toFile()
         val secrets = InMemorySecretStore()
-        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-mcp-it").open() as StoreOpenResult.Opened).store
+        val store = runBlocking {
+            (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-mcp-it").open() as StoreOpenResult.Opened).store
+        }
         val egressLog = InMemoryEgressLog()
         val policy = DestinationPolicy()
         val broker = EgressBroker(policy, egressLog)

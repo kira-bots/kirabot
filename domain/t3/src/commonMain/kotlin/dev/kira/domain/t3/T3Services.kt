@@ -710,9 +710,12 @@ class T3EffectAdapter(
     /**
      * Any error after request bytes left the device (network, 5xx, parse error, JSON-RPC error) leaves the
      * effect in `outcome_unknown` so Kira never falsely claims a remote write did not happen (Issue #15).
+     * The exceptions are answers that prove T3 did not act: authentication and permission refusals, and T3's
+     * own refusal codes, which the transport reports as [KiraError.InvalidRequest] (#60).
      */
     private fun mapPostSendFailure(error: KiraError): DispatchResult = when (error) {
-        is KiraError.Policy, is KiraError.Auth -> DispatchResult.Failed(error.detail ?: "rejected before execution")
+        is KiraError.Policy, is KiraError.Auth, is KiraError.InvalidRequest ->
+            DispatchResult.Failed(error.detail ?: "rejected before execution")
         else -> DispatchResult.Unknown(error.detail ?: "outcome unknown after send")
     }
 

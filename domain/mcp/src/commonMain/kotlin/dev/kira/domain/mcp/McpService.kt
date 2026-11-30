@@ -78,6 +78,20 @@ interface McpClientPort {
     suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>>
     suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult>
     suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement>
+
+    /**
+     * One request in the per-request form of MCP `2026-07-28`: no session, with the protocol version, client
+     * capabilities and client info in `params._meta` and the `Mcp-Method`/`Mcp-Name` headers. T3 Code serves
+     * SEP-3415 `events/poll` only in this form (#59). [name] is the event or tool name the method acts on;
+     * [extensions] are the client extensions to declare, such as `io.modelcontextprotocol/events`.
+     */
+    suspend fun callStateless(
+        server: McpServerEndpoint,
+        method: String,
+        params: JsonObject,
+        name: String? = null,
+        extensions: Set<String> = emptySet(),
+    ): Outcome<JsonElement> = Outcome.Failure(KiraError.Policy("this MCP client does not send stateless requests"))
 }
 
 /** Deterministic SHA-256 tool digest over canonical JSON of name, description, inputSchema, and annotations (AT-MCP-04). */

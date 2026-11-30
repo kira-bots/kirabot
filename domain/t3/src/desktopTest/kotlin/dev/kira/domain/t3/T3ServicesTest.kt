@@ -36,6 +36,7 @@ class T3ServicesTest {
         try {
             var reportedEnvId = "env-mac-1"
             var dropSendResponse = false
+            var launchError: KiraError? = null
             val sentClientIds = mutableListOf<String>()
             var threadListCalls = 0
             val transport = object : T3TransportPort {
@@ -88,8 +89,8 @@ class T3ServicesTest {
                             ),
                         ),
                     )
-                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String) =
-                    Outcome.Success(T3ThreadDto("t2", projectId, title, "running", 1))
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String): Outcome<T3ThreadDto> =
+                    launchError?.let { Outcome.Failure(it) } ?: Outcome.Success(T3ThreadDto("t2", projectId, title, "running", 1))
                 override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String): Outcome<String> {
                     sentClientIds += clientRequestId
                     return if (dropSendResponse) Outcome.Failure(KiraError.Network("dropped after apply"))
@@ -183,6 +184,36 @@ class T3ServicesTest {
                 ),
             ).value
             assertEquals(ReconcileResult.UNKNOWN, adapter.reconcile(launchProp.effect))
+
+            // T3's own refusal code proves nothing ran, so the launch is FAILED, never OUTCOME_UNKNOWN (#60).
+            // A transport error after send still leaves it unknown.
+            fun launch(title: String): dev.kira.core.model.Effect {
+                val p = assertIs<Outcome.Success<Proposal>>(
+                    broker.propose(
+                        EffectRequest(
+                            spaceId = spaceId,
+                            runId = null,
+                            kind = T3EffectAdapter.KIND_LAUNCH,
+                            tool = "t3_launch",
+                            target = "${machine.id}/$title",
+                            args = buildJsonObject {
+                                put("machine_id", machine.id)
+                                put("title", title)
+                                put("message", "Go")
+                            },
+                        ),
+                    ),
+                ).value
+                assertIs<Outcome.Success<*>>(broker.approvalSheet.approve(p.effect.id))
+                return p.effect
+            }
+            launchError = KiraError.InvalidRequest("""{"_tag":"OrchestratorMcpFailure","code":"invalid_request"}""")
+            val refused = launch("Refused launch")
+            assertEquals(EffectState.FAILED, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(refused.id, adapter)).value.state)
+            launchError = KiraError.ProviderUnavailable("MCP HTTP 502")
+            val unclear = launch("Unclear launch")
+            assertEquals(EffectState.OUTCOME_UNKNOWN, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(unclear.id, adapter)).value.state)
+            launchError = null
 
             // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
             machines.removeMachine(machine.id)

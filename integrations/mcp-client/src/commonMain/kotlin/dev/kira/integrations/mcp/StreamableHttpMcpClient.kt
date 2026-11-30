@@ -73,8 +73,8 @@ class StreamableHttpMcpClient(
             put("protocolVersion", PROTOCOL_VERSION)
             put("capabilities", buildJsonObject {})
             put("clientInfo", buildJsonObject {
-                put("name", "kira-bot")
-                put("version", "1.0.0")
+                put("name", CLIENT_NAME)
+                put("version", CLIENT_VERSION)
             })
         }
         return when (val res = rpc(server, "initialize", params, allowReinit = false)) {
@@ -188,6 +188,19 @@ class StreamableHttpMcpClient(
         return rpc(server, method, params, allowReinit = true)
     }
 
+    override suspend fun callStateless(
+        server: McpServerEndpoint,
+        method: String,
+        params: JsonObject,
+        name: String?,
+        extensions: Set<String>,
+    ): Outcome<JsonElement> {
+        if (server.transport == McpTransportKind.STDIO) {
+            return Outcome.Failure(KiraError.Policy("stateless MCP requests need the HTTP transport"))
+        }
+        return rpc(server, method, params, allowReinit = false, stateless = StatelessForm(name, extensions))
+    }
+
     /**
      * MCP lifecycle: a session must be initialized before any other request (#54). Runs `initialize` once per
      * server the first time it is used; a later 404 (expired session) re-initializes inside [rpc].
@@ -229,23 +242,32 @@ class StreamableHttpMcpClient(
         }
     }
 
+    /** The per-request (`2026-07-28`) form of one request: no session, metadata in `_meta` and headers (#59). */
+    private class StatelessForm(val name: String?, val extensions: Set<String>)
+
     private suspend fun rpc(
         server: McpServerEndpoint,
         method: String,
         params: JsonObject,
         allowReinit: Boolean,
+        stateless: StatelessForm? = null,
     ): Outcome<JsonElement> {
         val origin = Origin.parse(server.endpoint)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid MCP endpoint"))
         val token = server.secretRef?.let { secrets.get(it)?.decodeToString() }
         val reqId = lock.withLock { nextId++ }
-        val sessionId = lock.withLock { sessions[server.serverId] }
-        val protocolVersion = lock.withLock { negotiatedVersions[server.serverId] } ?: PROTOCOL_VERSION
+        val sessionId = if (stateless != null) null else lock.withLock { sessions[server.serverId] }
+        val protocolVersion = if (stateless != null) {
+            STATELESS_PROTOCOL_VERSION
+        } else {
+            lock.withLock { negotiatedVersions[server.serverId] } ?: PROTOCOL_VERSION
+        }
+        val sentParams = if (stateless == null) params else statelessParams(params, stateless)
         val payload = buildJsonObject {
             put("jsonrpc", "2.0")
             put("id", reqId)
             put("method", method)
-            put("params", params)
+            put("params", sentParams)
         }.toString()
 
         val client = clientFor(origin)
@@ -256,14 +278,20 @@ class StreamableHttpMcpClient(
                 header(HttpHeaders.Accept, "application/json, text/event-stream")
                 header("MCP-Protocol-Version", protocolVersion)
                 if (sessionId != null) header("Mcp-Session-Id", sessionId)
+                if (stateless != null) {
+                    header("Mcp-Method", method)
+                    stateless.name?.let { header("Mcp-Name", it) }
+                }
                 if (token != null && server.authKind != McpAuthKind.NONE) {
                     header(HttpHeaders.Authorization, "Bearer $token")
                 }
                 server.extraHeaders.forEach { (k, v) -> header(k, v) }
                 setBody(payload)
             }.execute { response ->
-                response.headers["Mcp-Session-Id"]?.let { newSid ->
-                    lock.withLock { sessions[server.serverId] = newSid }
+                if (stateless == null) {
+                    response.headers["Mcp-Session-Id"]?.let { newSid ->
+                        lock.withLock { sessions[server.serverId] = newSid }
+                    }
                 }
                 val status = response.status.value
                 if (status == 401 || status == 403) {
@@ -313,6 +341,22 @@ class StreamableHttpMcpClient(
         }
     }
 
+    private fun statelessParams(params: JsonObject, form: StatelessForm): JsonObject = JsonObject(
+        params + (
+            "_meta" to buildJsonObject {
+                (params["_meta"] as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                put("io.modelcontextprotocol/protocolVersion", STATELESS_PROTOCOL_VERSION)
+                put("io.modelcontextprotocol/clientCapabilities", buildJsonObject {
+                    put("extensions", buildJsonObject { form.extensions.forEach { put(it, buildJsonObject {}) } })
+                })
+                put("io.modelcontextprotocol/clientInfo", buildJsonObject {
+                    put("name", CLIENT_NAME)
+                    put("version", CLIENT_VERSION)
+                })
+            }
+            ),
+    )
+
     private suspend fun readBoundedBody(response: HttpResponse, maxBytes: Long): Outcome<ByteArray> {
         val channel = response.bodyAsChannel()
         val buf = ByteArray(8 * 1024)
@@ -352,6 +396,12 @@ class StreamableHttpMcpClient(
 
     companion object {
         const val PROTOCOL_VERSION: String = "2025-06-18"
+
+        /** The per-request protocol version, used only by [callStateless] (#59). */
+        const val STATELESS_PROTOCOL_VERSION: String = "2026-07-28"
+        const val EVENTS_EXTENSION: String = "io.modelcontextprotocol/events"
+        private const val CLIENT_NAME = "kira-bot"
+        private const val CLIENT_VERSION = "1.0.0"
         val SUPPORTED_PROTOCOL_VERSIONS: Set<String> = setOf("2025-06-18", "2025-03-26", "2024-11-05")
         const val MAX_RESPONSE_BYTES: Long = 512L * 1024L
         const val MAX_LIST_PAGES: Int = 20

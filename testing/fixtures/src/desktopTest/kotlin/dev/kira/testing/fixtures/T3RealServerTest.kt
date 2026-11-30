@@ -139,7 +139,7 @@ class T3RealServerTest {
                         )
                         if (prm == null || asm?.registrationEndpoint == null) return null
                         val dcr = oauth.registerClient(asm.registrationEndpoint!!, clientName = "Kira Bot (CI)", redirectUri = redirectUri)
-                        check("$label: dynamic client registration", dcr is Outcome.Success, dcr.toString().take(200))
+                        check("$label: dynamic client registration", dcr is Outcome.Success, if (dcr is Outcome.Failure) dcr.error.toString().take(200) else "client registered (credentials not logged)")
                         val clientId = (dcr as? Outcome.Success)?.value?.clientId ?: return null
                         val (pkce, authorizeUrl) = oauth.beginAuthorization(asm.authorizationEndpoint, clientId, redirectUri, prm.resource)
 
@@ -220,7 +220,9 @@ class T3RealServerTest {
                         when (launch.first) {
                             EffectState.SUCCEEDED -> launchedThread != null && launchedThread in threadsAfter
                             EffectState.FAILED -> newThreads.isEmpty()
-                            EffectState.OUTCOME_UNKNOWN -> true
+                            // T3's own refusal codes prove nothing ran, so they must end FAILED (#60).
+                            EffectState.OUTCOME_UNKNOWN ->
+                                launch.second?.contains("OrchestratorMcpFailure") != true || "orchestration_error" in launch.second.orEmpty()
                             else -> false
                         },
                         "effect=${launch.first}, receipt=${launch.second}, new threads on T3=$newThreads",

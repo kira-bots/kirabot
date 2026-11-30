@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Static check of testing/ui-workflows/*/*.yaml against the ui-test-actions v4.4.0 replay schema.
+"""Static check of testing/ui-workflows/*/*.yaml against the ui-test-actions v4.4.3 replay schema.
 
 ui-test-actions validates a workflow only when the UI job runs it, so a schema mistake costs a full emulator or
-simulator run. This mirrors the rules of the pinned release (workflow.py and explore.py at fc67fd7f):
+simulator run. This mirrors the rules of the pinned release (workflow.py and explore.py at f3c2fedd, unchanged
+since v4.4.0):
 
 - Step fields are limited to the replay set.
 - `before`/`expect` hold `element` (`selector` + `state` of present/absent only) and/or `pixel`, plus

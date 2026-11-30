@@ -293,8 +293,14 @@ class McpServerService(
             ?: return@EffectExecutor DispatchResult.Failed("server removed")
         when (val res = client.callTool(server.toEndpoint(), toolName, toolArgs)) {
             is Outcome.Success -> {
+                // The server answered, so it is reachable; a tool-level error is not an outage.
                 store.mcp.recordSuccess(serverId)
-                DispatchResult.Succeeded(res.value.text.take(MAX_OUTPUT_CHARS))
+                if (res.value.isError) {
+                    // The server itself reported the call as failed: a definite refusal, never a success (#53).
+                    DispatchResult.Failed(toolErrorText(res.value).take(MAX_OUTPUT_CHARS))
+                } else {
+                    DispatchResult.Succeeded(res.value.text.take(MAX_OUTPUT_CHARS))
+                }
             }
             is Outcome.Failure -> {
                 store.mcp.recordFailure(serverId, res.error.detail ?: "call failed", AUTO_DISABLE_THRESHOLD)
@@ -362,6 +368,10 @@ class McpServerService(
                 }
                 is Outcome.Success -> {
                     store.mcp.recordSuccess(server.id)
+                    if (res.value.isError) {
+                        // A tool result with isError=true is a failed call, not data (#53).
+                        return ToolOutcome.Error("mcp_tool_error", toolErrorText(res.value).take(MAX_OUTPUT_CHARS))
+                    }
                     val combinedText = res.value.text.ifBlank {
                         if (res.value.structured.isNotEmpty()) res.value.structured.toString() else ""
                     }
@@ -373,7 +383,6 @@ class McpServerService(
                             put("tool", toolRow.tool_name)
                             put("text", capped)
                             put("truncated", truncated)
-                            put("is_error", res.value.isError)
                         },
                         displayText = capped,
                         tainted = true,
@@ -384,6 +393,10 @@ class McpServerService(
             }
         }
     }
+
+    private fun toolErrorText(result: McpCallResult): String =
+        result.text.ifBlank { if (result.structured.isNotEmpty()) result.structured.toString() else "" }
+            .ifBlank { "MCP tool reported an error" }
 
     private fun Mcp_server.toEndpoint() = McpServerEndpoint(
         serverId = id,

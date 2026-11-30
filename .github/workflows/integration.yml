@@ -26,6 +26,10 @@ on:
         description: "Run 3-OS desktop secret service tests"
         type: boolean
         default: true
+      run_mcp:
+        description: "Run Kira against the official MCP reference server"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -166,3 +170,71 @@ jobs:
           name: secret-service-${{ matrix.os }}
           path: platform/keystore/build/reports/tests/
           retention-days: 7
+
+  mcp-reference:
+    # Real protocol, no fakes: Kira's MCP client, service, tool registry and effect broker against the official
+    # MCP reference server (pinned npm version) on this runner. No secrets; the server binds to loopback only.
+    name: MCP reference server (real Streamable HTTP)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_mcp }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      MCP_EVERYTHING_VERSION: "2.4.0"
+      MCP_PORT: "3901"
+      MCP_IDLE_MS: "3000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Start the MCP reference server
+        run: |
+          mkdir -p "$RUNNER_TEMP/mcp-everything"
+          cd "$RUNNER_TEMP/mcp-everything"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --ignore-scripts "@modelcontextprotocol/server-everything@${MCP_EVERYTHING_VERSION}" >/dev/null
+          node --version
+          HOST=127.0.0.1 PORT="$MCP_PORT" SESSION_IDLE_TIMEOUT_MILLIS="$MCP_IDLE_MS" \
+            nohup node node_modules/@modelcontextprotocol/server-everything/dist/index.js streamableHttp \
+            > "$RUNNER_TEMP/mcp-server.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if grep -q "127.0.0.1:${MCP_PORT}" "$RUNNER_TEMP/mcp-server.log"; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/mcp-server.log"
+          grep -q "127.0.0.1:${MCP_PORT}" "$RUNNER_TEMP/mcp-server.log"
+      - name: Kira against the reference server
+        env:
+          KIRA_MCP_REFERENCE_URL: http://127.0.0.1:${{ env.MCP_PORT }}/mcp
+          KIRA_MCP_IDLE_TIMEOUT_MS: ${{ env.MCP_IDLE_MS }}
+          KIRA_MCP_REPORT: ${{ runner.temp }}/mcp-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.McpReferenceServerTest' --rerun --no-build-cache
+      - name: Server-side evidence (sessions opened and expired)
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/mcp-server.log"
+          {
+            echo "### Server log evidence"
+            echo ""
+            echo "- Sessions initialized: $(grep -c 'Session initialized with ID' "$log" || true)"
+            echo "- Sessions closed after idle timeout: $(grep -c 'closing it' "$log" || true)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/mcp-report.md" ]; then cat "$RUNNER_TEMP/mcp-report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          test "$(grep -c 'closing it' "$log" || true)" -ge 1
+          test "$(grep -c 'Session initialized with ID' "$log" || true)" -ge 2
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-reference-evidence
+          path: |
+            ${{ runner.temp }}/mcp-server.log
+            ${{ runner.temp }}/mcp-report.md
+            testing/fixtures/build/reports/tests/
+          retention-days: 14

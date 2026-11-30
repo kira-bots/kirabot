@@ -186,4 +186,69 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+    /** #53: a tool result with isError=true is a failed call on both paths, and is not a server outage. */
+    @Test fun toolResultsWithIsErrorAreFailuresNotSuccesses() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-iserror-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val fakeClient = object : McpClientPort {
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                    listOf(
+                        McpToolSpec(
+                            name = "lookup",
+                            description = "Read a record",
+                            inputSchema = buildJsonObject { put("type", "object") },
+                            annotations = buildJsonObject { put("readOnlyHint", true) },
+                        ),
+                        McpToolSpec(
+                            name = "publish",
+                            description = "Publish a record",
+                            inputSchema = buildJsonObject { put("type", "object") },
+                            annotations = buildJsonObject { put("readOnlyHint", false) },
+                        ),
+                    ),
+                )
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
+                    Outcome.Success(McpCallResult("refused: $toolName is not permitted", isError = true))
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+            val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "MCP errors").id)
+            val runId = RunId(store.runs.start(chatId.value, "m1").id)
+            val server = (svc.addServer("Records", McpTransportKind.HTTP, "https://mcp.records.example/mcp") as Outcome.Success).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(server.id))
+            svc.setToolPolicy(spaceId, server.id, "lookup", McpToolPolicyKind.ALLOW)
+            svc.setToolPolicy(spaceId, server.id, "publish", McpToolPolicyKind.ALLOW)
+            val registry = ToolRegistry()
+            svc.registerToolsInto(registry)
+            val ctx = ToolContext(spaceId, chatId, runId, isTainted = false)
+
+            // Read under ALLOW: the error comes back as a tool error, not as data.
+            val read = registry.get(McpServerService.kiraToolName(server.id, "lookup"))!!
+            val readOutcome = assertIs<ToolOutcome.Error>(read.invoke(ctx, JsonObject(emptyMap())))
+            assertEquals("mcp_tool_error", readOutcome.code)
+            assertTrue("not permitted" in readOutcome.message)
+
+            // Write through the effect broker: the effect ends failed, never succeeded.
+            val write = registry.get(McpServerService.kiraToolName(server.id, "publish"))!!
+            val proposed = assertIs<ToolOutcome.ProposedEffect>(write.invoke(ctx, buildJsonObject { put("id", "r1") }))
+            val pre = assertIs<Proposal.PreApproved>((broker.proposer.propose(proposed.request) as Outcome.Success).value)
+            val dispatched = assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(pre.effect.id, svc.effectExecutor())).value
+            assertEquals(EffectState.FAILED, dispatched.state)
+
+            // The server answered every time, so it is healthy and stays enabled.
+            val row = store.mcp.getServer(server.id)!!
+            assertEquals(0L, row.consecutive_failures)
+            assertEquals(1L, row.enabled)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

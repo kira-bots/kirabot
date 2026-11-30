@@ -8,6 +8,7 @@ import dev.kira.ui.settings.ModelSetupInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -42,10 +43,14 @@ class LiveOpenAiBenchmarkTest {
         val report = StringBuilder("## Live conversation benchmark\n\n- Model: `$model` (OpenAI Responses, through the app controller)\n")
         val failures = mutableListOf<String>()
 
+        // Everything measured so far is kept, so a run that stops early still reports what it saw.
+        val turns = mutableListOf<Turn>()
+        var rows = emptyList<Usage_record>()
+        val memoryLines = mutableListOf<String>()
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
-                withTimeout(15 * 60_000) {
+                withTimeout(25 * 60_000) {
                     val dir = Files.createTempDirectory("kira-live-bench").toFile().apply { deleteOnExit() }
                     val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
                     val rt = assertNotNull(controller.start())
@@ -53,55 +58,66 @@ class LiveOpenAiBenchmarkTest {
                         fail("the OpenAI account could not be added")
                     }
                     val benchStart = System.currentTimeMillis()
-                    val turns = mutableListOf<Turn>()
+                    var failedInARow = 0
                     for ((i, prompt) in PROMPTS.withIndex()) {
                         val repliesBefore = controller.ui.value.chat.messages.count { !it.isUser }
                         val started = System.currentTimeMillis()
                         val t0 = System.nanoTime()
                         controller.sendMessageAsync(prompt)
-                        val firstText = withTimeoutOrNull(90_000) {
+                        val firstText = withTimeoutOrNull(60_000) {
                             controller.ui.first { ui ->
                                 val replies = ui.chat.messages.filter { !it.isUser }
                                 replies.size > repliesBefore && replies.last().text.isNotBlank()
                             }
                             (System.nanoTime() - t0) / 1_000_000
                         }
-                        val done = withTimeoutOrNull(120_000) {
+                        val done = withTimeoutOrNull(90_000) {
                             controller.ui.first { ui ->
                                 !ui.chat.streaming && ui.chat.messages.count { !it.isUser } > repliesBefore
                             }
                         }
                         val total = (System.nanoTime() - t0) / 1_000_000
                         val reply = done?.chat?.messages?.lastOrNull { !it.isUser }
-                        if (firstText == null || reply == null || reply.text.isBlank() || done.chat.issue != null) {
-                            failures += "turn ${i + 1}: no complete reply (issue ${done?.chat?.issue})"
-                        }
                         turns += Turn(i + 1, firstText ?: -1, total, started, System.currentTimeMillis())
+                        if (firstText == null || reply == null || reply.text.isBlank() || done.chat.issue != null) {
+                            val now = controller.ui.value.chat
+                            val last = now.messages.lastOrNull { !it.isUser }
+                            failures += "turn ${i + 1}: no complete reply after $total ms (first text: ${firstText ?: "none"}; " +
+                                "streaming ${now.streaming}; issue ${now.issue}; last reply \"${last?.text?.take(80)}\")"
+                            failedInARow++
+                            if (failedInARow >= 2) {
+                                failures += "stopped after two failed turns in a row"
+                                break
+                            }
+                        } else {
+                            failedInARow = 0
+                        }
                     }
 
                     // Memory extraction runs once the chat has been quiet for its window; wait for it.
                     val lastEnd = turns.last().endedAt
-                    var rows = rt.store.usage.listSince(benchStart)
+                    rows = rt.store.usage.listSince(benchStart)
                     val deadline = System.currentTimeMillis() + PostTurnMemoryExtraction.DEBOUNCE_MILLIS + 60_000
                     while (rows.none { it.created_at > lastEnd } && System.currentTimeMillis() < deadline) {
                         delay(1_000)
                         rows = rt.store.usage.listSince(benchStart)
                     }
-                    report.appendResults(turns, rows, lastEnd, failures)
-                    val memories = rt.memoryService.listActive(
-                        dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id),
-                    ) + rt.memoryService.listPendingConfirmation(
-                        dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id),
-                    )
-                    report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memories.size}\n")
-                    memories.forEach { report.append("  - ${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})\n") }
+                    val space = dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id)
+                    (rt.memoryService.listActive(space) + rt.memoryService.listPendingConfirmation(space)).forEach {
+                        memoryLines += "${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})"
+                    }
                 }
+            } catch (e: TimeoutCancellationException) {
+                failures += "the benchmark ran out of time after ${turns.size} turn(s)"
             } finally {
                 scope.cancel()
             }
         }
 
-        report.append(if (failures.isEmpty()) "\n**Result: all 20 turns answered and recorded.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
+        if (turns.isNotEmpty()) report.appendResults(turns, rows, turns.last().endedAt, failures)
+        report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memoryLines.size}\n")
+        memoryLines.forEach { report.append("  - $it\n") }
+        report.append(if (failures.isEmpty()) "\n**Result: all ${PROMPTS.size} turns answered and recorded.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))

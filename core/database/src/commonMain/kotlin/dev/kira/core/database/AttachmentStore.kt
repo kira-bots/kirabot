@@ -515,6 +515,11 @@ class AttachmentStore(
 
     companion object {
         const val GC_JOB_KIND: String = "attachment.gc"
+        /**
+         * App settings whose key starts with this hold the attachments their value names (by SHA-256): garbage
+         * collection keeps them while no message refers to them yet, e.g. an unsent voice draft (AT-VMSG-02).
+         */
+        const val HOLD_SETTING_PREFIX: String = "attachment.hold."
         const val DEFAULT_MAX_BYTES: Long = 50L * 1024 * 1024
         const val DEFAULT_GC_GRACE_MILLIS: Long = 10L * 60L * 1000L
     }

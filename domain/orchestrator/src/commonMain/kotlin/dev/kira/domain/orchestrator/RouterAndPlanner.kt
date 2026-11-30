@@ -5,6 +5,8 @@ import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
+import dev.kira.domain.providers.BackgroundCall
+import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -14,6 +16,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.TokenUsage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -171,6 +174,8 @@ class ContextPlanner(
     private val dialects: DialectRegistry,
     private val topicCache: TopicHashCache = TopicHashCache(),
     private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
+    /** Records each planner call's token usage, so planning is counted like the turn it serves. */
+    private val usageSink: BackgroundUsageSink? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -231,14 +236,17 @@ class ContextPlanner(
         val out = StringBuilder()
         var failureDetail: String? = null
         var stopReason: StopReason? = null
+        var usage: TokenUsage? = null
         port.stream(req).collect { ev ->
             when (ev) {
                 is InferenceEvent.TextDelta -> out.append(ev.text)
                 is InferenceEvent.Failed -> failureDetail = ev.error.detail
                 is InferenceEvent.Completed -> stopReason = ev.stopReason
+                is InferenceEvent.Usage -> usage = ev.usage
                 else -> Unit
             }
         }
+        usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId))
         if (failureDetail != null) {
             recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.STREAM_FAILED, failureDetail)
             return fallback
@@ -263,6 +271,7 @@ class ContextPlanner(
     }
 
     companion object {
+        const val PLANNER_PURPOSE: String = "context_planner"
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
 

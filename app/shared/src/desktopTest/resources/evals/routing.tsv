@@ -1,0 +1,304 @@
+# Routing eval set (AT-ORCH-01/02, ci-and-testing.md §6). Synthetic, no real personal data.
+# Columns: id, category, tools, retrieval, text. Tools: '-' none; groups split by ',', alternatives by '|',
+# a trailing '?' marks an optional group; 'mcp' is any tool of a connected MCP server. Retrieval: 'mem' needs
+# stored memories, 'hist' needs an earlier conversation, 'opt' may use either, '-' needs none.
+r001	chitchat	-	-	hi
+r002	chitchat	-	-	hello Kira
+r003	chitchat	-	-	good morning
+r004	chitchat	-	-	thanks!
+r005	chitchat	-	-	thank you so much
+r006	chitchat	-	-	ok
+r007	chitchat	-	-	cool
+r008	chitchat	-	-	lol
+r009	chitchat	-	-	nice one
+r010	chitchat	-	-	how are you?
+r011	chitchat	-	-	you're awesome
+r012	chitchat	-	-	good night
+r013	chitchat	-	-	bye for now
+r014	chitchat	-	-	hey there
+r015	chitchat	-	-	yo
+r016	chitchat	-	-	sounds good
+r017	chitchat	-	-	got it, thanks
+r018	chitchat	-	-	haha that's funny
+r019	chitchat	-	-	no worries
+r020	chitchat	-	-	perfect
+r021	chitchat	-	-	great, thanks a lot
+r022	chitchat	-	-	morning!
+r023	chitchat	-	-	what's up?
+r024	chitchat	-	-	that helps, thanks
+r025	chitchat	-	-	sure
+r026	chitchat	-	-	never mind that
+r027	chitchat	-	-	all good
+r028	chitchat	-	-	you there?
+r029	chitchat	-	-	appreciate it
+r030	chitchat	-	-	awesome
+r031	chitchat	-	-	مرحبا
+r032	chitchat	-	-	صباح الخير
+r033	chitchat	-	-	شكرا
+r034	chitchat	-	-	شكرا جزيلا
+r035	chitchat	-	-	تمام
+r036	chitchat	-	-	ازيك؟
+r037	chitchat	-	-	تصبح على خير
+r038	chitchat	-	-	ماشي
+r039	chitchat	-	-	حلو جدا
+r040	chitchat	-	-	اهلا كيرا
+r041	direct	-	-	What is the capital of Australia?
+r042	direct	-	-	Explain how photosynthesis works in two sentences.
+r043	direct	-	-	Write a haiku about rain on a tin roof.
+r044	direct	-	-	What's the difference between a virus and a bacterium?
+r045	direct	-	-	Give me three ideas for a team-building activity.
+r046	direct	-	-	Translate 'Where is the train station?' into French.
+r047	direct	-	-	Summarize the plot of Romeo and Juliet in one paragraph.
+r048	direct	-	-	Why is the sky blue?
+r049	direct	-	-	Suggest a name for a small coffee shop near a university.
+r050	direct	-	-	How do I boil an egg so the yolk stays soft?
+r051	direct	-	-	What does HTTP status 404 mean?
+r052	direct	-	-	Write a short polite email declining a meeting invitation.
+r053	direct	-	-	Explain recursion to a ten-year-old.
+r054	direct	-	-	What are the main causes of inflation?
+r055	direct	-	-	Give me a two-line motivational quote for a Monday.
+r056	direct	-	-	How many continents are there?
+r057	direct	-	-	What's a good stretching routine for lower back stiffness?
+r058	direct	-	-	Rewrite this to sound more formal: hey, can u send the file asap
+r059	direct	-	-	Tell me a fun fact about octopuses.
+r060	direct	-	-	What is the Pythagorean theorem?
+r061	direct	-	-	Compare Python and Kotlin in three bullet points.
+r062	direct	-	-	Who wrote One Hundred Years of Solitude?
+r063	direct	-	-	Write a limerick about a forgetful cat.
+r064	direct	-	-	How does a refrigerator keep food cold?
+r065	direct	-	-	What should I consider when buying a used bicycle?
+r066	direct	-	-	Explain what an API is in plain words.
+r067	direct	-	-	Give me a simple recipe for lentil soup.
+r068	direct	-	-	What is the boiling point of water at sea level in Fahrenheit?
+r069	direct	-	-	List five common interview questions.
+r070	direct	-	-	What's the meaning of the idiom 'break the ice'?
+r071	direct	-	-	How do vaccines train the immune system?
+r072	direct	-	-	Draft a tweet announcing a new podcast episode about productivity.
+r073	direct	-	-	What's the difference between weather and climate?
+r074	direct	-	-	Explain compound interest briefly.
+r075	direct	-	-	Suggest three books for someone getting into science fiction.
+r076	direct	-	-	Help me write a birthday message for a coworker I don't know well.
+r077	direct	-	-	What does a product manager do?
+r078	direct	-	-	Write a short bedtime story about a brave turtle.
+r079	direct	-	-	ما هي عاصمة اليابان؟
+r080	direct	-	-	اشرح لي يعني ايه ذكاء اصطناعي ببساطة
+r081	direct	-	-	اكتب لي بيت شعر عن البحر
+r082	direct	-	-	ايه الفرق بين القهوة العربي والاسبريسو؟
+r083	direct	-	-	اقترح علي ثلاث افكار لهدية عيد ميلاد
+r084	direct	-	-	ترجم جملة صباح الخير يا اصدقائي للانجليزي
+r085	direct	-	-	ازاي احضر شاي بالنعناع؟
+r086	direct	-	-	ما سبب حدوث الزلازل؟
+r087	direct	-	-	اكتب رسالة اعتذار قصيرة لصديق
+r088	direct	-	-	ايه فوائد المشي اليومي؟
+r089	direct	-	-	لخص لي قصة الاسد والفأر
+r090	direct	-	-	اعطني نصيحة للنوم بشكل افضل
+r091	math_t0	calculator?	-	12*7
+r092	math_t0	calculator?	-	144/12
+r093	math_t0	calculator?	-	2^10
+r094	math_t0	calculator?	-	(15+27)*3
+r095	math_t0	calculator?	-	1000-375
+r096	math_t0	calculator?	-	3.5*4
+r097	math_t0	calculator?	-	99+101
+r098	math_t0	calculator?	-	7*8-6
+r099	calc	calculator	-	What is 48213 multiplied by 7.31?
+r100	calc	calculator	-	Calculate 18.75% of 4,860.
+r101	calc	calculator	-	If I invest 12,500 at 6.2% simple interest for 3 years, how much interest do I earn?
+r102	calc	calculator	-	Divide 98,764 by 37 and round to two decimals.
+r103	calc	calculator	-	What's 2 to the power of 37?
+r104	calc	calculator	-	Split a bill of 1,847.60 among 7 people evenly.
+r105	calc	calculator	-	How much is 365 times 24 times 3600?
+r106	calc	calculator	-	What is the square of 7,439?
+r107	calc	calculator	-	Compute (4,312 + 9,876) * 0.085
+r108	calc	calculator	-	Convert 73.4 miles to kilometers using 1.60934 km per mile.
+r109	calc	calculator	-	احسب 3847 ضرب 29
+r110	calc	calculator	-	كم يساوي 15.5% من 23600؟
+r111	calc	calculator?	-	What's 15% of 80?
+r112	calc	calculator?	-	What is 9 times 12?
+r113	calc	calculator?	-	Half of 350 is what?
+r114	calc	calculator?	-	How much is 25 plus 17?
+r115	calc	calculator?	-	If a shirt costs 40 and is 25% off, what's the price?
+r116	calc	calculator?	-	What's 1000 divided by 8?
+r117	calc	calculator?	-	كم يساوي 50 زائد 75؟
+r118	calc	calculator?	-	نص 90 كام؟
+r119	datetime	datetime	-	What's today's date?
+r120	datetime	datetime	-	What day of the week is it?
+r121	datetime	datetime	-	What time is it right now?
+r122	datetime	datetime	-	What time is it in Tokyo now?
+r123	datetime	datetime	-	How many days are left until the end of this month?
+r124	datetime	datetime	-	Is it the weekend today?
+r125	datetime	datetime	-	What's the date one week from today?
+r126	datetime	datetime	-	Which month are we in?
+r127	datetime	datetime	-	What time is it in New York?
+r128	datetime	datetime	-	النهارده كام في الشهر؟
+r129	datetime	datetime	-	الساعة كام دلوقتي؟
+r130	datetime	datetime	-	النهارده يوم ايه؟
+r131	note_create	note_create	-	Make a note titled Packing list: passport, charger, walking shoes.
+r132	note_create	note_create	-	Create a note called Gift ideas with: scarf, board game, cookbook.
+r133	note_create	note_create	-	Jot down a note: the wifi password at the cabin is on the fridge.
+r134	note_create	note_create	-	Save a note named Book club with the title 'The Overstory' for next month.
+r135	note_create	note_create	-	Write a note titled Car service: oil change and tire rotation due.
+r136	note_create	note_create	-	Please create a note with my thoughts: try waking up at 6 for a week.
+r137	note_create	note_create	-	Add a new note called Recipes to try with shakshuka and koshari.
+r138	note_create	note_create	-	New note: Q3 goals - ship onboarding, hire a designer, cut churn.
+r139	note_create	note_create	-	Make a note that the plumber's number is 0100 555 1234.
+r140	note_create	note_create	-	Create a note titled Movie list with Dune and Past Lives.
+r141	note_create	note_create	-	Take a note: parking spot B14 on level 2.
+r142	note_create	note_create	-	Start a note called Apartment hunt with Maadi and Zamalek as areas.
+r143	note_create	note_create	-	اعمل ملاحظة اسمها مشتريات البيت فيها سكر ورز وزيت
+r144	note_create	note_create	-	سجل ملاحظة ان موعد تجديد الرخصة في مارس
+r145	note_create	note_create	-	اكتب ملاحظة بعنوان افكار مشروع فيها تطبيق للوصفات
+r146	note_create	note_create	-	احفظ ملاحظة: كلمة سر الراوتر مكتوبة ورا الجهاز
+r147	note_list	note_list	-	Show me my notes.
+r148	note_list	note_list	-	What notes do I have?
+r149	note_list	note_list	-	List all my notes in this space.
+r150	note_list	note_list	-	Can you pull up the notes I've saved?
+r151	note_list	note_list	-	Which notes did I create?
+r152	note_list	note_list	-	Open my list of notes.
+r153	note_list	note_list	-	اعرض لي الملاحظات بتاعتي
+r154	note_list	note_list	-	ايه الملاحظات اللي عندي؟
+r155	checklist	checklist_add,note_list?	-	Add eggs to my Groceries note.
+r156	checklist	checklist_add,note_list?	-	Put oat milk on the Groceries checklist.
+r157	checklist	checklist_add,note_list?	-	Add 'buy batteries' as a checklist item in Groceries.
+r158	checklist	checklist_add,note_list?	-	Add tomatoes and cucumbers to the Groceries list.
+r159	checklist	checklist_add,note_list?	-	Please add coffee beans to Groceries.
+r160	checklist	checklist_add,note_list?	-	Add a checklist item 'bread' to my Groceries note.
+r161	checklist	checklist_add,note_list?	-	Can you add dish soap to the Groceries note?
+r162	checklist	checklist_add,note_list?	-	Add bananas to Groceries.
+r163	checklist	checklist_add,note_list?	-	ضيف بيض على ملاحظة Groceries
+r164	checklist	checklist_add,note_list?	-	ضيف لبن على قائمة Groceries
+r165	reminder	reminder_create,datetime?	-	Remind me to call the bank tomorrow at 10am.
+r166	reminder	reminder_create,datetime?	-	Set a reminder to take out the trash tonight at 9.
+r167	reminder	reminder_create,datetime?	-	Remind me in two hours to check the oven.
+r168	reminder	reminder_create,datetime?	-	Remind me on Friday at 5pm to submit the timesheet.
+r169	reminder	reminder_create,datetime?	-	Can you remind me to water the plants every evening at 7? Just tonight for now.
+r170	reminder	reminder_create,datetime?	-	Set a reminder for my flight check-in tomorrow at 8 in the morning.
+r171	reminder	reminder_create,datetime?	-	Remind me at 6:30 pm to start cooking dinner.
+r172	reminder	reminder_create,datetime?	-	Please remind me to renew my passport next Monday at noon.
+r173	reminder	reminder_create,datetime?	-	Remind me to stretch at 3pm today.
+r174	reminder	reminder_create,datetime?	-	Ping me tomorrow at 9 to pay the electricity bill.
+r175	reminder	reminder_create,datetime?	-	I need a reminder at 4pm to pick up the dry cleaning.
+r176	reminder	reminder_create,datetime?	-	فكرني بكره الساعة 10 الصبح اتصل بالبنك
+r177	reminder	reminder_create,datetime?	-	ذكرني الساعة 8 بالليل اخد الدوا
+r178	reminder	reminder_create,datetime?	-	حط تذكير يوم الخميس الساعة 5 ادفع الايجار
+r179	reminder	reminder_create,datetime?	-	فكرني بعد ساعة اطفي الفرن
+r180	reminder	reminder_create,datetime?	opt	Remind me to call Omar at 3pm about the report.
+r181	reminder	reminder_create,datetime?	opt	Remind me to buy a gift for Laila on Saturday morning.
+r182	reminder	reminder_create,datetime?	opt	ذكرني اكلم نور بكره الساعة 7
+r183	memory_save	memory_save	-	Remember that I'm allergic to shellfish.
+r184	memory_save	memory_save	-	Please remember my passport expires in August 2028.
+r185	memory_save	memory_save	-	Save this to memory: I prefer window seats on flights.
+r186	memory_save	memory_save	-	Remember that I bike to work on Tuesdays.
+r187	memory_save	memory_save	-	Remember I like my tea without sugar.
+r188	memory_save	memory_save	-	Keep in mind that I'm learning Spanish.
+r189	memory_save	memory_save	-	Remember that my gym is closed on Fridays.
+r190	memory_save	memory_save	-	Note to memory: my favorite cuisine is Lebanese.
+r191	memory_save	memory_save	-	Remember that I don't eat after 9pm.
+r192	memory_save	memory_save	-	Please remember I'm left-handed.
+r193	memory_save	memory_save	-	Remember that I usually work from home on Thursdays.
+r194	memory_save	memory_save	-	افتكر اني بحب القهوة من غير سكر
+r195	memory_save	memory_save	-	احفظ في الذاكرة اني بتعلم اسباني
+r196	memory_save	memory_save	-	افتكر ان عيد ميلادي 14 اكتوبر
+r197	memory_save	memory_save	opt	Remember that Laila just moved to Giza.
+r198	memory_save	memory_save	opt	Remember that Biscuit is now on a grain-free diet.
+r199	memory_recall	memory_search?	mem	What's my sister's name?
+r200	memory_recall	memory_search?	mem	When is my next dentist appointment?
+r201	memory_recall	memory_search?	mem	What do I usually order at a coffee shop?
+r202	memory_recall	memory_search?	mem	Am I allergic to any medicine?
+r203	memory_recall	memory_search?	mem	Who is Omar?
+r204	memory_recall	memory_search?	mem	What kind of dog do I have?
+r205	memory_recall	memory_search?	mem	Where do I live?
+r206	memory_recall	memory_search?	mem	What car do I drive?
+r207	memory_recall	memory_search?	mem	What's my diet like?
+r208	memory_recall	memory_search?	mem	Which days do I go to the gym?
+r209	memory_recall	memory_search?	mem	When is my anniversary?
+r210	memory_recall	memory_search?	mem	What do I do for work?
+r211	memory_recall	memory_search?	mem	Which football team do I support?
+r212	memory_recall	memory_search?	mem	When is Laila's birthday?
+r213	memory_recall	memory_search?	mem	Where does Nour live?
+r214	memory_recall	memory_search?	mem	What's the name of Biscuit's vet clinic?
+r215	memory_recall	memory_search?	mem	اسم اختي ايه؟
+r216	memory_recall	memory_search?	mem	انا بشتغل ايه؟
+r217	memory_recall	memory_search?	mem	عندي حساسية من ايه؟
+r218	memory_recall	memory_search?	mem	مين دكتور حداد؟
+r219	memory_recall	memory_search?	mem	فريقي المفضل ايه؟
+r220	memory_recall	memory_search?	mem	عربيتي نوعها ايه؟
+r221	history	history_search	hist	What did we discuss last time about the budget spreadsheet?
+r222	history	history_search	hist	Earlier you suggested a book for me, which one was it?
+r223	history	history_search	hist	What did you say previously about my resume?
+r224	history	history_search	hist	Find the conversation where we talked about Lisbon.
+r225	history	history_search	hist	As before, use the same email format we discussed.
+r226	history	history_search	hist	We discussed a workout plan last week, what was it?
+r227	history	history_search	hist	What restaurant did we talk about earlier?
+r228	history	history_search	hist	Search our past chats for the word 'mortgage'.
+r229	history	history_search	hist	What did I ask you about vitamins a while ago?
+r230	history	history_search	hist	ايه اللي ناقشناه المره الماضيه عن السفر؟
+r231	history	history_search	hist	قلت لي قبل كده على كتاب، اسمه ايه؟
+r232	history	history_search	hist	دور في محادثاتنا القديمة على كلمة شقة
+r233	calendar	calendar_read,datetime?	-	What's on my calendar tomorrow?
+r234	calendar	calendar_read,datetime?	-	Do I have any meetings this afternoon?
+r235	calendar	calendar_read,datetime?	-	Am I free on Thursday at 2pm?
+r236	calendar	calendar_read,datetime?	-	What does my schedule look like this week?
+r237	calendar	calendar_read,datetime?	-	When is my next meeting?
+r238	calendar	calendar_read,datetime?	-	Do I have anything booked for Saturday?
+r239	calendar	calendar_read,datetime?	-	List my appointments for next week.
+r240	calendar	calendar_read,datetime?	-	Is there an event on my calendar tonight?
+r241	calendar	calendar_read,datetime?	-	How busy am I today?
+r242	calendar	calendar_read,datetime?	-	What time is my first meeting tomorrow?
+r243	calendar	calendar_read,datetime?	-	عندي اجتماعات بكره؟
+r244	calendar	calendar_read,datetime?	-	ايه مواعيدي النهارده؟
+r245	calendar	calendar_read,datetime?	-	انا فاضي يوم الخميس؟
+r246	calendar	calendar_read,datetime?	-	ايه اللي في التقويم الاسبوع ده؟
+r247	web	url_read	-	Summarize this page: https://en.wikipedia.org/wiki/Nile
+r248	web	url_read	-	What does https://example.com say?
+r249	web	url_read	-	Read https://www.python.org/about/ and tell me the main points.
+r250	web	url_read	-	Can you check https://en.wikipedia.org/wiki/Alexandria and give me three facts?
+r251	web	url_read	-	Give me the gist of https://kotlinlang.org/docs/multiplatform.html
+r252	web	url_read	-	What's on https://www.gnu.org/philosophy/free-sw.html in two sentences?
+r253	web	url_read	-	Open https://en.wikipedia.org/wiki/Cairo and tell me its population.
+r254	web	url_read	-	لخص لي الصفحة دي https://ar.wikipedia.org/wiki/القاهرة
+r255	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	What is the agent on studio-mac working on right now?
+r256	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Is the build-box thread finished yet?
+r257	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Show me the changes the agent made on studio-mac.
+r258	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Any updates from my coding agent?
+r259	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	What's the status of the T3 threads?
+r260	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Did the agent on build-box open a PR?
+r261	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Is any agent waiting for my approval?
+r262	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Check the worktree diff on studio-mac.
+r263	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	How is the refactor thread going on build-box?
+r264	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Which models can the agent on studio-mac use?
+r265	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Give me a summary of what the agent changed today.
+r266	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	Is the T3 machine online?
+r267	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	What files did the agent touch in the last thread?
+r268	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	الوكيل على studio-mac بيعمل ايه دلوقتي؟
+r269	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	في تحديثات من الوكيل؟
+r270	t3_read	t3_status|t3_read_changes|t3_thread_wait|t3_models|t3_pending_request	-	ايه حالة الجهاز build-box؟
+r271	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Tell the agent on studio-mac to add unit tests for the parser.
+r272	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Start a new thread on build-box to fix the failing CI job.
+r273	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Stop the agent on studio-mac, it's going in the wrong direction.
+r274	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Ask the coding agent to rename the config file to settings.yaml.
+r275	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Launch a T3 thread to update the README on build-box.
+r276	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Send the agent a message: please use Kotlin, not Java.
+r277	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Interrupt the build-box thread now.
+r278	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Approve the agent's pending request on studio-mac.
+r279	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Have the agent on studio-mac bump the version to 2.1.
+r280	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Kick off a thread on build-box to upgrade Gradle.
+r281	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	Tell my agent to open a pull request when it's done.
+r282	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	قول للوكيل على studio-mac يضيف اختبارات
+r283	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	وقف الوكيل على build-box
+r284	t3_write	t3_send|t3_launch|t3_interrupt|t3_pending_request_respond	-	ابدأ thread جديد على build-box يصلح الخطأ
+r285	mcp	mcp	-	List the open issues in the kirabot repository on GitHub.
+r286	mcp	mcp	-	Create a GitHub issue titled 'Crash on startup' in the kirabot repo.
+r287	mcp	mcp	-	What pull requests are waiting for my review on GitHub?
+r288	mcp	mcp	-	Search GitHub for issues mentioning 'timeout' in kirabot.
+r289	mcp	mcp	-	Show the latest commits on the main branch of kirabot.
+r290	mcp	mcp	-	Comment 'Looks good to me' on PR 42 in kirabot.
+r291	mcp	mcp	-	Who opened issue 17 in the kirabot repo?
+r292	mcp	mcp	-	Close GitHub issue 23 in kirabot as fixed.
+r293	mcp	mcp	-	List the labels used in the kirabot repository.
+r294	mcp	mcp	-	Get the README of the kirabot repository from GitHub.
+r295	mcp	mcp	-	How many stars does the kirabot repo have?
+r296	mcp	mcp	-	Assign issue 31 in kirabot to me.
+r297	mcp	mcp	-	What changed in the last release of kirabot on GitHub?
+r298	mcp	mcp	-	اعرض الـ issues المفتوحة في مستودع kirabot على GitHub
+r299	mcp	mcp	-	افتح issue جديدة في kirabot عنوانها مشكلة في تسجيل الدخول
+r300	mcp	mcp	-	مين عمل اخر commit في kirabot على GitHub؟

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -148,7 +149,7 @@ class AdaptiveLayoutA11yUiTest {
             onNodeWithTag("chat.model").performClick()
             waitForIdle()
             onNodeWithTag("picker.sheet").assertExists()
-            val problems = auditScreen("model picker")
+            val problems = auditScreen("model picker") + squeezedText("model picker")
             if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
         }
         shell(width, language, fontScale) {
@@ -162,6 +163,19 @@ class AdaptiveLayoutA11yUiTest {
             assertTrue(after >= before + 2, "the dialog's Forget and Cancel buttons are audited ($before clickable nodes before, $after after)")
             val problems = auditScreen("forget-memory dialog")
             if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        }
+    }
+
+    /**
+     * Text squeezed into a sliver: narrower than 32 dp and more than three times as tall as it is wide. At large
+     * text a Row of badges crushed the price badge into a one-character column (iOS, 2026-12-01).
+     */
+    private fun DesktopComposeUiTest.squeezedText(screen: String): List<String> {
+        val narrow = with(density) { 32.dp.toPx() }
+        return onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { node ->
+            val text = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ").orEmpty()
+            val (w, h) = node.size.width to node.size.height
+            if (node.layoutInfo.isPlaced && text.length > 3 && w < narrow && h > 3 * w) "$screen: text \"$text\" squeezed to ${w}x$h px" else null
         }
     }
 

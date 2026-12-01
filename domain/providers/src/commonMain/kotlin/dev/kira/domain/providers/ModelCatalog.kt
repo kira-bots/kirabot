@@ -59,6 +59,7 @@ object BundledCatalog {
     const val GENERATED_AT_MILLIS: Long = 1_795_824_000_000L
     const val EVIDENCE_DATE: String = "2026-11-28"
     const val LIVE_MODELS_EVIDENCE_DATE: String = "2026-11-30"
+    const val GEMINI_EVIDENCE_DATE: String = "2026-12-01"
 
     val default: ModelCatalog = ModelCatalog(
         schemaVersion = ModelCatalog.CURRENT_SCHEMA_VERSION,
@@ -198,39 +199,58 @@ object BundledCatalog {
                 ),
                 evidenceDate = EVIDENCE_DATE,
             ),
+            // Google limits the 2.5 models to existing users; a new key gets 404 for gemini-2.5-flash and
+            // gemini-2.5-flash-lite (live smoke, 2026-12-01). Models, limits and prices from ai.google.dev/gemini-api/docs/models
+            // and /pricing on GEMINI_EVIDENCE_DATE (paid tier, standard; all three also have a free tier).
             CatalogModel(
-                id = "gemini-2.5-pro",
+                id = "gemini-4-hydrogen",
                 dialect = Dialect.GEMINI.wire,
-                displayName = "Gemini 2.5 Pro",
+                displayName = "Gemini 4 Hydrogen",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, audioIn = true, jsonSchema = true,
+                    webSearch = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                // Implicit caching only.
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 1_500_000,
+                    cachedInputMicrosPerMillion = 75_000,
+                    outputMicrosPerMillion = 7_500_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-3.8-flash",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 3.8 Flash",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, audioIn = true, jsonSchema = true,
+                    webSearch = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                // Through 2026-12-31; Google lists double these prices from 2027-01-01.
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 750_000,
+                    cachedInputMicrosPerMillion = 75_000,
+                    outputMicrosPerMillion = 3_750_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-3.5-flash-lite",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 3.5 Flash-Lite",
                 capabilities = CapabilitySet(
                     vision = true, pdf = true, tools = true, audioIn = true, jsonSchema = true,
                     webSearch = true, promptCaching = true, reasoning = true,
                     contextWindow = 1_048_576, maxOutputTokens = 65_536,
                 ),
                 pricing = ModelPricing(
-                    inputMicrosPerMillion = 1_250_000,
-                    cachedInputMicrosPerMillion = 312_500,
-                    outputMicrosPerMillion = 10_000_000,
+                    inputMicrosPerMillion = 300_000,
+                    cachedInputMicrosPerMillion = 30_000,
+                    outputMicrosPerMillion = 2_500_000,
                 ),
-                voiceLanguages = listOf("en", "ar"),
-                evidenceDate = EVIDENCE_DATE,
-            ),
-            CatalogModel(
-                id = "gemini-2.5-flash",
-                dialect = Dialect.GEMINI.wire,
-                displayName = "Gemini 2.5 Flash",
-                capabilities = CapabilitySet(
-                    vision = true, pdf = true, tools = true, audioIn = true, audioOut = true,
-                    jsonSchema = true, webSearch = true, promptCaching = true, reasoning = true,
-                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
-                ),
-                pricing = ModelPricing(
-                    inputMicrosPerMillion = 150_000,
-                    cachedInputMicrosPerMillion = 37_500,
-                    outputMicrosPerMillion = 600_000,
-                ),
-                voiceLanguages = listOf("en", "ar"),
-                evidenceDate = EVIDENCE_DATE,
+                evidenceDate = GEMINI_EVIDENCE_DATE,
             ),
             CatalogModel(
                 id = "gemini-embedding-001",

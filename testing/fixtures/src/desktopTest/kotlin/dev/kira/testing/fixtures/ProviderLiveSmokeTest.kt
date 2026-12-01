@@ -213,7 +213,7 @@ class ProviderLiveSmokeTest {
             "anthropic" to Spec("Anthropic", Dialect.ANTHROPIC_MESSAGES, "https://api.anthropic.com/v1", "claude-haiku-5-5") { ids ->
                 ids.filter { "haiku" in it }.maxOrNull()
             },
-            "gemini" to Spec("Google Gemini", Dialect.GEMINI, "https://generativelanguage.googleapis.com", "gemini-2.5-flash-lite", textCap = 64, toolCap = 256) { ids ->
+            "gemini" to Spec("Google Gemini", Dialect.GEMINI, "https://generativelanguage.googleapis.com", "gemini-3.5-flash-lite", textCap = 64, toolCap = 256) { ids ->
                 ids.filter { "flash-lite" in it && "preview" !in it }.maxOrNull() ?: ids.filter { "flash" in it && "preview" !in it }.maxOrNull()
             },
             "openrouter" to Spec("OpenRouter", Dialect.OPENAI_CHAT_COMPAT, "https://openrouter.ai/api/v1", "openai/gpt-4o-mini") { ids ->

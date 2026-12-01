@@ -67,7 +67,7 @@ class GeminiAdapterTest {
     private val route = ProviderRoute(
         id = RouteId("route-gem"),
         accountId = account.id,
-        modelId = "gemini-2.5-flash",
+        modelId = "gemini-3.8-flash",
         displayName = "Gemini 2.5 Flash",
         role = ModelRole.FAST,
         priority = 0,
@@ -153,7 +153,7 @@ class GeminiAdapterTest {
         assertIs<Outcome.Success<EmbedResult>>(emb)
         assertEquals(3, emb.value.vectors.single().size)
 
-        val tx = GeminiAudioTranscription(broker, creds).transcribe(account, "gemini-2.5-flash", "AAAA", "audio/mp4", languageHint = "ar")
+        val tx = GeminiAudioTranscription(broker, creds).transcribe(account, "gemini-3.8-flash", "AAAA", "audio/mp4", languageHint = "ar")
         assertIs<Outcome.Success<String>>(tx)
         assertEquals("Transcribed text", tx.value)
         broker.close()

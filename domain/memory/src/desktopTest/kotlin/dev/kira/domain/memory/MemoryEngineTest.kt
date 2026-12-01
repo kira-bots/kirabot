@@ -185,6 +185,9 @@ class MemoryEngineTest {
             assertTrue(retriever.retrieve(sharedSpace, question).isEmpty())
             assertEquals(listOf(personal.id), retriever.retrieve(sharedSpace, question, matchAnyTerm = true).map { it.item.id })
             assertTrue(retriever.retrieve(isolatedSpace, question, matchAnyTerm = true).isEmpty())
+            // A word also finds its longer forms: the live bench asked about a "diet" stored as a dietary preference.
+            val diet = (service.saveExplicit(sharedSpace, MemoryType.PREFERENCE, "dietary preference", "is", "vegetarian", "I'm vegetarian, by the way.") as Outcome.Success).value
+            assertEquals(listOf(diet.id), retriever.retrieve(sharedSpace, "Do I follow any particular diet?", matchAnyTerm = true).map { it.item.id })
             assertTrue(retriever.retrieve(SpaceId("no-such-space"), question, matchAnyTerm = true).isEmpty())
             assertTrue(store.memories.listVisible(isolatedSpace.value, service.isIsolated(isolatedSpace), MemoryStatus.ACTIVE.wire).isEmpty())
         } finally {

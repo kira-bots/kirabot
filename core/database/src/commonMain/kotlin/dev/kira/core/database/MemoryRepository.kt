@@ -253,7 +253,9 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             // so any meaningful term may match and bm25 ranks the hits. Very short words are dropped as noise.
             val terms = SearchService.tokens(query).filter { it.length >= MIN_ANY_TERM_LENGTH }.distinct()
             if (terms.isEmpty()) return emptyList()
-            terms.joinToString(" OR ") { "\"$it\"" }
+            // FTS keeps whole words with no stemming, so a longer term also matches its longer forms ("diet" finds
+            // "dietary"); the live bench missed an active diet memory without this.
+            terms.joinToString(" OR ") { if (it.length >= MIN_PREFIX_TERM_LENGTH) "\"$it\"*" else "\"$it\"" }
         } else {
             val tokens = SearchService.tokens(query)
             if (tokens.isEmpty()) return emptyList()
@@ -323,6 +325,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
 
     companion object {
         private const val MIN_ANY_TERM_LENGTH = 3
+        private const val MIN_PREFIX_TERM_LENGTH = 4
 
         private val SEARCH_SHARED_SQL = """
             SELECT s.memory_id, bm25(memory_fts) AS score

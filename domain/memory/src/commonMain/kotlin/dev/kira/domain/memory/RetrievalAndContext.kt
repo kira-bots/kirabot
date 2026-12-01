@@ -242,8 +242,9 @@ object GroundingChecker {
     fun withoutUnsupportedCitations(replyText: String, memoryText: (String) -> String?): String =
         CITED_ID.replace(replyText) { match ->
             val text = memoryText(match.groupValues[1]) ?: return@replace ""
-            val memoryStems = stems(text)
-            if (stems(claimBefore(replyText, match.range.first)).any { it in memoryStems }) match.value else ""
+            val memoryWords = words(text)
+            val supported = words(claimBefore(replyText, match.range.first)).any { claim -> memoryWords.any { sameWord(claim, it) } }
+            if (supported) match.value else ""
         }
 
     /** The words a citation at [citationStart] vouches for: back to the previous citation or sentence end. */
@@ -260,11 +261,11 @@ object GroundingChecker {
         return segment.substring(segment.indexOfLast { it in TERMINATORS } + 1)
     }
 
-    private fun stems(text: String): Set<String> {
+    private fun words(text: String): Set<String> {
         val out = mutableSetOf<String>()
         val token = StringBuilder()
         fun flush() {
-            stem(token.toString())?.let(out::add)
+            word(token.toString())?.let(out::add)
             token.setLength(0)
         }
         for (c in ArabicNormalizer.normalizeText(text).lowercase()) if (c.isLetterOrDigit()) token.append(c) else flush()
@@ -272,13 +273,20 @@ object GroundingChecker {
         return out
     }
 
-    private fun stem(token: String): String? {
+    private fun word(token: String): String? {
         if (token.isEmpty()) return null
         if (token.any { it.isDigit() }) return token
         if (token.length < 3 || token in STOPWORDS) return null
-        val bare = ARABIC_PREFIXES.firstOrNull { token.startsWith(it) && token.length - it.length >= 3 }
+        return ARABIC_PREFIXES.firstOrNull { token.startsWith(it) && token.length - it.length >= 3 }
             ?.let { token.removePrefix(it) } ?: token
-        return bare.take(5)
+    }
+
+    /** The same word or one of its forms: equal, one a 4+ letter start of the other (diet, dietary), or a shared 5-letter stem (planning, planned). */
+    private fun sameWord(a: String, b: String): Boolean {
+        if (a == b) return true
+        val shorter = minOf(a.length, b.length)
+        if (shorter >= 4 && (a.startsWith(b) || b.startsWith(a))) return true
+        return shorter >= 5 && a.take(5) == b.take(5)
     }
 
     fun hasUngroundedRecallClaim(replyText: String): Boolean {

@@ -431,4 +431,60 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * The model often saves a statement with `memory_save` (pending) during the turn, and extraction then keeps the
+     * same statement as an active fact. When the user later corrects it, the pending copy of the old claim stayed in
+     * the confirmation queue (memory eval run 46682512319: "User lives in Giza" pending after the move). A newer active
+     * memory now settles pending copies of itself and of what it replaced, and nothing else.
+     */
+    @Test fun aNewerActiveMemorySettlesPendingCopiesOfItselfAndOfWhatItReplaced() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-settle").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            suspend fun toolSave(predicate: String, value: String, display: String) =
+                (service.saveFromTool(spaceId, MemoryType.FACT, "user", predicate, value, display) as Outcome.Success).value
+            fun extract(id: String, text: String, op: String, value: String, quote: String) =
+                processor.processCandidates(
+                    spaceId,
+                    listOf(UserTurnSample(id, text)),
+                    listOf(ExtractionCandidate(op, "fact", "user", "lives in", value, displayText = "User lives in $value.", quote = quote, confidence = 0.9)),
+                )
+
+            val giza = toolSave("lives in", "Giza", "User lives in Giza.")
+            val sister = toolSave("sister", "Mona", "User's sister is Mona.")
+            extract("t1", "I live in Giza.", "ADD", "Giza", "I live in Giza")
+            assertEquals(listOf("Giza"), service.listActive(spaceId).map { it.valueText })
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(giza.id)!!.status, "the pending copy of the same statement is settled")
+
+            // A hedged plan about the same place is a different claim and keeps waiting.
+            extract("t2", "Maybe I'll move to Cairo next year.", "ADD", "Cairo", "move to Cairo")
+            val hedged = service.listPendingConfirmation(spaceId).single { it.valueText == "Cairo" }
+
+            // A doubted restatement of the old claim waits for confirmation beside the active fact.
+            extract("t2b", "I think I still live in Giza, not sure.", "ADD", "Giza", "I still live in Giza")
+            val staleCopy = service.listPendingConfirmation(spaceId).single { it.valueText == "Giza" }
+            val alexandriaCopy = toolSave("lives in", "Alexandria", "User has moved to Alexandria.")
+            extract("t3", "Actually, I moved to Alexandria last month.", "SUPERSEDE", "Alexandria", "I moved to Alexandria")
+
+            val active = service.listActive(spaceId)
+            assertEquals(listOf("Alexandria"), active.map { it.valueText })
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(alexandriaCopy.id)!!.status, "the pending copy of the new statement is settled")
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(staleCopy.id)!!.status, "a pending copy of the replaced claim is settled")
+            assertEquals(active.single().id, store.memories.get(staleCopy.id)!!.superseded_by)
+            assertTrue(store.memories.history(staleCopy.id).any { it.reason == "settled_by_newer_memory" })
+            assertEquals(
+                setOf(sister.id, hedged.id),
+                service.listPendingConfirmation(spaceId).map { it.id }.toSet(),
+                "unrelated and hedged pending memories still wait for the user",
+            )
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

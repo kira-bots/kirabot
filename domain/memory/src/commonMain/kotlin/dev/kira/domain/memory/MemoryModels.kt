@@ -252,10 +252,7 @@ class MemoryService(
             ?.toDomain()
     }
 
-    /** Normalized letters and digits only, so case, punctuation and Arabic spelling variants do not matter. */
-    private fun comparable(text: String): String =
-        ArabicNormalizer.normalizeText(text).lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
-            .split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+    private fun comparable(text: String): String = comparableMemoryText(text)
 
     suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
         store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire).map { it.toDomain() }
@@ -330,3 +327,8 @@ class MemoryService(
         json.encodeToString(ExportedMemoryBundle(items = records))
     }
 }
+
+/** Normalized letters and digits only, so case, punctuation and Arabic spelling variants do not matter. */
+internal fun comparableMemoryText(text: String): String =
+    ArabicNormalizer.normalizeText(text).lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
+        .split(' ').filter { it.isNotEmpty() }.joinToString(" ")

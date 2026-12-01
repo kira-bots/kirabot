@@ -2,6 +2,7 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Memory_item
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -396,6 +397,7 @@ class MemoryExtractionProcessor(
                         reason = c.reason ?: "user_preference_changed",
                         byActor = "auto",
                     ).toDomain()
+                    retireSettledPending(spaceId, replaced, earlier = existing)
                     results += ExtractionOutcome.Applied(ExtractionOp.SUPERSEDE, replaced)
                 }
                 op == ExtractionOp.CONFIRM && existing != null -> {
@@ -430,6 +432,7 @@ class MemoryExtractionProcessor(
                         results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                     } else {
                         val updated = store.memories.updateValue(existing.id, c.value.trim(), display.trim(), c.confidence, byActor = "auto", reason = c.reason).toDomain()
+                        retireSettledPending(spaceId, updated, earlier = existing)
                         results += ExtractionOutcome.Applied(ExtractionOp.UPDATE, updated)
                     }
                 }
@@ -452,11 +455,38 @@ class MemoryExtractionProcessor(
                         extractedByRoute = extractedByRoute,
                         reason = c.reason,
                     ).toDomain()
+                    retireSettledPending(spaceId, created, earlier = null)
                     results += ExtractionOutcome.Applied(ExtractionOp.ADD, created)
                 }
             }
         }
         return results
+    }
+
+    /**
+     * A new active memory settles pending ones that say the same thing (often the model's own `memory_save` copy of
+     * the statement, made during the turn) or that state what it just replaced ([earlier]). Left pending, the user
+     * would be asked to confirm what they already said, or what they have since corrected (memory eval, 2026-12-01:
+     * "User lives in Giza" stayed pending after "Actually, I moved to Alexandria").
+     */
+    private fun retireSettledPending(spaceId: SpaceId, kept: MemoryItem, earlier: Memory_item?) {
+        fun subjectOf(s: String) = PredicateCanonicalizer.canonicalSubject(s.lowercase())
+        val subject = subjectOf(kept.subject)
+        val values = setOfNotNull(
+            comparableMemoryText(kept.valueText).ifEmpty { null },
+            earlier?.let { comparableMemoryText(it.value_text).ifEmpty { null } },
+        )
+        val displays = setOfNotNull(
+            comparableMemoryText(kept.displayText).ifEmpty { null },
+            earlier?.let { comparableMemoryText(it.display_text).ifEmpty { null } },
+        )
+        store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.PENDING_CONFIRMATION.wire)
+            .filter { it.id != kept.id && it.origin == MemoryOrigin.AUTO.wire }
+            .filter { row ->
+                comparableMemoryText(row.display_text) in displays ||
+                    (subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) in values)
+            }
+            .forEach { store.memories.retirePending(it.id, kept.id, reason = "settled_by_newer_memory") }
     }
 
     private fun findMatchingActive(

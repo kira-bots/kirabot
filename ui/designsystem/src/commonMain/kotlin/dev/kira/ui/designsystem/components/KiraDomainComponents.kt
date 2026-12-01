@@ -494,41 +494,47 @@ fun KiraTextField(
             .fillMaxWidth()
             .clip(shape)
             .background(Kira.colors.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (leadingIcon != null) {
             KiraVectorIcon(kind = leadingIcon, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
         }
-        Box(modifier = Modifier.weight(1f)) {
-            if (shown.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    modifier = Modifier.clearAndSetSemantics {},
-                    style = Kira.typography.body,
-                    color = Kira.colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = shown,
-                onValueChange = {
-                    sync.edit(it)
-                    onValueChange(it)
-                },
-                enabled = enabled,
-                singleLine = singleLine,
-                maxLines = maxLines,
-                textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
-                cursorBrush = SolidColor(Kira.colors.primary),
-                keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
-                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-                modifier = inputModifier.fillMaxWidth().semantics { contentDescription = placeholder },
-            )
+        BasicTextField(
+            value = shown,
+            onValueChange = {
+                sync.edit(it)
+                onValueChange(it)
+            },
+            enabled = enabled,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
+            cursorBrush = SolidColor(Kira.colors.primary),
+            keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
+            // The vertical padding sits inside the field, so its whole height takes focus (WCAG 2.5.8).
+            decorationBox = { input ->
+                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                    if (shown.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = Kira.typography.body,
+                            color = Kira.colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    input()
+                }
+            },
+        )
+        if (trailingAction != null) {
+            Box(modifier = Modifier.padding(vertical = 10.dp)) { trailingAction() }
         }
-        trailingAction?.invoke()
     }
 }
 
@@ -584,34 +590,34 @@ fun KiraComposerBox(
                 modifier = Modifier.testTag("chat.composer.attach"),
             )
         }
-        Box(
-            modifier = Modifier
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
+            cursorBrush = SolidColor(colors.primary),
+            maxLines = 5,
+            modifier = inputModifier
                 .weight(1f)
                 .heightIn(min = 34.dp, max = 128.dp)
-                .padding(horizontal = 7.dp, vertical = 7.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (value.text.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    modifier = Modifier.clearAndSetSemantics {},
-                    style = Kira.typography.body,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
-                cursorBrush = SolidColor(colors.primary),
-                maxLines = 5,
-                modifier = inputModifier.fillMaxWidth()
-                    .testTag("chat.composer.input")
-                    .semantics { contentDescription = placeholder },
-            )
-        }
+                .testTag("chat.composer.input")
+                .semantics { contentDescription = placeholder },
+            // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
+            decorationBox = { input ->
+                Box(modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.text.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = Kira.typography.body,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    input()
+                }
+            },
+        )
         when {
             streaming -> KiraCircleIconButton(
                 icon = KiraIconKind.STOP,

@@ -414,7 +414,7 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -423,14 +423,20 @@ fun ChatScreen(
                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onSurfaceVariant,
                                     )
-                                    Text(
-                                        text = stringResource(Res.string.search_all),
-                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.primary,
+                                    // The caption is 18 dp tall; the control keeps a 28 dp target (WCAG 2.5.8 asks 24).
+                                    Box(
                                         modifier = Modifier
+                                            .heightIn(min = 28.dp)
                                             .kiraClickable(shape = RoundedCornerShape(6.dp), onClick = onOpenSearch)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.search_all),
+                                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.primary,
+                                        )
+                                    }
                                 }
                                 KiraDivider()
                                 visibleRecents.forEachIndexed { idx, chat ->

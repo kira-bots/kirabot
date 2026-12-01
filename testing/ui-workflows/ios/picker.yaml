@@ -112,7 +112,7 @@
       }
     },
     {
-      "summary": "Point the provider at the picker fixture.",
+      "summary": "Point the provider at the picker fixture, and check the field holds that URL unchanged: the simulator's keyboard can repeat a key under load (run 46550544954 typed 127.0...0.1).",
       "action": {
         "command": "text.insert",
         "params": {
@@ -123,10 +123,20 @@
           },
           "method": "native"
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8766/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
-      "summary": "Use the fixture's first chat model as the account's main model.",
+      "summary": "Use the fixture's first chat model as the account's main model, and check the field holds it.",
       "action": {
         "command": "text.insert",
         "params": {
@@ -137,6 +147,16 @@
           },
           "method": "native"
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "kira-fixture-alpha"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -174,7 +194,7 @@
       }
     },
     {
-      "summary": "Save the provider and confirm Settings lists its model.",
+      "summary": "Save the provider: the setup form closes. The model ID field itself contains kira-fixture-alpha, so a text match alone passed even when the save failed (run 46550544954).",
       "action": {
         "command": "element.perform_action",
         "params": {
@@ -190,12 +210,25 @@
       "expect": {
         "element": {
           "selector": {
+            "resource_id": "model.save"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Settings lists the saved provider's model.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
             "text_contains": "kira-fixture-alpha",
             "visible": true
           },
-          "state": "present"
-        },
-        "timeout_ms": 10000
+          "state": "present",
+          "timeout_ms": 10000
+        }
       }
     },
     {

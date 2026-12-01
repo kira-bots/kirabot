@@ -57,18 +57,6 @@
       }
     },
     {
-      "summary": "A second provider section (Anthropic) is listed below OpenAI; lower sections are composed only when scrolled to.",
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "Anthropic"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Capture the picker on this desktop platform.",
       "action": {
         "command": "screenshot.capture",
@@ -99,6 +87,18 @@
         "element": {
           "selector": {
             "label_contains": "Claude"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The search keeps the Anthropic section, which sits below the fold when the list is unfiltered (lazy rows below the fold are not in the tree).",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Anthropic"
           },
           "state": "present"
         },

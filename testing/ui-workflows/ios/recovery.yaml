@@ -184,12 +184,12 @@
       }
     },
     {
-      "summary": "The stopped reply is kept as the first version.",
+      "summary": "The stopped reply is kept as the first version. AXe trees carry no visibility state, so the counter is matched by its tag and text.",
       "expect": {
         "element": {
           "selector": {
-            "text": "2 / 2",
-            "visible": true
+            "resource_id": "chat.message.reply.version",
+            "text_contains": "2 / 2"
           },
           "state": "present"
         },
@@ -505,12 +505,12 @@
       }
     },
     {
-      "summary": "The interrupted reply is kept as the first version.",
+      "summary": "The interrupted reply is kept as the first version. AXe trees carry no visibility state, so the counter is matched by its tag and text.",
       "expect": {
         "element": {
           "selector": {
-            "text": "2 / 2",
-            "visible": true
+            "resource_id": "chat.message.reply.version",
+            "text_contains": "2 / 2"
           },
           "state": "present"
         },

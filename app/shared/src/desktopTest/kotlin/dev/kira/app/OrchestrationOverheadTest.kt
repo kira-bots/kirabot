@@ -3,12 +3,20 @@ package dev.kira.app
 import dev.kira.app.PlannerFixture.Companion.FAST_PLAN
 import dev.kira.app.PlannerFixture.Companion.PLANNER_DELAY_MS
 import dev.kira.app.di.isolatedKira
+import dev.kira.core.model.MessageRole
+import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.orchestrator.PlannerFallbackReason
 import dev.kira.domain.orchestrator.RouteTier
 import dev.kira.ui.settings.ModelProvider
@@ -31,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -207,13 +216,38 @@ class OrchestrationOverheadTest {
                 }
                 fixture.toolCall = null
 
+                // Where the step's time goes: the provider adapter alone (from the response closing to its stream
+                // finishing) and the journal's two tool-call writes.
+                val resolved = assertIs<Outcome.Success<ResolvedRoute>>(rt.routeSelector.select(ModelRole.MAIN)).value
+                val port = assertIs<Outcome.Success<InferencePort>>(rt.dialects.requirePort(resolved.account.dialect)).value
+                val ping = InferenceRequest(resolved.route, resolved.account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("ping")))))
+                suspend fun adapterEnd(): Long {
+                    fixture.toolCall = "calculator" to """{"expression":"1+1"}"""
+                    val before = fixture.toolCallSentAt.size
+                    port.stream(ping).collect {}
+                    val done = System.nanoTime()
+                    fixture.toolCall = null
+                    return (done - fixture.toolCallSentAt[before]) / 1_000_000
+                }
+                val chat = assertNotNull(controller.ui.value.chat.activeChatId)
+                val run = rt.store.runs.forChat(chat).last()
+                fun ms(block: () -> Unit): Long = System.nanoTime().let { t -> block(); (System.nanoTime() - t) / 1_000_000 }
+                repeat(5) { adapterEnd() }
+                val adapter = (1..20).map { adapterEnd() }
+                val starts = mutableListOf<Long>()
+                val finishes = (1..20).map {
+                    lateinit var row: dev.kira.core.database.db.Tool_call
+                    starts += ms { row = rt.store.runs.startToolCall(run.id, "calculator", "{}", tainted = false) }
+                    ms { rt.store.runs.finishToolCall(row.id, run.space_id, "succeeded", null, 1) }
+                }
+
                 val calls = measured.values.flatten().sorted()
                 val callRows = rt.store.runs.forChat(assertNotNull(controller.ui.value.chat.activeChatId)).flatMap { rt.store.runs.toolCalls(it.id) }
                 assertTrue(callRows.count { it.status == "succeeded" } >= calls.size, "every measured call succeeded in the journal")
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary = "AT-ORCH-06 local tool invocation overhead (ms, ${calls.size} calls): p50 ${p(calls, 50)} p95 ${p(calls, 95)} max ${calls.last()}; " +
                     measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" } +
-                    ". Loopback request alone: plain JDK client p50 ${p(plainHop, 50)} p95 ${p(plainHop, 95)}; Kira's egress client p50 ${p(egressHop, 50)} p95 ${p(egressHop, 95)}. Tool-call response then follow-up, no Kira logic: plain client p50 ${p(plainTurn, 50)} p95 ${p(plainTurn, 95)}; Kira's egress client p50 ${p(egressTurn, 50)} p95 ${p(egressTurn, 95)}"
+                    ". Loopback request alone: plain JDK client p50 ${p(plainHop, 50)} p95 ${p(plainHop, 95)}; Kira's egress client p50 ${p(egressHop, 50)} p95 ${p(egressHop, 95)}. Tool-call response then follow-up, no Kira logic: plain client p50 ${p(plainTurn, 50)} p95 ${p(plainTurn, 95)}; Kira's egress client p50 ${p(egressTurn, 50)} p95 ${p(egressTurn, 95)}. Adapter stream end after the response closes p50 ${p(adapter, 50)} p95 ${p(adapter, 95)}; journal startToolCall p50 ${p(starts, 50)} p95 ${p(starts, 95)}, finishToolCall p50 ${p(finishes, 50)} p95 ${p(finishes, 95)}"
                 println(summary)
                 assertTrue(p(calls, 95) <= 50, "local tool overhead p95 > 50 ms. $summary")
             }

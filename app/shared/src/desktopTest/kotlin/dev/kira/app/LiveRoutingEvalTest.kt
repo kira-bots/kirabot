@@ -84,13 +84,13 @@ class LiveRoutingEvalTest {
                     for (row in rows) {
                         controller.createNewChat()
                         val started = System.currentTimeMillis()
-                        val routesBefore = rt.turnRouter.recentRoutes().size
                         val done = withTimeoutOrNull(120_000) { controller.sendMessage(row.text) } != null
                         val chat = controller.ui.value.chat
                         val chatId = chat.activeChatId
                         val tools = chatId?.let { id -> rt.store.runs.forChat(id).flatMap { rt.store.runs.toolCalls(it.id) }.map { it.tool } }.orEmpty()
                         val usage = rt.store.usage.listSince(started).filter { it.created_at <= System.currentTimeMillis() }
-                        val route = rt.turnRouter.recentRoutes().drop(routesBefore).lastOrNull()
+                        // By chat: the router keeps only its latest 200 routes, so counting from the end drifts.
+                        val route = rt.turnRouter.recentRoutes().lastOrNull { it.chatId.value == chatId }
                         val reply = chat.messages.lastOrNull { !it.isUser }?.text?.takeIf { done && chat.issue == null }
                         val result = Result(
                             row = row,

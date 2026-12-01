@@ -90,7 +90,7 @@ class TurnRouter(
         val planned = Planned(userText, plan, route.copy(plan = plan))
         lock.withLock {
             latest[chatId] = planned
-            routes.addLast(route)
+            routes.addLast(planned.route)
             while (routes.size > MAX_ROUTES) routes.removeFirst()
         }
         return planned

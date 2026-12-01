@@ -283,8 +283,9 @@ class KiraModulesTest {
         assertTrue(isolatedPrompt.isNotEmpty(), "the isolated space turn never reached the provider")
         assertFalse("[m:${profile.id}]" in isolatedPrompt, "personal profile memory leaked into an isolated space")
         assertFalse("[m:${trip.id}]" in isolatedPrompt, "personal memory was retrieved into an isolated space")
-        assertFalse("cardamom" in isolatedPrompt, "personal memory text leaked into an isolated space")
-        assertFalse("Booked a felucca" in isolatedPrompt, "personal memory text leaked into an isolated space")
+        fun leakedIn(text: String) = prompts.filter { text in it }.joinToString(" || ") { it.take(400) }
+        assertFalse("cardamom" in isolatedPrompt, "personal memory text leaked into an isolated space: ${leakedIn("cardamom")}")
+        assertFalse("Booked a felucca" in isolatedPrompt, "personal memory text leaked into an isolated space: ${leakedIn("Booked a felucca")}")
         controller.shutdown()
     }
 }

@@ -10,6 +10,7 @@ import dev.kira.core.secrets.SecretStore
 import dev.kira.core.secrets.UserPresenceVault
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
+import dev.kira.domain.notifications.CalendarEventDto
 import dev.kira.domain.notifications.CalendarPort
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
@@ -31,6 +32,7 @@ fun testPlatform(
     audio: AudioIOPort = InertAudio,
     oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
     notifier: LocalNotifierPort = InertNotifier,
+    calendar: CalendarPort = NoCalendar,
 ) = PlatformServices(
     driverFactory = JvmEncryptedDriverFactory(directory),
     secrets = secrets,
@@ -40,17 +42,20 @@ fun testPlatform(
         override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
         override suspend fun cancel(kind: BackgroundJobKind) {}
     },
-    calendar = object : CalendarPort {
-        override val isSupported = false
-        override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) =
-            Outcome.Failure(KiraError.Policy("unsupported"))
-    },
+    calendar = calendar,
     audio = audio,
     userPresence = userPresence,
     clock = clock,
     appVersion = "test",
     oauthBrowser = oauthBrowser,
 )
+
+/** A device without calendar access. */
+object NoCalendar : CalendarPort {
+    override val isSupported = false
+    override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long): Outcome<List<CalendarEventDto>> =
+        Outcome.Failure(KiraError.Policy("unsupported"))
+}
 
 /** No microphone and no speaker. */
 object InertAudio : AudioIOPort {

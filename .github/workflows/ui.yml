@@ -435,8 +435,22 @@ jobs:
         # chat.yaml sets up an OpenAI-compatible provider at this address and streams a reply from it.
         run: |
           py="$(command -v python3 || command -v python)"
-          nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+      - name: Allow the workflow to restart Kira
+        id: apps
+        env:
+          UI_TARGET: ${{ matrix.target }}
+        # chat.yaml restarts Kira with app.launch on this ID. The harness can stop only processes it started, so it
+        # runs restart-desktop.sh, which stops the Kira that launch-desktop.sh started and starts it again.
+        run: |
+          bash_path="$(command -v bash)"
+          if [[ "$UI_TARGET" == windows ]]; then bash_path="$(cygpath -w "$bash_path")"; fi
+          py="$(command -v python3 || command -v python)"
+          apps=$("$py" -c 'import json, sys; print(json.dumps({"kira-restart": {"argv": [sys.argv[1], "testing/ci/restart-desktop.sh", sys.argv[2]], "cwd": sys.argv[3]}}))' \
+            "$bash_path" "$UI_TARGET" "$GITHUB_WORKSPACE")
+          echo "$apps"
+          echo "json=$apps" >> "$GITHUB_OUTPUT"
       - name: Start the observer
         env:
           UI_TARGET: ${{ matrix.target }}
@@ -457,11 +471,17 @@ jobs:
           target: ${{ matrix.target }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "12"
+          desktop-apps: ${{ steps.apps.outputs.json }}
           launch: testing/ci/launch-desktop.sh ${{ matrix.target }}
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the chat request reached the fixture model once
+        if: ${{ !cancelled() }}
+        run: |
+          py="$(command -v python3 || command -v python)"
+          "$py" testing/ci/check-chat-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl" "Summarize the release notes." kira-ui-fixture
       - name: Check the Java Access Bridge tree (Windows)
         if: ${{ !cancelled() && matrix.target == 'windows' }}
         run: |
@@ -480,6 +500,8 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-desktop.log*
+            ${{ runner.temp }}/kira-chat-requests.jsonl
+            ${{ runner.temp }}/kira-streaming-fixture.log
             ${{ runner.temp }}/kira-jab/
             ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/

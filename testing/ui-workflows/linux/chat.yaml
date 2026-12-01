@@ -295,6 +295,99 @@
           "timeout_ms": 10000
         }
       }
+    },
+    {
+      "summary": "The reply says which model answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart Kira: ask it to quit, then start it again (restart-desktop.sh, run by the harness).",
+      "action": {
+        "command": "app.launch",
+        "params": {
+          "id": "kira-restart"
+        }
+      }
+    },
+    {
+      "summary": "The running window goes away.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "val releaseReady = true"
+          },
+          "state": "absent",
+          "timeout_ms": 30000
+        }
+      }
+    },
+    {
+      "summary": "After the restart the conversation shows the sent message.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Summarize the release notes."
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      }
+    },
+    {
+      "summary": "The completed reply survived the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "val releaseReady = true"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "It still says which model answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Nothing streams again after the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Stop"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the conversation after the restart.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
     }
   ]
 }

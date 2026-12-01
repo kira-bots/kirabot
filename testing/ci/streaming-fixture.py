@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Local OpenAI-compatible endpoint for the Android real-app streaming workflow."""
+"""Local OpenAI-compatible endpoint for the real-app streaming workflows (Android and desktop).
+
+With KIRA_FIXTURE_LOG set, every chat request is appended there as one JSON line (model, planner or answer, and
+the last user message), so a workflow can check which model answered and that a prompt was sent exactly once."""
 
 import json
+import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,6 +28,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
+        log_request(request)
         if request.get("model") != "kira-ui-fixture" or not request.get("stream"):
             self.send_error(400)
             return
@@ -50,6 +56,28 @@ class FixtureHandler(BaseHTTPRequestHandler):
         chunk = {"choices": [{"delta": {"content": text}, "finish_reason": finish_reason}]}
         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.flush()
+
+
+LOG_LOCK = threading.Lock()
+
+
+def log_request(request):
+    path = os.environ.get("KIRA_FIXTURE_LOG")
+    if not path:
+        return
+    users = [m for m in request.get("messages", []) if m.get("role") == "user"]
+    content = users[-1].get("content") if users else None
+    if isinstance(content, list):
+        content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+    row = {
+        "kind": "chat",
+        "model": request.get("model"),
+        "planner": bool(request.get("response_format")),
+        "last_user": (content or "")[:500],
+        "at": time.time(),
+    }
+    with LOG_LOCK, open(path, "a", encoding="utf-8") as log:
+        log.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

@@ -217,11 +217,11 @@ class KiraAppController(
     /** The model picker for the active chat; null until the store is open. */
     var modelPicker: ChatModelPicker? = null
     private var memoryExtraction: PostTurnMemoryExtraction? = null
+        private set
 
     /** The post-turn memory extraction's last failure and last skipped chat, for diagnostics and benchmarks. */
     internal val memoryExtractionProblems: Pair<String?, String?>
         get() = memoryExtraction?.let { it.lastFailure to it.lastSkipped } ?: (null to null)
-        private set
 
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.

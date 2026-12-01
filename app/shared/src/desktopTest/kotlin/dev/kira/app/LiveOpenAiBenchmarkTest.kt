@@ -137,14 +137,18 @@ class LiveOpenAiBenchmarkTest {
                         }
                     }
 
-                    // Memory extraction runs once the chat has been quiet for its window; wait for it.
+                    // Memory extraction runs once the chat has been quiet for its window, in slices of a few turns. It
+                    // is finished when its read position reaches the last user message, which moves only after every
+                    // slice was applied. A usage row alone is not enough: it is written before candidates are saved.
                     val lastEnd = turns.last().endedAt
+                    val benchChat = ChatId(controller.ui.value.chat.activeChatId!!)
+                    val lastUserId = rt.store.messages.list(benchChat.value).last { it.role == "user" }.id
+                    fun extractionDone() = rt.store.settings.get(PostTurnMemoryExtraction.positionKey(benchChat)) == lastUserId
+                    val deadline = System.currentTimeMillis() + PostTurnMemoryExtraction.DEBOUNCE_MILLIS +
+                        PostTurnMemoryExtraction.RETRY_MILLIS + 120_000
+                    while (!extractionDone() && System.currentTimeMillis() < deadline) delay(1_000)
+                    if (!extractionDone()) failures += "memory extraction did not finish reading the chat before the probes"
                     rows = rt.store.usage.listSince(benchStart)
-                    val deadline = System.currentTimeMillis() + PostTurnMemoryExtraction.DEBOUNCE_MILLIS + 60_000
-                    while (rows.none { it.created_at > lastEnd } && System.currentTimeMillis() < deadline) {
-                        delay(1_000)
-                        rows = rt.store.usage.listSince(benchStart)
-                    }
                     val space = dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id)
                     val pendingFacts = rt.memoryService.listPendingConfirmation(space)
                     (rt.memoryService.listActive(space) + pendingFacts).forEach {

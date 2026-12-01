@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -253,6 +254,11 @@ class ConversationEngine(
     private val retriever: HybridRetriever? = null,
     /** Skips retrieval on turns that need none, such as small talk; null retrieves for every turn. */
     private val retrievalGate: RetrievalGate? = null,
+    /**
+     * Embeds a memory query on the user's embedding route (T-R1-MEM-04), so retrieval also matches by meaning ("my
+     * boss" finds "manager"). Null, or a null result, keeps retrieval FTS only.
+     */
+    private val queryEmbedder: (suspend (query: String, spaceId: SpaceId) -> Pair<String, FloatArray>?)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -578,12 +584,12 @@ class ConversationEngine(
 
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
         val retriever = retriever ?: return Retrieval(emptyList())
-        val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, matchAnyTerm = true))
+        val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, embed(userText, spaceId), matchAnyTerm = true))
         val decision = gate.decide(spaceId, chatId, userText)
         if (!decision.memory) return Retrieval(emptyList())
         val queries = decision.queries.filter { it.isNotBlank() }.ifEmpty { listOf(userText) }
         val memories = queries
-            .flatMap { retriever.retrieve(spaceId, it, matchAnyTerm = true) }
+            .flatMap { retriever.retrieve(spaceId, it, embed(it, spaceId), matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
@@ -595,6 +601,18 @@ class ConversationEngine(
             else -> null
         }
         return Retrieval(memories, note)
+    }
+
+    /** The query's vector within [QUERY_EMBEDDING_BUDGET_MS], or null: a slow or failed call falls back to FTS only. */
+    private suspend fun embed(query: String, spaceId: SpaceId): Pair<String, FloatArray>? {
+        val embedder = queryEmbedder ?: return null
+        return try {
+            withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) { embedder(query, spaceId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {
@@ -774,6 +792,9 @@ class ConversationEngine(
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"
 
         /** Added to the system prompt when a turn looked for personal memories and found none. */
+        /** The most a query embedding may add to a memory turn before retrieval goes on with FTS only (T-R1-MEM-04). */
+        const val QUERY_EMBEDDING_BUDGET_MS: Long = 1_000
+
         const val NO_MEMORY_MATCHED_NOTE =
             "## Memory Note\nNo stored memory matched this message. Do not state, assume or guess any personal fact " +
                 "about the user (for example their diet, health, family, plans or preferences) that is not written in " +

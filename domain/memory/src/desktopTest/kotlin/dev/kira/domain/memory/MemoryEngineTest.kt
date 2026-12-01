@@ -31,6 +31,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** Memory store, space isolation, transactional forget, extraction anti-invention, int8 vectors and hybrid RRF (T-R1-MEM-01..04). */
@@ -482,6 +483,81 @@ class MemoryEngineTest {
                 service.listPendingConfirmation(spaceId).map { it.id }.toSet(),
                 "unrelated and hedged pending memories still wait for the user",
             )
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * T-R1-MEM-04: until 2026-12-01 the app never embedded a memory, so "Who is my boss?" could not find "User's manager
+     * is Karim." With an embedding route, [MemoryEmbeddings] embeds active memories once (content-hash cache), embeds the
+     * query, and hybrid retrieval matches by meaning. Without one, nothing is sent and search stays keyword-only.
+     */
+    @Test fun memoryEmbeddingsLetSearchMatchByMeaningOnlyWithAnEmbeddingRoute() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-embed").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            // A tiny "meaning" space: one dimension per concept, so only the vector path links "boss" to "manager".
+            val concepts = listOf(setOf("boss", "manager", "supervisor"), setOf("vegetarian", "meat", "dinner"), setOf("live", "alexandria", "home"))
+            fun vector(text: String): FloatArray {
+                val words = text.lowercase().split(Regex("[^a-z]+"))
+                return FloatArray(concepts.size + 1) { i -> if (i < concepts.size) words.count { it in concepts[i] }.toFloat() else 0.1f }
+            }
+            val embedCalls = mutableListOf<List<String>>()
+            val port = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override fun stream(request: InferenceRequest) = flow<InferenceEvent> { }
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest): Outcome<dev.kira.domain.providers.EmbedResult> {
+                    embedCalls += request.texts
+                    return Outcome.Success(dev.kira.domain.providers.EmbedResult(request.texts.map(::vector), request.route.modelId, TokenUsage(7, 0, 0, 0)))
+                }
+            }
+            val accounts = dev.kira.domain.providers.AccountRepository(store, secrets)
+            val routes = dev.kira.domain.providers.RouteRepository(store)
+            val selector = dev.kira.domain.providers.RouteSelector(accounts, routes, dev.kira.domain.providers.CatalogService(pinnedPublicKey = null))
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
+            val embeddings = MemoryEmbeddings(
+                store,
+                EmbeddingService(store, selector, dev.kira.domain.providers.DialectRegistry(listOf(port)), usageSink = { billed += it }),
+                service,
+            )
+            val retriever = HybridRetriever(store, service, VectorIndex(store))
+            fun add(id: String, text: String, predicate: String, value: String, display: String) = processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample(id, text)),
+                listOf(ExtractionCandidate("ADD", "fact", "user", predicate, value, displayText = display, quote = text.trimEnd('.'), confidence = 0.9)),
+            )
+            add("m1", "My manager is Karim.", "manager", "Karim", "User's manager is Karim.")
+            add("m2", "I am vegetarian.", "diet", "vegetarian", "User is vegetarian.")
+            fun found(query: String, vector: Pair<String, FloatArray>?) =
+                retriever.retrieve(spaceId, query, vector, matchAnyTerm = true).map { it.item.valueText }
+
+            // No embedding route: nothing is sent, and the keyword search cannot link "boss" to "manager".
+            assertEquals(Outcome.Success(null), embeddings.sync(spaceId))
+            assertEquals(null, embeddings.query("boss", spaceId))
+            assertTrue(embedCalls.isEmpty())
+            assertFalse("Karim" in found("boss", null))
+
+            // With the user's embedding route, active memories are embedded once and the query matches by meaning.
+            val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k") as Outcome.Success).value
+            routes.addRoute(account.id, "text-embedding-3-small", role = ModelRole.EMBEDDINGS)
+            assertEquals(Outcome.Success("text-embedding-3-small"), embeddings.sync(spaceId))
+            assertEquals(setOf("User's manager is Karim.", "User is vegetarian."), embedCalls.single().toSet())
+            embeddings.sync(spaceId)
+            assertEquals(1, embedCalls.size, "unchanged memories are not embedded again")
+            val query = assertNotNull(embeddings.query("boss", spaceId))
+            assertEquals("Karim", found("boss", query).first())
+            assertFalse("vegetarian" in found("boss", query).take(1))
+
+            // Each embedding call is billed to the space.
+            assertEquals(listOf("memory_embedding", "memory_query_embedding"), billed.map { it.purpose })
+            assertTrue(billed.all { it.spaceId == spaceId && it.usage == TokenUsage(7, 0, 0, 0) })
         } finally {
             store.close()
             dir.deleteRecursively()

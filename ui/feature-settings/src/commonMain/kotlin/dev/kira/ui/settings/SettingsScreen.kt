@@ -57,6 +57,8 @@ import dev.kira.ui.designsystem.resources.language_arabic
 import dev.kira.ui.designsystem.resources.language_english
 import dev.kira.ui.designsystem.resources.low_glare_charcoal_theme_for_comfortable
 import dev.kira.ui.designsystem.resources.manage_connected_tool_servers_and_approval
+import dev.kira.ui.designsystem.resources.memory_search_by_meaning
+import dev.kira.ui.designsystem.resources.memory_search_by_meaning_detail
 import dev.kira.ui.designsystem.resources.model_setup
 import dev.kira.ui.designsystem.resources.no_outbound_network_requests_recorded_yet
 import dev.kira.ui.designsystem.resources.outbound_connections_made_by_kira_hosts
@@ -124,6 +126,10 @@ data class SettingsScreenState(
     val appLockEnabled: Boolean = false,
     val appLockSupport: AppLockSupport = AppLockSupport.UNSUPPORTED,
     val quietHoursEnabled: Boolean = false,
+    /** Memory search by meaning is on: memories and memory searches are embedded (T-R1-MEM-04). */
+    val memorySearchOn: Boolean = false,
+    /** The provider that embeds them, named before it is turned on; null hides the switch (no provider can). */
+    val memorySearchProvider: String? = null,
     val egressLog: List<EgressRowUi> = emptyList(),
     val status: SettingsStatus? = null,
     val activeModel: String? = null,
@@ -153,6 +159,7 @@ fun SettingsScreen(
     onSaveBackupToFile: (() -> Unit)? = null,
     /** Restores a backup file the user picks with this passphrase; null hides the button. */
     onRestoreBackupFromFile: ((passphrase: String) -> Unit)? = null,
+    onToggleMemorySearch: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -272,6 +279,16 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     KiraCard(containerColor = colors.surfaceVariant) {
+                        state.memorySearchProvider?.let { provider ->
+                            SettingsToggleRow(
+                                title = stringResource(Res.string.memory_search_by_meaning),
+                                subtitle = stringResource(Res.string.memory_search_by_meaning_detail, provider),
+                                checked = state.memorySearchOn,
+                                onCheckedChange = onToggleMemorySearch,
+                                testTag = "settings.memory-search",
+                            )
+                            KiraDivider()
+                        }
                         KiraListRow(
                             title = strings.mcpTitle,
                             subtitle = stringResource(Res.string.manage_connected_tool_servers_and_approval),

@@ -67,6 +67,8 @@ class LiveMemoryEvalTest {
                 stale = c.strings("stale"),
             )
         }
+        val memorySearch = System.getenv("KIRA_LIVE_MEMORY_SEARCH") != "0"
+        var searchModel: String? = null
         val results = mutableListOf<CaseResult>()
         val retrieval = mutableListOf<Triple<JsonObject, Boolean, Boolean>>()
         // Per question: how the turn was routed, the planner's queries, the stored memory's status and the answer.
@@ -83,6 +85,12 @@ class LiveMemoryEvalTest {
                     val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope, memoryDebounceMillis = 1_000)
                     val rt = assertNotNull(controller.start())
                     if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) fail("the OpenAI account could not be added")
+                    // Settings → "Search memories by meaning" (T-R1-MEM-04), on unless KIRA_LIVE_MEMORY_SEARCH=0.
+                    if (memorySearch) {
+                        controller.setMemorySearchEnabled(true)
+                        withTimeoutOrNull(20_000) { while (rt.memorySearchRoute() == null) delay(100) } ?: fail("memory search did not turn on")
+                    }
+                    searchModel = rt.memorySearchRoute()?.modelId
                     fun spaceId(name: String) = SpaceId(rt.store.spaces.list().first { it.name == name }.id)
                     fun memories(space: SpaceId): List<MemoryItem> = listOf(MemoryStatus.ACTIVE, MemoryStatus.PENDING_CONFIRMATION, MemoryStatus.SUPERSEDED)
                         .flatMap { rt.store.memories.listVisible(space.value, true, it.wire) }.map { it.toDomain() }
@@ -129,11 +137,12 @@ class LiveMemoryEvalTest {
                     personas.forEach { finalState[it] = memories(spaceId(it)) }
 
                     // Retrieval: the raw question through the hybrid retriever (top 5), and the app's own answer.
+                    rt.syncMemoryEmbeddings()
                     for (q in data["retrieval"]!!.jsonArray.map { it.jsonObject }) {
                         val space = spaceId(q["space"]!!.jsonPrimitive.content)
                         val query = q["query"]!!.jsonPrimitive.content
                         val expect = q.strings("expect")
-                        val top5 = rt.hybridRetriever.retrieve(space, query, matchAnyTerm = true).take(5)
+                        val top5 = rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true).take(5)
                         val retrieved = top5.any { matches(it.item, expect) }
                         controller.selectSpace(q["space"]!!.jsonPrimitive.content)
                         controller.createNewChat()
@@ -165,6 +174,7 @@ class LiveMemoryEvalTest {
         }
 
         val report = report(model, cases.size, results, retrieval, retrievalDetail, isolationLeaks, finalState, failures)
+            .replaceFirst("\n\n|", "\n- Memory search by meaning: ${searchModel?.let { "on ($it)" } ?: "off (keywords only)"}.\n\n|")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))

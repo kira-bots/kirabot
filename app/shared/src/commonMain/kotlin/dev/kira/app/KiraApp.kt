@@ -420,6 +420,7 @@ fun KiraApp(
                                             onRestoreBackupFromFile = openBackupFile?.takeIf { controller != null }?.let { open ->
                                                 { passphrase -> controller?.restoreBackupFromFile(passphrase, open) }
                                             },
+                                            onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

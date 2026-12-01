@@ -32,6 +32,7 @@ import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.voice.PcmFrame
@@ -201,6 +202,9 @@ class KiraAppController(
 
     private var runtime: KiraRuntime? = null
 
+    /** The open runtime, for tests in this module that set up accounts without a provider round trip. */
+    internal val runtimeForTests: KiraRuntime? get() = runtime
+
     /** The space the pending attachments were stored in; they are only ever sent there. */
     private var pendingSpace: SpaceId? = null
     private val startMutex = Mutex()
@@ -304,8 +308,13 @@ class KiraAppController(
         runtime = rt
         rt.startup()
         rt.startOutbox(scope)
+        // Memories saved while memory search was off, or before an update, are embedded in the background.
+        scope.launch { rt.syncMemoryEmbeddings() }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
-            scope.launch { refreshAll() }
+            scope.launch {
+                refreshAll()
+                rt.syncMemoryEmbeddings()
+            }
         })
         val picker = ChatModelPicker(
             rt = rt,
@@ -1359,6 +1368,7 @@ class KiraAppController(
         scope.launch {
             rt.memoryService.confirm(memoryId)
             refreshAll()
+            rt.syncMemoryEmbeddings()
         }
     }
 
@@ -1637,6 +1647,24 @@ class KiraAppController(
         scope.launch {
             rt.notificationReconciler.reconcile()
             refreshAll()
+        }
+    }
+
+    /**
+     * Turns memory search by meaning on or off (T-R1-MEM-04). On, memories and memory searches are embedded by the
+     * provider Settings names ([memorySearchAccount]); off, its embedding route is removed and search is keyword-only.
+     */
+    fun setMemorySearchEnabled(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.routes.listCached().filter { it.role == ModelRole.EMBEDDINGS }.forEach { rt.routes.removeRoute(it.id) }
+            if (enabled) {
+                val account = memorySearchAccount(rt) ?: return@launch refreshAll()
+                val model = embeddingModelFor(account.dialect) ?: return@launch refreshAll()
+                rt.routes.addRoute(account.id, model, role = ModelRole.EMBEDDINGS)
+            }
+            refreshAll()
+            rt.syncMemoryEmbeddings()
         }
     }
 
@@ -1993,6 +2021,8 @@ class KiraAppController(
                     appLockEnabled = appLockEnabled,
                     appLockSupport = appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
+                    memorySearchOn = rt.memorySearchRoute() != null,
+                    memorySearchProvider = (rt.memorySearchRoute()?.let { rt.accounts.getCached(it.accountId) } ?: memorySearchAccount(rt))?.label,
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
                 ),
@@ -2032,3 +2062,20 @@ private fun withLiveText(messages: List<ChatMessageUi>, live: Map<String, String
             live[m.id]?.takeIf { m.stateLabel == MessageState.STREAMING.wire && it != m.text }?.let { m.copy(text = it) } ?: m
         }
     }
+
+/** The embedding model Kira uses for memory search on each provider that offers one (T-R1-MEM-04, catalog). */
+internal fun embeddingModelFor(dialect: Dialect): String? = when (dialect) {
+    Dialect.OPENAI_RESPONSES -> "text-embedding-3-small"
+    Dialect.GEMINI -> "gemini-embedding-001"
+    else -> null
+}
+
+/**
+ * The account memory search would use: the account of the chat model Kira picks when it can embed, else the first
+ * enabled account that can. Settings names it before the user turns memory search on.
+ */
+internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
+    val eligible = rt.accounts.listCached().filter { it.enabled && embeddingModelFor(it.dialect) != null }
+    val main = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value?.account
+    return eligible.firstOrNull { it.id == main?.id } ?: eligible.firstOrNull()
+}

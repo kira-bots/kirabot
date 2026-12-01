@@ -209,8 +209,9 @@ class BoundedPlannerFlowTest {
                 println(summary)
                 assertTrue(p(plain, 50) <= 150, "no-planner p50 > 150 ms. $summary")
                 assertTrue(p(planned, 50) <= 600, "planner p50 > 600 ms. $summary")
-                // A planner past its budget adds the budget and no more; a paused route adds nothing.
-                missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(plain, 95) + 100, "missed-budget turn took $it ms. $summary") }
+                // A planner past its budget adds the budget and no more to a turn that searches memory anyway;
+                // a paused route adds nothing.
+                missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(searched, 95) + 100, "missed-budget turn took $it ms. $summary") }
                 assertTrue(p(searched, 50) <= 150, "memory-search p50 > 150 ms. $summary")
                 assertTrue(p(paused, 50) <= 150, "paused-route p50 > 150 ms. $summary")
             }

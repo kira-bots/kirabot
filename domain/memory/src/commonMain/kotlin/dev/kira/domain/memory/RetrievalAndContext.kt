@@ -36,13 +36,15 @@ class HybridRetriever(
     ): List<RetrievedMemory> {
         val isolated = memoryService.isIsolated(spaceId)
         val ftsHits = store.memories.searchFts(spaceId.value, isolated, query, includeSuperseded, limit = 30, matchAnyTerm = matchAnyTerm)
-        val visibleIds = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
-            .mapTo(mutableSetOf()) { it.id }
+        // The visible rows are read once and reused below, instead of one store read per candidate (AT-ORCH-06).
+        val visible = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
+            .associateByTo(mutableMapOf()) { it.id }
             .apply {
                 if (includeSuperseded) {
-                    store.memories.listVisible(spaceId.value, isolated, MemoryStatus.SUPERSEDED.wire).forEach { add(it.id) }
+                    store.memories.listVisible(spaceId.value, isolated, MemoryStatus.SUPERSEDED.wire).forEach { put(it.id, it) }
                 }
             }
+        val visibleIds = visible.keys
 
         val vecHits = if (queryEmbedding != null) {
             vectorIndex.search("memory", queryEmbedding.first, queryEmbedding.second, allowedIds = visibleIds, limit = 30)
@@ -58,14 +60,15 @@ class HybridRetriever(
         val now = clock.nowMillis()
 
         val scored = candidateIds.mapNotNull { id ->
-            val item = store.memories.get(id)?.toDomain() ?: return@mapNotNull null
             val ftsRank = ftsRankById[id]
             val vecRank = vecRankById[id]
             val vecScore = vecScoreById[id]
 
-            // Relevance threshold (memory plan §5): vector cosine >= 0.35 OR FTS top 3
+            // Relevance threshold (memory plan §5): vector cosine >= 0.35 OR FTS top 3. Checked before the row is
+            // decoded, so a broad query does not decode thirty memories to keep three.
             val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || (ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK)
             if (!passesThreshold) return@mapNotNull null
+            val item = visible[id]?.toDomain() ?: return@mapNotNull null
 
             var rrf = 0.0
             if (ftsRank != null) rrf += 1.0 / (RRF_K + ftsRank)

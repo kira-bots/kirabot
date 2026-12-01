@@ -25,6 +25,7 @@ import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
@@ -80,6 +81,10 @@ class TurnRouterTest {
     }
 
     private fun plannerAnswer(json: String) = listOf(InferenceEvent.TextDelta(json), InferenceEvent.Completed(StopReason.END_TURN))
+
+    @Test fun thePlannerSchemaIsSentStrict() {
+        assertTrue(StrictJsonSchema.accepts(ContextPlanner.PLANNER_SCHEMA))
+    }
 
     @Test fun smallTalkRetrievesNothingCallsNoPlannerAndOffersTheBaseTools() = withPlanner(plannerAnswer("{}")) { planner, port ->
         val router = TurnRouter(planner = planner)

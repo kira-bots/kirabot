@@ -607,6 +607,13 @@ class AutomaticMemoryExtractor(
         /** Room for one slice's candidates; the bench's 20-turn window once filled 768 and lost every memory. */
         const val MAX_OUTPUT_TOKENS: Int = 2_048
 
+        // OpenAI's strict mode needs every property listed as required; optional ones are nullable instead. A
+        // schema strict mode rejects is sent non-strict, and the live bench then saw candidates missing required
+        // fields, which failed the slice twice and skipped the chat's memories.
+        private val nullableString = buildJsonObject {
+            put("type", JsonArray(listOf(JsonPrimitive("string"), JsonPrimitive("null"))))
+        }
+
         val EXTRACTION_SCHEMA = buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)
@@ -622,19 +629,21 @@ class AutomaticMemoryExtractor(
                             put("subject", buildJsonObject { put("type", "string") })
                             put("predicate", buildJsonObject { put("type", "string") })
                             put("value", buildJsonObject { put("type", "string") })
-                            put("displayText", buildJsonObject { put("type", "string") })
+                            put("displayText", nullableString)
                             put("quote", buildJsonObject { put("type", "string") })
                             put("language", buildJsonObject { put("type", "string") })
                             put("sensitivity", buildJsonObject { put("type", "string") })
                             put("confidence", buildJsonObject { put("type", "number") })
-                            put("targetMemoryId", buildJsonObject { put("type", "string") })
-                            put("reason", buildJsonObject { put("type", "string") })
+                            put("targetMemoryId", nullableString)
+                            put("reason", nullableString)
                         })
                         put(
                             "required",
                             JsonArray(
-                                listOf("op", "type", "subject", "predicate", "value", "quote", "sensitivity", "confidence")
-                                    .map(::JsonPrimitive),
+                                listOf(
+                                    "op", "type", "subject", "predicate", "value", "displayText", "quote", "language",
+                                    "sensitivity", "confidence", "targetMemoryId", "reason",
+                                ).map(::JsonPrimitive),
                             ),
                         )
                     })

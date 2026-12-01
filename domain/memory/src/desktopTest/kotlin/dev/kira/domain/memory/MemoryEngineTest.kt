@@ -22,6 +22,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
@@ -325,6 +326,11 @@ class MemoryEngineTest {
             store.close()
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun theExtractionSchemaIsSentStrict() {
+        // A schema OpenAI's strict mode rejects goes out non-strict, and the model may then omit required fields.
+        assertTrue(StrictJsonSchema.accepts(AutomaticMemoryExtractor.EXTRACTION_SCHEMA))
     }
 
     @Test fun anUnreadableExtractionIsAFailureNotAnEmptyResult() = runTest {

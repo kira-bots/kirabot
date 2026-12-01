@@ -184,6 +184,9 @@ class BoundedPlannerFlowTest {
                 repeat(3) { overhead("Write a short line about the sea, number $it") }
                 val plain = (1..20).map { overhead("Write a short line about autumn leaves, number $it") }
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(20).all { it.tier == RouteTier.DETERMINISTIC })
+                // Statements about the user search memory with T0's query and need no planner.
+                val searched = (1..10).map { overhead("My Lisbon trip notes about Alfama, entry $it, are useful to me.") }
+                assertTrue(rt.turnRouter.recentRoutes().takeLast(10).all { it.tier == RouteTier.DETERMINISTIC })
 
                 fixture.plannerDelayMs = 0
                 fixture.plan = FAST_PLAN
@@ -197,17 +200,19 @@ class BoundedPlannerFlowTest {
                 assertEquals(List(2) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
 
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
-                println(
+                val summary =
                     "AT-ORCH-06 Kira-added latency before the provider request (ms): " +
                         "no planner p50 ${p(plain, 50)} p95 ${p(plain, 95)} max ${plain.max()}; " +
+                        "memory search without planner p50 ${p(searched, 50)} p95 ${p(searched, 95)} max ${searched.max()}; " +
                         "planner answering at once p50 ${p(planned, 50)} p95 ${p(planned, 95)} max ${planned.max()}; " +
-                        "planner past its budget $missed; route paused after two misses p50 ${p(paused, 50)} max ${paused.max()}",
-                )
-                assertTrue(p(plain, 50) <= 150, "no-planner p50 ${p(plain, 50)} ms > 150 ms")
-                assertTrue(p(planned, 50) <= 600, "planner p50 ${p(planned, 50)} ms > 600 ms")
+                        "planner past its budget $missed; route paused after two misses $paused"
+                println(summary)
+                assertTrue(p(plain, 50) <= 150, "no-planner p50 > 150 ms. $summary")
+                assertTrue(p(planned, 50) <= 600, "planner p50 > 600 ms. $summary")
                 // A planner past its budget adds the budget and no more; a paused route adds nothing.
-                missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(plain, 95) + 100, "missed-budget turn took $it ms") }
-                assertTrue(p(paused, 50) <= 150, "paused-route p50 ${p(paused, 50)} ms > 150 ms")
+                missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(plain, 95) + 100, "missed-budget turn took $it ms. $summary") }
+                assertTrue(p(searched, 50) <= 150, "memory-search p50 > 150 ms. $summary")
+                assertTrue(p(paused, 50) <= 150, "paused-route p50 > 150 ms. $summary")
             }
         } finally {
             scope.cancel()

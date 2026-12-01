@@ -147,7 +147,7 @@ class TurnRouterTest {
         delayMillis = 5_000,
     ) { planner, port ->
         val router = TurnRouter(planner = planner)
-        val questions = (1..12).map { "Do I remember question number $it?" }
+        val questions = (1..11).map { "Do I remember question number $it?" }
         // Two misses in a row pause T1 on this route.
         questions.take(2).forEach { router.decide(space, chat, it) }
         assertEquals(2, port.calls)
@@ -168,7 +168,8 @@ class TurnRouterTest {
         assertEquals(RouteTier.PLANNED, router.recentRoutes().last().tier)
         assertEquals(listOf("diet", questions[10]), recovered.queries)
         assertFalse(recovered.contextLimited)
-        router.decide(space, chat, questions[11])
+        // A different topic (the topic cache would answer the same words again without T1).
+        router.decide(space, chat, "Did I tell you which tram line I take to work?")
         assertEquals(4, port.calls, "a success clears the misses")
     }
 

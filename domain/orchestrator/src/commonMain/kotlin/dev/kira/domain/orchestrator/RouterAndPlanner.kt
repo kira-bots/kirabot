@@ -17,8 +17,15 @@ import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -304,19 +311,32 @@ class ContextPlanner(
         var failureDetail: String? = null
         var stopReason: StopReason? = null
         var usage: TokenUsage? = null
-        val finished = withTimeoutOrNull(budgetMillis) {
-            port.stream(req).collect { ev ->
-                when (ev) {
-                    is InferenceEvent.TextDelta -> out.append(ev.text)
-                    is InferenceEvent.Failed -> failureDetail = ev.error.detail
-                    is InferenceEvent.Completed -> stopReason = ev.stopReason
-                    is InferenceEvent.Usage -> usage = ev.usage
-                    else -> Unit
+        // The call runs on the caller's dispatcher but in its own job: the turn waits for it only up to the budget,
+        // and a call past it is cancelled and finishes unwinding, and records its usage, without holding the turn.
+        val call = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
+            try {
+                port.stream(req).collect { ev ->
+                    when (ev) {
+                        is InferenceEvent.TextDelta -> out.append(ev.text)
+                        is InferenceEvent.Failed -> failureDetail = ev.error.detail
+                        is InferenceEvent.Completed -> stopReason = ev.stopReason
+                        is InferenceEvent.Usage -> usage = ev.usage
+                        else -> Unit
+                    }
                 }
+            } finally {
+                // A cancelled call was still sent; without a usage event the ledger marks it estimated.
+                withContext(NonCancellable) { usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId)) }
             }
-        } != null
-        // A cancelled call was still sent; without a usage event the ledger marks it estimated.
-        usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId))
+        }
+        // The turn waits for the budget and no longer: cancelling does not wait for the HTTP call to unwind.
+        val finished = try {
+            withTimeoutOrNull(budgetMillis) { call.await() } != null
+        } catch (cancelled: CancellationException) {
+            call.cancel()
+            throw cancelled
+        }
+        if (!finished) call.cancel()
         speedLock.withLock {
             val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
             if (finished) {

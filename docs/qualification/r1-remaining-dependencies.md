@@ -1,4 +1,4 @@
-Owner: Sol 6.2 (lead) · Date: 2026-11-30 (Africa/Cairo) · Status: Living checklist for closing R1 qualification
+Owner: Sol 6.2 (lead) · Date: 2026-11-30, updated 2026-12-01 (Africa/Cairo) · Status: Living checklist for closing R1 qualification
 
 # R1 qualification: what is left and what the owner must provide
 
@@ -91,6 +91,8 @@ Hardware needed:
 **Device farms.** Firebase Test Lab or AWS Device Farm can drive real phones from Actions with a service-account secret. That helps only the Android reminder row. It cannot help the acoustic, Bluetooth, telephony, biometric or App Link rows, so it is optional.
 
 ## 5. Blocked by product gaps (to be built before testing)
+
+**Update 2026-12-01:** every gap in this table is now closed: #56 by PR #62, #58 by PR #63, #61 by PR #65, #55 by PR #66, and the `modelSelection` half of #60 by PR #80. The device rows in §4 that waited on them can now run. Saving to a user-chosen file is still open.
 
 | Gap | Issue | Blocks |
 | --- | --- | --- |

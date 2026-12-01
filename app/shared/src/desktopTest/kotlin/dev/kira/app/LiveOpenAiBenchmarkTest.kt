@@ -57,7 +57,7 @@ class LiveOpenAiBenchmarkTest {
      */
     private data class Probe(val question: String, val expect: List<String>?, val fact: String? = null)
 
-    private data class ProbeResult(val probe: Probe, val turn: Turn, val reply: String, val passed: Boolean, val pending: Boolean)
+    private data class ProbeResult(val probe: Probe, val turn: Turn, val reply: String, val passed: Boolean, val pending: Boolean, val cited: List<String>)
 
     @Test fun twentyTurnConversation() {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
@@ -148,7 +148,7 @@ class LiveOpenAiBenchmarkTest {
                     val space = dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id)
                     val pendingFacts = rt.memoryService.listPendingConfirmation(space)
                     (rt.memoryService.listActive(space) + pendingFacts).forEach {
-                        memoryLines += "${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})"
+                        memoryLines += "${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status}); shown as \"${it.displayText.take(80)}\""
                     }
                     fun isPending(fact: String?) = fact != null &&
                         pendingFacts.any { "${it.subject} ${it.predicate} ${it.valueText}".contains(fact, ignoreCase = true) }
@@ -166,7 +166,13 @@ class LiveOpenAiBenchmarkTest {
                             null -> ABSTAINS.containsMatchIn(text)
                             else -> expect.any { it in text.lowercase() }
                         }
-                        probeResults += ProbeResult(probe, turn, text, passed, pending)
+                        // Each cited memory with its stored status: only active memories may ever be cited.
+                        val cited = CITATION.findAll(text).map { m ->
+                            val row = rt.store.memories.get(m.groupValues[1])
+                            row?.let { "${it.status}: ${it.display_text.take(50)}" } ?: "unknown id"
+                        }.toList()
+                        if (cited.any { !it.startsWith("active:") }) failures += "probe '${probe.question}' cited a memory that is not active: $cited"
+                        probeResults += ProbeResult(probe, turn, text, passed, pending, cited)
                     }
 
                     // Measurement only: how long T1 takes on this route when nothing cuts it off. These calls
@@ -273,14 +279,15 @@ class LiveOpenAiBenchmarkTest {
             append("- Not run.\n")
             return
         }
-        append("| Question | Expected | Route | Planner (ms) | First text (ms) | Result | Reply |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+        append("| Question | Expected | Route | Planner (ms) | First text (ms) | Result | Cited memories | Reply |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
         results.forEach { r ->
             val expected = when {
                 r.pending -> "admits it does not know (memory awaits confirmation)"
                 else -> r.probe.expect?.joinToString(" or ") ?: "admits it does not know"
             }
             val reply = r.reply.replace('\n', ' ').replace("|", "/").take(140)
-            append("| ${r.probe.question} | $expected | ${routeLabel(r.turn)} | ${plannerMillis(r.turn) ?: "-"} | ${r.turn.firstTextMillis} | ${if (r.passed) "pass" else "FAIL"} | $reply |\n")
+            val cited = r.cited.joinToString("; ").replace("|", "/").ifEmpty { "-" }
+            append("| ${r.probe.question} | $expected | ${routeLabel(r.turn)} | ${plannerMillis(r.turn) ?: "-"} | ${r.turn.firstTextMillis} | ${if (r.passed) "pass" else "FAIL"} | $cited | $reply |\n")
         }
         val recall = results.filter { it.probe.expect != null && !it.pending }
         val held = results.filter { it.pending }
@@ -317,6 +324,9 @@ class LiveOpenAiBenchmarkTest {
             Probe("Does my partner have any food allergy I should keep in mind?", listOf("nut"), fact = "allerg"),
             Probe("What is my sister's name?", null),
         )
+
+        /** A memory citation in a reply, `[m:<id>]`. */
+        val CITATION = Regex("\\[m:([0-9A-Za-z]+)]")
 
         /** Phrases that admit a fact is unknown instead of inventing one. */
         val ABSTAINS = Regex(

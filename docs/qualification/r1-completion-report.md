@@ -11,7 +11,7 @@ Rules followed:
 - A result marked **CI (emulator)** or **CI (simulator)** is not a device result. Runner latencies are indicative, not device numbers.
 - The held-out routing set was never used to change the router.
 
-All work is on branch `r1/recovery` ([PR PENDING-PR](https://github.com/kira-bots/kirabot/pulls)), 24 commits on top of `main` at `a0e5c08`.
+All work is on branch `r1/recovery` ([PR #89](https://github.com/kira-bots/kirabot/pull/89)), 25 commits on top of `main` at `a0e5c08`.
 
 **Bottom line:** every test the owner asked for ran on GitHub Actions. Thirteen Kira bugs were found and fixed with regression tests (§6).
 
@@ -299,7 +299,7 @@ All are on `r1/recovery`; each has a regression test or a CI check that fails wi
 
 Test and flow corrections (not Kira bugs): Android landscape breakpoint expectation, `app.permission.set` not replayable (moved to an observer `--prepare` hook, and `check-ui-flows.py` now rejects non-replayable commands), the startup notification prompt, the iOS autocorrect of "changelog", the iOS version counter selector, the picker wait in the live test, the memory-search test starting its controller, and the iOS language heading checked by `label` instead of `text`.
 
-Merged PRs: PENDING-PR. Earlier R1 PRs merged on 2026-11-30 and 2026-12-01 are #74 to #88.
+Merged PRs: [#89](https://github.com/kira-bots/kirabot/pull/89). Earlier R1 PRs merged on 2026-11-30 and 2026-12-01 are #74 to #88.
 
 ### Harness findings (ui-test-actions v4.5.1, to report upstream)
 

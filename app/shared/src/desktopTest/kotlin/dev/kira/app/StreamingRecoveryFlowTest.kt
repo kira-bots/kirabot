@@ -12,7 +12,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -141,8 +140,8 @@ class StreamingRecoveryFlowTest {
         fixture.mode = Mode.HOLD
         controller.sendMessageAsync("Write the release notes")
         awaitFirstChunk()
-        controller.ui.first { it.chat.streaming }
-        delay(300) // let the client read the chunk the fixture flushed
+        // Stop once the chat shows what arrived, long before the store's 1.5 s checkpoint would have it.
+        controller.ui.first { ui -> ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Partial answer" }
         controller.stopActiveTurn()
         val stopped = controller.ui.first { !it.chat.streaming && it.chat.messages.any { m -> !m.isUser } }
         val partial = assertNotNull(stopped.chat.messages.lastOrNull { !it.isUser })

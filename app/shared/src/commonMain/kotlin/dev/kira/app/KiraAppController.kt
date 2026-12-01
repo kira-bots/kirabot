@@ -344,6 +344,18 @@ class KiraAppController(
         scope.launch {
             rt.store.changes.collect { refreshAll() }
         }
+        // Streamed text reaches the store only at its durability checkpoints; the chat shows it as it arrives.
+        scope.launch {
+            rt.conversationEngine.liveReplies.collect { live ->
+                if (live.isEmpty()) return@collect
+                _ui.update { ui ->
+                    val messages = ui.chat.messages.map { m ->
+                        live[m.id]?.takeIf { m.stateLabel == MessageState.STREAMING.wire && it != m.text }?.let { m.copy(text = it) } ?: m
+                    }
+                    if (messages == ui.chat.messages) ui else ui.copy(chat = ui.chat.copy(messages = messages))
+                }
+            }
+        }
         observeLock(lock)
         return rt
     }
@@ -1790,6 +1802,8 @@ class KiraAppController(
         if (!conversationSelection.compareAndSet(requested, resolved)) return
 
         val msgUis = if (cid != null) {
+            // Read before the store: a reply that left the live map has its final text in the store by then.
+            val live = rt.conversationEngine.liveReplies.value
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
             val attachmentBytes = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
             val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
@@ -1806,7 +1820,7 @@ class KiraAppController(
                     isUser = m.role.wire == "user",
                     routeLabel = answered?.label,
                     routeRemoved = answered?.removed == true,
-                    text = m.text,
+                    text = live[m.id.value]?.takeIf { m.state == MessageState.STREAMING } ?: m.text,
                     stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
                     attachments = attachments,

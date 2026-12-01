@@ -75,3 +75,16 @@ kotlin {
 tasks.matching { it.name == "compileIosMainKotlinMetadata" }.configureEach {
     onlyIf { System.getProperty("os.name").startsWith("Mac") }
 }
+
+// AT-ORCH-06's latency gate times Kira's own work in milliseconds. `build` runs many test workers at once, so the gate
+// runs only as its own pr.yml step on an otherwise idle runner, with -Pkira.latencyGate; there it is the only test.
+val latencyGate = providers.gradleProperty("kira.latencyGate").isPresent
+tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    filter {
+        if (latencyGate) {
+            includeTestsMatching("dev.kira.app.OrchestrationOverheadTest")
+        } else {
+            excludeTestsMatching("dev.kira.app.OrchestrationOverheadTest")
+        }
+    }
+}

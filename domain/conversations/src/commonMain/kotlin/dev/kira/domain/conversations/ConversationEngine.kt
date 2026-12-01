@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -257,6 +258,15 @@ class ConversationEngine(
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
     private val _streamingChats = MutableStateFlow<Set<ChatId>>(emptySet())
     val streamingChats: StateFlow<Set<ChatId>> = _streamingChats.asStateFlow()
+
+    private val _liveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * The text of each reply still streaming, by assistant message id, as it arrives (T-R1-CORE-03: UI-observed token
+     * latency ≤ 50 ms after provider bytes arrive). The store holds the same text only at its 1.5 s durability
+     * checkpoints. A reply leaves this map once the store holds its final text.
+     */
+    val liveReplies: StateFlow<Map<String, String>> = _liveReplies.asStateFlow()
 
     private class ActiveTurn(val assistantMessageId: MessageId, val job: Job)
 
@@ -669,6 +679,8 @@ class ConversationEngine(
                     when (event) {
                         is InferenceEvent.TextDelta -> {
                             textBuf.append(event.text)
+                            val live = textBuf.toString()
+                            _liveReplies.update { it + (assistantId.value to live) }
                             if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
                                 flushParts()
                             }
@@ -736,6 +748,8 @@ class ConversationEngine(
                     }
                 }
             } finally {
+                // After the terminal write above, so the reply's text never goes back to an older checkpoint.
+                _liveReplies.update { it - assistantId.value }
                 activeLock.withLock {
                     if (activeTurns[chatId]?.assistantMessageId == assistantId) {
                         activeTurns.remove(chatId)

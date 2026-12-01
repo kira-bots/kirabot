@@ -542,9 +542,10 @@ class AutomaticMemoryExtractor(
         }
         // A reply cut off at the limit still keeps every candidate written in full; an unreadable reply
         // is a failure (retried once by the caller), never a silent "nothing to remember".
-        val candidates = runCatching { json.decodeFromString<ExtractionEnvelope>(text).candidates }.getOrNull()
+        val parsed = runCatching { json.decodeFromString<ExtractionEnvelope>(text).candidates }
+        val candidates = parsed.getOrNull()
             ?: completeCandidates(text).takeIf { it.isNotEmpty() }
-            ?: return Outcome.Failure(KiraError.Unknown(if (cutOff) "memory extraction was cut off at its output limit" else "memory extraction reply was not valid JSON"))
+            ?: return Outcome.Failure(KiraError.Unknown(unreadableReason(cutOff, parsed.exceptionOrNull())))
         val applied = processor.processCandidates(
             spaceId = spaceId,
             userTurns = cleanTurns,
@@ -553,6 +554,13 @@ class AutomaticMemoryExtractor(
             extractedByRoute = route.route.id.value,
         )
         return Outcome.Success(applied)
+    }
+
+    /** Why a reply could not be read, without any of its text: the decoder's message stops before the input it quotes. */
+    private fun unreadableReason(cutOff: Boolean, error: Throwable?): String {
+        val what = if (cutOff) "memory extraction was cut off at its output limit" else "memory extraction reply was not valid JSON"
+        val why = error?.let { (it.message ?: it::class.simpleName).orEmpty().substringBefore("JSON input").trim().take(160) }
+        return if (why.isNullOrEmpty()) what else "$what: $why"
     }
 
     /** The candidates written in full before [text] was cut off, read with the same lenient decoder. */

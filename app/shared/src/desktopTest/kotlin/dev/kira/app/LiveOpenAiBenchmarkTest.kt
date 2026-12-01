@@ -70,6 +70,7 @@ class LiveOpenAiBenchmarkTest {
         val turns = mutableListOf<Turn>()
         var rows = emptyList<Usage_record>()
         val memoryLines = mutableListOf<String>()
+        var extractionNote: String? = null
         val probeResults = mutableListOf<ProbeResult>()
         val unbounded = mutableListOf<Pair<Long, Boolean>>()
         runBlocking {
@@ -148,6 +149,10 @@ class LiveOpenAiBenchmarkTest {
                         PostTurnMemoryExtraction.RETRY_MILLIS + 120_000
                     while (!extractionDone() && System.currentTimeMillis() < deadline) delay(1_000)
                     if (!extractionDone()) failures += "memory extraction did not finish reading the chat before the probes"
+                    val (extractionFailure, skippedChat) = controller.memoryExtractionProblems
+                    extractionNote = extractionFailure
+                    // Reaching the last message also happens when both attempts failed and the window was skipped.
+                    if (skippedChat == benchChat.value) failures += "memory extraction failed twice and skipped the chat: $extractionFailure"
                     rows = rt.store.usage.listSince(benchStart)
                     val space = dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id)
                     val pendingFacts = rt.memoryService.listPendingConfirmation(space)
@@ -200,6 +205,7 @@ class LiveOpenAiBenchmarkTest {
 
         if (turns.isNotEmpty()) report.appendResults(turns, rows, turns.last().endedAt, failures)
         report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memoryLines.size}\n")
+        extractionNote?.let { report.append("- Last extraction failure (a retry may have succeeded): $it\n") }
         memoryLines.forEach { report.append("  - $it\n") }
         report.appendProbes(probeResults)
         if (unbounded.isNotEmpty()) {

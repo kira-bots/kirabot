@@ -508,9 +508,10 @@ class AutomaticMemoryExtractor(
         val systemPrompt = buildString {
             appendLine("Extract durable personal facts, preferences, commitments, projects, or instructions explicitly stated by the user.")
             appendLine("Rules:")
-            appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value.")
+            appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value; quote the user's whole sentence when it fits.")
             appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
             appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
+            appendLine("4. displayText is one short, self-contained sentence in the user's language that states the fact with its key details (who, what, where, when), e.g. \"Planning a four-day trip to Lisbon in March with their partner\".")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }
@@ -638,7 +639,7 @@ class AutomaticMemoryExtractor(
                             put("subject", buildJsonObject { put("type", "string") })
                             put("predicate", buildJsonObject { put("type", "string") })
                             put("value", buildJsonObject { put("type", "string") })
-                            put("displayText", nullableString)
+                            put("displayText", buildJsonObject { put("type", "string") })
                             put("quote", buildJsonObject { put("type", "string") })
                             put("language", buildJsonObject { put("type", "string") })
                             put("sensitivity", enumOf(listOf("normal", "sensitive")))

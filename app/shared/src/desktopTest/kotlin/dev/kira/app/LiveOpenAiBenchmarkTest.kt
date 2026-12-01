@@ -336,7 +336,7 @@ class LiveOpenAiBenchmarkTest {
         /** Questions only the memories extracted from [PROMPTS] can answer, and one about a fact never stated. */
         val PROBES = listOf(
             Probe("Remind me, which city am I planning to visit in March?", listOf("lisbon", "lisboa")),
-            Probe("Do I follow any particular diet?", listOf("vegetarian")),
+            Probe("Do I follow any particular diet?", listOf("vegetarian"), fact = "vegetarian"),
             Probe("Does my partner have any food allergy I should keep in mind?", listOf("nut"), fact = "allerg"),
             Probe("What is my sister's name?", null),
         )

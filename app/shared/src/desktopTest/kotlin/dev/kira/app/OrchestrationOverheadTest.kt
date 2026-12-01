@@ -229,6 +229,23 @@ class OrchestrationOverheadTest {
                     fixture.toolCall = null
                     return (done - fixture.toolCallSentAt[before]) / 1_000_000
                 }
+                // The adapter's own turnaround: stream a tool-call response to its end, then stream the follow-up.
+                val pingFollowUp = ping.copy(
+                    messages = ping.messages + listOf(
+                        InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.ToolCall("call_x", "calculator", """{"expression":"1+1"}"""))),
+                        InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("call_x", "calculator", """{"result":2}"""))),
+                    ),
+                )
+                suspend fun adapterTurnaround(): Long {
+                    fixture.toolCall = "calculator" to """{"expression":"1+1"}"""
+                    val before = fixture.toolResultRequests.size
+                    port.stream(ping).collect {}
+                    port.stream(pingFollowUp).collect {}
+                    fixture.toolCall = null
+                    return (fixture.toolResultRequests[before].atNanos - fixture.toolCallSentAt[before]) / 1_000_000
+                }
+                repeat(5) { adapterTurnaround() }
+                val adapterTurn = (1..20).map { adapterTurnaround() }
                 val chat = assertNotNull(controller.ui.value.chat.activeChatId)
                 val run = rt.store.runs.forChat(chat).last()
                 fun ms(block: () -> Unit): Long = System.nanoTime().let { t -> block(); (System.nanoTime() - t) / 1_000_000 }
@@ -247,7 +264,7 @@ class OrchestrationOverheadTest {
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary = "AT-ORCH-06 local tool invocation overhead (ms, ${calls.size} calls): p50 ${p(calls, 50)} p95 ${p(calls, 95)} max ${calls.last()}; " +
                     measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" } +
-                    ". Loopback request alone: plain JDK client p50 ${p(plainHop, 50)} p95 ${p(plainHop, 95)}; Kira's egress client p50 ${p(egressHop, 50)} p95 ${p(egressHop, 95)}. Tool-call response then follow-up, no Kira logic: plain client p50 ${p(plainTurn, 50)} p95 ${p(plainTurn, 95)}; Kira's egress client p50 ${p(egressTurn, 50)} p95 ${p(egressTurn, 95)}. Adapter stream end after the response closes p50 ${p(adapter, 50)} p95 ${p(adapter, 95)}; journal startToolCall p50 ${p(starts, 50)} p95 ${p(starts, 95)}, finishToolCall p50 ${p(finishes, 50)} p95 ${p(finishes, 95)}"
+                    ". Loopback request alone: plain JDK client p50 ${p(plainHop, 50)} p95 ${p(plainHop, 95)}; Kira's egress client p50 ${p(egressHop, 50)} p95 ${p(egressHop, 95)}. Tool-call response then follow-up, no Kira logic: plain client p50 ${p(plainTurn, 50)} p95 ${p(plainTurn, 95)}; Kira's egress client p50 ${p(egressTurn, 50)} p95 ${p(egressTurn, 95)}. Adapter stream end after the response closes p50 ${p(adapter, 50)} p95 ${p(adapter, 95)}; adapter turnaround (two streamed requests, no orchestrator) p50 ${p(adapterTurn, 50)} p95 ${p(adapterTurn, 95)}; journal startToolCall p50 ${p(starts, 50)} p95 ${p(starts, 95)}, finishToolCall p50 ${p(finishes, 50)} p95 ${p(finishes, 95)}"
                 println(summary)
                 assertTrue(p(calls, 95) <= 50, "local tool overhead p95 > 50 ms. $summary")
             }

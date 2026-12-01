@@ -12,6 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fixture_faults
+import fixture_reminders
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -32,6 +33,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         request = json.loads(self.rfile.read(length))
         fault, attempt = fixture_faults.classify(request)
+        reminder, phase = fixture_reminders.classify(request)
+        if reminder and request.get("model") == "kira-ui-fixture" and request.get("stream"):
+            self.request_json = request
+            fields = fixture_reminders.serve(self, "kira-ui-fixture", reminder, phase, self.write_chunk)
+            log_request(request, extra=fields)
+            return
         log_request(request, fault, attempt)
         if request.get("model") != "kira-ui-fixture" or not request.get("stream"):
             self.send_error(400)
@@ -68,7 +75,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 LOG_LOCK = threading.Lock()
 
 
-def log_request(request, fault=None, attempt=0):
+def log_request(request, fault=None, attempt=0, extra=None):
     path = os.environ.get("KIRA_FIXTURE_LOG")
     if not path:
         return
@@ -80,6 +87,7 @@ def log_request(request, fault=None, attempt=0):
         "fault": fault,
         "attempt": attempt,
         "at": time.time(),
+        **(extra or {}),
     }
     with LOG_LOCK, open(path, "a", encoding="utf-8") as log:
         log.write(json.dumps(row, ensure_ascii=False) + "\n")

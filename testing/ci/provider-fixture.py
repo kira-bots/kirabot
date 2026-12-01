@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fixture_faults
+import fixture_reminders
 
 PORT = int(os.environ.get("KIRA_FIXTURE_PORT", "8766"))
 LOG = os.environ.get("KIRA_FIXTURE_LOG")
@@ -109,6 +110,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
         planner = bool(request.get("response_format"))
         stream = bool(request.get("stream"))
         fault, attempt = fixture_faults.classify(request) if stream else (None, 0)
+        reminder, phase = fixture_reminders.classify(request) if stream else (None, None)
+        if reminder and model in CHAT_MODELS:
+            self.request_json = request
+            fields = fixture_reminders.serve(self, model, reminder, phase, lambda text, finish_reason=None: self.write_chunk(model, text, finish_reason))
+            self.log_row({"kind": "chat", "model": model, "stream": stream, "planner": planner, **fields})
+            return
         self.log_row({"kind": "chat", "model": model, "stream": stream, "planner": planner, "attachment": attachment,
                       "voice": voice, "audio": audio, "fault": fault, "attempt": attempt})
         if model not in CHAT_MODELS:

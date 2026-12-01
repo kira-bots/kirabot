@@ -1,0 +1,411 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Set the system text size to 200%, the largest Android offers.",
+      "action": {
+        "command": "device.configure",
+        "params": {
+          "font_scale": 2.0
+        }
+      }
+    },
+    {
+      "summary": "Restart Kira so it starts at 200% text.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "At 200% the composer is still on screen and reachable.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The bottom navigation still fits: Inbox is visible.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.inbox",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the language choice into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.1"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Choose Arabic: the whole app switches without a restart.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.1",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "اللغة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart in Arabic at 200% text: the choice is kept.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Type Arabic in the right-to-left composer with the device keyboard path.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "مرحبا كيرا",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Clear the draft.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Turn the phone to landscape (about 914 dp wide): Kira switches to the expanded layout with the sidebar.",
+      "action": {
+        "command": "device.orientation",
+        "params": {
+          "orientation": "landscape",
+          "wait_settled_ms": 3000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "sidebar.new-chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The floating bar gives way to the sidebar.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.floating-bar"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The sidebar navigation works in Arabic at 200%: open the Inbox.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Back to portrait: the floating bar returns.",
+      "action": {
+        "command": "device.orientation",
+        "params": {
+          "orientation": "portrait",
+          "wait_settled_ms": 3000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.floating-bar"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Back to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the language choice into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.0"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Choose English: the whole app switches without a restart.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.0",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Language"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restore the system text size.",
+      "action": {
+        "command": "device.configure",
+        "params": {
+          "font_scale": 1.0
+        }
+      }
+    },
+    {
+      "summary": "Restart at the normal size in English.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

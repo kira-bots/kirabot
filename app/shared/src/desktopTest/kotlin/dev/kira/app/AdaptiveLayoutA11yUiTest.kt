@@ -1,5 +1,7 @@
 package dev.kira.app
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
@@ -55,10 +58,16 @@ class AdaptiveLayoutA11yUiTest {
         return App(isolatedKira(testPlatform(directory, InMemorySecretStore())).koin)
     }
 
-    private fun shell(width: Width, language: KiraLanguage, block: DesktopComposeUiTest.(App) -> Unit) =
+    /** [fontScale] 2 is the platform's largest text setting (200%), as a user who needs large text sets it. */
+    private fun shell(width: Width, language: KiraLanguage, fontScale: Float = 1f, block: DesktopComposeUiTest.(App) -> Unit) =
         runDesktopComposeUiTest(width = width.dp, height = 900) {
             val app = app()
-            setContent { KiraApp(controller = app.controller, seedPopulated = true) }
+            setContent {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
+                    KiraApp(controller = app.controller, seedPopulated = true)
+                }
+            }
             waitUntil(timeoutMillis = 20_000) { app.controller.ui.value.ready }
             // Seeding sets the voice captions last; audit the populated screens, not a half-seeded one.
             waitUntil(timeoutMillis = 30_000) { app.controller.ui.value.voice.captionsText.isNotEmpty() }
@@ -119,7 +128,13 @@ class AdaptiveLayoutA11yUiTest {
     @Test fun desktopEnglish() = audit(Width.DESKTOP, KiraLanguage.EN)
     @Test fun desktopArabic() = audit(Width.DESKTOP, KiraLanguage.AR)
 
-    private fun audit(width: Width, language: KiraLanguage) = shell(width, language) {
+    // 200% text (AT-UI-02): the same audit with the largest system font scale.
+
+    @Test fun phoneEnglishLargeText() = audit(Width.PHONE, KiraLanguage.EN, fontScale = 2f)
+    @Test fun phoneArabicLargeText() = audit(Width.PHONE, KiraLanguage.AR, fontScale = 2f)
+    @Test fun tabletArabicLargeText() = audit(Width.TABLET, KiraLanguage.AR, fontScale = 2f)
+
+    private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {
         val problems = mutableListOf<String>()
         problems += auditScreen("chat")
         for (destination in listOf("memory", "machines", "inbox")) {
@@ -131,7 +146,7 @@ class AdaptiveLayoutA11yUiTest {
         onNodeWithTag("nav.settings").performClick()
         waitForIdle()
         problems += auditScreen("settings")
-        if (problems.isNotEmpty()) fail("${width.name} ${language.name}: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
     }
 
     /** Labels, target sizes and overflow for every clickable control on the current screen. */

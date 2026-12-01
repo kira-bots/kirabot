@@ -154,7 +154,7 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml testing/ui-workflows/android/reminders.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@fc1ecef36c8e8c7cecb8565d7ec63bdc87e4ed55 # v4.5.1
         with:
@@ -166,8 +166,14 @@ jobs:
           duration-minutes: "32"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          # reminders.yaml turns notifications off and accepts Kira's own prompt for them.
+          app-environment: '{"dev.kira.app.uitest":["notifications"]}'
+          # Notifications are allowed up front so the seeded workflows never meet the permission prompt, and exact
+          # alarms are allowed as a user does under "Alarms & reminders" (without it Android delivers them inexactly).
           launch: |
             adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell appops set dev.kira.app.uitest SCHEDULE_EXACT_ALARM allow
             adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
@@ -185,6 +191,10 @@ jobs:
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
+      - name: Check the reminders fire with Kira killed, in Doze and after a reboot, and open the Inbox
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        timeout-minutes: 15
+        run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |

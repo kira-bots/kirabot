@@ -211,6 +211,38 @@ class OrchestratorAndRouterTest {
         assertTrue(!chitchat.needsPlanner)
     }
 
+    /** Routing eval findings (AT-ORCH-02): memory words that the turn uses for something else do not search memory. */
+    @Test fun memoryWordsUsedForAnotherPurposeDoNotSearchMemory() {
+        fun plan(text: String, entities: Set<String> = emptySet()) =
+            assertIs<T0Decision.ProceedToModel>(DeterministicRouter.route(text, entities)).heuristicPlan
+        fun memory(text: String, entities: Set<String> = emptySet()) = plan(text, entities).retrieveMemory
+
+        // Requests that only look personal.
+        assertFalse(memory("Remind me to call the bank tomorrow at 10am."))
+        assertFalse(memory("فكرني بكره الساعة 10 الصبح اتصل بالبنك"))
+        assertFalse(memory("Remember that I'm allergic to shellfish."))
+        assertFalse(memory("Show me my notes."))
+        assertFalse(memory("Is any agent waiting for my approval?"))
+        assertFalse(memory("How do I boil an egg so the yolk stays soft?"))
+        val meetings = plan("Do I have any meetings this afternoon?")
+        assertFalse(meetings.retrieveMemory)
+        assertTrue(meetings.enableCalendar)
+        val free = plan("انا فاضي يوم الخميس؟")
+        assertFalse(free.retrieveMemory)
+        assertTrue(free.enableCalendar, "a weekday or 'free' is a calendar question")
+
+        // Still personal: recall questions, statements, named people, and Arabic "my" suffixes.
+        val recall = DeterministicRouter.route("Remind me, what did I book in Alfama?")
+        assertIs<T0Decision.ProceedToModel>(recall)
+        assertTrue(recall.heuristicPlan.retrieveMemory && recall.needsPlanner)
+        assertTrue(memory("Remember that Laila just moved to Giza.", setOf("Laila")), "a known person is still looked up")
+        assertTrue(memory("My partner has a mild nut allergy, so keep that in mind."))
+        assertTrue(memory("Am I allergic to any medicine?"))
+        assertTrue(memory("اسم اختي ايه؟"))
+        assertTrue(memory("انا بشتغل ايه؟"))
+        assertFalse(memory("اكتب لي قصيدة عن الامية"), "Arabic \"my\" forms match whole words only")
+    }
+
     @Test fun untrustedToolOutputCannotBreakOutOfWrapperAndRunStaysTainted() = runTest {
         val dir = Files.createTempDirectory("kira-orch-wrap-test").toFile()
         val secrets = InMemorySecretStore()

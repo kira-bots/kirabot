@@ -63,9 +63,39 @@ object DeterministicRouter {
     private val MATH_ONLY = Regex("""^\s*[-+]?[\d.]+(\s*[-+*/^%]\s*[-+]?[\d.()]+\s*)+$""")
     private val MEMORY_SIGNALS = listOf(
         "my ", "i prefer", "i like", "i told you", "remember", "remind me", "what do i", "who is my",
-        "do i ", "did i ", "have i ",
+        "do i ", "did i ", "have i ", " am i ",
         "عندي", "افضل", "احب", "تتذكر", "قلت لك", "قلتلي", "مفضل", "فكرني", "ذكرني",
     )
+
+    /**
+     * Arabic says "my" with a suffix: the people, places and things a user most often asks about. Matched as whole
+     * words, since short forms like "امي" also occur inside other words.
+     */
+    private val ARABIC_MY_WORDS = setOf(
+        "اختي", "اخويا", "اخوي", "امي", "ابويا", "ابوي", "مراتي", "زوجتي", "جوزي", "زوجي", "ابني", "بنتي",
+        "صاحبي", "صاحبتي", "مديري", "دكتوري", "عربيتي", "سيارتي", "شغلي", "بيتي", "ميلادي",
+    )
+    private val WORD_SPLIT = Regex("""[\s\p{Punct}؟،]+""")
+
+    /**
+     * "my" in front of something Kira itself holds (notes, calendar, reminders, T3 agents and threads, reviews) is
+     * answered by that thing's tool, not by stored memories.
+     */
+    private val MY_APP_OBJECT = Regex(
+        """\bmy (next |first |last |upcoming |coding )?(notes?|lists?|checklists?|calendar|schedule|meetings?|appointments?|events?|reminders?|agents?|approval|review|threads?|machines?|t3)\b""",
+    )
+
+    /** Asking for a reminder ("remind me to …", "فكرني بكره …") is a request, not a recall question. */
+    private val REMINDER_REQUEST = Regex(
+        """\b(remind me (to|in|at|on|tomorrow|tonight|every|about)\b|set (a |an )?reminder|ping me\b)|(فكرني|ذكرني).*(بكره|الساعه|بعد|يوم|النهارده|كل)|حط تذكير""",
+    )
+    private val REMINDER_WORDS = setOf("remind me", "فكرني", "ذكرني")
+
+    /** An explicit request to save something is handled by `memory_save`; the words alone do not need a search. */
+    private val SAVE_REQUEST = Regex("""^(please |can you |could you )?(remember|keep in mind|save (this|that) to memory|note to memory|افتكر|احفظ في الذاكره)""")
+
+    /** First-person questions that a calendar answers when the turn is about the calendar ("do I have a meeting"). */
+    private val SELF_QUESTION_WORDS = setOf("do i ", " am i ", "انا ")
     private val QUESTION_STARTS = listOf(
         "what", "which", "who", "whom", "whose", "when", "where", "why", "how", "do ", "does ", "did ", "is ",
         "are ", "can ", "could ", "remind me", "tell me",
@@ -78,8 +108,10 @@ object DeterministicRouter {
     private val T3_SIGNALS = listOf("t3", "agent", "thread", "machine", "pr ", "worktree", "الجهاز", "وكيل")
     private val CALENDAR_SIGNALS = listOf(
         "calendar", "schedule", "meeting", "appointment", "event", "today", "tomorrow", "this week", "next week",
-        "am i free", "am i busy",
-        "تقويم", "اجتماع", "مواعيد", "موعد", "النهارده", "بكره", "الاسبوع",
+        "am i free", "am i busy", "booked",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "تقويم", "اجتماع", "مواعيد", "موعد", "النهارده", "بكره", "الاسبوع", "فاضي", "مشغول",
+        "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
 
     fun route(
@@ -101,11 +133,21 @@ object DeterministicRouter {
         if (MATH_ONLY.matches(trimmed)) return T0Decision.PureMath(trimmed)
 
         val entityHits = knownEntities.filter { e -> e.isNotBlank() && ArabicNormalizer.normalizeText(e) in norm }
-        val wantsMemory = MEMORY_SIGNALS.any { it in norm } || entityHits.isNotEmpty()
         val wantsHistory = HISTORY_SIGNALS.any { it in norm }
         val t3NameHit = knownT3Names.any { n -> n.isNotBlank() && ArabicNormalizer.normalizeText(n) in norm }
         val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
+        // Memory words, without the ones this turn uses for something else (routing eval, AT-ORCH-02: a search
+        // that finds nothing the turn needs still costs prompt tokens and can mislead the model).
+        val memoryText = " " + MY_APP_OBJECT.replace(norm, " ").replace("how do i ", " ") + " "
+        val ignored = buildSet {
+            if (REMINDER_REQUEST.containsMatchIn(norm)) addAll(REMINDER_WORDS)
+            if (wantsCalendar) addAll(SELF_QUESTION_WORDS)
+        }
+        val words = norm.split(WORD_SPLIT)
+        val wordSignals = MEMORY_SIGNALS.filter { it in memoryText } +
+            listOfNotNull("انا ".takeIf { norm.startsWith(it) }, "my".takeIf { words.any { w -> w in ARABIC_MY_WORDS } })
+        val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && wordSignals.any { it !in ignored }) || entityHits.isNotEmpty()
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
         val isShortChitChat = wordCount <= 3 && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar

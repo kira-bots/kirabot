@@ -122,7 +122,7 @@ Status per feature:
 | Gemini adapter and Gemini Live | **Live** | Suites `gemini` ([run 46619427784](https://github.com/kira-bots/kirabot/actions/runs/46619427784)) and `gemini-voice` ([run 46622748938](https://github.com/kira-bots/kirabot/actions/runs/46622748938)). |
 | Anthropic, OpenRouter, OpenAI-compatible adapters | Logic (fixtures) | `providers/*` tests. No live run: the keys are not provisioned. |
 | OpenAI-compatible local server | E2E (fixture) | The Android and iOS flows configure one through Settings. |
-| Planner, tool routing, step and token caps | Logic | `OrchestratorAndRouterTest`; evals (AT-ORCH-01/02) not run |
+| Planner, tool routing, step and token caps | Logic, eval (live) | `OrchestratorAndRouterTest`; routing eval AT-ORCH-01/02 met: router half on 300 turns ([46650797707](https://github.com/kira-bots/kirabot/actions/runs/46650797707)), model half on 254 turns with gpt-4o-mini ([46640414776](https://github.com/kira-bots/kirabot/actions/runs/46640414776)) |
 | Budgets warn at 80% and block at 100%; usage ledger | Logic | `UsageServiceTest`. A budget-blocked model shows as unavailable in the picker. |
 | Prompt-injection red team (120 vectors) | Logic | `InjectionRedTeamTest` |
 
@@ -248,8 +248,7 @@ Upstream ui-test-actions reports (duplicate check done first):
 5. **No outbox worker.** The 30-day trash purge runs at app start.
 6. **Hardware and credentials.** Every row in [r1-device-matrix.md](r1-device-matrix.md) is pending: live voice latency and AEC, background recording, killed-app reminders, mobile T3 pairing, biometrics, store installs. Live Anthropic and OpenRouter runs need owner keys. Signed release artifacts need owner store credentials.
 7. **Not measured:**
-   - performance targets: AT-ORCH-06 local tool invocation overhead. AT-ORCH-06 latency and the AT-TOK token targets are measured on a runner ([run 46624418806](https://github.com/kira-bots/kirabot/actions/runs/46624418806)), and AT-CHAT-05 search is measured too (§3);
-   - evaluation suites (EV rows).
+   - evaluation suites (EV rows) other than the routing eval. AT-ORCH-01/02 are measured (§3). So are the AT-ORCH-06 latency and tool overhead, the AT-TOK token targets ([run 46624418806](https://github.com/kira-bots/kirabot/actions/runs/46624418806), [pr.yml 46647642827](https://github.com/kira-bots/kirabot/actions/runs/46647642827)) and AT-CHAT-05 search.
 
    They stay hypotheses with their named proof gates.
 
@@ -269,3 +268,6 @@ Upstream ui-test-actions reports (duplicate check done first):
 | Live voice (OpenAI) | [46376080172](https://github.com/kira-bots/kirabot/actions/runs/46376080172) | `c8d2daf` | All checks passed (§4) |
 | Unit and contract tests for #59 and #60 | [46375246774](https://github.com/kira-bots/kirabot/actions/runs/46375246774) | `3f2c5d0` | `mcp-client`, `t3code`, `domain:t3`, `domain:mcp` and `testing:fixtures` desktop tests passed |
 | Search benchmark, 100k messages | [46373234093](https://github.com/kira-bots/kirabot/actions/runs/46373234093) | `ec1e763` | Worst p95 125.3 ms (target ≤ 300 ms) |
+| Routing eval, model half (gpt-4o-mini) | [46640414776](https://github.com/kira-bots/kirabot/actions/runs/46640414776) | `b6afb28` | AT-ORCH-01 40/40; tool selection 252/254; outside the labels 1/254; unneeded retrieval 4.3% |
+| Routing eval, router half | [46650797707](https://github.com/kira-bots/kirabot/actions/runs/46650797707) | `07b31e1` | Required tool offered 172/172; unneeded retrieval 3.7% (in-sample, see implementation-status) |
+| Tool overhead and latency gate | [46647642827](https://github.com/kira-bots/kirabot/actions/runs/46647642827) | `07b31e1` | Tool step p95 9 ms (target ≤ 50 ms); before the provider request p50 15 to 20 ms |

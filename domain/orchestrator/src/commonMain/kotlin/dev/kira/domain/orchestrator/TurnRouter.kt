@@ -87,10 +87,10 @@ class TurnRouter(
                 RetrievalPlan()
             }
         }
-        val planned = Planned(userText, plan, route)
+        val planned = Planned(userText, plan, route.copy(plan = plan))
         lock.withLock {
             latest[chatId] = planned
-            routes.addLast(route)
+            routes.addLast(planned.route)
             while (routes.size > MAX_ROUTES) routes.removeFirst()
         }
         return planned
@@ -123,4 +123,6 @@ data class TurnRoute(
     /** Wall time spent in T1, or null when T1 did not run. */
     val plannerMillis: Long? = null,
     val fallbackReason: PlannerFallbackReason? = null,
+    /** The plan the turn used: its retrieval and, through [ToolSubsetter], its tools (routing eval, AT-ORCH-01/02). */
+    val plan: RetrievalPlan = RetrievalPlan(),
 )

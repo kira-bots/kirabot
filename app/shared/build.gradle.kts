@@ -80,6 +80,10 @@ tasks.matching { it.name == "compileIosMainKotlinMetadata" }.configureEach {
 // runs only as its own pr.yml step on an otherwise idle runner, with -Pkira.latencyGate; there it is the only test.
 val latencyGate = providers.gradleProperty("kira.latencyGate").isPresent
 tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    // The tests' loopback providers are JDK HttpServers, which leave Nagle's algorithm on, so a streamed reply's
+    // small writes could wait for the client's delayed ACK. Streaming providers send with it off; so do these.
+    // Kira's own client turns it off in core/net (NoDelaySocketFactory).
+    systemProperty("sun.net.httpserver.nodelay", "true")
     filter {
         if (latencyGate) {
             includeTestsMatching("dev.kira.app.OrchestrationOverheadTest")

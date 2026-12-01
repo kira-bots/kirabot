@@ -106,6 +106,64 @@ class OrchestrationOverheadTest {
     }
 
     /**
+     * AT-ORCH-06: local tool invocation overhead ≤ 50 ms at p95. Timed from the fixture closing a response that asks
+     * for a local tool to the fixture receiving the request that carries the tool's result. That covers all of Kira's
+     * work for the call: finishing the stream, the run journal's tool-call rows, the tool itself, wrapping its result
+     * and building the next request. Each tool is a real local tool on the real encrypted store.
+     */
+    @Test fun localToolCallsAddLittleLatency() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(240_000) {
+                val dir = Files.createTempDirectory("kira-tool-overhead").toFile().apply { deleteOnExit() }
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                val shared = SpaceId(rt.store.spaces.list().first().id)
+                repeat(40) { i ->
+                    rt.memoryService.saveExplicit(shared, MemoryType.CONTEXT, "user", "note $i", "Lisbon note $i", "Lisbon trip note number $i about Alfama")
+                }
+                val tools = listOf(
+                    "calculator" to """{"expression":"(17*23)+4^2"}""",
+                    "datetime" to """{}""",
+                    "memory_search" to """{"query":"Alfama"}""",
+                    "history_search" to """{"query":"river"}""",
+                    "note_create" to """{"title":"Packing list","body":"Passport, charger, walking shoes"}""",
+                )
+
+                suspend fun overhead(tool: Pair<String, String>, text: String): Long {
+                    fixture.toolCall = tool
+                    val before = fixture.toolResultRequests.size
+                    controller.sendMessage(text)
+                    val result = fixture.toolResultRequests.getOrNull(before)
+                    val sent = fixture.toolCallSentAt.getOrNull(before)
+                    assertNotNull(result, "${tool.first}: no request carried the tool's result")
+                    assertTrue("call_$before" in result.body, "${tool.first}: the follow-up request does not answer call_$before")
+                    return (result.atNanos - assertNotNull(sent)) / 1_000_000
+                }
+
+                // Warm-up for each tool: class loading, first statements and the JIT are not what is measured.
+                tools.forEach { tool -> repeat(5) { overhead(tool, "Warm-up for ${tool.first}, number $it, write about the river") } }
+                val measured = tools.associate { tool ->
+                    tool.first to (1..12).map { overhead(tool, "Use ${tool.first} for this, number $it, please") }
+                }
+                fixture.toolCall = null
+
+                val calls = measured.values.flatten().sorted()
+                val callRows = rt.store.runs.forChat(assertNotNull(controller.ui.value.chat.activeChatId)).flatMap { rt.store.runs.toolCalls(it.id) }
+                assertTrue(callRows.count { it.status == "succeeded" } >= calls.size, "every measured call succeeded in the journal")
+                fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
+                val summary = "AT-ORCH-06 local tool invocation overhead (ms, ${calls.size} calls): p50 ${p(calls, 50)} p95 ${p(calls, 95)} max ${calls.last()}; " +
+                    measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" }
+                println(summary)
+                assertTrue(p(calls, 95) <= 50, "local tool overhead p95 > 50 ms. $summary")
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /**
      * T-R1-CORE-03: UI-observed token latency ≤ 50 ms at p95 after the provider's bytes arrive, timed from the fixture
      * flushing each chunk to the chat state first showing it. The store checkpoints every 1.5 s, so this holds only
      * because the chat shows live text.

@@ -1,0 +1,113 @@
+package dev.kira.app
+
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.orchestrator.DeterministicRouter
+import dev.kira.domain.orchestrator.T0Decision
+import dev.kira.domain.orchestrator.ToolScope
+import dev.kira.domain.orchestrator.TurnRouter
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The router half of the routing eval (AT-ORCH-01/02) on all 300 labeled turns, with no model: T0's decisions, the
+ * memory retrieval they ask for, and the tool scopes the turn is offered (a tool that is not offered cannot be
+ * chosen). The model half, which tools the model actually calls, is `LiveRoutingEvalTest`.
+ *
+ * Context: the eval's memory subjects are known entities, two T3 machines are paired, an MCP server is connected
+ * and web reading is on, so every scope can be offered.
+ */
+class RoutingEvalTest {
+    private val router = TurnRouter(
+        planner = null,
+        webEnabled = { true },
+        hasMcpServers = { true },
+        hasT3Machines = { true },
+        knownEntities = { RoutingEvalSet.KNOWN_ENTITIES },
+        knownT3Names = { RoutingEvalSet.T3_MACHINES },
+    )
+
+    private data class Decided(
+        val row: RoutingEvalSet.Row,
+        val planner: Boolean,
+        val memory: Boolean,
+        val history: Boolean,
+        val scopes: Set<ToolScope>,
+    ) {
+        /** Every required tool group has a tool whose scope is offered. */
+        val offered get() = row.groups.filter { !it.optional }.all { g -> g.alternatives.any { RoutingEvalSet.scopeOf(it) in scopes } }
+        val retrieves get() = memory || history
+    }
+
+    @Test fun theRouterOffersTheRightToolsAndRetrievesOnlyWhenNeeded() = runBlocking {
+        val rows = RoutingEvalSet.rows
+        assertEquals(300, rows.size, "the routing set has 300 labeled turns")
+        assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")
+        val space = SpaceId("eval")
+        val decided = rows.map { row ->
+            val chat = ChatId("eval-${row.id}")
+            val t0 = DeterministicRouter.route(row.text, RoutingEvalSet.KNOWN_ENTITIES, knownT3Names = RoutingEvalSet.T3_MACHINES)
+            val plan = router.planFor(space, chat, row.text)
+            Decided(
+                row = row,
+                planner = t0 is T0Decision.ProceedToModel && t0.needsPlanner,
+                memory = plan.retrieveMemory,
+                history = plan.retrieveHistory,
+                scopes = router.scopesFor(space, chat, row.text),
+            )
+        }
+
+        fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
+        val report = StringBuilder("## Routing eval, router half (T0, no model; ${rows.size} turns)\n\n")
+        report.append("| Category | Turns | Tool offered | Retrieves | Planner asked | Extra scopes (T3/calendar) |\n| --- | --- | --- | --- | --- | --- |\n")
+        decided.groupBy { it.row.category }.forEach { (category, ds) ->
+            val needing = ds.filter { it.row.needsTool }
+            val extra = ds.count { d ->
+                val wanted = d.row.groups.flatMap { g -> g.alternatives.map(RoutingEvalSet::scopeOf) }.toSet()
+                (ToolScope.T3 in d.scopes && ToolScope.T3 !in wanted) || (ToolScope.CALENDAR in d.scopes && ToolScope.CALENDAR !in wanted)
+            }
+            report.append(
+                "| $category | ${ds.size} | ${if (needing.isEmpty()) "-" else "${needing.count { it.offered }}/${needing.size}"} | " +
+                    "${ds.count { it.retrieves }} | ${ds.count { it.planner }} | $extra |\n",
+            )
+        }
+
+        val needing = decided.filter { it.row.needsTool }
+        val offeredOk = needing.count { it.offered }
+        val trivial = decided.filter { it.row.isTrivial }
+        fun plain(d: Decided) = !d.planner && !d.retrieves && ToolScope.T3 !in d.scopes && ToolScope.CALENDAR !in d.scopes
+        val trivialOk = trivial.count(::plain)
+        val needMemory = decided.filter { it.row.retrieval == "mem" }
+        val needHistory = decided.filter { it.row.retrieval == "hist" }
+        val unneeded = decided.filter { it.row.retrieval == "-" && it.retrieves }
+        val retrieving = decided.count { it.retrieves }
+        val plannerShare = decided.count { it.planner }
+
+        report.append("\n| Measure | Result | Target |\n| --- | --- | --- |\n")
+        report.append("| Turns whose required tool is offered | $offeredOk/${needing.size} (${pct(offeredOk, needing.size)}) | ≥ 90% (a tool not offered cannot be chosen; AT-ORCH-02) |\n")
+        report.append("| Trivial turns with no planner, no retrieval and no extra scopes | $trivialOk/${trivial.size} | all (1 model call, AT-ORCH-01) |\n")
+        report.append("| Memory retrieved where stored facts are needed | ${needMemory.count { it.memory }}/${needMemory.size} | reported |\n")
+        report.append("| History retrieval asked where an earlier chat is needed | ${needHistory.count { it.history }}/${needHistory.size} | reported (history_search is always offered) |\n")
+        report.append("| Turns that retrieve with nothing needed | ${unneeded.size}/${rows.size} (${pct(unneeded.size, rows.size)}) | ≤ 15% of turns (AT-ORCH-02) |\n")
+        report.append("| Of the turns that retrieve, needed nothing | ${unneeded.size}/$retrieving (${pct(unneeded.size, retrieving)}) | reported |\n")
+        report.append("| Turns that ask the planner | $plannerShare/${rows.size} (${pct(plannerShare, rows.size)}) | reported |\n")
+
+        fun list(title: String, ds: List<Decided>) {
+            if (ds.isEmpty()) return
+            report.append("\n$title:\n")
+            ds.forEach { d -> report.append("- ${d.row.id} ${d.row.category}: \"${d.row.text}\" (scopes ${d.scopes.sorted()}, memory ${d.memory}, history ${d.history}, planner ${d.planner})\n") }
+        }
+        list("Required tool not offered", needing.filter { !it.offered })
+        list("Trivial turns routed beyond one plain call", trivial.filterNot(::plain))
+        list("Stored facts needed but memory not retrieved", needMemory.filter { !it.memory })
+        list("Retrieved with nothing needed", unneeded)
+
+        println(report)
+        System.getenv("KIRA_EVAL_REPORT")?.takeIf { it.isNotBlank() }?.let { java.io.File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
+        assertTrue(offeredOk * 100 >= needing.size * 90, "required tool offered on fewer than 90% of tool turns.\n$report")
+        assertEquals(trivial.size, trivialOk, "trivial turns must be one plain model call.\n$report")
+        assertTrue(unneeded.size * 100 <= rows.size * 15, "more than 15% of turns retrieve with nothing needed.\n$report")
+    }
+}

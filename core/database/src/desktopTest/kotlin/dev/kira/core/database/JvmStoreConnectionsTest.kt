@@ -19,9 +19,10 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * The desktop driver opens a connection per thread ([KiraJdbcSqliteDriver]). These tests hold it to what that
- * needs: a write waits for another connection's write lock instead of failing with `SQLITE_BUSY` (seen on CI
- * while the app seeded data), every connection is durable and waits for locks, and a closed store stays closed.
+ * The desktop driver gives each thread its own connection and pools them ([KiraJdbcSqliteDriver]). These tests
+ * hold it to what that needs: a write waits for another connection's write lock instead of failing with
+ * `SQLITE_BUSY` (seen on CI while the app seeded data), every connection is durable and waits for locks,
+ * connections are reused, and a closed store closes its connections and stays closed.
  */
 class JvmStoreConnectionsTest {
     private val directory = Files.createTempDirectory("kira-store-connections").toFile().apply { deleteOnExit() }
@@ -151,6 +152,42 @@ class JvmStoreConnectionsTest {
         try {
             assertEquals("kept", reopened.settings.get("before.close"))
             assertNull(reopened.settings.get("after.close"), "nothing was written after close")
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test fun connectionsAreReusedAcrossStatementsAndThreads() {
+        val store = open()
+        try {
+            val driver = store.rawDriver() as KiraJdbcSqliteDriver
+            val before = driver.openedConnections
+            repeat(50) { i ->
+                store.settings.put("reuse.$i", "$i")
+                assertEquals("$i", store.settings.get("reuse.$i"))
+                store.read { store.settings.listAll() }
+            }
+            assertTrue(driver.openedConnections - before <= 1, "one thread reuses its connection (opened ${driver.openedConnections - before})")
+            thread { repeat(20) { store.settings.get("reuse.$it") } }.join()
+            assertTrue(driver.openedConnections - before <= 1, "another thread takes the pooled connection (opened ${driver.openedConnections - before})")
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test fun closingTheStoreClosesPooledConnectionsAndCheckpoints() {
+        val store = open()
+        repeat(20) { store.settings.put("kept.$it", "$it") }
+        var fromOtherThread: String? = null
+        thread { fromOtherThread = store.settings.get("kept.3") }.join()
+        assertEquals("3", fromOtherThread)
+        store.close()
+        // The last connection closing checkpoints the WAL into the store file, which snapshots copy.
+        val wal = java.io.File(factory.path(name) + "-wal")
+        assertTrue(!wal.exists() || wal.length() == 0L, "the WAL was checkpointed on close (${wal.length()} bytes left)")
+        val reopened = open()
+        try {
+            assertEquals("19", reopened.settings.get("kept.19"))
         } finally {
             reopened.close()
         }

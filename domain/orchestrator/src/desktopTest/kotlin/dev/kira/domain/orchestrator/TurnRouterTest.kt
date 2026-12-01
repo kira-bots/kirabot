@@ -222,6 +222,9 @@ class TurnRouterTest {
         assertEquals(listOf(null, null), routes.take(2).map { it.plannerMillis }, "no planner time without a planner call")
         assertTrue((routes[2].plannerMillis ?: -1) >= 0)
         assertEquals(PlannerFallbackReason.STREAM_FAILED, routes[2].fallbackReason)
+        // Each route carries the plan the turn used, so its retrieval can be checked afterwards.
+        assertTrue(routes[2].plan.retrieveMemory, "the personal question's plan searches memory")
+        assertFalse(routes[1].plan.retrieveMemory)
     }
 
     @Test fun aSpaceWithThePlannerOffUsesTheHeuristicsOnly() = withPlanner(plannerAnswer("{}")) { planner, port ->

@@ -28,6 +28,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -209,6 +210,30 @@ class GeminiAdapterTest {
         assertEquals("fc-9", frPart["functionResponse"]!!.jsonObject["id"]!!.jsonPrimitive.content)
         val respSchema = replayBody["generationConfig"]!!.jsonObject["responseSchema"]!!.jsonObject
         assertFalse(respSchema.containsKey("additionalProperties"))
+
+        // Tool parameters too: the live API refused Kira's strict tool schemas while they carried additionalProperties.
+        val toolBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("weather in Cairo?")))),
+                tools = listOf(
+                    ToolDefinition(
+                        "get_weather",
+                        "Get the weather.",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("additionalProperties", false)
+                            put("properties", buildJsonObject { put("city", buildJsonObject { put("type", "string") }) })
+                        },
+                        strict = true,
+                    ),
+                ),
+            ),
+        )
+        val params = toolBody["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject["parameters"]!!.jsonObject
+        assertFalse(params.containsKey("additionalProperties"))
+        assertEquals("string", params["properties"]!!.jsonObject["city"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         broker.close()
     }
 }

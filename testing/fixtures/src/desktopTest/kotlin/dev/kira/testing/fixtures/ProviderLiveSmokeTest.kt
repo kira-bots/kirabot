@@ -161,7 +161,7 @@ class ProviderLiveSmokeTest {
                     val args = start?.let { s -> tool.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().filter { it.callId == s.callId }.joinToString("") { it.argsDelta } }
                     val city = runCatching { json.parseToJsonElement(args.orEmpty()).jsonObject["city"]?.jsonPrimitive?.content }.getOrNull()
                     val stop = tool.filterIsInstance<InferenceEvent.Completed>().lastOrNull()?.stopReason
-                    report.append("### 3. Tool call\n\n- Tool: `${start?.name}`, arguments: `${args?.take(80)}`, stop: `$stop`\n\n")
+                    report.append("### 3. Tool call\n\n- Tool: `${start?.name}`, arguments: `${args?.take(80)}`, stop: `$stop`\n- Events: ${summary(tool)}\n\n")
                     if (start?.name != "get_weather") failures += "tool call: expected get_weather, got ${start?.name}"
                     if (city.isNullOrBlank()) failures += "tool call arguments did not parse to {city}"
                     if (stop != StopReason.TOOL_USE) failures += "tool call stop reason was $stop, not TOOL_USE"

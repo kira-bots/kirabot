@@ -92,7 +92,7 @@ Hardware needed:
 
 ## 5. Blocked by product gaps (to be built before testing)
 
-**Update 2026-12-01:** every gap in this table is now closed: #56 by PR #62, #58 by PR #63, #61 by PR #65, #55 by PR #66, and the `modelSelection` half of #60 by PR #80. The device rows in §4 that waited on them can now run. Saving to a user-chosen file is still open.
+**Update 2026-12-01:** every gap in this table is now closed: #56 by PR #62, #58 by PR #63, #61 by PR #65, #55 by PR #66, the `modelSelection` half of #60 by PR #80, and saving exports and backups to a user-chosen file by PR [#82](https://github.com/kira-bots/kirabot/pull/82). The device rows in §4 that waited on them can now run.
 
 | Gap | Issue | Blocks |
 | --- | --- | --- |
@@ -101,7 +101,7 @@ Hardware needed:
 | No attach button or picker, and no way to create spaces | [#58](https://github.com/kira-bots/kirabot/issues/58) | Attachment and space-isolation UI tests |
 | Voice messages unreachable; no production `TranscriptionPort` | [#61](https://github.com/kira-bots/kirabot/issues/61) | AT-VMSG-01/02 through the UI, and AT-VMSG-03 |
 | No model choice for a T3 launch (`modelSelection`) | [#60](https://github.com/kira-bots/kirabot/issues/60) note | Launches on T3 projects without a default model |
-| Saving exports and backups to a user-chosen file | Report §6 | Backup moved to another device |
+| Saving exports and backups to a user-chosen file | Report §6; closed by PR [#82](https://github.com/kira-bots/kirabot/pull/82) | Backup moved to another device |
 
 All of these are R1 scope, so R1 can't be called fully qualified until they are built and tested. Each one is a Kira code change that R1 authorization covers. None needs anything from the owner.
 

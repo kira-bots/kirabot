@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.UserManager
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
@@ -78,6 +79,11 @@ class KiraReminderReceiver : BroadcastReceiver() {
  * Arms Kira's reminder alarms again after a reboot or an app update, which clear every alarm (T-R1-NOTIF-01). Only
  * what [ArmedAlarms] kept is available here (the encrypted store is not opened), so the notification uses the
  * redacted text, which is what Kira shows on the lock screen by default; opening Kira reconciles the full schedule.
+ *
+ * On a phone with a lock screen Android sends BOOT_COMPLETED only after the first unlock, so the receiver also takes
+ * LOCKED_BOOT_COMPLETED and [ArmedAlarms] lives in device-protected storage. Until 2026-12-01 it read
+ * credential-protected storage on BOOT_COMPLETED alone, so after a reboot no reminder was armed until the user
+ * unlocked (found by the emulator reboot check, which sets a PIN). Arming twice is harmless: same request codes.
  */
 class KiraAlarmRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -87,18 +93,24 @@ class KiraAlarmRestoreReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        val RESTORE_ACTIONS = setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)
+        val RESTORE_ACTIONS = setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)
     }
 }
 
 /**
  * The alarms Kira has armed, kept outside the encrypted store so they survive process death and reboots: request
- * code, trigger time, whether it was exact, and the deep link (`kira://reminders/<id>`). Never a title or a body.
+ * code, trigger time, whether it was exact, and the deep link (`kira://reminders/<id>`). Never a title or a body,
+ * which is why device-protected storage, readable before the first unlock after a reboot, is acceptable for them.
  */
 internal class ArmedAlarms(context: Context) {
     data class Entry(val code: Int, val triggerAtMillis: Long, val exact: Boolean, val deepLink: String)
 
-    private val prefs = context.applicationContext.getSharedPreferences("kira_armed_alarms", Context.MODE_PRIVATE)
+    private val prefs = run {
+        val app = context.applicationContext
+        val deviceProtected = app.createDeviceProtectedStorageContext()
+        migrateFromCredentialStorage(app, deviceProtected)
+        deviceProtected.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    }
 
     fun all(): List<Entry> = prefs.getStringSet(KEY, emptySet()).orEmpty().mapNotNull(::decode).sortedBy { it.triggerAtMillis }
 
@@ -121,7 +133,24 @@ internal class ArmedAlarms(context: Context) {
     }
 
     companion object {
+        private const val NAME = "kira_armed_alarms"
         private const val KEY = "armed"
+
+        @Volatile private var migrated = false
+
+        /**
+         * Builds before 2026-12-01 kept the list in credential-protected storage. It is moved once, the first time
+         * Kira runs while the user is unlocked; before that unlock the old file can't be read, and nothing is lost.
+         */
+        private fun migrateFromCredentialStorage(app: Context, deviceProtected: Context) {
+            if (migrated) return
+            val userManager = app.getSystemService(Context.USER_SERVICE) as? UserManager ?: return
+            if (!userManager.isUserUnlocked) return
+            synchronized(this) {
+                if (migrated) return
+                migrated = runCatching { deviceProtected.moveSharedPreferencesFrom(app, NAME) }.getOrDefault(false)
+            }
+        }
     }
 }
 

@@ -34,8 +34,10 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.failWhenIdle
 import dev.kira.domain.usage.BudgetCheck
 import dev.kira.domain.usage.BudgetGuard
 import dev.kira.domain.usage.CostCalculator
@@ -179,6 +181,8 @@ fun interface RetrievalGate {
 class DirectProviderTurnExecutor(
     private val dialects: DialectRegistry,
     private val attachments: AttachmentSource? = null,
+    /** A reply that sends nothing for this long ends as a network failure, so the user can retry it. */
+    private val streamIdleMillis: Long = STREAM_IDLE_MILLIS,
 ) : TurnExecutor {
     override fun execute(
         spaceId: SpaceId,
@@ -220,7 +224,7 @@ class DirectProviderTurnExecutor(
                 messages = messages,
                 promptCacheKey = chatId.value,
             )
-            emitAll(port.stream(req))
+            emitAll(port.stream(req).failWhenIdle(streamIdleMillis))
         }
     }
 }
@@ -791,10 +795,10 @@ class ConversationEngine(
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"
 
-        /** Added to the system prompt when a turn looked for personal memories and found none. */
         /** The most a query embedding may add to a memory turn before retrieval goes on with FTS only (T-R1-MEM-04). */
         const val QUERY_EMBEDDING_BUDGET_MS: Long = 1_000
 
+        /** Added to the system prompt when a turn looked for personal memories and found none. */
         const val NO_MEMORY_MATCHED_NOTE =
             "## Memory Note\nNo stored memory matched this message. Do not state, assume or guess any personal fact " +
                 "about the user (for example their diet, health, family, plans or preferences) that is not written in " +

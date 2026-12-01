@@ -4,8 +4,8 @@
 # running, that:
 #   1. both alarms are armed;
 #   2. the first reminder is posted while the device is held in deep Doze;
-#   3. after a reboot (which clears every alarm) Kira's boot receiver arms the second one again, it is posted, and
-#      the first one is not posted a second time;
+#   3. after a reboot (which clears every alarm), with the phone still locked, Kira's boot receiver arms the second one
+#      again, it is posted, and the first one is not posted a second time;
 #   4. tapping the real notification opens Kira on the Inbox.
 # Earlier flows leave reminders of their own (workspace.yaml's is due an hour later), so alarm counts are compared with
 # the count before Doze rather than taken as absolute. Due times come from the provider fixture's log. Evidence goes to
@@ -87,6 +87,9 @@ for _ in $(seq 1 120); do [[ "$(sh getprop sys.boot_completed | tr -d '\r')" == 
 say "boot completed"
 for _ in $(seq 1 30); do [[ "$(armed)" -ge $((armed_before - 1)) ]] && break; sleep 2; done
 n=$(armed)
+# ui.yml sets a PIN, so the phone is still locked here, as after a real reboot: the alarms must come from Kira's
+# LOCKED_BOOT_COMPLETED receiver and device-protected storage, not from BOOT_COMPLETED, which waits for the unlock.
+say "user 0 after the reboot: $(sh dumpsys user 2>/dev/null | grep -m1 -oE 'RUNNING_[A-Z_]+' || echo unknown)"
 say "alarms armed for $APP after the reboot: $n"
 sh dumpsys alarm | grep -B1 -A3 "$APP" >>"$log" 2>&1 || true
 if [[ $(date +%s) -lt $second ]]; then

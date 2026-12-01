@@ -32,6 +32,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.STREAM_IDLE_DETAIL
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.tools.effects.DispatchResult
@@ -40,6 +41,7 @@ import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
 import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
@@ -191,6 +193,53 @@ class OrchestratorAndRouterTest {
             val awaitingEffects = store.effects.inState("awaiting_approval")
             assertEquals(1, awaitingEffects.size)
             assertTrue(""""taint":true""" in awaitingEffects.single().ceo_json)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aModelStepThatGoesSilentEndsTheTurnAsANetworkFailure() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-idle").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null)).select(ModelRole.MAIN) as Outcome.Success).value
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Idle").id)
+            // The provider accepts the request, sends one chunk, then nothing: a hung connection with no socket timeout.
+            val stalled = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
+                override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
+                    emit(InferenceEvent.TextDelta("Partial"))
+                    awaitCancellation()
+                }
+                override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+            }
+            val taint = TaintTracker(store)
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(stalled)),
+                registry = ToolRegistry(),
+                effectBroker = EffectBroker(store, KiraClock.System, taint),
+                taintTracker = taint,
+                limits = OrchestratorLimits(streamIdleMillis = 2_000),
+            )
+            val userMsg = Message(
+                id = MessageId("m1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm1"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "Hello", null)), createdAt = 1L, updatedAt = 1L,
+            )
+
+            val events = orchestrator.execute(spaceId, chatId, userMsg, MessageId("a1"), resolved, listOf(userMsg), null).toList()
+            assertEquals(InferenceEvent.TextDelta("Partial"), events.first(), "what arrived before the stall still reaches the reply")
+            assertEquals(InferenceEvent.Failed(KiraError.Network(STREAM_IDLE_DETAIL)), events.last(), "the turn ends; the engine marks it Interrupted with Retry")
+            assertEquals("failed", store.runs.forChat(chatId.value).single().state)
         } finally {
             store.close()
             dir.deleteRecursively()

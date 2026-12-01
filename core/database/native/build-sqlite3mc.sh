@@ -17,13 +17,21 @@ stamp="$out/.built-${version}-${build_digest}"
 
 work="$out/src"
 mkdir -p "$work"
-if [[ ! -f "$work/$asset" ]]; then
-  curl -fsSL -o "$work/$asset.part" "https://github.com/utelle/SQLite3MultipleCiphers/releases/download/v${version}/${asset}"
-  mv "$work/$asset.part" "$work/$asset"
+# The archive lives outside Gradle's build directory: Gradle clears a task's declared outputs under build/
+# when the task has no history, so an archive kept there never survives a CI cache restore.
+# CI caches this directory (pr.yml, ui.yml); the digest check below still decides what is used.
+src_cache="${KIRA_SQLITE3MC_CACHE:-$HOME/.cache/kira-sqlite3mc}"
+mkdir -p "$src_cache"
+archive="$src_cache/$asset"
+if [[ ! -f "$archive" ]] || ! echo "${sha256}  $archive" | shasum -a 256 -c - >/dev/null 2>&1; then
+  # Release downloads sometimes fail mid-transfer (curl 56, HTTP 618). Retry the download only; the digest is checked after.
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o "$archive.part" \
+    "https://github.com/utelle/SQLite3MultipleCiphers/releases/download/v${version}/${asset}"
+  mv "$archive.part" "$archive"
 fi
-echo "${sha256}  $work/$asset" | shasum -a 256 -c - >/dev/null
+echo "${sha256}  $archive" | shasum -a 256 -c - >/dev/null
 rm -rf "$work/unpacked" && mkdir -p "$work/unpacked"
-unzip -q -o "$work/$asset" -d "$work/unpacked"
+unzip -q -o "$archive" -d "$work/unpacked"
 source_file="$(find "$work/unpacked" -name sqlite3mc_amalgamation.c | head -1)"
 [[ -n "$source_file" ]] || { echo "sqlite3mc_amalgamation.c not found" >&2; exit 1; }
 

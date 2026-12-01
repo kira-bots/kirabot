@@ -139,18 +139,19 @@ jobs:
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
-      - name: Cache sqlite3mc (main push only)
+      # The pinned sqlite3mc source archive (build-sqlite3mc.sh checks its SHA-256). Bump the key with its version.
+      - name: Cache the sqlite3mc source archive (main push only)
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: core/database/build/sqlite3mc
-          key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}
-      - name: Restore sqlite3mc (read-only)
+          path: ~/.cache/kira-sqlite3mc
+          key: sqlite3mc-src-2.7.1-3.54.1
+      - name: Restore the sqlite3mc source archive (read-only)
         if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: core/database/build/sqlite3mc
-          key: sqlite3mc-${{ hashFiles('core/database/native/build-sqlite3mc.sh') }}
+          path: ~/.cache/kira-sqlite3mc
+          key: sqlite3mc-src-2.7.1-3.54.1
       - name: iOS simulator tests and framework link
         run: |
           ./gradlew iosSimulatorArm64Test :app:shared:linkDebugFrameworkIosSimulatorArm64 -x :platform:keystore:iosSimulatorArm64Test --continue

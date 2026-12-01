@@ -231,6 +231,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
+      - name: Restore the sqlite3mc source archive (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/kira-sqlite3mc
+          key: sqlite3mc-src-2.7.1-3.54.1
       - name: Generate the Xcode project
         run: testing/ci/xcodegen.sh
       # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and

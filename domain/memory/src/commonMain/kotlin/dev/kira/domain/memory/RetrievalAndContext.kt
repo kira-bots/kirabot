@@ -223,14 +223,63 @@ object GroundingChecker {
     private val CITATION_REGEX = Regex("""\[m:[A-Za-z0-9_-]+\]""")
 
     private val CITED_ID = Regex(""" ?\[m:([A-Za-z0-9_-]+)]""")
+    private val CITATION_AT_END = Regex("""\[m:[A-Za-z0-9_-]+]$""")
+    private val TERMINATORS = charArrayOf('.', '!', '?', '\u061F', ';', '\n')
+    private val STOPWORDS = setOf(
+        "the", "and", "you", "your", "yours", "are", "was", "were", "for", "with", "that", "this", "these", "those",
+        "have", "has", "had", "about", "what", "which", "from", "not", "any", "did", "does", "yes", "can", "will",
+        "would", "there", "their", "they", "them", "our", "but", "all", "also", "its", "into", "than", "then",
+        "في", "من", "على", "إلى", "عن", "مع", "هذا", "هذه", "أنت", "أنك", "لديك", "نعم",
+    ).mapTo(mutableSetOf()) { ArabicNormalizer.normalizeText(it) }
+    private val ARABIC_PREFIXES = listOf("وال", "بال", "فال", "كال", "لل", "ال").map { ArabicNormalizer.normalizeText(it) }
 
     /**
-     * [replyText] without the `[m:<id>]` citations whose id [isKnown] rejects. A model can copy the citation
-     * format onto a fact it found elsewhere (the live bench saw an id one past a real one), and a citation must
-     * never point at a memory that does not exist.
+     * [replyText] keeping only the `[m:<id>]` citations that point at a memory [memoryText] knows and that share at
+     * least one word with the claim they follow. A model can put a real or invented id on a fact it found elsewhere
+     * (the live bench saw an id one past a real one, and a diet claim citing a trip memory). A citation that does not
+     * support its claim is removed rather than shown as evidence; the claim's own wording is left to the model.
      */
-    fun withoutUnknownCitations(replyText: String, isKnown: (String) -> Boolean): String =
-        CITED_ID.replace(replyText) { match -> if (isKnown(match.groupValues[1])) match.value else "" }
+    fun withoutUnsupportedCitations(replyText: String, memoryText: (String) -> String?): String =
+        CITED_ID.replace(replyText) { match ->
+            val text = memoryText(match.groupValues[1]) ?: return@replace ""
+            val memoryStems = stems(text)
+            if (stems(claimBefore(replyText, match.range.first)).any { it in memoryStems }) match.value else ""
+        }
+
+    /** The words a citation at [citationStart] vouches for: back to the previous citation or sentence end. */
+    private fun claimBefore(text: String, citationStart: Int): String {
+        var prefix = text.substring(0, citationStart)
+        // Citations in a row share the claim before the first of them.
+        while (true) {
+            val trimmed = prefix.trimEnd()
+            val last = CITATION_AT_END.find(trimmed) ?: break
+            prefix = trimmed.substring(0, last.range.first)
+        }
+        val afterPreviousCitation = CITATION_REGEX.findAll(prefix).lastOrNull()?.let { it.range.last + 1 } ?: 0
+        val segment = prefix.substring(afterPreviousCitation).trimEnd().trimEnd(*TERMINATORS)
+        return segment.substring(segment.indexOfLast { it in TERMINATORS } + 1)
+    }
+
+    private fun stems(text: String): Set<String> {
+        val out = mutableSetOf<String>()
+        val token = StringBuilder()
+        fun flush() {
+            stem(token.toString())?.let(out::add)
+            token.setLength(0)
+        }
+        for (c in ArabicNormalizer.normalizeText(text).lowercase()) if (c.isLetterOrDigit()) token.append(c) else flush()
+        flush()
+        return out
+    }
+
+    private fun stem(token: String): String? {
+        if (token.isEmpty()) return null
+        if (token.any { it.isDigit() }) return token
+        if (token.length < 3 || token in STOPWORDS) return null
+        val bare = ARABIC_PREFIXES.firstOrNull { token.startsWith(it) && token.length - it.length >= 3 }
+            ?.let { token.removePrefix(it) } ?: token
+        return bare.take(5)
+    }
 
     fun hasUngroundedRecallClaim(replyText: String): Boolean {
         if (CITATION_REGEX.containsMatchIn(replyText)) return false

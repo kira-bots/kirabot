@@ -171,11 +171,14 @@ class LiveOpenAiBenchmarkTest {
                             else -> expect.any { it in text.lowercase() }
                         }
                         // Each cited memory with its stored status. A saved reply never cites a memory that does not exist.
-                        val cited = CITATION.findAll(text).map { m ->
-                            val row = rt.store.memories.get(m.groupValues[1])
-                            row?.let { "${it.status}: ${it.display_text.take(50)}" } ?: "unknown id"
-                        }.toList()
+                        val citedRows = CITATION.findAll(text).map { m -> rt.store.memories.get(m.groupValues[1]) }.toList()
+                        val cited = citedRows.map { row -> row?.let { "${it.status}: ${it.display_text.take(50)}" } ?: "unknown id" }
                         if ("unknown id" in cited) failures += "probe '${probe.question}' cited a memory that does not exist: $cited"
+                        // A right answer whose citations hold none of it is not grounded in those memories.
+                        val citedText = citedRows.filterNotNull().joinToString(" ") { "${it.display_text} ${it.value_text}".lowercase() }
+                        if (passed && expect != null && citedRows.isNotEmpty() && expect.none { it in citedText }) {
+                            failures += "probe '${probe.question}' cited memories that do not contain its answer: $cited"
+                        }
                         probeResults += ProbeResult(probe, turn, text, passed, pending, cited)
                     }
 

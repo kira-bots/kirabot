@@ -554,12 +554,16 @@ class ConversationEngine(
      */
     private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
 
-    /** Memories this space may cite: active ones, and candidates still waiting for the user's confirmation. */
-    private fun citableMemoryIds(spaceId: SpaceId): Set<String> {
+    /**
+     * The text of each memory this space may cite (active ones, and candidates still waiting for the user's
+     * confirmation), by id: what a citation's claim is checked against.
+     */
+    private fun citableMemories(spaceId: SpaceId): Map<String, String> {
         val isolated = MemoryIsolation.isIsolated(store, spaceId)
         return listOf(MemoryStatus.ACTIVE, MemoryStatus.PENDING_CONFIRMATION)
             .flatMap { status -> store.memories.listVisible(spaceId.value, isolated, status.wire) }
-            .mapTo(mutableSetOf()) { it.id }
+            .map { it.toDomain() }
+            .associate { it.id to "${it.subject} ${it.predicate} ${it.valueText} ${it.displayText}" }
     }
 
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
@@ -704,7 +708,8 @@ class ConversationEngine(
                 }
                 if (terminalState == MessageState.COMPLETE && "[m:" in textBuf) {
                     val cited = textBuf.toString()
-                    val kept = GroundingChecker.withoutUnknownCitations(cited) { it in citableMemoryIds(spaceId) }
+                    val citable = citableMemories(spaceId)
+                    val kept = GroundingChecker.withoutUnsupportedCitations(cited) { citable[it] }
                     if (kept != cited) {
                         textBuf.setLength(0)
                         textBuf.append(kept)

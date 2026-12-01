@@ -125,6 +125,25 @@ class MemoryEngineTest {
             assertTrue(GroundingChecker.hasUngroundedRecallClaim("You told me you live in Cairo."))
             assertFalse(GroundingChecker.hasUngroundedRecallClaim("You told me [m:${mShared.id}] you live in Cairo."))
 
+            // A citation stays only when its memory exists and shares a word with the claim it follows.
+            val memories = mapOf(
+                "trip" to "lisbon trip duration four days I'm planning a four-day trip to Lisbon in March with my partner.",
+                "diet" to "user diet نباتي أنا نباتي",
+            )
+            fun cite(reply: String) = GroundingChecker.withoutUnsupportedCitations(reply) { memories[it] }
+            assertEquals("You're visiting Lisbon in March [m:trip].", cite("You're visiting Lisbon in March [m:trip]."))
+            // The live bench saw this: a diet claim citing the trip memory.
+            assertEquals("Yes, you follow a vegetarian diet.", cite("Yes, you follow a vegetarian diet [m:trip]."))
+            assertEquals(
+                "You're going to Lisbon. [m:trip] You follow a vegetarian diet.",
+                cite("You're going to Lisbon. [m:trip] You follow a vegetarian diet. [m:trip]"),
+            )
+            assertEquals("A four-day trip [m:trip]", cite("A four-day trip [m:trip][m:diet]"))
+            assertEquals("A four-day trip [m:trip]", cite("A four-day trip [m:trip] [m:diet]"))
+            assertEquals("A trip to Lisbon.", cite("A trip to Lisbon [m:tripX]."))
+            assertEquals("أنت نباتي [m:diet]", cite("أنت نباتي [m:diet]"))
+            assertEquals("أنت تحب السفر", cite("أنت تحب السفر [m:diet]"))
+
             // Transactional forget removes item, FTS row, embedding, and logs content-free deletion_log
             // First verify space-scoped forget rejects cross-space deletion from isolatedSpace (Issue #14)
             val deniedCrossSpace = service.forget(isolatedSpace, mShared.id)

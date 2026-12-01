@@ -9,6 +9,8 @@
 #   call, prompt-cache hits, background calls and cost, against the R1 token targets.
 # - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
 #   Kira's Realtime transport, using synthesized speech because runners have no microphone.
+# - gemini-voice: one speech-to-speech turn over Kira's Gemini Live transport (default gemini-3.8-live). It needs
+#   GEMINI_API_KEY and, for synthesizing the test speech only, OPENAI_API_KEY.
 # - anthropic, gemini, openrouter, or other-providers (all three): AT-PROV-01/02 smoke through each adapter.
 #
 # The file keeps its original name because GitHub dispatches only workflows that exist on the default branch.
@@ -20,7 +22,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, gemini-voice, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -152,6 +154,46 @@ jobs:
         if: always()
         env:
           REPORT: ${{ runner.temp }}/live-voice-report.md
+        run: |
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  gemini-voice:
+    name: Gemini Live voice probe
+    if: ${{ inputs.suite == 'gemini-voice' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the API key secrets
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_KEY" ] || [ -z "$OPENAI_KEY" ]; then
+            echo "::error::This suite needs the GEMINI_API_KEY and OPENAI_API_KEY repository secrets. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the Gemini Live probe
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_VOICE: "1"
+          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.GeminiLiveSmokeTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
         run: |
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 

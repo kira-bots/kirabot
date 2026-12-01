@@ -3,6 +3,9 @@ package dev.kira.app
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.db.Usage_record
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.core.model.ChatId
+import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.orchestrator.RetrievalPlan
 import dev.kira.domain.orchestrator.RouteTier
 import dev.kira.domain.orchestrator.TurnRoute
 import dev.kira.ui.settings.ModelProvider
@@ -68,6 +71,7 @@ class LiveOpenAiBenchmarkTest {
         var rows = emptyList<Usage_record>()
         val memoryLines = mutableListOf<String>()
         val probeResults = mutableListOf<ProbeResult>()
+        val unbounded = mutableListOf<Pair<Long, Boolean>>()
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
@@ -164,6 +168,15 @@ class LiveOpenAiBenchmarkTest {
                         }
                         probeResults += ProbeResult(probe, turn, text, passed, pending)
                     }
+
+                    // Measurement only: how long T1 takes on this route when nothing cuts it off. These calls
+                    // shape no reply and are not in the ledger above.
+                    val measuring = ContextPlanner(rt.routeSelector, rt.dialects, budgetMillis = 15_000)
+                    for (probe in PROBES) {
+                        val started = System.nanoTime()
+                        measuring.plan(ChatId("bench-planner-latency"), probe.question, RetrievalPlan())
+                        unbounded += (System.nanoTime() - started) / 1_000_000 to (measuring.lastFallback == null)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 failures += "the benchmark ran out of time after ${turns.size} turn(s)"
@@ -176,6 +189,13 @@ class LiveOpenAiBenchmarkTest {
         report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memoryLines.size}\n")
         memoryLines.forEach { report.append("  - $it\n") }
         report.appendProbes(probeResults)
+        if (unbounded.isNotEmpty()) {
+            val times = unbounded.map { it.first }
+            report.append("\n### T1 planner latency without a budget (measurement only)\n\n")
+            report.append("| Measure | p50 | p95 | max |\n| --- | --- | --- | --- |\n")
+            report.append(row("T1 planner wall time, no budget (ms)", times))
+            report.append("\n- Valid plans: ${unbounded.count { it.second }}/${unbounded.size}; within ${ContextPlanner.DEFAULT_BUDGET_MILLIS} ms: ${times.count { it <= ContextPlanner.DEFAULT_BUDGET_MILLIS }}/${times.size}\n")
+        }
         report.append(if (failures.isEmpty()) "\n**Result: all ${PROMPTS.size} turns answered and recorded.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
         println(report)

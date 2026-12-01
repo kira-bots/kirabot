@@ -44,7 +44,7 @@ class TurnRouterTest {
     private val space = SpaceId("s1")
     private val chat = ChatId("c1")
 
-    private class PlannerPort(private val reply: List<InferenceEvent>, private val delayMillis: Long = 0) : InferencePort {
+    private class PlannerPort(private val reply: List<InferenceEvent>, var delayMillis: Long = 0) : InferencePort {
         override val dialect = Dialect.OPENAI_RESPONSES
         var calls = 0
         override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
@@ -140,6 +140,36 @@ class TurnRouterTest {
         // The fallback's tools are T0's: no T3 tools for a question that never mentioned them.
         assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, text))
         assertEquals(1, port.calls, "the orchestrator reuses the timed-out turn's plan")
+    }
+
+    @Test fun aRouteThatKeepsMissingTheBudgetIsPausedThenTriedAgain() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val questions = (1..12).map { "Do I remember question number $it?" }
+        // Two misses in a row pause T1 on this route.
+        questions.take(2).forEach { router.decide(space, chat, it) }
+        assertEquals(2, port.calls)
+        // The next eight eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
+        repeat(ContextPlanner.SLOW_ROUTE_SKIPS) { i ->
+            val started = testScheduler.currentTime
+            val decision = router.decide(space, chat, questions[2 + i])
+            assertEquals(0, testScheduler.currentTime - started, "a paused route adds no wait")
+            assertTrue(decision.memory)
+            assertTrue(decision.contextLimited)
+            assertEquals(PlannerFallbackReason.SLOW_ROUTE, router.recentRoutes().last().fallbackReason)
+        }
+        assertEquals(2, port.calls)
+        // Then T1 is tried again; once it answers in time it plans normally.
+        port.delayMillis = 100
+        val recovered = router.decide(space, chat, questions[10])
+        assertEquals(3, port.calls)
+        assertEquals(RouteTier.PLANNED, router.recentRoutes().last().tier)
+        assertEquals(listOf("diet", questions[10]), recovered.queries)
+        assertFalse(recovered.contextLimited)
+        router.decide(space, chat, questions[11])
+        assertEquals(4, port.calls, "a success clears the misses")
     }
 
     @Test fun plainRequestsAndStatementsSkipThePlanner() = withPlanner(plannerAnswer("{}")) { planner, port ->

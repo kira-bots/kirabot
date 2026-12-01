@@ -2,6 +2,7 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -14,6 +15,7 @@ import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
+import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -477,6 +479,23 @@ class AutomaticMemoryExtractor(
         if (!CandidateGate.shouldExtract(cleanTurns.map { it.text }, chatIncognito, memoryPaused)) {
             return Outcome.Success(emptyList())
         }
+        // A long unread window is read in slices so one reply never needs more than its output limit.
+        val applied = mutableListOf<ExtractionOutcome>()
+        for (slice in cleanTurns.chunked(TURNS_PER_CALL)) {
+            when (val result = extractSlice(spaceId, route, slice, policy)) {
+                is Outcome.Failure -> return result
+                is Outcome.Success -> applied += result.value
+            }
+        }
+        return Outcome.Success(applied)
+    }
+
+    private suspend fun extractSlice(
+        spaceId: SpaceId,
+        route: ResolvedRoute,
+        cleanTurns: List<UserTurnSample>,
+        policy: ExtractionPolicy,
+    ): Outcome<List<ExtractionOutcome>> {
         val existing = memoryService.listActive(spaceId)
         val existingSummary = if (existing.isEmpty()) "(none)" else existing.joinToString("\n") {
             "- id=${it.id} | subject=${it.subject} | predicate=${it.predicate} | value=${it.valueText}"
@@ -499,37 +518,86 @@ class AutomaticMemoryExtractor(
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
             responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true),
             temperature = if (isReasoning) null else 0.0,
-            maxOutputTokens = 768,
+            maxOutputTokens = MAX_OUTPUT_TOKENS,
         )
         val raw = StringBuilder()
         var streamError: dev.kira.core.model.KiraError? = null
         var usage: TokenUsage? = null
+        var stop: StopReason? = null
         inference.stream(request).collect { event ->
             when (event) {
                 is InferenceEvent.TextDelta -> raw.append(event.text)
                 is InferenceEvent.Failed -> streamError = event.error
                 is InferenceEvent.Usage -> usage = event.usage
+                is InferenceEvent.Completed -> stop = event.stopReason
                 else -> Unit
             }
         }
         usageSink?.record(BackgroundCall(EXTRACTION_PURPOSE, route, usage, spaceId = spaceId))
         streamError?.let { return Outcome.Failure(it) }
         val text = raw.toString().trim()
-        if (text.isEmpty()) return Outcome.Success(emptyList())
-        val parsed = runCatching { json.decodeFromString<ExtractionEnvelope>(text) }.getOrNull()
-            ?: return Outcome.Success(emptyList())
+        val cutOff = stop == StopReason.MAX_TOKENS
+        if (text.isEmpty()) {
+            return if (cutOff) Outcome.Failure(KiraError.Unknown("memory extraction hit its output limit before writing")) else Outcome.Success(emptyList())
+        }
+        // A reply cut off at the limit still keeps every candidate written in full; an unreadable reply
+        // is a failure (retried once by the caller), never a silent "nothing to remember".
+        val candidates = runCatching { json.decodeFromString<ExtractionEnvelope>(text).candidates }.getOrNull()
+            ?: completeCandidates(text).takeIf { it.isNotEmpty() }
+            ?: return Outcome.Failure(KiraError.Unknown(if (cutOff) "memory extraction was cut off at its output limit" else "memory extraction reply was not valid JSON"))
         val applied = processor.processCandidates(
             spaceId = spaceId,
             userTurns = cleanTurns,
-            candidates = parsed.candidates,
+            candidates = candidates,
             policy = policy,
             extractedByRoute = route.route.id.value,
         )
         return Outcome.Success(applied)
     }
 
+    /** The candidates written in full before [text] was cut off, read with the same lenient decoder. */
+    internal fun completeCandidates(text: String): List<ExtractionCandidate> {
+        val start = text.indexOf('[').takeIf { it >= 0 } ?: return emptyList()
+        val found = mutableListOf<ExtractionCandidate>()
+        var depth = 0
+        var objectStart = -1
+        var inString = false
+        var escaped = false
+        for (i in start + 1 until text.length) {
+            val ch = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> { if (depth == 0) objectStart = i; depth++ }
+                '}' -> {
+                    depth--
+                    if (depth == 0 && objectStart >= 0) {
+                        runCatching { json.decodeFromString<ExtractionCandidate>(text.substring(objectStart, i + 1)) }
+                            .getOrNull()?.let { found += it }
+                        objectStart = -1
+                    }
+                }
+                ']' -> if (depth == 0) return found
+            }
+        }
+        return found
+    }
+
     companion object {
         const val EXTRACTION_PURPOSE: String = "memory_extraction"
+
+        /** User turns read per extraction call, so a long unread window cannot overrun [MAX_OUTPUT_TOKENS]. */
+        const val TURNS_PER_CALL: Int = 8
+
+        /** Room for one slice's candidates; the bench's 20-turn window once filled 768 and lost every memory. */
+        const val MAX_OUTPUT_TOKENS: Int = 2_048
 
         val EXTRACTION_SCHEMA = buildJsonObject {
             put("type", "object")

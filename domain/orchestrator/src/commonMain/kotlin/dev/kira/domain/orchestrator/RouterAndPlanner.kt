@@ -17,6 +17,8 @@ import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -184,6 +186,12 @@ enum class PlannerFallbackReason {
 
     /** T1 did not answer within its latency budget ([ContextPlanner.DEFAULT_BUDGET_MILLIS], AT-ORCH-06). */
     TIMEOUT,
+
+    /**
+     * T1 was not called: its route missed the budget [ContextPlanner.SLOW_ROUTE_TIMEOUTS] times in a row, so the
+     * next [ContextPlanner.SLOW_ROUTE_SKIPS] eligible turns keep T0's plan without waiting, then T1 is tried again.
+     */
+    SLOW_ROUTE,
 }
 
 data class PlannerFallbackEvent(
@@ -218,6 +226,12 @@ class ContextPlanner(
     private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Per Fast route: budget misses in a row and turns left to skip T1 (see [PlannerFallbackReason.SLOW_ROUTE]). */
+    private class RouteSpeed(var timeoutsInARow: Int = 0, var skipsLeft: Int = 0)
+
+    private val speeds = mutableMapOf<String, RouteSpeed>()
+    private val speedLock = Mutex()
 
     /** Most recent fallback recorded by [plan], or null if the last call succeeded or hit cache. */
     var lastFallback: PlannerFallbackEvent? = null
@@ -267,6 +281,19 @@ class ContextPlanner(
             is Outcome.Success -> p.value
         }
         val modelId = fastRoute.route.modelId
+        val skipped = speedLock.withLock {
+            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            if (speed.skipsLeft > 0) {
+                speed.skipsLeft -= 1
+                speed.skipsLeft
+            } else {
+                null
+            }
+        }
+        if (skipped != null) {
+            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.SLOW_ROUTE, "$skipped more turn(s) before T1 is tried again")
+            return fallback
+        }
         val req = buildRequest(
             route = fastRoute.route,
             account = fastRoute.account,
@@ -290,6 +317,14 @@ class ContextPlanner(
         } != null
         // A cancelled call was still sent; without a usage event the ledger marks it estimated.
         usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId))
+        speedLock.withLock {
+            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            if (finished) {
+                speed.timeoutsInARow = 0
+            } else if (++speed.timeoutsInARow >= SLOW_ROUTE_TIMEOUTS) {
+                speed.skipsLeft = SLOW_ROUTE_SKIPS
+            }
+        }
         if (!finished) {
             recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$budgetMillis ms")
             return fallback
@@ -322,6 +357,12 @@ class ContextPlanner(
 
         /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
         const val DEFAULT_BUDGET_MILLIS: Long = 600
+
+        /** Budget misses in a row after which a route's T1 calls are paused (the live bench saw 4 of 4 miss). */
+        const val SLOW_ROUTE_TIMEOUTS: Int = 2
+
+        /** Eligible turns that keep T0's plan without calling a paused route, before T1 is tried again. */
+        const val SLOW_ROUTE_SKIPS: Int = 8
 
         /** T1's plan, widened by everything T0's deterministic [heuristic] plan asked for. */
         fun mergeWithHeuristic(planned: RetrievalPlan, heuristic: RetrievalPlan): RetrievalPlan = RetrievalPlan(

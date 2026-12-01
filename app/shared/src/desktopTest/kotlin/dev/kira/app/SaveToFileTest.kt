@@ -1,5 +1,6 @@
 package dev.kira.app
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,6 +19,7 @@ import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.designsystem.files.FileSaveOutcome
 import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.designsystem.i18n.LocalAppLocale
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_actions_save_failed
 import dev.kira.ui.designsystem.resources.chat_actions_saved
@@ -140,8 +142,11 @@ class SaveToFileTest {
             }
         }
         setContent {
-            KiraTheme(dark = true) {
-                ChatActionsSheet(organize = organize, actions = actions, streaming = false, onDismiss = {}, fileSaver = saver)
+            // Pin English: earlier tests in this JVM compose the app in Arabic, which moves the default locale.
+            CompositionLocalProvider(LocalAppLocale provides "en") {
+                KiraTheme(dark = true) {
+                    ChatActionsSheet(organize = organize, actions = actions, streaming = false, onDismiss = {}, fileSaver = saver)
+                }
             }
         }
         fun shown(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()

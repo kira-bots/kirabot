@@ -503,9 +503,12 @@ class ConversationEngine(
     }
 
     private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
-        val all = store.messages.list(chatId.value)
-            .map { it.toModel(store.messages.parts(it.id)) }
-            .filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
+        // One parts query for the whole chat, not one per message: the per-message reads made every turn slower as
+        // the chat grew, before the provider saw the request (AT-ORCH-06).
+        val all = store.read {
+            val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
+            store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+        }.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
         return ActiveBranchResolver.resolve(all, leafUserMessageId)
     }
 

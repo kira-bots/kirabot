@@ -140,7 +140,7 @@ class ProviderCoreTest {
             val local = (accounts.addAccount("Ollama", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:11434", allowCleartext = true) as Outcome.Success).value
 
             val rMain = (routes.addRoute(openai.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN, priority = 0) as Outcome.Success).value
-            val rFast = (routes.addRoute(gemini.id, "gemini-2.5-flash", "Gemini Flash", ModelRole.FAST, priority = 1) as Outcome.Success).value
+            val rFast = (routes.addRoute(gemini.id, "gemini-3.8-flash", "Gemini Flash", ModelRole.FAST, priority = 1) as Outcome.Success).value
             val rLocal = (routes.addRoute(
                 local.id, "qwen-local", "Qwen Local", ModelRole.MAIN, priority = 2,
                 capabilityOverrides = CapabilityOverrides(tools = false, vision = false, contextWindow = 16_384),
@@ -158,12 +158,12 @@ class ProviderCoreTest {
             // Without the explicit choice, routing still picks the main route.
             assertEquals(rMain.id, (selector.select(ModelRole.MAIN, CapabilityRequirements(tools = true)) as Outcome.Success).value.route.id)
 
-            // 3. Audio-in requirement filters out gpt-4.1 (audioIn=false) and picks gemini-2.5-flash (audioIn=true)
+            // 3. Audio-in requirement filters out gpt-4.1 (audioIn=false) and picks gemini-3.8-flash (audioIn=true)
             val audioRoute = selector.select(ModelRole.MAIN, CapabilityRequirements(audioIn = true))
             assertIs<Outcome.Success<ResolvedRoute>>(audioRoute)
             assertEquals(rFast.id, audioRoute.value.route.id)
 
-            // 4. Auto-cheapest picks gemini-2.5-flash over gpt-4.1 when role has no exact match
+            // 4. Auto-cheapest picks gemini-3.8-flash over gpt-4.1 when role has no exact match
             val cheapest = selector.select(ModelRole.TRANSCRIPTION, CapabilityRequirements(tools = true), autoCheapest = true)
             assertIs<Outcome.Success<ResolvedRoute>>(cheapest)
             assertEquals(rFast.id, cheapest.value.route.id)

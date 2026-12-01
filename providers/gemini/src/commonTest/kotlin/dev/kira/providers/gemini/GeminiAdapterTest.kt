@@ -28,6 +28,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -66,7 +67,7 @@ class GeminiAdapterTest {
     private val route = ProviderRoute(
         id = RouteId("route-gem"),
         accountId = account.id,
-        modelId = "gemini-2.5-flash",
+        modelId = "gemini-3.8-flash",
         displayName = "Gemini 2.5 Flash",
         role = ModelRole.FAST,
         priority = 0,
@@ -152,7 +153,7 @@ class GeminiAdapterTest {
         assertIs<Outcome.Success<EmbedResult>>(emb)
         assertEquals(3, emb.value.vectors.single().size)
 
-        val tx = GeminiAudioTranscription(broker, creds).transcribe(account, "gemini-2.5-flash", "AAAA", "audio/mp4", languageHint = "ar")
+        val tx = GeminiAudioTranscription(broker, creds).transcribe(account, "gemini-3.8-flash", "AAAA", "audio/mp4", languageHint = "ar")
         assertIs<Outcome.Success<String>>(tx)
         assertEquals("Transcribed text", tx.value)
         broker.close()
@@ -209,6 +210,30 @@ class GeminiAdapterTest {
         assertEquals("fc-9", frPart["functionResponse"]!!.jsonObject["id"]!!.jsonPrimitive.content)
         val respSchema = replayBody["generationConfig"]!!.jsonObject["responseSchema"]!!.jsonObject
         assertFalse(respSchema.containsKey("additionalProperties"))
+
+        // Tool parameters too: the live API refused Kira's strict tool schemas while they carried additionalProperties.
+        val toolBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("weather in Cairo?")))),
+                tools = listOf(
+                    ToolDefinition(
+                        "get_weather",
+                        "Get the weather.",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("additionalProperties", false)
+                            put("properties", buildJsonObject { put("city", buildJsonObject { put("type", "string") }) })
+                        },
+                        strict = true,
+                    ),
+                ),
+            ),
+        )
+        val params = toolBody["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject["parameters"]!!.jsonObject
+        assertFalse(params.containsKey("additionalProperties"))
+        assertEquals("string", params["properties"]!!.jsonObject["city"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         broker.close()
     }
 }

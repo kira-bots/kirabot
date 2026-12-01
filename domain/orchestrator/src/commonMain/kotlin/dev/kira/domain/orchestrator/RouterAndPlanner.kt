@@ -17,6 +17,16 @@ import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -52,8 +62,14 @@ object DeterministicRouter {
     private val STOP_WORDS = setOf("stop", "cancel", "cancel that", "nevermind", "توقف", "قف", "الغاء", "الغي")
     private val MATH_ONLY = Regex("""^\s*[-+]?[\d.]+(\s*[-+*/^%]\s*[-+]?[\d.()]+\s*)+$""")
     private val MEMORY_SIGNALS = listOf(
-        "my ", "i prefer", "i like", "i told you", "remember", "what do i", "who is my",
-        "عندي", "افضل", "احب", "تتذكر", "قلت لك", "قلتلي", "مفضل",
+        "my ", "i prefer", "i like", "i told you", "remember", "remind me", "what do i", "who is my",
+        "do i ", "did i ", "have i ",
+        "عندي", "افضل", "احب", "تتذكر", "قلت لك", "قلتلي", "مفضل", "فكرني", "ذكرني",
+    )
+    private val QUESTION_STARTS = listOf(
+        "what", "which", "who", "whom", "whose", "when", "where", "why", "how", "do ", "does ", "did ", "is ",
+        "are ", "can ", "could ", "remind me", "tell me",
+        "ما ", "ماذا", "من ", "متى", "اين", "كيف", "هل ", "لماذا", "ليه", "امتى", "فين",
     )
     private val HISTORY_SIGNALS = listOf(
         "last time", "earlier", "previously", "you said", "we discussed", "as before",
@@ -93,6 +109,8 @@ object DeterministicRouter {
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
         val isShortChitChat = wordCount <= 3 && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar
+        val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+        val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar).count { it }
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
             retrieveHistory = wantsHistory,
@@ -101,10 +119,18 @@ object DeterministicRouter {
             t3Machines = if (wantsT3) listOf("*") else emptyList(),
             enableCalendar = wantsCalendar,
         )
-        return T0Decision.ProceedToModel(
-            needsPlanner = !isShortChitChat && (wantsMemory || wantsHistory || wantsT3 || wordCount >= 8),
-            heuristicPlan = plan,
-        )
+        // T1 is only worth its latency where T0's plan is likely wrong (AT-ORCH-01/06): a recall question, whose raw
+        // words are a poor keyword query for the stored memory ("my diet" vs "vegetarian"); a generic T3 word with
+        // no machine named or bound ("agent", "thread"); or several kinds of context at once. Anything else (small
+        // talk, a plain request, a statement that mentions "my", a named machine) keeps T0's plan with no model call.
+        val needsPlanner = when {
+            isShortChitChat || signalKinds == 0 -> false
+            signalKinds >= 2 -> true
+            wantsT3 && !chatBoundToT3 && !t3NameHit -> true
+            (wantsMemory || wantsHistory) && isQuestion -> true
+            else -> false
+        }
+        return T0Decision.ProceedToModel(needsPlanner = needsPlanner, heuristicPlan = plan)
     }
 }
 
@@ -164,6 +190,15 @@ enum class PlannerFallbackReason {
     TRUNCATED_MAX_TOKENS,
     EMPTY_OUTPUT,
     INVALID_JSON,
+
+    /** T1 did not answer within its latency budget ([ContextPlanner.DEFAULT_BUDGET_MILLIS], AT-ORCH-06). */
+    TIMEOUT,
+
+    /**
+     * T1 was not called: its route missed the budget [ContextPlanner.SLOW_ROUTE_TIMEOUTS] times in a row, so the
+     * next [ContextPlanner.SLOW_ROUTE_SKIPS] eligible turns keep T0's plan without waiting, then T1 is tried again.
+     */
+    SLOW_ROUTE,
 }
 
 data class PlannerFallbackEvent(
@@ -177,6 +212,11 @@ data class PlannerFallbackEvent(
 /**
  * T1 Context Planner: calls the Fast route with a strict JSON schema (no tools) to decide
  * what retrieval should run.
+ * - Bounded by [budgetMillis] (600 ms, AT-ORCH-06). On timeout, failure or bad output the turn uses T0's heuristic
+ *   plan. A plan T1 does return is merged with T0's: T1 can add memory queries, the T3 tools or the calendar, but
+ *   never drops what T0's deterministic signals asked for, so planning can only widen a turn's context. Neither
+ *   path grants anything: tool approvals, space isolation and memory visibility are enforced where tools run and
+ *   memories are read, not here.
  * - On reasoning Fast routes (`gpt-5*`, `o1*`, `o3*`, `o4*`, etc.), uses minimal/low reasoning effort,
  *   skips reasoning summaries, and raises `maxOutputTokens` to 1,024 so internal reasoning does not
  *   exhaust the cap before JSON output (Issue #34).
@@ -189,8 +229,16 @@ class ContextPlanner(
     private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
     /** Records each planner call's token usage, so planning is counted like the turn it serves. */
     private val usageSink: BackgroundUsageSink? = null,
+    /** The most T1 may add to a turn before it falls back to T0's plan (AT-ORCH-06). */
+    private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Per Fast route: budget misses in a row and turns left to skip T1 (see [PlannerFallbackReason.SLOW_ROUTE]). */
+    private class RouteSpeed(var timeoutsInARow: Int = 0, var skipsLeft: Int = 0)
+
+    private val speeds = mutableMapOf<String, RouteSpeed>()
+    private val speedLock = Mutex()
 
     /** Most recent fallback recorded by [plan], or null if the last call succeeded or hit cache. */
     var lastFallback: PlannerFallbackEvent? = null
@@ -222,7 +270,7 @@ class ContextPlanner(
         val norm = ArabicNormalizer.normalizeText(userMessage)
         topicCache.lookup(chatId, norm)?.let {
             lastFallback = null
-            return it
+            return mergeWithHeuristic(it, fallback)
         }
 
         val fastRoute = when (val r = routeSelector.select(ModelRole.FAST)) {
@@ -240,6 +288,19 @@ class ContextPlanner(
             is Outcome.Success -> p.value
         }
         val modelId = fastRoute.route.modelId
+        val skipped = speedLock.withLock {
+            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            if (speed.skipsLeft > 0) {
+                speed.skipsLeft -= 1
+                speed.skipsLeft
+            } else {
+                null
+            }
+        }
+        if (skipped != null) {
+            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.SLOW_ROUTE, "$skipped more turn(s) before T1 is tried again")
+            return fallback
+        }
         val req = buildRequest(
             route = fastRoute.route,
             account = fastRoute.account,
@@ -250,16 +311,44 @@ class ContextPlanner(
         var failureDetail: String? = null
         var stopReason: StopReason? = null
         var usage: TokenUsage? = null
-        port.stream(req).collect { ev ->
-            when (ev) {
-                is InferenceEvent.TextDelta -> out.append(ev.text)
-                is InferenceEvent.Failed -> failureDetail = ev.error.detail
-                is InferenceEvent.Completed -> stopReason = ev.stopReason
-                is InferenceEvent.Usage -> usage = ev.usage
-                else -> Unit
+        // The call runs on the caller's dispatcher but in its own job: the turn waits for it only up to the budget,
+        // and a call past it is cancelled and finishes unwinding, and records its usage, without holding the turn.
+        val call = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
+            try {
+                port.stream(req).collect { ev ->
+                    when (ev) {
+                        is InferenceEvent.TextDelta -> out.append(ev.text)
+                        is InferenceEvent.Failed -> failureDetail = ev.error.detail
+                        is InferenceEvent.Completed -> stopReason = ev.stopReason
+                        is InferenceEvent.Usage -> usage = ev.usage
+                        else -> Unit
+                    }
+                }
+            } finally {
+                // A cancelled call was still sent; without a usage event the ledger marks it estimated.
+                withContext(NonCancellable) { usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId)) }
             }
         }
-        usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId))
+        // The turn waits for the budget and no longer: cancelling does not wait for the HTTP call to unwind.
+        val finished = try {
+            withTimeoutOrNull(budgetMillis) { call.await() } != null
+        } catch (cancelled: CancellationException) {
+            call.cancel()
+            throw cancelled
+        }
+        if (!finished) call.cancel()
+        speedLock.withLock {
+            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            if (finished) {
+                speed.timeoutsInARow = 0
+            } else if (++speed.timeoutsInARow >= SLOW_ROUTE_TIMEOUTS) {
+                speed.skipsLeft = SLOW_ROUTE_SKIPS
+            }
+        }
+        if (!finished) {
+            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$budgetMillis ms")
+            return fallback
+        }
         if (failureDetail != null) {
             recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.STREAM_FAILED, failureDetail)
             return fallback
@@ -280,11 +369,35 @@ class ContextPlanner(
         }
         lastFallback = null
         topicCache.put(chatId, norm, parsed)
-        return parsed
+        return mergeWithHeuristic(parsed, fallback)
     }
 
     companion object {
         const val PLANNER_PURPOSE: String = "context_planner"
+
+        /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
+        const val DEFAULT_BUDGET_MILLIS: Long = 600
+
+        /** Budget misses in a row after which a route's T1 calls are paused (the live bench saw 4 of 4 miss). */
+        const val SLOW_ROUTE_TIMEOUTS: Int = 2
+
+        /** Eligible turns that keep T0's plan without calling a paused route, before T1 is tried again. */
+        const val SLOW_ROUTE_SKIPS: Int = 8
+
+        /** T1's plan, widened by everything T0's deterministic [heuristic] plan asked for. */
+        fun mergeWithHeuristic(planned: RetrievalPlan, heuristic: RetrievalPlan): RetrievalPlan = RetrievalPlan(
+            retrieveMemory = planned.retrieveMemory || heuristic.retrieveMemory,
+            retrieveHistory = planned.retrieveHistory || heuristic.retrieveHistory,
+            memoryQueries = (
+                (if (planned.retrieveMemory) planned.memoryQueries else emptyList()) +
+                    (if (heuristic.retrieveMemory) heuristic.memoryQueries else emptyList())
+                ).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            historyQueries = (planned.historyQueries + heuristic.historyQueries).distinct(),
+            t3Machines = (planned.t3Machines + heuristic.t3Machines).distinct(),
+            mcpServers = (planned.mcpServers + heuristic.mcpServers).distinct(),
+            enableWeb = planned.enableWeb || heuristic.enableWeb,
+            enableCalendar = planned.enableCalendar || heuristic.enableCalendar,
+        )
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
 
@@ -329,9 +442,13 @@ class ContextPlanner(
                 id.contains("thinking")
         }
 
+        // Only the fields the app acts on, so the reply is short and arrives fast (AT-ORCH-06). Memory search is by
+        // keyword, so the queries are short keyword phrases rather than the user's sentence.
         private const val PLANNER_SYSTEM_PROMPT =
-            "Decide what personal memory, chat history, T3 machines, MCP servers, web or calendar context " +
-                "is needed to answer the user message. Return JSON matching the schema only."
+            "Decide whether answering the user's message needs their stored personal memories. If so, set " +
+                "retrieveMemory and give 1-3 short keyword queries for them, e.g. \"diet vegetarian food\". " +
+                "Set t3Machines to [\"*\"] only for questions about coding agents on the user's machines, and " +
+                "enableCalendar only for questions about their schedule. Return JSON matching the schema only."
 
         val PLANNER_SCHEMA = buildJsonObject {
             put("type", "object")
@@ -340,12 +457,8 @@ class ContextPlanner(
                 "properties",
                 buildJsonObject {
                     put("retrieveMemory", buildJsonObject { put("type", "boolean") })
-                    put("retrieveHistory", buildJsonObject { put("type", "boolean") })
                     put("memoryQueries", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
-                    put("historyQueries", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
                     put("t3Machines", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
-                    put("mcpServers", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
-                    put("enableWeb", buildJsonObject { put("type", "boolean") })
                     put("enableCalendar", buildJsonObject { put("type", "boolean") })
                 },
             )
@@ -354,12 +467,8 @@ class ContextPlanner(
                 "required",
                 buildJsonArray {
                     add(kotlinx.serialization.json.JsonPrimitive("retrieveMemory"))
-                    add(kotlinx.serialization.json.JsonPrimitive("retrieveHistory"))
                     add(kotlinx.serialization.json.JsonPrimitive("memoryQueries"))
-                    add(kotlinx.serialization.json.JsonPrimitive("historyQueries"))
                     add(kotlinx.serialization.json.JsonPrimitive("t3Machines"))
-                    add(kotlinx.serialization.json.JsonPrimitive("mcpServers"))
-                    add(kotlinx.serialization.json.JsonPrimitive("enableWeb"))
                     add(kotlinx.serialization.json.JsonPrimitive("enableCalendar"))
                 },
             )

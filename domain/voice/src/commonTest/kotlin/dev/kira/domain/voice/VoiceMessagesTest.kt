@@ -60,9 +60,9 @@ class VoiceMessagesTest {
 
         val gemini = TranscriptionRouting.choose(
             listOf(account("g", Dialect.GEMINI)),
-            listOf(route("live", "g", "gemini-live", ModelRole.VOICE_LIVE), route("main", "g", "gemini-2.5-flash", ModelRole.MAIN)),
+            listOf(route("live", "g", "gemini-live", ModelRole.VOICE_LIVE), route("main", "g", "gemini-3.8-flash", ModelRole.MAIN)),
         )
-        assertEquals("gemini-2.5-flash", gemini?.modelId)
+        assertEquals("gemini-3.8-flash", gemini?.modelId)
     }
 
     @Test fun noProviderThatCanTranscribeMeansNoChoice() {
@@ -97,7 +97,7 @@ class VoiceMessagesTest {
         assertEquals(KiraError.Policy(TranscriptionRouting.NO_TRANSCRIPTION_ROUTE), none.error)
 
         accounts = listOf(account("g", Dialect.GEMINI))
-        routes = listOf(route("m", "g", "gemini-2.5-flash", ModelRole.MAIN))
+        routes = listOf(route("m", "g", "gemini-3.8-flash", ModelRole.MAIN))
         val heard = assertIs<Outcome.Success<TranscriptionResult>>(transcriber.transcribe(request)).value
         assertEquals("Remind me to call Sara", heard.text)
         assertEquals("gemini", heard.source)
@@ -107,6 +107,6 @@ class VoiceMessagesTest {
         reply = "   "
         val silent = assertIs<Outcome.Failure>(transcriber.transcribe(request))
         assertEquals(KiraError.InvalidRequest(RouteTranscriber.NO_SPEECH), silent.error)
-        assertEquals(listOf("gemini:g:gemini-2.5-flash", "openai:oa:${TranscriptionRouting.OPENAI_DEFAULT_MODEL}:audio/wav"), calls)
+        assertEquals(listOf("gemini:g:gemini-3.8-flash", "openai:oa:${TranscriptionRouting.OPENAI_DEFAULT_MODEL}:audio/wav"), calls)
     }
 }

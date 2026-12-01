@@ -2,6 +2,7 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -14,6 +15,7 @@ import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
+import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -275,7 +277,11 @@ class MemoryExtractionProcessor(
 
         for (c in candidates) {
             val op = runCatching { ExtractionOp.valueOf(c.op.uppercase()) }.getOrNull()
-            if (op == null || op == ExtractionOp.NOOP) continue
+            if (op == ExtractionOp.NOOP) continue
+            if (op == null) {
+                results += ExtractionOutcome.Rejected("unknown_op", c)
+                continue
+            }
 
             if (c.confidence < policy.minConfidence) {
                 results += ExtractionOutcome.Rejected("low_confidence", c)
@@ -477,6 +483,23 @@ class AutomaticMemoryExtractor(
         if (!CandidateGate.shouldExtract(cleanTurns.map { it.text }, chatIncognito, memoryPaused)) {
             return Outcome.Success(emptyList())
         }
+        // A long unread window is read in slices so one reply never needs more than its output limit.
+        val applied = mutableListOf<ExtractionOutcome>()
+        for (slice in cleanTurns.chunked(TURNS_PER_CALL)) {
+            when (val result = extractSlice(spaceId, route, slice, policy)) {
+                is Outcome.Failure -> return result
+                is Outcome.Success -> applied += result.value
+            }
+        }
+        return Outcome.Success(applied)
+    }
+
+    private suspend fun extractSlice(
+        spaceId: SpaceId,
+        route: ResolvedRoute,
+        cleanTurns: List<UserTurnSample>,
+        policy: ExtractionPolicy,
+    ): Outcome<List<ExtractionOutcome>> {
         val existing = memoryService.listActive(spaceId)
         val existingSummary = if (existing.isEmpty()) "(none)" else existing.joinToString("\n") {
             "- id=${it.id} | subject=${it.subject} | predicate=${it.predicate} | value=${it.valueText}"
@@ -485,9 +508,10 @@ class AutomaticMemoryExtractor(
         val systemPrompt = buildString {
             appendLine("Extract durable personal facts, preferences, commitments, projects, or instructions explicitly stated by the user.")
             appendLine("Rules:")
-            appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value.")
+            appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value; quote the user's whole sentence when it fits.")
             appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
             appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
+            appendLine("4. displayText is one short, self-contained sentence in the user's language that states the fact with its key details (who, what, where, when), e.g. \"Planning a four-day trip to Lisbon in March with their partner\".")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }
@@ -499,37 +523,106 @@ class AutomaticMemoryExtractor(
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
             responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true),
             temperature = if (isReasoning) null else 0.0,
-            maxOutputTokens = 768,
+            maxOutputTokens = MAX_OUTPUT_TOKENS,
         )
         val raw = StringBuilder()
         var streamError: dev.kira.core.model.KiraError? = null
         var usage: TokenUsage? = null
+        var stop: StopReason? = null
         inference.stream(request).collect { event ->
             when (event) {
                 is InferenceEvent.TextDelta -> raw.append(event.text)
                 is InferenceEvent.Failed -> streamError = event.error
                 is InferenceEvent.Usage -> usage = event.usage
+                is InferenceEvent.Completed -> stop = event.stopReason
                 else -> Unit
             }
         }
         usageSink?.record(BackgroundCall(EXTRACTION_PURPOSE, route, usage, spaceId = spaceId))
         streamError?.let { return Outcome.Failure(it) }
         val text = raw.toString().trim()
-        if (text.isEmpty()) return Outcome.Success(emptyList())
-        val parsed = runCatching { json.decodeFromString<ExtractionEnvelope>(text) }.getOrNull()
-            ?: return Outcome.Success(emptyList())
+        val cutOff = stop == StopReason.MAX_TOKENS
+        if (text.isEmpty()) {
+            return if (cutOff) Outcome.Failure(KiraError.Unknown("memory extraction hit its output limit before writing")) else Outcome.Success(emptyList())
+        }
+        // A reply cut off at the limit still keeps every candidate written in full; an unreadable reply
+        // is a failure (retried once by the caller), never a silent "nothing to remember".
+        val parsed = runCatching { json.decodeFromString<ExtractionEnvelope>(text).candidates }
+        val candidates = parsed.getOrNull()
+            ?: completeCandidates(text).takeIf { it.isNotEmpty() }
+            ?: return Outcome.Failure(KiraError.Unknown(unreadableReason(cutOff, parsed.exceptionOrNull())))
         val applied = processor.processCandidates(
             spaceId = spaceId,
             userTurns = cleanTurns,
-            candidates = parsed.candidates,
+            candidates = candidates,
             policy = policy,
             extractedByRoute = route.route.id.value,
         )
         return Outcome.Success(applied)
     }
 
+    /** Why a reply could not be read, without any of its text: the decoder's message stops before the input it quotes. */
+    private fun unreadableReason(cutOff: Boolean, error: Throwable?): String {
+        val what = if (cutOff) "memory extraction was cut off at its output limit" else "memory extraction reply was not valid JSON"
+        val why = error?.let { (it.message ?: it::class.simpleName).orEmpty().substringBefore("JSON input").trim().take(160) }
+        return if (why.isNullOrEmpty()) what else "$what: $why"
+    }
+
+    /** The candidates written in full before [text] was cut off, read with the same lenient decoder. */
+    internal fun completeCandidates(text: String): List<ExtractionCandidate> {
+        val start = text.indexOf('[').takeIf { it >= 0 } ?: return emptyList()
+        val found = mutableListOf<ExtractionCandidate>()
+        var depth = 0
+        var objectStart = -1
+        var inString = false
+        var escaped = false
+        for (i in start + 1 until text.length) {
+            val ch = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> { if (depth == 0) objectStart = i; depth++ }
+                '}' -> {
+                    depth--
+                    if (depth == 0 && objectStart >= 0) {
+                        runCatching { json.decodeFromString<ExtractionCandidate>(text.substring(objectStart, i + 1)) }
+                            .getOrNull()?.let { found += it }
+                        objectStart = -1
+                    }
+                }
+                ']' -> if (depth == 0) return found
+            }
+        }
+        return found
+    }
+
     companion object {
         const val EXTRACTION_PURPOSE: String = "memory_extraction"
+
+        /** User turns read per extraction call, so a long unread window cannot overrun [MAX_OUTPUT_TOKENS]. */
+        const val TURNS_PER_CALL: Int = 8
+
+        /** Room for one slice's candidates; the bench's 20-turn window once filled 768 and lost every memory. */
+        const val MAX_OUTPUT_TOKENS: Int = 2_048
+
+        // OpenAI's strict mode needs every property listed as required; optional ones are nullable instead. A
+        // schema strict mode rejects is sent non-strict, and the live bench then saw candidates missing required
+        // fields, which failed the slice twice and skipped the chat's memories.
+        private val nullableString = buildJsonObject {
+            put("type", JsonArray(listOf(JsonPrimitive("string"), JsonPrimitive("null"))))
+        }
+
+        private fun enumOf(values: List<String>) = buildJsonObject {
+            put("type", "string")
+            put("enum", JsonArray(values.map(::JsonPrimitive)))
+        }
 
         val EXTRACTION_SCHEMA = buildJsonObject {
             put("type", "object")
@@ -541,24 +634,26 @@ class AutomaticMemoryExtractor(
                         put("type", "object")
                         put("additionalProperties", false)
                         put("properties", buildJsonObject {
-                            put("op", buildJsonObject { put("type", "string") })
-                            put("type", buildJsonObject { put("type", "string") })
+                            put("op", enumOf(ExtractionOp.entries.map { it.name }))
+                            put("type", enumOf(MemoryType.entries.map { it.wire }))
                             put("subject", buildJsonObject { put("type", "string") })
                             put("predicate", buildJsonObject { put("type", "string") })
                             put("value", buildJsonObject { put("type", "string") })
                             put("displayText", buildJsonObject { put("type", "string") })
                             put("quote", buildJsonObject { put("type", "string") })
                             put("language", buildJsonObject { put("type", "string") })
-                            put("sensitivity", buildJsonObject { put("type", "string") })
+                            put("sensitivity", enumOf(listOf("normal", "sensitive")))
                             put("confidence", buildJsonObject { put("type", "number") })
-                            put("targetMemoryId", buildJsonObject { put("type", "string") })
-                            put("reason", buildJsonObject { put("type", "string") })
+                            put("targetMemoryId", nullableString)
+                            put("reason", nullableString)
                         })
                         put(
                             "required",
                             JsonArray(
-                                listOf("op", "type", "subject", "predicate", "value", "quote", "sensitivity", "confidence")
-                                    .map(::JsonPrimitive),
+                                listOf(
+                                    "op", "type", "subject", "predicate", "value", "displayText", "quote", "language",
+                                    "sensitivity", "confidence", "targetMemoryId", "reason",
+                                ).map(::JsonPrimitive),
                             ),
                         )
                     })

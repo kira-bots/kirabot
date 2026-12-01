@@ -22,6 +22,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
@@ -125,6 +126,25 @@ class MemoryEngineTest {
             assertTrue(GroundingChecker.hasUngroundedRecallClaim("You told me you live in Cairo."))
             assertFalse(GroundingChecker.hasUngroundedRecallClaim("You told me [m:${mShared.id}] you live in Cairo."))
 
+            // A citation stays only when its memory exists and shares a word with the claim it follows.
+            val memories = mapOf(
+                "trip" to "lisbon trip duration four days I'm planning a four-day trip to Lisbon in March with my partner.",
+                "diet" to "user diet نباتي أنا نباتي",
+            )
+            fun cite(reply: String) = GroundingChecker.withoutUnsupportedCitations(reply) { memories[it] }
+            assertEquals("You're visiting Lisbon in March [m:trip].", cite("You're visiting Lisbon in March [m:trip]."))
+            // The live bench saw this: a diet claim citing the trip memory.
+            assertEquals("Yes, you follow a vegetarian diet.", cite("Yes, you follow a vegetarian diet [m:trip]."))
+            assertEquals(
+                "You're going to Lisbon. [m:trip] You follow a vegetarian diet.",
+                cite("You're going to Lisbon. [m:trip] You follow a vegetarian diet. [m:trip]"),
+            )
+            assertEquals("A four-day trip [m:trip]", cite("A four-day trip [m:trip][m:diet]"))
+            assertEquals("A four-day trip [m:trip]", cite("A four-day trip [m:trip] [m:diet]"))
+            assertEquals("A trip to Lisbon.", cite("A trip to Lisbon [m:tripX]."))
+            assertEquals("أنت نباتي [m:diet]", cite("أنت نباتي [m:diet]"))
+            assertEquals("أنت تحب السفر", cite("أنت تحب السفر [m:diet]"))
+
             // Transactional forget removes item, FTS row, embedding, and logs content-free deletion_log
             // First verify space-scoped forget rejects cross-space deletion from isolatedSpace (Issue #14)
             val deniedCrossSpace = service.forget(isolatedSpace, mShared.id)
@@ -166,6 +186,16 @@ class MemoryEngineTest {
             assertTrue(retriever.retrieve(sharedSpace, question).isEmpty())
             assertEquals(listOf(personal.id), retriever.retrieve(sharedSpace, question, matchAnyTerm = true).map { it.item.id })
             assertTrue(retriever.retrieve(isolatedSpace, question, matchAnyTerm = true).isEmpty())
+            // The source quote is searchable: the extracted value kept "four-day" and dropped the month the user said.
+            val trip = MemoryExtractionProcessor(store, service).processCandidates(
+                sharedSpace,
+                listOf(UserTurnSample("m-trip", "I'm planning a four-day trip to Lisbon in March with my partner.")),
+                listOf(ExtractionCandidate("ADD", "context", "trip to lisbon", "duration", "four-day", quote = "planning a four-day trip to Lisbon in March", confidence = 0.9)),
+            ).filterIsInstance<ExtractionOutcome.Applied>().single().memory
+            assertTrue(trip.id in retriever.retrieve(sharedSpace, "Which city am I planning to visit in March?", matchAnyTerm = true).map { it.item.id })
+            // A word also finds its longer forms: the live bench asked about a "diet" stored as a dietary preference.
+            val diet = (service.saveExplicit(sharedSpace, MemoryType.PREFERENCE, "dietary preference", "is", "vegetarian", "I'm vegetarian, by the way.") as Outcome.Success).value
+            assertEquals(listOf(diet.id), retriever.retrieve(sharedSpace, "Do I follow any particular diet?", matchAnyTerm = true).map { it.item.id })
             assertTrue(retriever.retrieve(SpaceId("no-such-space"), question, matchAnyTerm = true).isEmpty())
             assertTrue(store.memories.listVisible(isolatedSpace.value, service.isIsolated(isolatedSpace), MemoryStatus.ACTIVE.wire).isEmpty())
         } finally {
@@ -252,6 +282,100 @@ class MemoryEngineTest {
             assertEquals(2, billed.size)
             assertTrue(billed.all { it.purpose == AutomaticMemoryExtractor.EXTRACTION_PURPOSE && it.spaceId == spaceId })
             assertTrue(billed.all { it.usage == TokenUsage(10, 0, 0, 20) })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A Fast model that answers each call from [replies], records each request, and stops with [stop]. */
+    private class ScriptedExtractor(private val replies: ArrayDeque<Pair<String, StopReason>>) : InferencePort {
+        val requests = mutableListOf<InferenceRequest>()
+        override val dialect = Dialect.OPENAI_RESPONSES
+        override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+        override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+        override fun stream(request: InferenceRequest) = flow {
+            requests += request
+            val (text, stop) = replies.removeFirst()
+            emit(InferenceEvent.TextDelta(text))
+            emit(InferenceEvent.Usage(TokenUsage(10, 0, 0, 20)))
+            emit(InferenceEvent.Completed(stop))
+        }
+    }
+
+    private val fastRoute = ResolvedRoute(
+        route = ProviderRoute(RouteId("r-fast"), ProviderAccountId("a1"), "gpt-4o-mini", "Fast", ModelRole.FAST, 0, true, createdAt = 0L, updatedAt = 0L),
+        account = ProviderAccount(ProviderAccountId("a1"), "OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", false, null, emptyMap(), true, null, 0L, 0L),
+        capabilities = CapabilitySet(),
+        pricing = null,
+    )
+
+    private fun candidate(value: String, quote: String) =
+        """{"op":"ADD","type":"preference","subject":"user","predicate":"likes $value","value":"$value","quote":"$quote","language":"en","sensitivity":"normal","confidence":0.95}"""
+
+    @Test fun anExtractionCutOffAtItsLimitKeepsEveryCandidateWrittenInFull() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-cut-test").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            // The bench's 768-token reply stopped mid-candidate; the two complete ones must still be saved.
+            val cut = """{"candidates":[${candidate("hiking", "I really love hiking on weekends")},${candidate("jazz", "jazz is my favourite music")},{"op":"ADD","type":"pref"""
+            val port = ScriptedExtractor(ArrayDeque(listOf(cut to StopReason.MAX_TOKENS)))
+            val turns = listOf(UserTurnSample("m1", "I really love hiking on weekends, and jazz is my favourite music. Also I like tea."))
+            val result = assertIs<Outcome.Success<List<ExtractionOutcome>>>(
+                AutomaticMemoryExtractor(port, MemoryExtractionProcessor(store, service), service).extractAfterTurn(spaceId, fastRoute, turns),
+            ).value
+            assertEquals(2, result.filterIsInstance<ExtractionOutcome.Applied>().size)
+            assertEquals(setOf("hiking", "jazz"), service.listActive(spaceId).map { it.valueText }.toSet())
+            assertEquals(AutomaticMemoryExtractor.MAX_OUTPUT_TOKENS, port.requests.single().maxOutputTokens)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun theExtractionSchemaIsSentStrict() {
+        // A schema OpenAI's strict mode rejects goes out non-strict, and the model may then omit required fields.
+        assertTrue(StrictJsonSchema.accepts(AutomaticMemoryExtractor.EXTRACTION_SCHEMA))
+    }
+
+    @Test fun anUnreadableExtractionIsAFailureNotAnEmptyResult() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-bad-test").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val turns = listOf(UserTurnSample("m1", "I really love hiking on weekends with my friends."))
+            for ((reply, stop) in listOf("""{"candidates":[{"op":"ADD","ty""" to StopReason.MAX_TOKENS, "not json at all" to StopReason.END_TURN)) {
+                val port = ScriptedExtractor(ArrayDeque(listOf(reply to stop)))
+                val extractor = AutomaticMemoryExtractor(port, MemoryExtractionProcessor(store, service), service)
+                assertIs<Outcome.Failure>(extractor.extractAfterTurn(spaceId, fastRoute, turns), "reply: $reply")
+            }
+            // An empty candidate list is still a valid "nothing durable here".
+            val empty = ScriptedExtractor(ArrayDeque(listOf("""{"candidates":[]}""" to StopReason.END_TURN)))
+            val ok = AutomaticMemoryExtractor(empty, MemoryExtractionProcessor(store, service), service).extractAfterTurn(spaceId, fastRoute, turns)
+            assertEquals(Outcome.Success(emptyList()), ok)
+            assertTrue(service.listActive(spaceId).isEmpty())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aLongUnreadWindowIsReadInSlices() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-slice-test").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val turns = (1..20).map { UserTurnSample("m$it", "Planning note number $it for the Lisbon trip with my partner") }
+            val port = ScriptedExtractor(ArrayDeque(List(3) { """{"candidates":[]}""" to StopReason.END_TURN }))
+            assertIs<Outcome.Success<List<ExtractionOutcome>>>(
+                AutomaticMemoryExtractor(port, MemoryExtractionProcessor(store, service), service).extractAfterTurn(spaceId, fastRoute, turns),
+            )
+            val sent = port.requests.map { r -> (r.messages.single().parts.single() as dev.kira.domain.providers.InferencePart.Text).text.lines().size }
+            assertEquals(listOf(8, 8, 4), sent)
         } finally {
             store.close()
             dir.deleteRecursively()

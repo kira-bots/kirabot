@@ -86,6 +86,10 @@ jobs:
           cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - name: Build and check
         run: ./gradlew build checkAll --continue
+      - name: AT-ORCH-06 latency gate (idle runner)
+        # Times Kira's own work before the provider request; `build` leaves it out so no other test runs beside it.
+        if: ${{ !cancelled() }}
+        run: ./gradlew :app:shared:desktopTest -Pkira.latencyGate
       - name: Upload test results
         if: ${{ !cancelled() }}
         # JUnit XML per test class, so a green run can be checked for which tests ran.

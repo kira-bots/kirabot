@@ -3,6 +3,7 @@ package dev.kira.app
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
+import dev.kira.core.model.ChatId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.settings.ModelProvider
@@ -35,6 +36,8 @@ class AutomaticMemoryFlowTest {
         val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val extractionBodies: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
+        @Volatile var extraction = EXTRACTION
+
         init {
             server.createContext("/v1/models") { it.json("""{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
             server.createContext("/v1/chat/completions") { exchange ->
@@ -46,7 +49,7 @@ class AutomaticMemoryFlowTest {
                     val (text, usage) = when {
                         "memory_extraction" in body -> {
                             extractionBodies += body
-                            EXTRACTION to """{"prompt_tokens":333,"completion_tokens":44}"""
+                            extraction to """{"prompt_tokens":333,"completion_tokens":44}"""
                         }
                         "response_format" in body -> PLAN to """{"prompt_tokens":140,"completion_tokens":9}"""
                         else -> "Noted." to """{"prompt_tokens":520,"completion_tokens":3}"""
@@ -124,6 +127,37 @@ class AutomaticMemoryFlowTest {
                 assertTrue(THIRD in second, "the new message is read")
                 assertTrue(FIRST !in second && SECOND !in second, "already-read messages are not sent again")
                 assertEquals(listOf("Alexandria"), rt.memoryService.listActive(spaceId).map { it.valueText })
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun aWindowWhoseExtractionFailsTwiceIsSkippedAndSaysWhy() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) {
+                fixture.extraction = "not json"
+                val dir = Files.createTempDirectory("kira-auto-memory-fail").toFile().apply { deleteOnExit() }
+                val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+                // The app's own window stays closed; this test runs a short one directly.
+                val controller = KiraAppController(koin, scope, memoryDebounceMillis = 3_600_000)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                controller.sendMessage(FIRST)
+                val chatId = assertNotNull(controller.ui.value.chat.activeChatId)
+                val spaceId = SpaceId(assertNotNull(rt.store.chats.get(chatId)).space_id)
+
+                val extraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = 50, retryMillis = 50)
+                extraction.schedule(spaceId, ChatId(chatId))
+                while (extraction.lastSkipped == null) delay(50)
+
+                // Both attempts were made, nothing was saved, and the skip says why instead of passing as "nothing to remember".
+                assertEquals(chatId, extraction.lastSkipped)
+                assertTrue("not valid JSON" in assertNotNull(extraction.lastFailure), extraction.lastFailure)
+                assertTrue("not json" !in assertNotNull(extraction.lastFailure), "the reply's text is not copied into the diagnostic")
+                assertEquals(2, fixture.extractionBodies.size)
+                assertTrue(rt.memoryService.listActive(spaceId).isEmpty())
             }
         } finally {
             scope.cancel()

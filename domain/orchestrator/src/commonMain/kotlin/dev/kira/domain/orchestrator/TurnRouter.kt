@@ -6,6 +6,7 @@ import dev.kira.domain.conversations.RetrievalDecision
 import dev.kira.domain.conversations.RetrievalGate
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
 
 /**
  * One routing decision per turn (T-R1-ORCH-02, architecture §6.2, memory plan §5–6).
@@ -28,14 +29,22 @@ class TurnRouter(
     /** Paired T3 machine names: naming one brings in the T3 tools. */
     private val knownT3Names: () -> Set<String> = { emptySet() },
 ) : RetrievalGate {
-    private class Planned(val text: String, val plan: RetrievalPlan)
+    private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
     private val lock = Mutex()
     private val latest = mutableMapOf<ChatId, Planned>()
+    private val routes = ArrayDeque<TurnRoute>()
+
+    /** How the most recent turns were routed, oldest first (diagnostics and the live benchmark). */
+    suspend fun recentRoutes(): List<TurnRoute> = lock.withLock { routes.toList() }
 
     override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
-        val plan = planFor(spaceId, chatId, userText)
-        return RetrievalDecision(memory = plan.retrieveMemory, queries = plan.memoryQueries)
+        val planned = route(spaceId, chatId, userText)
+        // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)
+        // the engine tells the model that memory was searched with the user's words only.
+        val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK &&
+            planned.route.fallbackReason != PlannerFallbackReason.DISABLED
+        return RetrievalDecision(memory = planned.plan.retrieveMemory, queries = planned.plan.memoryQueries, contextLimited = limited)
     }
 
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
@@ -46,19 +55,72 @@ class TurnRouter(
     }
 
     /** Runs T0 and, when needed, T1 for [userText], and remembers the plan for the chat's turn. */
-    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalPlan {
+    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalPlan =
+        route(spaceId, chatId, userText).plan
+
+    private suspend fun route(spaceId: SpaceId, chatId: ChatId, userText: String): Planned {
+        val route: TurnRoute
         val plan = when (
             val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
         ) {
             is T0Decision.ProceedToModel -> when {
-                t0.needsPlanner && planner != null ->
-                    planner.plan(chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId))
-                else -> t0.heuristicPlan
+                t0.needsPlanner && planner != null -> {
+                    val started = TimeSource.Monotonic.markNow()
+                    val planned = planner.plan(chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId))
+                    val fallback = planner.lastFallback?.takeIf { it.chatId == chatId }
+                    route = TurnRoute(
+                        chatId = chatId,
+                        tier = if (fallback == null) RouteTier.PLANNED else RouteTier.PLANNER_FALLBACK,
+                        plannerMillis = started.elapsedNow().inWholeMilliseconds,
+                        fallbackReason = fallback?.reason,
+                    )
+                    planned
+                }
+                else -> {
+                    route = TurnRoute(chatId, RouteTier.DETERMINISTIC)
+                    t0.heuristicPlan
+                }
             }
             // Slash commands, "stop" and whole-message math need no retrieval and only the base tools.
-            else -> RetrievalPlan()
+            else -> {
+                route = TurnRoute(chatId, RouteTier.SHORTCUT)
+                RetrievalPlan()
+            }
         }
-        lock.withLock { latest[chatId] = Planned(userText, plan) }
-        return plan
+        val planned = Planned(userText, plan, route)
+        lock.withLock {
+            latest[chatId] = planned
+            routes.addLast(route)
+            while (routes.size > MAX_ROUTES) routes.removeFirst()
+        }
+        return planned
+    }
+
+    private companion object {
+        const val MAX_ROUTES = 200
     }
 }
+
+/** Which tier decided a turn (architecture §6.2). */
+enum class RouteTier {
+    /** A slash command, "stop" or whole-message math: no model routing at all. */
+    SHORTCUT,
+
+    /** T0's deterministic plan, with no planner call. */
+    DETERMINISTIC,
+
+    /** T1 answered, or its topic cache did. */
+    PLANNED,
+
+    /** T1 ran but its plan was not used; [TurnRoute.fallbackReason] says why. */
+    PLANNER_FALLBACK,
+}
+
+/** How one turn was routed and how long T1 took, for diagnostics and the live benchmark. */
+data class TurnRoute(
+    val chatId: ChatId,
+    val tier: RouteTier,
+    /** Wall time spent in T1, or null when T1 did not run. */
+    val plannerMillis: Long? = null,
+    val fallbackReason: PlannerFallbackReason? = null,
+)

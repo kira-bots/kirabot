@@ -12,6 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `./gradlew build checkAll` builds every target and runs all checks. `checkAll` adds the build-logic unit tests (`:build-logic:convention:test` in the included build).
 - One module's JVM tests: `./gradlew :core:net:desktopTest`. One test class: `./gradlew :core:net:desktopTest --tests 'dev.kira.core.net.SsrfGuardTest'`. iOS simulator tests: `./gradlew :core:net:iosSimulatorArm64Test`. Android device tests (emulator running): `./gradlew :core:database:connectedAndroidDeviceTest`.
 - Durability kill-loop: `./gradlew :core:database:desktopTest --tests '*DurabilityTest' -Pkira.durability.iterations=1000`.
+- AT-ORCH-06 latency gate (Kira's overhead before the provider request, UI token latency): `./gradlew :app:shared:desktopTest -Pkira.latencyGate`. `desktopTest` leaves `OrchestrationOverheadTest` out otherwise; pr.yml runs it as its own step after `build` so no other tests compete for the CPU.
 - Workflow policy and secret scan: `python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py`, `actionlint`, `testing/ci/gitleaks.sh`.
 - Full builds are disk-heavy (Kotlin/Native links per module). Free space before long runs, and run them in the background.
 

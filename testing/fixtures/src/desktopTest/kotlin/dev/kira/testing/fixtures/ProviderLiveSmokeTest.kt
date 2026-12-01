@@ -161,7 +161,7 @@ class ProviderLiveSmokeTest {
                     val args = start?.let { s -> tool.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().filter { it.callId == s.callId }.joinToString("") { it.argsDelta } }
                     val city = runCatching { json.parseToJsonElement(args.orEmpty()).jsonObject["city"]?.jsonPrimitive?.content }.getOrNull()
                     val stop = tool.filterIsInstance<InferenceEvent.Completed>().lastOrNull()?.stopReason
-                    report.append("### 3. Tool call\n\n- Tool: `${start?.name}`, arguments: `${args?.take(80)}`, stop: `$stop`\n\n")
+                    report.append("### 3. Tool call\n\n- Tool: `${start?.name}`, arguments: `${args?.take(80)}`, stop: `$stop`\n- Events: ${summary(tool)}\n\n")
                     if (start?.name != "get_weather") failures += "tool call: expected get_weather, got ${start?.name}"
                     if (city.isNullOrBlank()) failures += "tool call arguments did not parse to {city}"
                     if (stop != StopReason.TOOL_USE) failures += "tool call stop reason was $stop, not TOOL_USE"
@@ -194,7 +194,9 @@ class ProviderLiveSmokeTest {
     }
 
     private fun summary(events: List<InferenceEvent>): String =
-        events.groupingBy { it::class.simpleName ?: "?" }.eachCount().entries.joinToString { "${it.key}×${it.value}" }
+        events.groupingBy { it::class.simpleName ?: "?" }.eachCount().entries.joinToString { "${it.key}×${it.value}" } +
+            // The provider's own error, already redacted by ProviderHttp, so a failed check says why.
+            events.filterIsInstance<InferenceEvent.Failed>().joinToString("") { " (${it.error::class.simpleName}: ${it.error.detail})" }
 
     private class Spec(
         val label: String,
@@ -211,7 +213,7 @@ class ProviderLiveSmokeTest {
             "anthropic" to Spec("Anthropic", Dialect.ANTHROPIC_MESSAGES, "https://api.anthropic.com/v1", "claude-haiku-5-5") { ids ->
                 ids.filter { "haiku" in it }.maxOrNull()
             },
-            "gemini" to Spec("Google Gemini", Dialect.GEMINI, "https://generativelanguage.googleapis.com", "gemini-2.5-flash-lite", textCap = 64, toolCap = 256) { ids ->
+            "gemini" to Spec("Google Gemini", Dialect.GEMINI, "https://generativelanguage.googleapis.com", "gemini-3.5-flash-lite", textCap = 64, toolCap = 256) { ids ->
                 ids.filter { "flash-lite" in it && "preview" !in it }.maxOrNull() ?: ids.filter { "flash" in it && "preview" !in it }.maxOrNull()
             },
             "openrouter" to Spec("OpenRouter", Dialect.OPENAI_CHAT_COMPAT, "https://openrouter.ai/api/v1", "openai/gpt-4o-mini") { ids ->

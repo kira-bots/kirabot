@@ -25,8 +25,11 @@ import dev.kira.domain.providers.RemoteModel
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.StrictJsonSchema
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
 import kotlin.test.Test
@@ -42,19 +45,24 @@ class TurnRouterTest {
     private val space = SpaceId("s1")
     private val chat = ChatId("c1")
 
-    private class PlannerPort(private val reply: List<InferenceEvent>) : InferencePort {
+    private class PlannerPort(private val reply: List<InferenceEvent>, var delayMillis: Long = 0) : InferencePort {
         override val dialect = Dialect.OPENAI_RESPONSES
         var calls = 0
         override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
         override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
             calls++
+            if (delayMillis > 0) delay(delayMillis)
             reply.forEach { emit(it) }
         }
         override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
     }
 
     /** A planner on a Fast route whose every call answers [reply]. */
-    private fun withPlanner(reply: List<InferenceEvent>, block: suspend (ContextPlanner, PlannerPort) -> Unit) = runTest {
+    private fun withPlanner(
+        reply: List<InferenceEvent>,
+        delayMillis: Long = 0,
+        block: suspend TestScope.(ContextPlanner, PlannerPort) -> Unit,
+    ) = runTest {
         val dir = Files.createTempDirectory("kira-turn-router").toFile()
         val secrets = InMemorySecretStore()
         val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
@@ -63,7 +71,7 @@ class TurnRouterTest {
             val routes = RouteRepository(store)
             val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
             routes.addRoute(account.id, "gpt-4.1-mini", "Fast", ModelRole.FAST)
-            val port = PlannerPort(reply)
+            val port = PlannerPort(reply, delayMillis)
             val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = KiraClock.System))
             block(ContextPlanner(selector, DialectRegistry(listOf(port))), port)
         } finally {
@@ -73,6 +81,10 @@ class TurnRouterTest {
     }
 
     private fun plannerAnswer(json: String) = listOf(InferenceEvent.TextDelta(json), InferenceEvent.Completed(StopReason.END_TURN))
+
+    @Test fun thePlannerSchemaIsSentStrict() {
+        assertTrue(StrictJsonSchema.accepts(ContextPlanner.PLANNER_SCHEMA))
+    }
 
     @Test fun smallTalkRetrievesNothingCallsNoPlannerAndOffersTheBaseTools() = withPlanner(plannerAnswer("{}")) { planner, port ->
         val router = TurnRouter(planner = planner)
@@ -93,7 +105,9 @@ class TurnRouterTest {
 
         val decision = router.decide(space, chat, text)
         assertTrue(decision.memory)
-        assertEquals(listOf("coffee order"), decision.queries)
+        // T1's keyword query first, then T0's raw-text query: T1 widens retrieval and never drops T0's signal.
+        assertEquals(listOf("coffee order", text), decision.queries)
+        assertFalse(decision.contextLimited)
         assertTrue(ToolScope.CALENDAR in router.scopesFor(space, chat, text))
         assertEquals(1, port.calls, "the orchestrator reuses the plan the engine asked for")
     }
@@ -108,6 +122,106 @@ class TurnRouterTest {
         assertEquals(1, port.calls)
         assertTrue(decision.memory, "a personal question still retrieves memories")
         assertEquals(listOf(text), decision.queries)
+        assertTrue(decision.contextLimited, "the model is told memory was searched with the user's words only")
+    }
+
+    @Test fun aSlowPlannerIsCutAtItsBudgetAndTheTurnKeepsT0sPlan() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner, hasT3Machines = { true })
+        val text = "Do I follow any particular diet?"
+        val started = testScheduler.currentTime
+
+        val decision = router.decide(space, chat, text)
+        assertEquals(ContextPlanner.DEFAULT_BUDGET_MILLIS, testScheduler.currentTime - started, "T1 got exactly its budget")
+        assertEquals(1, port.calls)
+        assertTrue(decision.memory)
+        assertEquals(listOf(text), decision.queries)
+        assertTrue(decision.contextLimited)
+        val route = router.recentRoutes().last()
+        assertEquals(RouteTier.PLANNER_FALLBACK, route.tier)
+        assertEquals(PlannerFallbackReason.TIMEOUT, route.fallbackReason)
+        // The fallback's tools are T0's: no T3 tools for a question that never mentioned them.
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, text))
+        assertEquals(1, port.calls, "the orchestrator reuses the timed-out turn's plan")
+    }
+
+    @Test fun aRouteThatKeepsMissingTheBudgetIsPausedThenTriedAgain() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val questions = (1..11).map { "Do I remember question number $it?" }
+        // Two misses in a row pause T1 on this route.
+        questions.take(2).forEach { router.decide(space, chat, it) }
+        assertEquals(2, port.calls)
+        // The next eight eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
+        repeat(ContextPlanner.SLOW_ROUTE_SKIPS) { i ->
+            val started = testScheduler.currentTime
+            val decision = router.decide(space, chat, questions[2 + i])
+            assertEquals(0, testScheduler.currentTime - started, "a paused route adds no wait")
+            assertTrue(decision.memory)
+            assertTrue(decision.contextLimited)
+            assertEquals(PlannerFallbackReason.SLOW_ROUTE, router.recentRoutes().last().fallbackReason)
+        }
+        assertEquals(2, port.calls)
+        // Then T1 is tried again; once it answers in time it plans normally.
+        port.delayMillis = 100
+        val recovered = router.decide(space, chat, questions[10])
+        assertEquals(3, port.calls)
+        assertEquals(RouteTier.PLANNED, router.recentRoutes().last().tier)
+        assertEquals(listOf("diet", questions[10]), recovered.queries)
+        assertFalse(recovered.contextLimited)
+        // A different topic (the topic cache would answer the same words again without T1).
+        router.decide(space, chat, "Did I tell you which tram line I take to work?")
+        assertEquals(4, port.calls, "a success clears the misses")
+    }
+
+    @Test fun plainRequestsAndStatementsSkipThePlanner() = withPlanner(plannerAnswer("{}")) { planner, port ->
+        val router = TurnRouter(planner = planner)
+
+        // Plain requests, however long, carry no personal or tool signal.
+        router.decide(space, chat, "We like food, history and walking. We don't like crowded tourist traps. What areas should we stay in?")
+        router.decide(space, chat, "Write a short haiku about autumn leaves falling in the park")
+        // A statement that mentions "my" retrieves with T0's query and needs no planning.
+        val statement = router.decide(space, chat, "My partner has a mild nut allergy, so keep that in mind.")
+        assertTrue(statement.memory)
+        assertEquals(0, port.calls, "none of these is worth T1's latency")
+        assertTrue(router.recentRoutes().all { it.tier == RouteTier.DETERMINISTIC })
+
+        // A recall question is: its words are a poor keyword query for the stored memory.
+        router.decide(space, chat, "Do I follow any particular diet?")
+        assertEquals(1, port.calls)
+    }
+
+    @Test fun aPlanThatDropsT0sSignalsIsWidenedBackToThem() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasT3Machines = { true })
+        val text = "Which agent threads did I start on my machines this week?"
+
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory, "T0 saw a personal question; T1 saying otherwise does not drop it")
+        assertEquals(listOf(text), decision.queries)
+        val scopes = router.scopesFor(space, chat, text)
+        assertTrue(ToolScope.T3 in scopes && ToolScope.CALENDAR in scopes, "T0 asked for T3 and the calendar")
+    }
+
+    @Test fun eachTurnRecordsHowItWasRoutedAndHowLongThePlannerTook() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner)
+
+        router.planFor(space, chat, "/help")
+        router.planFor(space, chat, "hi there!")
+        router.planFor(space, chat, "What did I tell you about my favourite coffee drink last time we spoke?")
+
+        val routes = router.recentRoutes()
+        assertEquals(listOf(RouteTier.SHORTCUT, RouteTier.DETERMINISTIC, RouteTier.PLANNER_FALLBACK), routes.map { it.tier })
+        assertEquals(listOf(null, null), routes.take(2).map { it.plannerMillis }, "no planner time without a planner call")
+        assertTrue((routes[2].plannerMillis ?: -1) >= 0)
+        assertEquals(PlannerFallbackReason.STREAM_FAILED, routes[2].fallbackReason)
     }
 
     @Test fun aSpaceWithThePlannerOffUsesTheHeuristicsOnly() = withPlanner(plannerAnswer("{}")) { planner, port ->

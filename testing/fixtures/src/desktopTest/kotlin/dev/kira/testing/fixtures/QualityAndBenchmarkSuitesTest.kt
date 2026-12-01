@@ -187,7 +187,7 @@ class QualityAndBenchmarkSuitesTest {
             val gmRes = assertIs<Outcome.Success<String>>(
                 GeminiAudioTranscription(broker, credentials).transcribe(
                     account = gmAcc,
-                    modelId = "gemini-2.5-flash",
+                    modelId = "gemini-3.8-flash",
                     audioBase64 = Base64.encode(wav),
                     mimeType = "audio/wav",
                 ),

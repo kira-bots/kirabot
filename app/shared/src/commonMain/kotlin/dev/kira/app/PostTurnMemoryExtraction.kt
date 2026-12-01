@@ -8,6 +8,7 @@ import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ExtractionOutcome
 import dev.kira.domain.memory.UserTurnSample
 import dev.kira.domain.providers.ModelRole
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,6 +36,21 @@ class PostTurnMemoryExtraction(
     private val lock = Mutex()
     private val windows = mutableMapOf<String, Job>()
 
+    /** Why the last extraction call failed (chat id and error), for diagnostics; held in memory only. */
+    @Volatile
+    var lastFailure: String? = null
+        private set
+
+    /** What the last successful window did with its candidates, as counts only (for example "applied 2, unverified_quote 3"). */
+    @Volatile
+    var lastOutcomes: String? = null
+        private set
+
+    /** The last chat whose unread window was skipped after its retry also failed, so its turns were not read. */
+    @Volatile
+    var lastSkipped: String? = null
+        private set
+
     /** Starts or restarts [chatId]'s window. */
     fun schedule(spaceId: SpaceId, chatId: ChatId) {
         scope.launch {
@@ -51,7 +67,10 @@ class PostTurnMemoryExtraction(
     private suspend fun extractWithRetry(spaceId: SpaceId, chatId: ChatId) {
         if (extractOnce(spaceId, chatId)) return
         delay(retryMillis)
-        if (!extractOnce(spaceId, chatId)) skipTo(chatId, lastUserMessage(chatId))
+        if (!extractOnce(spaceId, chatId)) {
+            lastSkipped = chatId.value
+            skipTo(chatId, lastUserMessage(chatId))
+        }
     }
 
     /** One extraction call. False only when the model call failed and may be retried. */
@@ -70,9 +89,16 @@ class PostTurnMemoryExtraction(
             chatIncognito = chat.incognito != 0L,
         )
         return when (result) {
-            is Outcome.Failure -> false
+            is Outcome.Failure -> {
+                lastFailure = "${chatId.value}: ${result.error.messageKey}" + result.error.detail?.let { " ($it)" }.orEmpty()
+                false
+            }
             is Outcome.Success -> {
                 skipTo(chatId, turns.last().messageId)
+                lastOutcomes = result.value
+                    .groupingBy { if (it is ExtractionOutcome.Rejected) it.reason else "applied" }
+                    .eachCount().entries.sortedBy { it.key }.joinToString { "${it.key} ${it.value}" }
+                    .ifEmpty { "no candidates" }
                 if (result.value.any { it is ExtractionOutcome.Applied }) onSaved()
                 true
             }

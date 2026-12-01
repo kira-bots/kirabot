@@ -124,7 +124,9 @@ object ProviderHttp {
                     KiraError.RateLimit(retryAfterMillis = retryAfterMs, detail = detail)
                 }
             }
-            400, 404, 422 -> KiraError.InvalidRequest(detail)
+            // Gemini refuses a bad key with 400 INVALID_ARGUMENT and reason API_KEY_INVALID: the account needs fixing.
+            400 -> if ("api_key_invalid" in lower || "api key not valid" in lower) KiraError.Auth(detail) else KiraError.InvalidRequest(detail)
+            404, 422 -> KiraError.InvalidRequest(detail)
             500, 502, 503, 504, 529 -> KiraError.ProviderUnavailable(detail)
             else -> if (status >= 500) KiraError.ProviderUnavailable(detail) else KiraError.Unknown(detail)
         }

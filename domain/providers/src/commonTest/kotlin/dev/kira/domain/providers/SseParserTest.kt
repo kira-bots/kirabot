@@ -45,6 +45,10 @@ class SseParserTest {
         assertEquals(12_000L, rl.retryAfterMillis)
         assertIs<KiraError.ProviderUnavailable>(ProviderHttp.mapHttpError(529, "overloaded_error"))
         assertIs<KiraError.InvalidRequest>(ProviderHttp.mapHttpError(400, "bad request"))
+        // Gemini's answer to an invalid API key is a 400, and it is still an authentication failure.
+        val geminiBadKey = """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.",""" +
+            """"status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"""
+        assertIs<KiraError.Auth>(ProviderHttp.mapHttpError(400, geminiBadKey))
 
         // Issue #34: preserve structured provider error codes/types and redact embedded credentials.
         val missingModel = ProviderHttp.mapHttpError(

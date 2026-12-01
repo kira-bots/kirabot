@@ -179,6 +179,8 @@ class KiraRuntime(
     val effectDispatcher: EffectDispatcher,
     val toolRegistry: ToolRegistry,
     val contextPlanner: ContextPlanner,
+    /** T0/T1 routing for every turn; its recent routes feed diagnostics and the live benchmark. */
+    val turnRouter: TurnRouter,
     val orchestrator: Orchestrator,
     val conversationEngine: ConversationEngine,
     val mcpService: McpServerService,
@@ -513,6 +515,7 @@ class KiraRuntime(
                 effectDispatcher = effectDispatcher,
                 toolRegistry = toolRegistry,
                 contextPlanner = contextPlanner,
+                turnRouter = turnRouter,
                 orchestrator = orchestrator,
                 conversationEngine = conversationEngine,
                 mcpService = mcpService,

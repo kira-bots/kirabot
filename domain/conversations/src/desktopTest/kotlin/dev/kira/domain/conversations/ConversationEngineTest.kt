@@ -137,6 +137,32 @@ class ConversationEngineTest {
         }
     }
 
+    @Test fun aCitationOfAMemoryThatDoesNotExistIsDroppedFromTheSavedReply() = runTest {
+        var realId = ""
+        withEnv(
+            onStream = {
+                flow {
+                    emit(InferenceEvent.TextDelta("You are planning a Lisbon trip [m:$realId] "))
+                    // The live bench saw this: a fact found in chat history, cited with an id one past a real one.
+                    emit(InferenceEvent.TextDelta("and you follow a vegetarian diet [m:${realId}X]."))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val saved = dev.kira.domain.memory.MemoryService(store).saveExplicit(
+                spaceId, dev.kira.domain.memory.MemoryType.CONTEXT, "user", "trip", "Lisbon in March", "Planning a trip to Lisbon in March",
+            )
+            realId = assertIs<Outcome.Success<dev.kira.domain.memory.MemoryItem>>(saved).value.id
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "What do you remember about me?"))
+            engine.awaitTurn(chatId)
+            val reply = store.messages.list(chatId.value).last()
+            assertEquals(
+                "You are planning a Lisbon trip [m:$realId] and you follow a vegetarian diet.",
+                store.messages.parts(reply.id).first { it.kind == "text" }.body,
+            )
+        }
+    }
+
     @Test fun cancelMarksPartialReplyStoppedAndNetworkErrorMarksInterrupted() = runTest {
         val started = CompletableDeferred<Unit>()
         withEnv(

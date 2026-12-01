@@ -18,6 +18,7 @@ import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.memory.GroundingChecker
 import dev.kira.domain.memory.HybridRetriever
 import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -158,8 +160,11 @@ fun interface TurnExecutor {
     ): Flow<InferenceEvent>
 }
 
-/** Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5). */
-data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList())
+/**
+ * Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5).
+ * [contextLimited] means the planner was needed but did not answer, so memory was searched with the user's words only.
+ */
+data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList(), val contextLimited: Boolean = false)
 
 /**
  * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner (T-R1-ORCH-02, architecture
@@ -253,6 +258,15 @@ class ConversationEngine(
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
     private val _streamingChats = MutableStateFlow<Set<ChatId>>(emptySet())
     val streamingChats: StateFlow<Set<ChatId>> = _streamingChats.asStateFlow()
+
+    private val _liveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * The text of each reply still streaming, by assistant message id, as it arrives (T-R1-CORE-03: UI-observed token
+     * latency ≤ 50 ms after provider bytes arrive). The store holds the same text only at its 1.5 s durability
+     * checkpoints. A reply leaves this map once the store holds its final text.
+     */
+    val liveReplies: StateFlow<Map<String, String>> = _liveReplies.asStateFlow()
 
     private class ActiveTurn(val assistantMessageId: MessageId, val job: Job)
 
@@ -499,9 +513,12 @@ class ConversationEngine(
     }
 
     private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
-        val all = store.messages.list(chatId.value)
-            .map { it.toModel(store.messages.parts(it.id)) }
-            .filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
+        // One parts query for the whole chat, not one per message: the per-message reads made every turn slower as
+        // the chat grew, before the provider saw the request (AT-ORCH-06).
+        val all = store.read {
+            val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
+            store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+        }.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
         return ActiveBranchResolver.resolve(all, leafUserMessageId)
     }
 
@@ -519,13 +536,13 @@ class ConversationEngine(
         val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
             .map { it.toDomain() }
         val profileBlock = ProfileBlockBuilder.build(activeMemories)
-        val retrieved = retrieveFor(spaceId, chatId, userText)
+        val retrieval = retrieveFor(spaceId, chatId, userText)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
             profileBlock = profileBlock,
             rollingSummary = null,
             recentHistory = activeHistory,
-            retrievedMemories = retrieved,
+            retrievedMemories = retrieval.memories,
             maxContextTokens = contextWindow,
         )
         return buildString {
@@ -534,6 +551,10 @@ class ConversationEngine(
                 append("\n\n")
                 append(block)
             }
+            retrieval.note?.let { note ->
+                append("\n\n")
+                append(note)
+            }
         }
     }
 
@@ -541,17 +562,39 @@ class ConversationEngine(
      * Memories for this turn. With a [retrievalGate], turns it judges need none (small talk, a question with no
      * personal reference) add only the always-on profile block, and the planner's queries replace the raw text.
      */
-    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): List<RetrievedMemory> {
-        val retriever = retriever ?: return emptyList()
-        val gate = retrievalGate ?: return retriever.retrieve(spaceId, userText, matchAnyTerm = true)
+    private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
+
+    /**
+     * The text of each memory this space may cite (active ones, and candidates still waiting for the user's
+     * confirmation), by id: what a citation's claim is checked against.
+     */
+    private fun citableMemories(spaceId: SpaceId): Map<String, String> {
+        val isolated = MemoryIsolation.isIsolated(store, spaceId)
+        return listOf(MemoryStatus.ACTIVE, MemoryStatus.PENDING_CONFIRMATION)
+            .flatMap { status -> store.memories.listVisible(spaceId.value, isolated, status.wire) }
+            .map { it.toDomain() }
+            .associate { it.id to "${it.subject} ${it.predicate} ${it.valueText} ${it.displayText}" }
+    }
+
+    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
+        val retriever = retriever ?: return Retrieval(emptyList())
+        val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, matchAnyTerm = true))
         val decision = gate.decide(spaceId, chatId, userText)
-        if (!decision.memory) return emptyList()
+        if (!decision.memory) return Retrieval(emptyList())
         val queries = decision.queries.filter { it.isNotBlank() }.ifEmpty { listOf(userText) }
-        return queries
+        val memories = queries
             .flatMap { retriever.retrieve(spaceId, it, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+        // The turn asked for personal context. When none was found, or the planner that would have searched better
+        // did not answer, the model is told so rather than left to fill the gap with a confident guess.
+        val note = when {
+            memories.isEmpty() -> NO_MEMORY_MATCHED_NOTE
+            decision.contextLimited -> LIMITED_MEMORY_SEARCH_NOTE
+            else -> null
+        }
+        return Retrieval(memories, note)
     }
 
     private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {
@@ -636,6 +679,8 @@ class ConversationEngine(
                     when (event) {
                         is InferenceEvent.TextDelta -> {
                             textBuf.append(event.text)
+                            val live = textBuf.toString()
+                            _liveReplies.update { it + (assistantId.value to live) }
                             if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
                                 flushParts()
                             }
@@ -673,6 +718,15 @@ class ConversationEngine(
                         -> Unit
                     }
                 }
+                if (terminalState == MessageState.COMPLETE && "[m:" in textBuf) {
+                    val cited = textBuf.toString()
+                    val citable = citableMemories(spaceId)
+                    val kept = GroundingChecker.withoutUnsupportedCitations(cited) { citable[it] }
+                    if (kept != cited) {
+                        textBuf.setLength(0)
+                        textBuf.append(kept)
+                    }
+                }
                 flushParts()
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
                 recordTerminalUsage()
@@ -694,6 +748,8 @@ class ConversationEngine(
                     }
                 }
             } finally {
+                // After the terminal write above, so the reply's text never goes back to an older checkpoint.
+                _liveReplies.update { it - assistantId.value }
                 activeLock.withLock {
                     if (activeTurns[chatId]?.assistantMessageId == assistantId) {
                         activeTurns.remove(chatId)
@@ -716,5 +772,17 @@ class ConversationEngine(
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"
+
+        /** Added to the system prompt when a turn looked for personal memories and found none. */
+        const val NO_MEMORY_MATCHED_NOTE =
+            "## Memory Note\nNo stored memory matched this message. Do not state, assume or guess any personal fact " +
+                "about the user (for example their diet, health, family, plans or preferences) that is not written in " +
+                "this prompt. If the answer depends on one, say plainly that you don't know it yet and offer to remember it."
+
+        /** Added when the planner did not answer, so memories were searched with the user's own words only. */
+        const val LIMITED_MEMORY_SEARCH_NOTE =
+            "## Memory Note\nMemories were searched with the user's words only, so some may be missing. Do not " +
+                "state, assume or guess any personal fact about the user that is not written in this prompt. If the " +
+                "answer depends on one, say plainly that you don't know it yet and offer to remember it."
     }
 }

@@ -372,7 +372,8 @@ class GeminiAdapter(
                                         buildJsonObject {
                                             put("name", tool.name)
                                             put("description", tool.description)
-                                            put("parameters", tool.inputSchema)
+                                            // Same OpenAPI subset as responseSchema: Gemini refuses additionalProperties here too.
+                                            put("parameters", sanitizeForGeminiSchema(tool.inputSchema))
                                         },
                                     )
                                 }

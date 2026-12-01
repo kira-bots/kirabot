@@ -219,6 +219,14 @@ class KiraAppController(
     private var memoryExtraction: PostTurnMemoryExtraction? = null
         private set
 
+    /** The post-turn memory extraction's last failure and last skipped chat, for diagnostics and benchmarks. */
+    internal val memoryExtractionProblems: Pair<String?, String?>
+        get() = memoryExtraction?.let { it.lastFailure to it.lastSkipped } ?: (null to null)
+
+    /** Counts of what the last extraction window did with its candidates, for diagnostics and benchmarks. */
+    internal val memoryExtractionOutcomes: String?
+        get() = memoryExtraction?.lastOutcomes
+
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
      * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later
@@ -335,6 +343,16 @@ class KiraAppController(
 
         scope.launch {
             rt.store.changes.collect { refreshAll() }
+        }
+        // Streamed text reaches the store only at its durability checkpoints; the chat shows it as it arrives.
+        scope.launch {
+            rt.conversationEngine.liveReplies.collect { live ->
+                if (live.isEmpty()) return@collect
+                _ui.update { ui ->
+                    val messages = withLiveText(ui.chat.messages, live)
+                    if (messages == ui.chat.messages) ui else ui.copy(chat = ui.chat.copy(messages = messages))
+                }
+            }
         }
         observeLock(lock)
         return rt
@@ -1782,6 +1800,8 @@ class KiraAppController(
         if (!conversationSelection.compareAndSet(requested, resolved)) return
 
         val msgUis = if (cid != null) {
+            // Read before the store: a reply that left the live map has its final text in the store by then.
+            val live = rt.conversationEngine.liveReplies.value
             val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
             val attachmentBytes = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
             val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
@@ -1798,7 +1818,7 @@ class KiraAppController(
                     isUser = m.role.wire == "user",
                     routeLabel = answered?.label,
                     routeRemoved = answered?.removed == true,
-                    text = m.text,
+                    text = live[m.id.value]?.takeIf { m.state == MessageState.STREAMING } ?: m.text,
                     stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
                     attachments = attachments,
@@ -1881,31 +1901,37 @@ class KiraAppController(
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
+        val chatItems = chats.map { c ->
+            val lastMessage = rt.store.messages.list(c.id).lastOrNull()
+            val lastPreview = lastMessage?.let { lastMsg ->
+                rt.store.messages.parts(lastMsg.id)
+                    .firstOrNull { it.kind == "text" }
+                    ?.body
+                    ?.lineSequence()
+                    ?.firstOrNull { it.isNotBlank() }
+                    ?.trim()
+                    ?.removePrefix("#")
+                    ?.trim()
+                    ?.take(72)
+            }.orEmpty()
+            ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
+        }
+        val reminders = rt.store.notifications.listReminders(sid.value).map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
+        val backupAvailable = rt.backupVault.hasBackup()
+        // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
+        // read the store (the update can run again), and text that arrived during the reads must not be hidden
+        // until the next piece: take the newest live text as this state is published.
         _ui.update { prev ->
             if (conversationSelection.value != resolved) return@update prev
             prev.copy(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
                     activeSpace = activeSpaceName,
-                    chats = chats.map { c ->
-                        val lastMessage = rt.store.messages.list(c.id).lastOrNull()
-                        val lastPreview = lastMessage?.let { lastMsg ->
-                            rt.store.messages.parts(lastMsg.id)
-                                .firstOrNull { it.kind == "text" }
-                                ?.body
-                                ?.lineSequence()
-                                ?.firstOrNull { it.isNotBlank() }
-                                ?.trim()
-                                ?.removePrefix("#")
-                                ?.trim()
-                                ?.take(72)
-                        }.orEmpty()
-                        ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
-                    },
+                    chats = chatItems,
                     activeChatId = cid?.value,
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
-                    messages = msgUis,
+                    messages = withLiveText(msgUis, rt.conversationEngine.liveReplies.value),
                     streaming = cid in rt.conversationEngine.streamingChats.value || msgUis.any { it.stateLabel == "streaming" },
                 ),
                 chatOrganize = prev.chatOrganize.copy(
@@ -1920,9 +1946,7 @@ class KiraAppController(
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = false),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
-                    reminders = rt.store.notifications.listReminders(sid.value).map {
-                        ReminderUi(it.id, it.title, it.local_iso, it.state)
-                    },
+                    reminders = reminders,
                     inboxItems = today.inboxItems.map {
                         InboxItemUi(it.id, it.kind, it.title, it.body, it.priority)
                     },
@@ -1935,7 +1959,7 @@ class KiraAppController(
                     appLockSupport = appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
                     egressLog = egressRows,
-                    backupAvailable = rt.backupVault.hasBackup(),
+                    backupAvailable = backupAvailable,
                 ),
             )
         }
@@ -1963,3 +1987,13 @@ private fun RemoteSignInFailure.toMcpProblem(): McpConnectProblem = when (this) 
     RemoteSignInFailure.CANCELLED -> McpConnectProblem.CANCELLED
     RemoteSignInFailure.FAILED -> McpConnectProblem.FAILED
 }
+
+/** Streaming replies show their newest live text; the store holds it only from the engine's checkpoints. */
+private fun withLiveText(messages: List<ChatMessageUi>, live: Map<String, String>): List<ChatMessageUi> =
+    if (live.isEmpty()) {
+        messages
+    } else {
+        messages.map { m ->
+            live[m.id]?.takeIf { m.stateLabel == MessageState.STREAMING.wire && it != m.text }?.let { m.copy(text = it) } ?: m
+        }
+    }

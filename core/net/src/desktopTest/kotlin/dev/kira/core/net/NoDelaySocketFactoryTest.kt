@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 /** The OkHttp engine's sockets turn Nagle's algorithm off (AT-ORCH-06: it held tool follow-ups for 40 ms). */
 class NoDelaySocketFactoryTest {
     @Test fun everySocketHasNagleOff() {
-        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
             val factory = NoDelaySocketFactory()
             factory.createSocket().use { unconnected ->
                 assertTrue(unconnected.tcpNoDelay, "a socket OkHttp connects itself")

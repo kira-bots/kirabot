@@ -40,7 +40,7 @@ internal class PlannerFixture {
     /** When set, the model asks for this tool (name and JSON arguments) before it answers. */
     @Volatile var toolCall: Pair<String, String>? = null
 
-    /** When each tool-call response was complete, and when the request carrying its result arrived. */
+    /** When each tool-call response was written (just before it closes), and when the request carrying its result had arrived. */
     val toolCallSentAt: MutableList<Long> = Collections.synchronizedList(mutableListOf())
     val toolResultRequests: MutableList<PlannerRequest> = Collections.synchronizedList(mutableListOf())
 
@@ -75,8 +75,11 @@ internal class PlannerFixture {
                         )
                         event("""{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""")
                         event("[DONE]")
-                        out.close()
+                        out.flush()
+                        // Before the close, which the client may read past before this thread runs again. A
+                        // measured step therefore includes the close: it can only overstate Kira's overhead.
                         toolCallSentAt += System.nanoTime()
+                        out.close()
                         return@use
                     }
                     val chunks = replyChunks.takeUnless { planner || "memory_extraction" in body }

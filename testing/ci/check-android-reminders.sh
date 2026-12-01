@@ -7,7 +7,9 @@
 #   3. after a reboot (which clears every alarm) Kira's boot receiver arms the second one again, it is posted, and
 #      the first one is not posted a second time;
 #   4. tapping the real notification opens Kira on the Inbox.
-# Due times come from the provider fixture's log. Evidence goes to $RUNNER_TEMP/kira-ui/evidence/android-reminders.log.
+# Earlier flows leave reminders of their own (workspace.yaml's is due an hour later), so alarm counts are compared with
+# the count before Doze rather than taken as absolute. Due times come from the provider fixture's log. Evidence goes to
+# $RUNNER_TEMP/kira-ui/evidence/android-reminders.log.
 # Usage: check-android-reminders.sh FIXTURE_LOG...
 set -uo pipefail
 APP=dev.kira.app.uitest
@@ -51,7 +53,8 @@ say "Kira is not running"
 n=$(armed)
 say "alarms armed for $APP: $n"
 sh dumpsys alarm | grep -B1 -A3 "$APP" >>"$log" 2>&1 || true
-[[ "$n" -ge 2 ]] || fail "expected 2 armed reminder alarms, found $n"
+[[ "$n" -ge 2 ]] || fail "expected at least the flow's 2 reminder alarms armed, found $n"
+armed_before=$n
 say "exact alarms allowed: $(sh appops get "$APP" SCHEDULE_EXACT_ALARM | tr -d '\r')"
 
 # 2. Deep Doze until the first reminder is posted.
@@ -82,12 +85,12 @@ adb -s "$DEV" wait-for-device
 for _ in $(seq 1 120); do [[ "$(sh getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 2; done
 [[ "$(sh getprop sys.boot_completed | tr -d '\r')" == 1 ]] || fail "the emulator did not finish booting"
 say "boot completed"
-for _ in $(seq 1 30); do [[ "$(armed)" -ge 1 ]] && break; sleep 2; done
+for _ in $(seq 1 30); do [[ "$(armed)" -ge $((armed_before - 1)) ]] && break; sleep 2; done
 n=$(armed)
 say "alarms armed for $APP after the reboot: $n"
 sh dumpsys alarm | grep -B1 -A3 "$APP" >>"$log" 2>&1 || true
 if [[ $(date +%s) -lt $second ]]; then
-  [[ "$n" -eq 1 ]] || fail "expected only the second reminder armed after the reboot (the first already fired), found $n"
+  [[ "$n" -eq $((armed_before - 1)) ]] || fail "expected $((armed_before - 1)) alarms armed after the reboot (all of them but the first reminder, which fired), found $n"
 fi
 deadline=$((second + 180))
 while [[ $(date +%s) -lt $deadline && "$(posted)" -lt 1 ]]; do sleep 3; done

@@ -4,13 +4,29 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Start from a fresh app shell. The workflow revoked notifications just before this flow, as on a fresh Android 13+ install, so the flow sees Kira ask for them. The provider fixture answers each \"Reminder test\" prompt with a reminder_create call due a few minutes ahead (fixture_reminders.py).",
+      "summary": "Restart Kira. Notifications were revoked just before this flow, and Kira still holds the reminder from workspace.yaml, so it asks for them at once. The fixture answers each \"Reminder test\" prompt with a reminder_create due minutes ahead.",
       "action": {
         "command": "app.restart",
         "params": {
           "id": "dev.kira.app.uitest",
           "wait_ready": true
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Allow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Allow notifications in the system prompt; Kira's shell is then usable.",
+      "action": {
+        "command": "alert.accept",
+        "params": {}
       },
       "expect": {
         "element": {
@@ -92,28 +108,12 @@
       }
     },
     {
-      "summary": "Send it: the model calls reminder_create, and with a reminder to show Kira asks for notification permission.",
+      "summary": "Send it: the model calls reminder_create and the reply confirms the reminder.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.send",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "text_contains": "Allow"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Allow notifications in the system prompt; the reply then confirms the reminder.",
-      "action": {
-        "command": "alert.accept",
-        "params": {}
       },
       "expect": {
         "element": {

@@ -144,6 +144,27 @@ data class T3MilestoneEvent(
     val at: Long,
 )
 
+/** A model a T3 provider instance offers, from `orchestrator_capabilities` (#60). */
+data class T3ModelDto(val id: String, val label: String = id)
+
+/** A provider instance on a T3 machine and the models it lists. */
+data class T3ProviderModels(
+    val providerInstanceId: String,
+    val driverKind: String,
+    val displayName: String,
+    val models: List<T3ModelDto>,
+)
+
+/** What a T3 machine can run threads on. `inherited*` is the caller's own default, null when T3 has none. */
+data class T3ModelCatalog(
+    val inheritedProviderInstanceId: String?,
+    val inheritedModel: String?,
+    val providers: List<T3ProviderModels>,
+)
+
+/** T3's `modelSelection` for a launch: a provider instance and one of its models. */
+data class T3ModelSelection(val providerInstanceId: String, val model: String)
+
 data class T3PollResult(
     val nextCursor: String?,
     val truncated: Boolean,
@@ -164,7 +185,12 @@ interface T3TransportPort {
         message: String,
         runtimeMode: String,
         clientRequestId: String,
+        modelSelection: T3ModelSelection? = null,
     ): Outcome<T3ThreadDto>
+
+    /** Providers and models the machine can launch threads on (`orchestrator_capabilities`, #60). */
+    suspend fun listModels(target: T3MachineTarget): Outcome<T3ModelCatalog> =
+        Outcome.Failure(KiraError.Policy("orchestrator_capabilities not supported by transport"))
     suspend fun sendMessage(
         target: T3MachineTarget,
         threadId: String,
@@ -601,7 +627,11 @@ class T3EffectAdapter(
                 val title = args["title"]?.jsonPrimitive?.contentOrNull ?: "Untitled"
                 val message = args["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val projectId = args["project_id"]?.jsonPrimitive?.contentOrNull
-                when (val res = transport.launchThread(target, projectId, title, message, runtimeMode, reqId)) {
+                val selection = when (val parsed = modelSelectionOf(args)) {
+                    is Outcome.Failure -> return DispatchResult.Failed(parsed.error.detail ?: "invalid model selection")
+                    is Outcome.Success -> parsed.value
+                }
+                when (val res = transport.launchThread(target, projectId, title, message, runtimeMode, reqId, selection)) {
                     is Outcome.Success -> DispatchResult.Succeeded("thread:${res.value.threadId}")
                     is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
@@ -720,6 +750,21 @@ class T3EffectAdapter(
     }
 
     companion object {
+        /**
+         * The launch's `modelSelection`, from the tool's `provider_instance_id` and `model`. Both or neither: T3 then
+         * uses the project's default model, and refuses the launch (`invalid_request`) when the project has none.
+         */
+        fun modelSelectionOf(args: JsonObject): Outcome<T3ModelSelection?> {
+            val provider = args["provider_instance_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val model = args["model"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            return when {
+                provider.isEmpty() && model.isEmpty() -> Outcome.Success(null)
+                provider.isEmpty() || model.isEmpty() ->
+                    Outcome.Failure(KiraError.InvalidRequest("provider_instance_id and model go together; take both from t3_models"))
+                else -> Outcome.Success(T3ModelSelection(provider, model))
+            }
+        }
+
         const val KIND_LAUNCH = "t3.launch"
         const val KIND_SEND = "t3.send"
         const val KIND_INTERRUPT = "t3.interrupt"
@@ -853,7 +898,8 @@ fun registerT3Tools(
 
     registry.register(object : KiraTool {
         override val name = "t3_launch"
-        override val description = "Propose launching a new coding thread on a T3 machine (requires user approval)."
+        override val description = "Propose launching a new coding thread on a T3 machine (requires user approval). " +
+            "Pass provider_instance_id and model from t3_models when the user names a model or the project has no default model."
         override val effectClass = EffectClass.EXTERNAL_WRITE
         override val scope = ToolScope.T3
         override val inputSchema = buildJsonObject {
@@ -864,6 +910,14 @@ fun registerT3Tools(
                 put("title", buildJsonObject { put("type", "string") })
                 put("message", buildJsonObject { put("type", "string") })
                 put("runtime_mode", buildJsonObject { put("type", "string") })
+                put("provider_instance_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Provider instance from t3_models. Omit with model to use the project's default.")
+                })
+                put("model", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Model id from t3_models for that provider instance.")
+                })
             })
             put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("title"), JsonPrimitive("message"))))
         }
@@ -871,9 +925,14 @@ fun registerT3Tools(
             val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val title = args["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (mid.isEmpty() || title.isEmpty()) return ToolOutcome.Error("invalid_args", "machine_id and title required")
+            val selection = when (val parsed = T3EffectAdapter.modelSelectionOf(args)) {
+                is Outcome.Failure -> return ToolOutcome.Error("invalid_args", parsed.error.detail ?: "invalid model selection")
+                is Outcome.Success -> parsed.value
+            }
+            val onModel = selection?.let { " with ${it.model} (${it.providerInstanceId})" }.orEmpty()
             return ToolOutcome.ProposedEffect(
                 EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_LAUNCH, name, "$mid/$title", args),
-                displaySummary = "Launch T3 thread \"$title\" on machine $mid",
+                displaySummary = "Launch T3 thread \"$title\" on machine $mid$onModel",
             )
         }
     })
@@ -934,6 +993,54 @@ fun registerT3Tools(
     })
 
     if (machines != null && transport != null) {
+        registry.register(object : KiraTool {
+            override val name = "t3_models"
+            override val description = "List the providers and models a T3 machine can launch threads on, and its default if any."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.listModels(target)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_models_error", res.error.detail ?: "failed to list models")
+                    is Outcome.Success -> {
+                        val catalog = res.value
+                        val lines = catalog.providers.flatMap { p -> p.models.map { "${p.displayName} (${p.providerInstanceId}): ${it.label}" } }
+                        val default = catalog.inheritedModel?.let { "Default: $it (${catalog.inheritedProviderInstanceId.orEmpty()})" }
+                            ?: "No default model: pass provider_instance_id and model to t3_launch."
+                        ToolOutcome.Result(
+                            data = buildJsonObject {
+                                put("default_provider_instance_id", catalog.inheritedProviderInstanceId ?: "")
+                                put("default_model", catalog.inheritedModel ?: "")
+                                put("providers", buildJsonArray {
+                                    catalog.providers.forEach { p ->
+                                        add(buildJsonObject {
+                                            put("provider_instance_id", p.providerInstanceId)
+                                            put("driver", p.driverKind)
+                                            put("name", p.displayName)
+                                            put("models", buildJsonArray {
+                                                p.models.forEach { m -> add(buildJsonObject { put("id", m.id); put("label", m.label) }) }
+                                            })
+                                        })
+                                    }
+                                })
+                            },
+                            displayText = (listOf(default) + lines.ifEmpty { listOf("This machine lists no providers.") }).joinToString("\n"),
+                            tainted = true,
+                            taintSource = TaintSource.T3_TRANSCRIPT,
+                        )
+                    }
+                }
+            }
+        })
+
         registry.register(object : KiraTool {
             override val name = "t3_thread_wait"
             override val description = "Wait for a T3 thread's current run to finish and return its status."

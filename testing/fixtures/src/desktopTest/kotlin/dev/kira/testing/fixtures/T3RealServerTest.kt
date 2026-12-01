@@ -204,6 +204,12 @@ class T3RealServerTest {
                         refreshed is Outcome.Success && (workspaceName.isEmpty() || projects.any { workspaceName in it }),
                         "projects=$projects, threads=${(refreshed as? Outcome.Success)?.value?.size}, result=${if (refreshed is Outcome.Failure) refreshed.error else "ok"}",
                     )
+                    // The models a launch can name, for projects without a default model (#60).
+                    val catalog = transport.listModels(machines.targetFor(machineId)!!)
+                    check("orchestrator_capabilities lists the machine's providers and models", catalog is Outcome.Success, catalog.toString().take(240))
+                    (catalog as? Outcome.Success)?.value?.let { c ->
+                        note("models", "default=${c.inheritedModel ?: "none"}, providers=${c.providers.map { "${it.providerInstanceId}:${it.models.size}" }}")
+                    }
                     val poll = transport.pollEvents(machines.targetFor(machineId)!!, null)
                     check("events/poll answers with a cursor", poll is Outcome.Success && poll.value.nextCursor != null, poll.toString().take(240))
 

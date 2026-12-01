@@ -195,4 +195,52 @@ class T3McpTransportTest {
         assertIs<KiraError.ProviderUnavailable>(errorFor(failure("orchestration_error")))
         assertIs<KiraError.ProviderUnavailable>(errorFor("something broke"))
     }
+
+
+    /**
+     * A T3 project without a default model refuses every launch without `modelSelection` (#60). The models come from
+     * `orchestrator_capabilities`, in T3 0.1.13's `OrchestratorMcpCapabilitiesResult` shape.
+     */
+    @Test fun listsTheMachinesModelsAndSendsTheChosenModelSelection() = runTest {
+        val calls = mutableListOf<Pair<String, JsonObject>>()
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                calls += toolName to arguments
+                return when (toolName) {
+                    "orchestrator_capabilities" -> Outcome.Success(
+                        McpCallResult(
+                            """{"parentThreadId":null,"inheritedProviderInstanceId":null,"inheritedModel":null,""" +
+                                """"runtimeMode":"approval-required","interactionMode":"default","providers":[""" +
+                                """{"providerInstanceId":"codex","driverKind":"codex","displayName":"Codex","models":[{"id":"gpt-5.3-codex","label":"GPT-5.3 Codex"},{"id":"gpt-5-mini"}],"canRunChildTask":true,"canRunCrossProviderChildTask":false,"constraints":[]},""" +
+                                """{"driverKind":"broken","displayName":"No id","models":[]},""" +
+                                """{"providerInstanceId":"claude","driverKind":"claudeAgent","displayName":null,"models":[{"label":"no id"},{"id":"claude-sonnet-5-5"}],"canRunChildTask":true,"canRunCrossProviderChildTask":false,"constraints":[]}""" +
+                                """],"features":{"appOwnedSubagents":false,"asyncPolling":true,"cancellation":true,"batchThreadCreation":false,"threadManagement":true,"incrementalThreadRead":true,"scheduledTasks":false,"maxBatchThreads":0}}""",
+                        ),
+                    )
+                    "t3_thread_launch" -> Outcome.Success(McpCallResult("""{"threadId":"th-1","projectId":"p1"}"""))
+                    else -> Outcome.Success(McpCallResult("{}"))
+                }
+            }
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
+                Outcome.Success(JsonObject(emptyMap()))
+        }
+        val transport = T3McpTransport(fakeMcp)
+
+        val catalog = assertIs<Outcome.Success<dev.kira.domain.t3.T3ModelCatalog>>(transport.listModels(target)).value
+        assertEquals("orchestrator_capabilities" to JsonObject(emptyMap()), calls.last())
+        assertEquals(null, catalog.inheritedModel, "no default model on this machine")
+        assertEquals(listOf("codex", "claude"), catalog.providers.map { it.providerInstanceId }, "a provider without an id is dropped")
+        assertEquals(listOf("GPT-5.3 Codex", "gpt-5-mini"), catalog.providers[0].models.map { it.label }, "a missing label falls back to the id")
+        assertEquals("claude", catalog.providers[1].displayName, "a null display name falls back to the instance id")
+        assertEquals(listOf("claude-sonnet-5-5"), catalog.providers[1].models.map { it.id }, "a model without an id is dropped")
+
+        transport.launchThread(target, "p1", "Fix", "Go", "approval-required", "req-m1", dev.kira.domain.t3.T3ModelSelection("codex", "gpt-5.3-codex"))
+        val sent = calls.last().second["modelSelection"] as JsonObject
+        assertEquals(mapOf("instanceId" to "codex", "model" to "gpt-5.3-codex"), sent.mapValues { it.value.jsonPrimitive.content })
+
+        transport.launchThread(target, "p1", "Fix", "Go", "approval-required", "req-m2")
+        assertEquals(null, calls.last().second["modelSelection"], "no selection leaves the project's default to T3")
+    }
 }

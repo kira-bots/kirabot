@@ -211,9 +211,34 @@ class OrchestrationOverheadTest {
 
                 // Warm-up for each tool: class loading, first statements and the JIT are not what is measured.
                 tools.forEach { tool -> repeat(5) { overhead(tool, "Warm-up for ${tool.first}, number $it, write about the river") } }
+                // Diagnostic: sample every thread's stack while a tool step is in flight (tool-call response sent,
+                // follow-up not yet arrived) to see where that time goes.
+                val samples = java.util.concurrent.ConcurrentHashMap<String, Int>()
+                val windows = java.util.concurrent.atomic.AtomicInteger()
+                val sampling = java.util.concurrent.atomic.AtomicBoolean(true)
+                val sampler = Thread {
+                    while (sampling.get()) {
+                        if (fixture.toolCallSentAt.size > fixture.toolResultRequests.size) {
+                            windows.incrementAndGet()
+                            Thread.getAllStackTraces().forEach { (t, st) ->
+                                if (t == Thread.currentThread() || st.isEmpty()) return@forEach
+                                val kira = st.any { it.className.startsWith("dev.kira") }
+                                val idle = t.state != Thread.State.RUNNABLE && !kira
+                                if (idle) return@forEach
+                                val key = "${t.state} " + st.take(10).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                                samples.merge(key, 1, Int::plus)
+                            }
+                        }
+                        Thread.sleep(1)
+                    }
+                }.apply { isDaemon = true; start() }
                 val measured = tools.associate { tool ->
                     tool.first to (1..12).map { overhead(tool, "Use ${tool.first} for this, number $it, please") }
                 }
+                sampling.set(false)
+                sampler.join()
+                println("AT-ORCH-06 tool-step stack samples (${windows.get()} sample points):")
+                samples.entries.sortedByDescending { it.value }.take(25).forEach { (k, v) -> println("  $v  $k") }
                 fixture.toolCall = null
 
                 // Where the step's time goes: the provider adapter alone (from the response closing to its stream

@@ -273,19 +273,36 @@ class GeminiLiveTransport(
     private var session: DefaultClientWebSocketSession? = null
     private var closedByCaller = false
 
+    private class SetupRefused(message: String) : Exception(message)
+
+    /** The user's words so far this turn: Gemini sends input transcription in pieces. */
+    private val userTranscript = StringBuilder()
+
+    /** True for the `setupComplete` message, after which the client may send audio. */
+    internal fun isSetupComplete(rawText: String): Boolean =
+        runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull()?.containsKey("setupComplete") == true
+
     internal fun parseServerMessage(rawText: String): List<VoiceEvent> {
         val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return emptyList()
         val events = mutableListOf<VoiceEvent>()
+        // The user's turn ends when the model starts answering, is interrupted, or ends its turn.
+        fun flushUserTranscript() {
+            val text = userTranscript.toString().trim()
+            userTranscript.setLength(0)
+            if (text.isNotEmpty()) events += VoiceEvent.UserTranscriptDelta(text, isFinal = true)
+        }
         val sc = obj["serverContent"] as? JsonObject
+        (sc?.get("inputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.let { userTranscript.append(it) }
         if (sc?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true) {
+            flushUserTranscript()
             events += VoiceEvent.UserSpeechStarted
         }
         val modelTurn = sc?.get("modelTurn") as? JsonObject
+        val outputText = (sc?.get("outputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+        if (modelTurn != null || !outputText.isNullOrEmpty()) flushUserTranscript()
         modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
             val part = partEl as? JsonObject ?: return@forEach
-            part["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
-                events += VoiceEvent.AssistantTextDelta(it)
-            }
+            // With AUDIO output the spoken words come as outputTranscription; text parts are the model's thoughts.
             val inlineData = part["inlineData"] as? JsonObject
             val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull
             if (b64 != null) {
@@ -294,6 +311,8 @@ class GeminiLiveTransport(
                 }
             }
         }
+        outputText?.takeIf { it.isNotEmpty() }?.let { events += VoiceEvent.AssistantTextDelta(it) }
+        if (sc?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true) flushUserTranscript()
         (obj["usageMetadata"] as? JsonObject)?.let { u ->
             events += VoiceEvent.ProviderUsage(
                 TokenUsage(
@@ -328,7 +347,6 @@ class GeminiLiveTransport(
                 val ws = client.webSocketSession(wsUrl) {
                     header("x-goog-api-key", config.ephemeralSecret)
                 }
-                sessionMutex.withLock { session = ws }
                 val modelPath = if (config.route.modelId.startsWith("models/")) config.route.modelId else "models/${config.route.modelId}"
                 ws.send(
                     Frame.Text(
@@ -341,10 +359,29 @@ class GeminiLiveTransport(
                                 put("systemInstruction", buildJsonObject {
                                     put("parts", JsonArray(listOf(buildJsonObject { put("text", config.instructions) })))
                                 })
+                                // Captions for both sides: the user's speech and the model's spoken answer.
+                                put("inputAudioTranscription", JsonObject(emptyMap()))
+                                put("outputAudioTranscription", JsonObject(emptyMap()))
                             })
                         }.toString(),
                     ),
                 )
+                // The client must wait for setupComplete before sending anything else, so audio is accepted only after.
+                var ready = false
+                for (frame in ws.incoming) {
+                    val text = (frame as? Frame.Text)?.readText() ?: continue
+                    if (isSetupComplete(text)) {
+                        ready = true
+                        break
+                    }
+                }
+                if (!ready) {
+                    // The server's close reason says why (an unknown model, a refused key), so it travels with the error.
+                    val reason = runCatching { ws.closeReason.await() }.getOrNull()
+                    throw SetupRefused("Gemini Live closed before setupComplete: ${reason?.code} ${reason?.message.orEmpty()}".trim())
+                }
+                userTranscript.setLength(0)
+                sessionMutex.withLock { session = ws }
                 emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
                 for (frame in ws.incoming) {
                     if (frame !is Frame.Text) continue
@@ -370,7 +407,7 @@ class GeminiLiveTransport(
                     closedByCaller
                 }
                 if (wasClosed || attempt >= maxReconnectAttempts) {
-                    emit(VoiceEvent.Failed(t.toKiraError()))
+                    emit(VoiceEvent.Failed(if (t is SetupRefused) KiraError.ProviderUnavailable(t.message) else t.toKiraError()))
                     return@flow
                 }
                 attempt++
@@ -385,11 +422,12 @@ class GeminiLiveTransport(
         ws.send(
             Frame.Text(
                 buildJsonObject {
+                    // `audio` replaces the deprecated `mediaChunks` (Live API reference, 2026-12-01).
                     put("realtimeInput", buildJsonObject {
-                        put("mediaChunks", JsonArray(listOf(buildJsonObject {
+                        put("audio", buildJsonObject {
                             put("mimeType", "audio/pcm;rate=${frame.sampleRateHz}")
                             put("data", Base64.encode(frame.pcm16Le))
-                        })))
+                        })
                     })
                 }.toString(),
             ),

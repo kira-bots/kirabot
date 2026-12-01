@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares a ui-test-actions session on this runner (T-R1-PLAT-02, T-R1-CI-02):
 #   ui-session.sh prepare            -> private one-time bearer, prints sha256 to $GITHUB_OUTPUT
-#   ui-session.sh observe <workflows…> -> starts ui-observer.py in the background
+#   ui-session.sh observe [--prepare=<stem>=<cmd>…] <workflows…> -> starts ui-observer.py in the background
 #   ui-session.sh verify             -> waits for the observer, prints its log, fails if it failed
 #   ui-session.sh cleanup            -> removes the bearer
 set -euo pipefail
@@ -26,7 +26,10 @@ PY
   observe)
     shift
     args=()
-    for wf in "$@"; do args+=(--workflow "$wf"); done
+    # --prepare=<workflow stem>=<shell command> runs the command on the runner just before that workflow.
+    for wf in "$@"; do
+      if [[ "$wf" == --prepare=* ]]; then args+=(--prepare "${wf#--prepare=}"); else args+=(--workflow "$wf"); fi
+    done
     (
       set +e
       "$py" testing/ci/ui-observer.py --harness "${UI_HARNESS:-$PWD/.ui-harness}" --token-file "$work/token" \

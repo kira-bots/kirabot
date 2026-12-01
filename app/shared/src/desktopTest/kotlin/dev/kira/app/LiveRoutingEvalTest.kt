@@ -7,6 +7,7 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.notifications.CalendarEventDto
 import dev.kira.domain.notifications.CalendarPort
+import dev.kira.domain.orchestrator.PlannerFallbackReason
 import dev.kira.domain.orchestrator.RouteTier
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
@@ -45,6 +46,7 @@ class LiveRoutingEvalTest {
         val modelCalls: Int,
         val retrievedMemory: Boolean,
         val tier: RouteTier?,
+        val fallbackReason: PlannerFallbackReason?,
         val reply: String?,
         val costMicros: Long,
         val tokensIn: Long,
@@ -99,6 +101,7 @@ class LiveRoutingEvalTest {
                             modelCalls = usage.size,
                             retrievedMemory = route?.plan?.retrieveMemory == true,
                             tier = route?.tier,
+                            fallbackReason = route?.fallbackReason,
                             reply = reply,
                             costMicros = usage.sumOf { it.cost_micros },
                             tokensIn = usage.sumOf { it.tokens_in },
@@ -165,6 +168,8 @@ class LiveRoutingEvalTest {
         out.append("| Turns retrieving memory with nothing needed | $unneeded/${results.size} (${pct(unneeded, results.size)}) | ≤ 15% (AT-ORCH-02) |\n")
         out.append("| Memory retrieved where stored facts are needed | ${needMemory.count { it.retrievedMemory }}/${needMemory.size} | reported |\n")
         out.append("| Turns that asked the planner | ${results.count { it.tier == RouteTier.PLANNED || it.tier == RouteTier.PLANNER_FALLBACK }}/${results.size} | reported |\n")
+        val fallbacks = results.filter { it.tier == RouteTier.PLANNER_FALLBACK }
+        out.append("| Planner turns that fell back to T0's plan | ${fallbacks.size} (${fallbacks.groupingBy { it.fallbackReason }.eachCount().entries.joinToString { "${it.key}: ${it.value}" }.ifEmpty { "none" }}) | reported |\n")
 
         val wrong = results.filter { it.answered && !it.selectionCorrect }
         if (wrong.isNotEmpty()) {

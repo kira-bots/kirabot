@@ -143,7 +143,7 @@ class LiveMemoryEvalTest {
                         retrieval += Triple(q, retrieved, expect.any { normalize(answer).contains(normalize(it)) })
                         val route = rt.turnRouter.recentRoutes().drop(routesBefore).lastOrNull()
                         val stored = memories(space).filter { matches(it, expect) }.joinToString { it.status.wire }.ifEmpty { "none" }
-                        retrievalDetail += "\"$query\": route ${route?.tier ?: "-"}, memory ${route?.plan?.retrieveMemory ?: "-"}, " +
+                        retrievalDetail += "\"$query\": route ${route?.tier ?: "-"}${route?.fallbackReason?.let { " ($it, planner ${route.plannerMillis} ms)" } ?: ""}, memory ${route?.plan?.retrieveMemory ?: "-"}, " +
                             "queries ${route?.plan?.memoryQueries ?: "-"}; expected memory stored as: $stored; " +
                             "top 5: ${top5.joinToString(" / ") { it.item.displayText.take(50) }.ifEmpty { "none" }}; " +
                             "answer: \"${answer.take(140).replace('\n', ' ')}\""

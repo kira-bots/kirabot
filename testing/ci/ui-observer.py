@@ -135,8 +135,11 @@ def main() -> int:
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--workflow", type=Path, action="append", default=[])
     parser.add_argument("--inputs", type=Path)
+    # A device step the replay cannot express (such as revoking a permission), run just before one workflow.
+    parser.add_argument("--prepare", action="append", default=[], metavar="STEM=COMMAND")
     parser.add_argument("--wait-seconds", type=int, default=1500)
     args = parser.parse_args()
+    prepare = dict(item.split("=", 1) for item in args.prepare)
 
     args.evidence.mkdir(parents=True, exist_ok=True)
     runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
@@ -160,6 +163,13 @@ def main() -> int:
             exercise_desktop_resize(client, args.evidence)
         for workflow in args.workflow:
             out = args.evidence / workflow.stem
+            if workflow.stem in prepare:
+                prep = subprocess.run(["bash", "-c", prepare[workflow.stem]], capture_output=True, text=True, timeout=120)
+                (args.evidence / f"{workflow.stem}.prepare.log").write_text(prep.stdout + prep.stderr, encoding="utf-8")
+                if prep.returncode != 0:
+                    summary["workflows"].append({"workflow": workflow.name, "exit": prep.returncode, "stage": "prepare"})
+                    failures += 1
+                    continue
             command = [
                 sys.executable, str(args.harness / "workflow.py"), "run", str(workflow), str(connection_path),
                 "--token-file", str(args.token_file), "--output", str(out), "--screenshots",

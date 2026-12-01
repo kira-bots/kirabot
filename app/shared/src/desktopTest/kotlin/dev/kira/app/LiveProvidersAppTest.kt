@@ -137,13 +137,14 @@ class LiveProvidersAppTest {
                 suspend fun choose(modelId: String): Boolean {
                     val picker = controller.modelPicker ?: return false
                     picker.open()
-                    val key = withTimeoutOrNull(60_000) {
+                    val option = withTimeoutOrNull(60_000) {
                         controller.ui.first { ui -> ui.modelPicker.sections.any { s -> s.models.any { it.modelId == modelId } } }
-                            .modelPicker.sections.flatMap { it.models }.first { it.modelId == modelId }.key
+                            .modelPicker.sections.flatMap { it.models }.first { it.modelId == modelId }
                     } ?: return false.also { picker.dismiss() }
-                    picker.choose(key)
+                    picker.choose(option.key)
+                    // Choosing closes the sheet (its model list is then empty), so read the chip: Manual, on this model.
                     return withTimeoutOrNull(20_000) {
-                        controller.ui.first { ui -> ui.modelPicker.sections.flatMap { it.models }.any { it.key == key && it.selected } }
+                        controller.ui.first { ui -> ui.modelPicker.let { !it.open && !it.auto && it.manualModel == option.title } }
                     } != null
                 }
 
@@ -232,6 +233,7 @@ class LiveProvidersAppTest {
                     controller.createNewChat()
                     audio.next = pcm
                     val egressBefore = rt.store.egressLog.listRecent(1).firstOrNull()?.at ?: 0L
+                    audio.finished = false // the previous recording left it set; capture resets it only once it starts
                     controller.startVoiceRecording()
                     withTimeoutOrNull(60_000) { while (!audio.finished) delay(50) }
                     delay(300)

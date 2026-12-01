@@ -4,18 +4,7 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Turn notifications off for Kira, as on a fresh Android 13+ install, so the flow sees Kira ask for them.",
-      "action": {
-        "command": "app.permission.set",
-        "params": {
-          "id": "dev.kira.app.uitest",
-          "permission": "notifications",
-          "state": "denied"
-        }
-      }
-    },
-    {
-      "summary": "Start from a fresh app shell. The provider fixture answers each \"Reminder test\" prompt with a reminder_create call due a few minutes ahead (fixture_reminders.py).",
+      "summary": "Start from a fresh app shell. The workflow revoked notifications just before this flow, as on a fresh Android 13+ install, so the flow sees Kira ask for them. The provider fixture answers each \"Reminder test\" prompt with a reminder_create call due a few minutes ahead (fixture_reminders.py).",
       "action": {
         "command": "app.restart",
         "params": {

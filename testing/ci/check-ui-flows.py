@@ -41,6 +41,26 @@ NOT_REPLAYABLE = {
     "ui.settle": "wait with screenshot.capture and wait_stable_ms",
 }
 
+# The commands workflow replay accepts: RECORDABLE in ui-test-actions v4.5.1 interaction_trace.py, less element.click.
+# Anything else fails with "This command cannot be replayed directly" before step 1 (app.permission.set, run
+# 46682441106); run such device steps from the workflow, e.g. with the observer's --prepare hook.
+REPLAYABLE = frozenset({
+    "pointer.move", "pointer.click", "pointer.double_tap", "pointer.long_press",
+    "pointer.drag", "pointer.swipe", "pointer.scroll", "pointer.pinch", "pointer.gesture",
+    "keyboard.press", "keyboard.dismiss",
+    "text.insert", "text.replace", "text.clear", "clipboard.set",
+    "element.toggle", "element.adjust", "element.set_value",
+    "element.focus", "element.perform_action", "element.assert", "element.wait",
+    "element.scroll", "element.scroll_into_view", "element.scroll_to_start",
+    "element.scroll_to_end", "element.drag",
+    "alert.accept", "alert.deny", "alert.dismiss",
+    "ui.target", "screenshot.capture",
+    "visual.sample", "visual.wait",
+    "app.launch", "app.close", "app.restart", "app.background", "app.foreground",
+    "app.suspend", "app.resume", "app.terminate", "app.kill", "app.wait_ready",
+    "device.rotate", "device.orientation", "device.configure",
+})
+
 
 def selector_errors(sel, where, depth=2):
     if not isinstance(sel, dict) or not sel:
@@ -126,6 +146,8 @@ def flow_errors(flow, name):
                               "the clipboard paste doesn't reach Compose fields")
             if action["command"] in NOT_REPLAYABLE:
                 errors.append(f"{where}: replay refuses {action['command']} commands; {NOT_REPLAYABLE[action['command']]}")
+            elif action["command"] not in REPLAYABLE:
+                errors.append(f"{where}: replay refuses {action['command']} commands; run it from the workflow instead")
             if action["command"] == "element.wait":
                 t = params.get("timeout_ms")
                 if t is not None and not (isinstance(t, int) and 100 <= t <= 30000):
@@ -151,13 +173,14 @@ def self_test():
         {"action": {"selector": {"label": "Set up", "index": -1}}},
         {"action": {"command": "element.click", "params": {"selector": {"label": "Set up", "index": 0}}}},
         {"action": {"command": "ui.settle", "params": {"mode": "fast"}}},
+        {"action": {"command": "app.permission.set", "params": {"id": "x", "permission": "notifications", "state": "denied"}}},
     ]}
     errs = flow_errors(bad, "bad")
     ios = {"target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
     assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
     ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}
     assert flow_errors(ios, "ios") == [], flow_errors(ios, "ios")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click", "replay refuses ui.settle"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click", "replay refuses ui.settle", "replay refuses app.permission.set"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

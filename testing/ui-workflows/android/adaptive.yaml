@@ -207,7 +207,7 @@
       }
     },
     {
-      "summary": "Turn the phone to landscape (about 914 dp wide): Kira switches to the expanded layout with the sidebar.",
+      "summary": "Turn the phone to landscape. The CI screen is 864x1920 px at 420 dpi, so landscape is about 731 dp less the system-bar insets: under the 720 dp breakpoint, Kira keeps the phone layout (the tablet layout is covered by AdaptiveLayoutA11yUiTest).",
       "action": {
         "command": "device.orientation",
         "params": {
@@ -218,7 +218,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "sidebar.new-chat",
+            "resource_id": "nav.floating-bar",
             "visible": true
           },
           "state": "present"
@@ -227,19 +227,20 @@
       }
     },
     {
-      "summary": "The floating bar gives way to the sidebar.",
+      "summary": "The composer still fits on the short landscape screen at 200% text.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.floating-bar"
+            "resource_id": "chat.composer.input",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 8000
       }
     },
     {
-      "summary": "The sidebar navigation works in Arabic at 200%: open the Inbox.",
+      "summary": "Navigation works in landscape, in Arabic, at 200%: open the Inbox.",
       "action": {
         "selector": {
           "resource_id": "nav.inbox",

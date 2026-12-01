@@ -277,7 +277,11 @@ class MemoryExtractionProcessor(
 
         for (c in candidates) {
             val op = runCatching { ExtractionOp.valueOf(c.op.uppercase()) }.getOrNull()
-            if (op == null || op == ExtractionOp.NOOP) continue
+            if (op == ExtractionOp.NOOP) continue
+            if (op == null) {
+                results += ExtractionOutcome.Rejected("unknown_op", c)
+                continue
+            }
 
             if (c.confidence < policy.minConfidence) {
                 results += ExtractionOutcome.Rejected("low_confidence", c)
@@ -614,6 +618,11 @@ class AutomaticMemoryExtractor(
             put("type", JsonArray(listOf(JsonPrimitive("string"), JsonPrimitive("null"))))
         }
 
+        private fun enumOf(values: List<String>) = buildJsonObject {
+            put("type", "string")
+            put("enum", JsonArray(values.map(::JsonPrimitive)))
+        }
+
         val EXTRACTION_SCHEMA = buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)
@@ -624,15 +633,15 @@ class AutomaticMemoryExtractor(
                         put("type", "object")
                         put("additionalProperties", false)
                         put("properties", buildJsonObject {
-                            put("op", buildJsonObject { put("type", "string") })
-                            put("type", buildJsonObject { put("type", "string") })
+                            put("op", enumOf(ExtractionOp.entries.map { it.name }))
+                            put("type", enumOf(MemoryType.entries.map { it.wire }))
                             put("subject", buildJsonObject { put("type", "string") })
                             put("predicate", buildJsonObject { put("type", "string") })
                             put("value", buildJsonObject { put("type", "string") })
                             put("displayText", nullableString)
                             put("quote", buildJsonObject { put("type", "string") })
                             put("language", buildJsonObject { put("type", "string") })
-                            put("sensitivity", buildJsonObject { put("type", "string") })
+                            put("sensitivity", enumOf(listOf("normal", "sensitive")))
                             put("confidence", buildJsonObject { put("type", "number") })
                             put("targetMemoryId", nullableString)
                             put("reason", nullableString)

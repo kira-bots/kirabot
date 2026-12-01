@@ -71,6 +71,7 @@ class LiveOpenAiBenchmarkTest {
         var rows = emptyList<Usage_record>()
         val memoryLines = mutableListOf<String>()
         var extractionNote: String? = null
+        var extractionOutcomes: String? = null
         val probeResults = mutableListOf<ProbeResult>()
         val unbounded = mutableListOf<Pair<Long, Boolean>>()
         runBlocking {
@@ -151,6 +152,7 @@ class LiveOpenAiBenchmarkTest {
                     if (!extractionDone()) failures += "memory extraction did not finish reading the chat before the probes"
                     val (extractionFailure, skippedChat) = controller.memoryExtractionProblems
                     extractionNote = extractionFailure
+                    extractionOutcomes = controller.memoryExtractionOutcomes
                     // Reaching the last message also happens when both attempts failed and the window was skipped.
                     if (skippedChat == benchChat.value) failures += "memory extraction failed twice and skipped the chat: $extractionFailure"
                     rows = rt.store.usage.listSince(benchStart)
@@ -205,6 +207,7 @@ class LiveOpenAiBenchmarkTest {
 
         if (turns.isNotEmpty()) report.appendResults(turns, rows, turns.last().endedAt, failures)
         report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memoryLines.size}\n")
+        extractionOutcomes?.let { report.append("- Candidates in the last extraction window: $it\n") }
         extractionNote?.let { report.append("- Last extraction failure (a retry may have succeeded): $it\n") }
         memoryLines.forEach { report.append("  - $it\n") }
         report.appendProbes(probeResults)

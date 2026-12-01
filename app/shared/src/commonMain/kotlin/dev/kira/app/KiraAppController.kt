@@ -223,6 +223,10 @@ class KiraAppController(
     internal val memoryExtractionProblems: Pair<String?, String?>
         get() = memoryExtraction?.let { it.lastFailure to it.lastSkipped } ?: (null to null)
 
+    /** Counts of what the last extraction window did with its candidates, for diagnostics and benchmarks. */
+    internal val memoryExtractionOutcomes: String?
+        get() = memoryExtraction?.lastOutcomes
+
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
      * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later

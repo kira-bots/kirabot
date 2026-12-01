@@ -41,6 +41,11 @@ class PostTurnMemoryExtraction(
     var lastFailure: String? = null
         private set
 
+    /** What the last successful window did with its candidates, as counts only (for example "applied 2, unverified_quote 3"). */
+    @Volatile
+    var lastOutcomes: String? = null
+        private set
+
     /** The last chat whose unread window was skipped after its retry also failed, so its turns were not read. */
     @Volatile
     var lastSkipped: String? = null
@@ -90,6 +95,10 @@ class PostTurnMemoryExtraction(
             }
             is Outcome.Success -> {
                 skipTo(chatId, turns.last().messageId)
+                lastOutcomes = result.value
+                    .groupingBy { if (it is ExtractionOutcome.Rejected) it.reason else "applied" }
+                    .eachCount().entries.sortedBy { it.key }.joinToString { "${it.key} ${it.value}" }
+                    .ifEmpty { "no candidates" }
                 if (result.value.any { it is ExtractionOutcome.Applied }) onSaved()
                 true
             }

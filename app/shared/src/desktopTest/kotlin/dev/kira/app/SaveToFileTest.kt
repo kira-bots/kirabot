@@ -4,8 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import dev.kira.app.di.isolatedKira
@@ -24,6 +24,7 @@ import dev.kira.ui.designsystem.resources.chat_actions_saved
 import dev.kira.ui.designsystem.theme.KiraTheme
 import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.SettingsStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -120,11 +121,13 @@ class SaveToFileTest {
     }
 
     @Test fun aChatExportGoesToTheSaveDialogWithASafeNameAndItsResultIsShown() = runComposeUiTest {
+        // The saver suspends until the test answers, as the real system dialog does. Consuming the export
+        // recomposes the sheet while the dialog is open; the save must survive that.
         val calls = mutableListOf<Triple<String, String, String>>()
-        var outcome = FileSaveOutcome.SAVED
+        var answer = CompletableDeferred<FileSaveOutcome>()
         val saver = FileSaver { name, mime, bytes ->
             calls += Triple(name, mime, bytes.decodeToString())
-            outcome
+            answer.await()
         }
         var organize by mutableStateOf(ChatOrganizeUi(title = "Trip: Lisbon/Porto"))
         val actions = object : ChatActions by ChatActions.None {
@@ -141,21 +144,33 @@ class SaveToFileTest {
                 ChatActionsSheet(organize = organize, actions = actions, streaming = false, onDismiss = {}, fileSaver = saver)
             }
         }
+        fun shown(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        val savedText = localizedText(Res.string.chat_actions_saved)
+        val failedText = localizedText(Res.string.chat_actions_save_failed)
 
         onNodeWithTag("chat.actions.save.md").performClick()
         waitUntil(timeoutMillis = 5_000) { calls.size == 1 }
         assertEquals(Triple("Trip LisbonPorto.md", "text/markdown", "# Trip"), calls[0])
-        onNodeWithText(localizedText(Res.string.chat_actions_saved)).assertExists()
+        waitForIdle() // the export is consumed and the sheet recomposes while the dialog is still open
+        assertNull(organize.export)
+        answer.complete(FileSaveOutcome.SAVED)
+        waitUntil(timeoutMillis = 5_000) { shown(savedText) }
+        onNodeWithTag("chat.actions.saved").assertExists()
 
-        outcome = FileSaveOutcome.FAILED
+        answer = CompletableDeferred()
         onNodeWithTag("chat.actions.save.json").performClick()
         waitUntil(timeoutMillis = 5_000) { calls.size == 2 }
         assertEquals(Triple("Trip LisbonPorto.json", "application/json", "{\"title\":\"Trip\"}"), calls[1])
-        onNodeWithText(localizedText(Res.string.chat_actions_save_failed)).assertExists()
+        waitForIdle()
+        answer.complete(FileSaveOutcome.FAILED)
+        waitUntil(timeoutMillis = 5_000) { shown(failedText) }
 
-        outcome = FileSaveOutcome.CANCELLED
+        answer = CompletableDeferred()
         onNodeWithTag("chat.actions.save.md").performClick()
         waitUntil(timeoutMillis = 5_000) { calls.size == 3 }
+        waitForIdle()
+        onNodeWithTag("chat.actions.saved").assertDoesNotExist() // a new save clears the last result
+        answer.complete(FileSaveOutcome.CANCELLED)
         waitForIdle()
         onNodeWithTag("chat.actions.saved").assertDoesNotExist()
         onNodeWithTag("chat.actions.copied").assertDoesNotExist()

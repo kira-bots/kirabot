@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +68,7 @@ import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.files.safeFileStem
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.launch
 
 /** A chat export ready for the clipboard, or for a file the user picks when [toFile] is set. */
 @Immutable
@@ -135,18 +137,24 @@ fun ChatActionsSheet(
     var showSpaces by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    // The save outlives this effect: consuming the export clears organize.export, which restarts the effect
+    // and would cancel a save that is still waiting on the system dialog.
+    val saveScope = rememberCoroutineScope()
     LaunchedEffect(organize.export) {
         organize.export?.let {
             actions.consumeExport(it)
             if (it.toFile && fileSaver != null) {
                 copied = null
+                saved = null
                 val stem = safeFileStem(organize.title, fallback = "kira-chat")
-                val outcome = fileSaver.save(
-                    suggestedName = if (it.markdown) "$stem.md" else "$stem.json",
-                    mimeType = if (it.markdown) "text/markdown" else "application/json",
-                    bytes = it.text.encodeToByteArray(),
-                )
-                saved = outcome.takeUnless { o -> o == FileSaveOutcome.CANCELLED }
+                saveScope.launch {
+                    val outcome = fileSaver.save(
+                        suggestedName = if (it.markdown) "$stem.md" else "$stem.json",
+                        mimeType = if (it.markdown) "text/markdown" else "application/json",
+                        bytes = it.text.encodeToByteArray(),
+                    )
+                    saved = outcome.takeUnless { o -> o == FileSaveOutcome.CANCELLED }
+                }
             } else {
                 saved = null
                 clipboard.setText(AnnotatedString(it.text))

@@ -52,7 +52,7 @@ else
 fi
 say "Kira processes after the stop:"
 processes
-if testing/ci/start-desktop-app.sh "$target" >>"$log" 2>&1; then
+if KIRA_START_QUICK=1 testing/ci/start-desktop-app.sh "$target" >>"$log" 2>&1; then
   say "started again; Kira processes now:"
   processes
 else

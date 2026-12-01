@@ -485,7 +485,18 @@ jobs:
           log="$RUNNER_TEMP/kira-desktop.log.restart"
           cat "$log"
           grep -q 'started again' "$log"
-          ! grep -qE 'start failed|would not stop' "$log"
+          if grep -qE 'start failed|would not stop' "$log"; then echo "::error::the restart helper reported a failure"; exit 1; fi
+          # The Kira running now is not the one the restart stopped.
+          case "${{ matrix.target }}" in
+            windows) now=$(tasklist //FI "IMAGENAME eq Kira.exe" //NH | awk '/Kira.exe/ {print $2}') ;;
+            *) now=$(pgrep -f 'Kira.app/Contents/MacOS|/bin/Kira' || true) ;;
+          esac
+          echo "Kira processes at the end: ${now:-none}"
+          test -n "$now"
+          before=$(sed -n '/restart requested/,/stopped/p' "$log" | grep -oE '(^| )[0-9]{2,7}( |$)' | tr -d ' ' | sort -u)
+          for pid in $now; do
+            if grep -qx "$pid" <<<"$before"; then echo "::error::Kira pid $pid was running before the restart"; exit 1; fi
+          done
       - name: Check the chat request reached the fixture model once
         if: ${{ !cancelled() }}
         run: |

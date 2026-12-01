@@ -775,12 +775,14 @@ class ConversationEngine(
 
         /** Added to the system prompt when a turn looked for personal memories and found none. */
         const val NO_MEMORY_MATCHED_NOTE =
-            "## Memory Note\nNo stored memory matched this message. If the answer depends on a personal fact that " +
-                "is not in this prompt, say you don't know it instead of guessing."
+            "## Memory Note\nNo stored memory matched this message. Do not state, assume or guess any personal fact " +
+                "about the user (for example their diet, health, family, plans or preferences) that is not written in " +
+                "this prompt. If the answer depends on one, say plainly that you don't know it yet and offer to remember it."
 
         /** Added when the planner did not answer, so memories were searched with the user's own words only. */
         const val LIMITED_MEMORY_SEARCH_NOTE =
-            "## Memory Note\nMemories were searched with the user's words only, so some may be missing. If the " +
-                "answer depends on a personal fact that is not in this prompt, say you don't know it instead of guessing."
+            "## Memory Note\nMemories were searched with the user's words only, so some may be missing. Do not " +
+                "state, assume or guess any personal fact about the user that is not written in this prompt. If the " +
+                "answer depends on one, say plainly that you don't know it yet and offer to remember it."
     }
 }

@@ -7,7 +7,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
@@ -133,6 +135,40 @@ class AdaptiveLayoutA11yUiTest {
     @Test fun phoneEnglishLargeText() = audit(Width.PHONE, KiraLanguage.EN, fontScale = 2f)
     @Test fun phoneArabicLargeText() = audit(Width.PHONE, KiraLanguage.AR, fontScale = 2f)
     @Test fun tabletArabicLargeText() = audit(Width.TABLET, KiraLanguage.AR, fontScale = 2f)
+
+    // The model picker sheet and a confirmation dialog, over the screen that opens them, at 100% and 200% text.
+
+    @Test fun pickerAndDialogPhoneEnglish() = auditOverlays(Width.PHONE, KiraLanguage.EN)
+    @Test fun pickerAndDialogPhoneArabicLargeText() = auditOverlays(Width.PHONE, KiraLanguage.AR, fontScale = 2f)
+    @Test fun pickerAndDialogPhoneEnglishLargeText() = auditOverlays(Width.PHONE, KiraLanguage.EN, fontScale = 2f)
+    @Test fun pickerAndDialogTabletArabicLargeText() = auditOverlays(Width.TABLET, KiraLanguage.AR, fontScale = 2f)
+
+    private fun auditOverlays(width: Width, language: KiraLanguage, fontScale: Float = 1f) {
+        shell(width, language, fontScale) {
+            onNodeWithTag("chat.model").performClick()
+            waitForIdle()
+            onNodeWithTag("picker.sheet").assertExists()
+            val problems = auditScreen("model picker")
+            if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        }
+        shell(width, language, fontScale) {
+            onNodeWithTag("nav.memory").performClick()
+            waitForIdle()
+            val before = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+            // An active memory's Forget asks first; a pending one's does not.
+            onAllNodes(hasTestTagPrefix("memory.forget.", except = "memory.forget.pending.")).onFirst().performClick()
+            waitForIdle()
+            val after = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+            assertTrue(after >= before + 2, "the dialog's Forget and Cancel buttons are audited ($before clickable nodes before, $after after)")
+            val problems = auditScreen("forget-memory dialog")
+            if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        }
+    }
+
+    private fun hasTestTagPrefix(prefix: String, except: String) = SemanticsMatcher("test tag starts with $prefix, not $except") { node ->
+        val tag = node.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
+        tag.startsWith(prefix) && !tag.startsWith(except)
+    }
 
     private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {
         val problems = mutableListOf<String>()

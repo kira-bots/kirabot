@@ -19,6 +19,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -33,8 +34,8 @@ class MemorySearchSettingTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val controller = KiraAppController(koin, scope)
         try {
-            withTimeout(20_000) { controller.ui.first { it.ready } }
-            val rt = controller.runtimeForTests!!
+            // KiraApp starts the controller when it first composes; this test drives the controller alone.
+            val rt = assertNotNull(withTimeout(20_000) { controller.start() }, "the store opens")
             assertEquals(null, controller.ui.value.settings.memorySearchProvider, "no provider that can embed: no switch")
 
             val account = (rt.accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "test-key") as Outcome.Success).value

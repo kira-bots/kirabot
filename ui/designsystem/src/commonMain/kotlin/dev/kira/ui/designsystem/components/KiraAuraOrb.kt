@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
+import dev.kira.ui.designsystem.theme.LocalKiraReducedMotion
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -59,25 +60,33 @@ fun KiraVoiceVisualizer(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    val infinite = rememberInfiniteTransition(label = "kira-voice")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (active) 1300 else 3600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "voice-pulse",
-    )
-    val wavePhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (speaking) 720 else 1350, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "voice-wave",
-    )
+    // With reduced motion (AT-UI-03) the orb is drawn still, at the middle of its pulse.
+    val still = LocalKiraReducedMotion.current
+    var pulse = 0.5f
+    var wavePhase = 0f
+    if (!still) {
+        val infinite = rememberInfiniteTransition(label = "kira-voice")
+        val animatedPulse by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (active) 1300 else 3600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "voice-pulse",
+        )
+        val animatedWave by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (speaking) 720 else 1350, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "voice-wave",
+        )
+        pulse = animatedPulse
+        wavePhase = animatedWave
+    }
 
     val outerSize = size * 1.50f
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {

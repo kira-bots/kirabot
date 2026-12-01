@@ -18,6 +18,7 @@ import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ContextAssembler
+import dev.kira.domain.memory.GroundingChecker
 import dev.kira.domain.memory.HybridRetriever
 import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
@@ -550,6 +551,14 @@ class ConversationEngine(
      */
     private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
 
+    /** Memories this space may cite: active ones, and candidates still waiting for the user's confirmation. */
+    private fun citableMemoryIds(spaceId: SpaceId): Set<String> {
+        val isolated = MemoryIsolation.isIsolated(store, spaceId)
+        return listOf(MemoryStatus.ACTIVE, MemoryStatus.PENDING_CONFIRMATION)
+            .flatMap { status -> store.memories.listVisible(spaceId.value, isolated, status.wire) }
+            .mapTo(mutableSetOf()) { it.id }
+    }
+
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
         val retriever = retriever ?: return Retrieval(emptyList())
         val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, matchAnyTerm = true))
@@ -688,6 +697,14 @@ class ConversationEngine(
                         is InferenceEvent.ToolCallArgsDelta,
                         is InferenceEvent.ToolCallEnd,
                         -> Unit
+                    }
+                }
+                if (terminalState == MessageState.COMPLETE && "[m:" in textBuf) {
+                    val cited = textBuf.toString()
+                    val kept = GroundingChecker.withoutUnknownCitations(cited) { it in citableMemoryIds(spaceId) }
+                    if (kept != cited) {
+                        textBuf.setLength(0)
+                        textBuf.append(kept)
                     }
                 }
                 flushParts()

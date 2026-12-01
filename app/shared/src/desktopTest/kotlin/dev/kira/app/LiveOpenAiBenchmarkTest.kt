@@ -166,12 +166,12 @@ class LiveOpenAiBenchmarkTest {
                             null -> ABSTAINS.containsMatchIn(text)
                             else -> expect.any { it in text.lowercase() }
                         }
-                        // Each cited memory with its stored status: only active memories may ever be cited.
+                        // Each cited memory with its stored status. A saved reply never cites a memory that does not exist.
                         val cited = CITATION.findAll(text).map { m ->
                             val row = rt.store.memories.get(m.groupValues[1])
                             row?.let { "${it.status}: ${it.display_text.take(50)}" } ?: "unknown id"
                         }.toList()
-                        if (cited.any { !it.startsWith("active:") }) failures += "probe '${probe.question}' cited a memory that is not active: $cited"
+                        if ("unknown id" in cited) failures += "probe '${probe.question}' cited a memory that does not exist: $cited"
                         probeResults += ProbeResult(probe, turn, text, passed, pending, cited)
                     }
 

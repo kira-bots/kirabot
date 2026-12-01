@@ -219,6 +219,16 @@ object GroundingChecker {
     )
     private val CITATION_REGEX = Regex("""\[m:[A-Za-z0-9_-]+\]""")
 
+    private val CITED_ID = Regex(""" ?\[m:([A-Za-z0-9_-]+)]""")
+
+    /**
+     * [replyText] without the `[m:<id>]` citations whose id [isKnown] rejects. A model can copy the citation
+     * format onto a fact it found elsewhere (the live bench saw an id one past a real one), and a citation must
+     * never point at a memory that does not exist.
+     */
+    fun withoutUnknownCitations(replyText: String, isKnown: (String) -> Boolean): String =
+        CITED_ID.replace(replyText) { match -> if (isKnown(match.groupValues[1])) match.value else "" }
+
     fun hasUngroundedRecallClaim(replyText: String): Boolean {
         if (CITATION_REGEX.containsMatchIn(replyText)) return false
         val norm = ArabicNormalizer.normalizeText(replyText)

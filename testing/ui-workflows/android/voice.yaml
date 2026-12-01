@@ -177,11 +177,14 @@
       }
     },
     {
-      "summary": "Stop recording; Kira stores the audio and transcribes it.",
+      "summary": "Stop recording; Kira stores the audio and transcribes it. One server-side click: the timer ticks every second, so a find-then-click by snapshot can go stale between the two calls.",
       "action": {
-        "selector": {
-          "resource_id": "chat.voice.stop",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "chat.voice.stop"
+          }
         }
       }
     },

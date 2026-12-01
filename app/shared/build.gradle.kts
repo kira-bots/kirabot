@@ -80,6 +80,10 @@ tasks.matching { it.name == "compileIosMainKotlinMetadata" }.configureEach {
 // runs only as its own pr.yml step on an otherwise idle runner, with -Pkira.latencyGate; there it is the only test.
 val latencyGate = providers.gradleProperty("kira.latencyGate").isPresent
 tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    // The tests' loopback providers are JDK HttpServers, which leave Nagle's algorithm on. Their last small write
+    // then waits for the client's delayed ACK (about 40 ms on Linux), which no real provider adds; Kira's OkHttp
+    // client already sets TCP_NODELAY.
+    systemProperty("sun.net.httpserver.nodelay", "true")
     filter {
         if (latencyGate) {
             includeTestsMatching("dev.kira.app.OrchestrationOverheadTest")

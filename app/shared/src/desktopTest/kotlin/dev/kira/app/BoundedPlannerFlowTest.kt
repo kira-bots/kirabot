@@ -46,6 +46,12 @@ class BoundedPlannerFlowTest {
         val plannerRequests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val replyRequests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
 
+        /** How long the fixture planner takes to answer. */
+        @Volatile var plannerDelayMs: Long = PLANNER_DELAY_MS
+
+        /** The plan the fixture planner answers with. */
+        @Volatile var plan: String = LATE_PLAN
+
         init {
             server.createContext("/v1/models") { it.json("""{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
             server.createContext("/v1/chat/completions") { exchange ->
@@ -54,8 +60,8 @@ class BoundedPlannerFlowTest {
                 val planner = "response_format" in body && "memory_extraction" !in body
                 if (planner) {
                     plannerRequests += Request(now, body)
-                    // Far past the budget; a plan that arrived would retrieve the isolated space's memory word.
-                    Thread.sleep(PLANNER_DELAY_MS)
+                    // By default far past the budget; a plan that arrived would retrieve the isolated space's memory word.
+                    if (plannerDelayMs > 0) Thread.sleep(plannerDelayMs)
                 } else if ("memory_extraction" !in body) {
                     replyRequests += Request(now, body)
                 }
@@ -65,7 +71,7 @@ class BoundedPlannerFlowTest {
                     exchange.responseBody.use { out ->
                         fun event(json: String) = out.write("data: $json\n\n".encodeToByteArray())
                         val text = when {
-                            planner -> LATE_PLAN
+                            planner -> plan
                             "memory_extraction" in body -> """{\"candidates\":[]}"""
                             else -> "Noted."
                         }
@@ -149,9 +155,70 @@ class BoundedPlannerFlowTest {
         }
     }
 
+    /**
+     * AT-ORCH-06 offline: Kira-added latency before the first provider byte, timed from just before the message is
+     * sent to the moment the local fixture receives the reply request (no network in between). Turns that need no
+     * planner, turns whose planner answers at once, and turns whose planner misses its budget are measured apart.
+     */
+    @Test fun kiraAddsLittleLatencyBeforeTheProviderSeesTheRequest() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(240_000) {
+                val dir = Files.createTempDirectory("kira-orch-overhead").toFile().apply { deleteOnExit() }
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                val shared = SpaceId(rt.store.spaces.list().first().id)
+                repeat(40) { i ->
+                    rt.memoryService.saveExplicit(shared, MemoryType.CONTEXT, "user", "note $i", "Lisbon note $i", "Lisbon trip note number $i about Alfama")
+                }
+
+                suspend fun overhead(text: String): Long {
+                    val before = fixture.replyRequests.size
+                    val sent = System.nanoTime()
+                    controller.sendMessage(text)
+                    return (fixture.replyRequests[before].atNanos - sent) / 1_000_000
+                }
+
+                // Warm-up: first connections, class loading and the first database pages are not what is measured.
+                repeat(3) { overhead("Write a short line about the sea, number $it") }
+                val plain = (1..20).map { overhead("Write a short line about autumn leaves, number $it") }
+                assertTrue(rt.turnRouter.recentRoutes().takeLast(20).all { it.tier == RouteTier.DETERMINISTIC })
+
+                fixture.plannerDelayMs = 0
+                fixture.plan = FAST_PLAN
+                val planned = (1..10).map { overhead("Remind me, what did I note about Alfama, item $it?") }
+                assertTrue(rt.turnRouter.recentRoutes().takeLast(10).all { it.tier == RouteTier.PLANNED })
+
+                fixture.plannerDelayMs = PLANNER_DELAY_MS
+                val missed = (1..2).map { overhead("Remind me, what else did I note about Lisbon, item $it?") }
+                val paused = (1..5).map { overhead("Remind me, did I note anything about trams, item $it?") }
+                val reasons = rt.turnRouter.recentRoutes().takeLast(7).map { it.fallbackReason }
+                assertEquals(List(2) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
+
+                fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
+                println(
+                    "AT-ORCH-06 Kira-added latency before the provider request (ms): " +
+                        "no planner p50 ${p(plain, 50)} p95 ${p(plain, 95)} max ${plain.max()}; " +
+                        "planner answering at once p50 ${p(planned, 50)} p95 ${p(planned, 95)} max ${planned.max()}; " +
+                        "planner past its budget $missed; route paused after two misses p50 ${p(paused, 50)} max ${paused.max()}",
+                )
+                assertTrue(p(plain, 50) <= 150, "no-planner p50 ${p(plain, 50)} ms > 150 ms")
+                assertTrue(p(planned, 50) <= 600, "planner p50 ${p(planned, 50)} ms > 600 ms")
+                // A planner past its budget adds the budget and no more; a paused route adds nothing.
+                missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(plain, 95) + 100, "missed-budget turn took $it ms") }
+                assertTrue(p(paused, 50) <= 150, "paused-route p50 ${p(paused, 50)} ms > 150 ms")
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private companion object {
         const val PLANNER_DELAY_MS = 3_000L
         const val LATE_PLAN =
             """{\"retrieveMemory\":true,\"memoryQueries\":[\"Haddad clinic\"],\"t3Machines\":[\"*\"],\"enableCalendar\":true}"""
+        const val FAST_PLAN =
+            """{\"retrieveMemory\":true,\"memoryQueries\":[\"Lisbon Alfama\"],\"t3Machines\":[],\"enableCalendar\":false}"""
     }
 }

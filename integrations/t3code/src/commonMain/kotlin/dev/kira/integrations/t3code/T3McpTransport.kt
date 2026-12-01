@@ -155,6 +155,25 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
             }
         }
 
+    /**
+     * Who wrote a timeline item. T3 0.1.13 items carry a `type` (`user_message`, `assistant_message`, `reasoning`,
+     * `command_execution`, ...) and `createdBy`; messages map to user and assistant, anything else keeps its type so
+     * a tool call or a reasoning note is never mistaken for the agent's reply. `role`/`kind` are the older shape.
+     */
+    private fun itemRole(item: JsonObject): String {
+        item["role"]?.jsonPrimitive?.contentOrNull?.let { return it }
+        return when (val type = item["type"]?.jsonPrimitive?.contentOrNull ?: item["kind"]?.jsonPrimitive?.contentOrNull) {
+            "user_message" -> "user"
+            "assistant_message" -> "assistant"
+            null -> when (item["createdBy"]?.jsonPrimitive?.contentOrNull) {
+                "user" -> "user"
+                "agent" -> "assistant"
+                else -> "system"
+            }
+            else -> type
+        }
+    }
+
     override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long): Outcome<T3ThreadDto> {
         val args = buildJsonObject {
             put("threadId", threadId)
@@ -166,12 +185,24 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
+                    // T3 0.1.13 (OrchestratorMcpThreadReadResult): `{thread, recentRuns, items, nextPosition}`. Older
+                    // test fixtures put the thread fields at the top level, so those stay the fallback.
+                    val thread = obj["thread"] as? JsonObject ?: obj
+                    fun field(name: String) = (thread[name] ?: obj[name])?.jsonPrimitive?.contentOrNull
+                    val runs = obj["recentRuns"]?.jsonArray.orEmpty().mapNotNull { el ->
+                        val run = el as? JsonObject ?: return@mapNotNull null
+                        val id = run["runId"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val status = run["status"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        id to status
+                    }.toMap()
+                    val activeRunId = field("activeRunId")
+                    val latestRunId = field("latestRunId")
                     val items = obj["items"]?.jsonArray.orEmpty().mapIndexedNotNull { idx, el ->
                         val it = el as? JsonObject ?: return@mapIndexedNotNull null
                         T3ThreadItem(
                             position = it["position"]?.jsonPrimitive?.longOrNull ?: idx.toLong(),
-                            role = it["role"]?.jsonPrimitive?.contentOrNull ?: it["kind"]?.jsonPrimitive?.contentOrNull ?: "assistant",
-                            text = it["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            role = itemRole(it),
+                            text = it["text"]?.jsonPrimitive?.contentOrNull ?: it["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             clientRequestId = it["clientRequestId"]?.jsonPrimitive?.contentOrNull,
                             at = it["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                         )
@@ -179,14 +210,17 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                     Outcome.Success(
                         T3ThreadDto(
                             threadId = threadId,
-                            projectId = obj["projectId"]?.jsonPrimitive?.contentOrNull,
-                            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "idle",
+                            projectId = field("projectId"),
+                            title = field("title").orEmpty(),
+                            status = field("status") ?: "idle",
                             lastPosition = obj["nextPosition"]?.jsonPrimitive?.longOrNull ?: items.maxOfOrNull { it.position } ?: 0L,
-                            activeRunId = obj["activeRunId"]?.jsonPrimitive?.contentOrNull,
+                            activeRunId = activeRunId,
                             items = items,
-                            clientRequestId = obj["clientRequestId"]?.jsonPrimitive?.contentOrNull,
-                            runStatus = obj["runStatus"]?.jsonPrimitive?.contentOrNull,
+                            clientRequestId = field("clientRequestId"),
+                            runStatus = obj["runStatus"]?.jsonPrimitive?.contentOrNull
+                                ?: (activeRunId ?: latestRunId)?.let { runs[it] }
+                                ?: runs.values.firstOrNull(),
+                            runStatuses = runs,
                         ),
                     )
                 }

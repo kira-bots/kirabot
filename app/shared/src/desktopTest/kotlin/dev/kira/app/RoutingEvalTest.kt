@@ -41,10 +41,49 @@ class RoutingEvalTest {
         val retrieves get() = memory || history
     }
 
-    @Test fun theRouterOffersTheRightToolsAndRetrievesOnlyWhenNeeded() = runBlocking {
+    private data class Summary(
+        val report: String,
+        val offeredOk: Int,
+        val needing: Int,
+        val trivialOk: Int,
+        val trivial: Int,
+        val unneeded: Int,
+        val total: Int,
+    )
+
+    @Test fun theRouterOffersTheRightToolsAndRetrievesOnlyWhenNeeded(): Unit = runBlocking {
         val rows = RoutingEvalSet.rows
         assertEquals(300, rows.size, "the routing set has 300 labeled turns")
         assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")
+        val s = evaluate(rows, "Routing eval, router half (T0, no model; ${rows.size} turns)", "Category") { it.category }
+        println(s.report)
+        System.getenv("KIRA_EVAL_REPORT")?.takeIf { it.isNotBlank() }?.let { java.io.File(it).apply { parentFile?.mkdirs() }.writeText(s.report) }
+        assertTrue(s.offeredOk * 100 >= s.needing * 90, "required tool offered on fewer than 90% of tool turns.\n${s.report}")
+        assertEquals(s.trivial, s.trivialOk, "trivial turns must be one plain model call.\n${s.report}")
+        assertTrue(s.unneeded * 100 <= s.total * 15, "more than 15% of turns retrieve with nothing needed.\n${s.report}")
+    }
+
+    /**
+     * The same measures on the held-out set, reported by slice. It asserts only that the set is well formed: the
+     * numbers are evidence for the qualification report, and a miss here must not lead to tuning the router on
+     * these rows (they would stop being held out).
+     */
+    @Test fun heldOutRoutingReport(): Unit = runBlocking {
+        val rows = RoutingEvalSet.heldOut
+        assertEquals(74, rows.size, "the held-out set has 74 labeled turns")
+        assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")
+        assertTrue(rows.none { r -> RoutingEvalSet.rows.any { it.text == r.text } }, "no held-out turn repeats a development turn")
+        val s = evaluate(rows, "Held-out routing eval, router half (T0, no model; ${rows.size} turns)", "Slice", RoutingEvalSet::sliceOf)
+        println(s.report)
+        System.getenv("KIRA_EVAL_HELDOUT_REPORT")?.takeIf { it.isNotBlank() }?.let { java.io.File(it).apply { parentFile?.mkdirs() }.writeText(s.report) }
+    }
+
+    private suspend fun evaluate(
+        rows: List<RoutingEvalSet.Row>,
+        title: String,
+        groupLabel: String,
+        groupOf: (RoutingEvalSet.Row) -> String,
+    ): Summary {
         val space = SpaceId("eval")
         val decided = rows.map { row ->
             val chat = ChatId("eval-${row.id}")
@@ -60,16 +99,16 @@ class RoutingEvalTest {
         }
 
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
-        val report = StringBuilder("## Routing eval, router half (T0, no model; ${rows.size} turns)\n\n")
-        report.append("| Category | Turns | Tool offered | Retrieves | Planner asked | Extra scopes (T3/calendar) |\n| --- | --- | --- | --- | --- | --- |\n")
-        decided.groupBy { it.row.category }.forEach { (category, ds) ->
+        val report = StringBuilder("## $title\n\n")
+        report.append("| $groupLabel | Turns | Tool offered | Retrieves | Planner asked | Extra scopes (T3/calendar) |\n| --- | --- | --- | --- | --- | --- |\n")
+        decided.groupBy { groupOf(it.row) }.forEach { (group, ds) ->
             val needing = ds.filter { it.row.needsTool }
             val extra = ds.count { d ->
                 val wanted = d.row.groups.flatMap { g -> g.alternatives.map(RoutingEvalSet::scopeOf) }.toSet()
                 (ToolScope.T3 in d.scopes && ToolScope.T3 !in wanted) || (ToolScope.CALENDAR in d.scopes && ToolScope.CALENDAR !in wanted)
             }
             report.append(
-                "| $category | ${ds.size} | ${if (needing.isEmpty()) "-" else "${needing.count { it.offered }}/${needing.size}"} | " +
+                "| $group | ${ds.size} | ${if (needing.isEmpty()) "-" else "${needing.count { it.offered }}/${needing.size}"} | " +
                     "${ds.count { it.retrieves }} | ${ds.count { it.planner }} | $extra |\n",
             )
         }
@@ -84,6 +123,7 @@ class RoutingEvalTest {
         val unneeded = decided.filter { it.row.retrieval == "-" && it.retrieves }
         val retrieving = decided.count { it.retrieves }
         val plannerShare = decided.count { it.planner }
+        val multistep = decided.filter { it.row.category == "multistep" }
 
         report.append("\n| Measure | Result | Target |\n| --- | --- | --- |\n")
         report.append("| Turns whose required tool is offered | $offeredOk/${needing.size} (${pct(offeredOk, needing.size)}) | ≥ 90% (a tool not offered cannot be chosen; AT-ORCH-02) |\n")
@@ -93,6 +133,9 @@ class RoutingEvalTest {
         report.append("| Turns that retrieve with nothing needed | ${unneeded.size}/${rows.size} (${pct(unneeded.size, rows.size)}) | ≤ 15% of turns (AT-ORCH-02) |\n")
         report.append("| Of the turns that retrieve, needed nothing | ${unneeded.size}/$retrieving (${pct(unneeded.size, retrieving)}) | reported |\n")
         report.append("| Turns that ask the planner | $plannerShare/${rows.size} (${pct(plannerShare, rows.size)}) | reported |\n")
+        if (multistep.isNotEmpty()) {
+            report.append("| Multi-step turns that ask the planner | ${multistep.count { it.planner }}/${multistep.size} | reported |\n")
+        }
 
         fun list(title: String, ds: List<Decided>) {
             if (ds.isEmpty()) return
@@ -103,11 +146,6 @@ class RoutingEvalTest {
         list("Trivial turns routed beyond one plain call", trivial.filterNot(::plain))
         list("Stored facts needed but memory not retrieved", needMemory.filter { !it.memory })
         list("Retrieved with nothing needed", unneeded)
-
-        println(report)
-        System.getenv("KIRA_EVAL_REPORT")?.takeIf { it.isNotBlank() }?.let { java.io.File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
-        assertTrue(offeredOk * 100 >= needing.size * 90, "required tool offered on fewer than 90% of tool turns.\n$report")
-        assertEquals(trivial.size, trivialOk, "trivial turns must be one plain model call.\n$report")
-        assertTrue(unneeded.size * 100 <= rows.size * 15, "more than 15% of turns retrieve with nothing needed.\n$report")
+        return Summary(report.toString(), offeredOk, needing.size, trivialOk, trivial.size, unneeded.size, rows.size)
     }
 }

@@ -191,6 +191,29 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         replacement
     }
 
+    /**
+     * Marks a memory still waiting for confirmation superseded by the active memory [byId], which settles what it
+     * claimed. It never became a fact, so nothing else changes. Returns false if it is gone or no longer pending.
+     */
+    fun retirePending(id: String, byId: String, reason: String): Boolean = store.write {
+        val old = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() ?: return@write false
+        if (old.status != "pending_confirmation") return@write false
+        db.memoryQueries.updateMemoryStatus("superseded", valid_to = now, superseded_by = byId, now = now, id = id)
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = id,
+            change = "superseded",
+            before_json = buildJsonObject { put("status", old.status) }.toString(),
+            after_json = buildJsonObject { put("superseded_by", byId) }.toString(),
+            reason = reason,
+            now = now,
+            by_actor = "auto",
+        )
+        indexSearch(this, id, old.space_id, old.scope, "superseded", old.subject, old.predicate, old.value_text, old.display_text)
+        event(old.space_id, "memory_item", id, "supersede", buildJsonObject { put("superseded_by", byId) })
+        true
+    }
+
     fun confirm(id: String): Memory_item = store.write {
         val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
         db.memoryQueries.updateMemoryStatus("active", old.valid_to, old.superseded_by, now, id)

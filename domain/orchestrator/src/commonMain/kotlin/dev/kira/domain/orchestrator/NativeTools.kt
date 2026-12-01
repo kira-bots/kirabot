@@ -247,6 +247,8 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
             valueText = value,
             displayText = display,
             sensitivity = if (sensitive) MemorySensitivity.SENSITIVE else MemorySensitivity.NORMAL,
+            sourceMessageId = ctx.userMessageId,
+            quoteText = ctx.userMessageText,
         )) {
             is Outcome.Failure -> ToolOutcome.Error("memory_save_failed", saved.error.detail ?: "failed to save memory")
             is Outcome.Success -> ToolOutcome.Result(

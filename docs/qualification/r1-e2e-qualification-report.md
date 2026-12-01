@@ -2,6 +2,8 @@ Owner: Sol 6.2 (lead) · Date: 2026-11-30, updated 2026-12-01 (Africa/Cairo) · 
 
 # Kira Bot R1: end-to-end qualification report
 
+> **2026-12-01:** the [R1 completion report](r1-completion-report.md) supersedes this report where they differ. It covers desktop chat, recovery, accessibility, the T3 agent, memory quality, killed-app reminders, the held-out routing eval and OpenAI and Gemini end to end.
+
 This report records what the R1 app was shown to do through its real UI, driven by [ui-test-actions](https://github.com/ui-test-actions/ui-test-actions) on GitHub-hosted runners. It also records what is proven only below the UI, and what is not proven. It supplements [r1-report.md](r1-report.md) and the [physical-device matrix](r1-device-matrix.md). What is still needed to finish qualification, and from whom, is in [r1-remaining-dependencies.md](r1-remaining-dependencies.md).
 
 **Bottom line:** R1 is **not fully qualified**.

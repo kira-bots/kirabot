@@ -10,8 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import android.os.UserManager
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
@@ -27,12 +27,16 @@ class KiraReminderReceiver : BroadcastReceiver() {
         val deepLink = intent.getStringExtra(EXTRA_DEEP_LINK) ?: "kira://inbox"
         val id = intent.getIntExtra(EXTRA_NOTIF_ID, 1)
 
+        // A fired alarm is no longer pending: a reboot must not arm it again.
+        ArmedAlarms(context).remove(id)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannel(nm)
 
-        val launch = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
-            setPackage(context.packageName)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        // Kira's launcher activity, named explicitly: no activity declares a `kira://` intent filter, so an implicit
+        // ACTION_VIEW intent would resolve to nothing and the tap would do nothing. The activity routes the link.
+        val launch = launcherIntent(context).apply {
+            putExtra(EXTRA_DEEP_LINK, deepLink)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -53,6 +57,26 @@ class KiraReminderReceiver : BroadcastReceiver() {
 
     companion object {
         const val CHANNEL_ID = "kira_reminders"
+
+        /**
+         * Kira's launcher activity as an explicit intent. A reminder can fire before the first unlock after a reboot,
+         * and until then PackageManager hides components that are not direct-boot aware: getLaunchIntentForPackage
+         * returned null, the notification carried an empty intent, and tapping it did nothing (found by the emulator
+         * reboot check, 2026-12-01). The lookup therefore matches aware and unaware components alike.
+         */
+        internal fun launcherIntent(context: Context): Intent {
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { return it }
+            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
+            val flags = PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentActivities(query, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentActivities(query, flags)
+            }
+            val activity = matches.firstOrNull()?.activityInfo ?: return query
+            return Intent(query).setClassName(activity.packageName, activity.name)
+        }
         const val EXTRA_TITLE = "kira.notif.title"
         const val EXTRA_BODY = "kira.notif.body"
         const val EXTRA_DEEP_LINK = "kira.notif.deep_link"
@@ -66,6 +90,85 @@ class KiraReminderReceiver : BroadcastReceiver() {
                         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Arms Kira's reminder alarms again after a reboot or an app update, which clear every alarm (T-R1-NOTIF-01). Only
+ * what [ArmedAlarms] kept is available here (the encrypted store is not opened), so the notification uses the
+ * redacted text, which is what Kira shows on the lock screen by default; opening Kira reconciles the full schedule.
+ *
+ * On a phone with a lock screen Android sends BOOT_COMPLETED only after the first unlock, so the receiver also takes
+ * LOCKED_BOOT_COMPLETED and [ArmedAlarms] lives in device-protected storage. Until 2026-12-01 it read
+ * credential-protected storage on BOOT_COMPLETED alone, so after a reboot no reminder was armed until the user
+ * unlocked (found by the emulator reboot check, which sets a PIN). Arming twice is harmless: same request codes.
+ */
+class KiraAlarmRestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in RESTORE_ACTIONS) return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        AndroidLocalNotifier.arm(context, am, ArmedAlarms(context).all())
+    }
+
+    companion object {
+        val RESTORE_ACTIONS = setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)
+    }
+}
+
+/**
+ * The alarms Kira has armed, kept outside the encrypted store so they survive process death and reboots: request
+ * code, trigger time, whether it was exact, and the deep link (`kira://reminders/<id>`). Never a title or a body,
+ * which is why device-protected storage, readable before the first unlock after a reboot, is acceptable for them.
+ */
+internal class ArmedAlarms(context: Context) {
+    data class Entry(val code: Int, val triggerAtMillis: Long, val exact: Boolean, val deepLink: String)
+
+    private val prefs = run {
+        val app = context.applicationContext
+        val deviceProtected = app.createDeviceProtectedStorageContext()
+        migrateFromCredentialStorage(app, deviceProtected)
+        deviceProtected.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    }
+
+    fun all(): List<Entry> = prefs.getStringSet(KEY, emptySet()).orEmpty().mapNotNull(::decode).sortedBy { it.triggerAtMillis }
+
+    fun replace(entries: List<Entry>) {
+        prefs.edit().putStringSet(KEY, entries.map(::encode).toSet()).commit()
+    }
+
+    @Synchronized
+    fun remove(code: Int) {
+        val kept = all().filter { it.code != code }
+        replace(kept)
+    }
+
+    private fun encode(e: Entry) = "${e.code}|${e.triggerAtMillis}|${if (e.exact) 1 else 0}|${e.deepLink}"
+
+    private fun decode(raw: String): Entry? {
+        val parts = raw.split('|', limit = 4)
+        if (parts.size != 4) return null
+        return Entry(parts[0].toIntOrNull() ?: return null, parts[1].toLongOrNull() ?: return null, parts[2] == "1", parts[3])
+    }
+
+    companion object {
+        private const val NAME = "kira_armed_alarms"
+        private const val KEY = "armed"
+
+        @Volatile private var migrated = false
+
+        /**
+         * Builds before 2026-12-01 kept the list in credential-protected storage. It is moved once, the first time
+         * Kira runs while the user is unlocked; before that unlock the old file can't be read, and nothing is lost.
+         */
+        private fun migrateFromCredentialStorage(app: Context, deviceProtected: Context) {
+            if (migrated) return
+            val userManager = app.getSystemService(Context.USER_SERVICE) as? UserManager ?: return
+            if (!userManager.isUserUnlocked) return
+            synchronized(this) {
+                if (migrated) return
+                migrated = runCatching { deviceProtected.moveSharedPreferencesFrom(app, NAME) }.getOrDefault(false)
             }
         }
     }
@@ -99,29 +202,30 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
 
         cancelAll()
         val capped = items.take(maxPendingSlots)
-        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
         val newCodes = mutableSetOf<Int>()
+        val armed = mutableListOf<ArmedAlarms.Entry>()
         for (item in capped) {
             val code = item.id.hashCode()
-            val pi = pendingIntentFor(item, code)
-            if (canExact && item.highPriority) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtMillis, pi)
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtMillis, pi)
-            }
+            armAlarm(am, item.triggerAtMillis, item.highPriority, pendingIntentFor(item, code))
             newCodes += code
+            armed += ArmedAlarms.Entry(code, item.triggerAtMillis, item.highPriority, item.deepLink)
         }
         lock.withLock { scheduledRequestCodes.addAll(newCodes) }
+        ArmedAlarms(appContext).replace(armed)
         return Outcome.Success(capped.size)
     }
 
     override suspend fun cancelAll() {
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        // The persisted codes too: after process death the in-memory set is empty, and an alarm armed before it
+        // (for a reminder since completed or deleted) would otherwise still fire.
+        val persisted = ArmedAlarms(appContext)
         val codes = lock.withLock {
-            val copy = scheduledRequestCodes.toList()
+            val copy = (scheduledRequestCodes + persisted.all().map { it.code }).toSet()
             scheduledRequestCodes.clear()
             copy
         }
+        persisted.replace(emptyList())
         for (code in codes) {
             val intent = Intent(appContext, KiraReminderReceiver::class.java)
             val pi = PendingIntent.getBroadcast(
@@ -150,5 +254,28 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    companion object {
+        private fun armAlarm(am: AlarmManager, triggerAtMillis: Long, exact: Boolean, pi: PendingIntent) {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            if (canExact && exact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            }
+        }
+
+        /** Arms [entries] with the receiver's redacted defaults; a time already past fires at once. */
+        internal fun arm(context: Context, am: AlarmManager, entries: List<ArmedAlarms.Entry>) {
+            for (e in entries) {
+                val intent = Intent(context, KiraReminderReceiver::class.java).apply {
+                    putExtra(KiraReminderReceiver.EXTRA_DEEP_LINK, e.deepLink)
+                    putExtra(KiraReminderReceiver.EXTRA_NOTIF_ID, e.code)
+                }
+                val pi = PendingIntent.getBroadcast(context, e.code, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                armAlarm(am, e.triggerAtMillis, e.exact, pi)
+            }
+        }
     }
 }

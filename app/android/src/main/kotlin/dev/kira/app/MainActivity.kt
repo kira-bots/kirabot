@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.SystemBarStyle
@@ -36,6 +37,7 @@ import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
 import dev.kira.platform.keystore.AndroidUserPresenceVault
 import dev.kira.platform.notifications.AndroidLocalNotifier
+import dev.kira.platform.notifications.KiraReminderReceiver
 import dev.kira.platform.oauth.AndroidOAuthBrowser
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
@@ -45,12 +47,16 @@ import java.io.InputStream
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /** A [FragmentActivity] so `BiometricPrompt` can host the app-lock prompt (T-R1-SEC-02). */
 class MainActivity : FragmentActivity() {
     private var foreground by mutableStateOf(false)
+
+    /** The `kira://` link a reminder notification opened Kira with; [KiraApp] routes it once. */
+    private val deepLinks = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applySystemBars(dark = true)
@@ -80,6 +86,7 @@ class MainActivity : FragmentActivity() {
             ),
         )
         handleShareIntent(intent, koin.get())
+        deepLinks.value = deepLinkOf(intent)
 
         setContent {
             var microphoneResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
@@ -88,6 +95,8 @@ class MainActivity : FragmentActivity() {
                 microphoneResult = null
             }
             var documentResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+            // Android 13+ starts with notifications off; Kira asks once it has a reminder to show.
+            val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
             val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 documentResult?.invoke(uri)
                 documentResult = null
@@ -100,6 +109,7 @@ class MainActivity : FragmentActivity() {
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
+                    deepLinks = deepLinks,
                     showGallery = isDebuggable,
                     seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
@@ -133,6 +143,13 @@ class MainActivity : FragmentActivity() {
                             FilePickResult.Cancelled
                         } else {
                             withContext(Dispatchers.IO) { readPickedDocument(uri, MAX_BACKUP_FILE_BYTES + 1) }
+                        }
+                    },
+                    requestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
                     requestMicrophone = {
@@ -208,9 +225,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        deepLinkOf(intent)?.let { deepLinks.value = it }
         val bridge = dev.kira.app.di.currentKiraKoinOrNull()?.get<ShareIntakeBridge>() ?: return
         handleShareIntent(intent, bridge)
     }
+
+    /** Only Kira's own notifications put a link here (an explicit intent to this activity); the app only navigates. */
+    private fun deepLinkOf(intent: Intent?): String? =
+        intent?.getStringExtra(KiraReminderReceiver.EXTRA_DEEP_LINK)?.takeIf { it.startsWith("kira://") }
 
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
         val payloads = AndroidShareIntake.parseIntent(applicationContext, intent)

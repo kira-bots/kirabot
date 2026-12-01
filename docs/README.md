@@ -24,7 +24,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - [Store schema v1 reference](dev/schema-v1.md): generated from a real store by CI (T-R1-DATA-02).
 - [Effects, approvals and the CEO schema](dev/effects.md) (T-R1-SEC-04).
 - [Key hierarchy](dev/key-hierarchy.md): R1 keys, platform secret stores and the store-key lifecycle (T-R1-SEC-01).
-- Qualification: [R1 end-to-end qualification report](qualification/r1-e2e-qualification-report.md) (UI-driven evidence per feature and platform), [release qualification report](qualification/r1-report.md) the [physical-device matrix](qualification/r1-device-matrix.md), and [what is left and what the owner must provide](qualification/r1-remaining-dependencies.md).
+- Qualification: [R1 completion report](qualification/r1-completion-report.md) (2026-12-01 campaign: per-feature matrix, live OpenAI and Gemini, routing and memory evals, fixed issues), [R1 end-to-end qualification report](qualification/r1-e2e-qualification-report.md) (UI-driven evidence per feature and platform), [release qualification report](qualification/r1-report.md) the [physical-device matrix](qualification/r1-device-matrix.md), and [what is left and what the owner must provide](qualification/r1-remaining-dependencies.md). [OpenCode feasibility](qualification/opencode-feasibility.md): OpenCode is a coding agent, reached in R1 through T3 Code rather than as a provider.
 
 The documents below remain the specification of record for their subjects, as amended by those ADRs.
 

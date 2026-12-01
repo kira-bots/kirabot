@@ -31,6 +31,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** Memory store, space isolation, transactional forget, extraction anti-invention, int8 vectors and hybrid RRF (T-R1-MEM-01..04). */
@@ -376,6 +377,187 @@ class MemoryEngineTest {
             )
             val sent = port.requests.map { r -> (r.messages.single().parts.single() as dev.kira.domain.providers.InferencePart.Text).text.lines().size }
             assertEquals(listOf(8, 8, 4), sent)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Hedged statements wait for the user's confirmation, and a preference for this moment only is not saved and
+     * does not replace a lasting one (found by the R1 memory qualification, 2026-12-01). The sentences differ from
+     * the live eval set's on purpose.
+     */
+    @Test fun hedgedStatementsWaitForConfirmationAndMomentaryPreferencesAreNotSaved() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-commitment").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            fun add(id: String, text: String, type: String, predicate: String, value: String, quote: String) =
+                processor.processCandidates(
+                    spaceId,
+                    listOf(UserTurnSample(id, text)),
+                    listOf(ExtractionCandidate("ADD", type, "user", predicate, value, quote = quote, confidence = 0.9)),
+                )
+
+            // Hedged in the quote itself, in the rest of the sentence, and in Egyptian and MSA Arabic.
+            add("h1", "I'll probably sell my car before the summer.", "fact", "plans", "sell the car", "probably sell my car")
+            add("h2", "Thinking of learning the oud, not sure yet.", "fact", "plans", "learn the oud", "learning the oud")
+            add("h3", "يمكن أغيّر شغلي السنة الجاية.", "fact", "plans", "شغلي", "أغيّر شغلي السنة الجاية")
+            add("h4", "ربما أنتقل إلى عمّان، لست متأكدة بعد.", "fact", "plans", "الانتقال إلى عمان", "أنتقل إلى عمّان")
+            val pending = service.listPendingConfirmation(spaceId)
+            assertEquals(4, pending.size, "every hedged statement waits for confirmation: $pending")
+            assertTrue(service.listActive(spaceId).isEmpty(), "no hedged statement is an active fact")
+            assertTrue(pending.all { m -> store.memories.history(m.id).any { it.reason == "uncertain_statement" } }, "each records why it waits")
+
+            // Firm statements, including conditionals and Egyptian "could you", are kept as they were before.
+            add("f1", "I work as a nurse at a primary school.", "fact", "job", "nurse", "work as a nurse")
+            add("f2", "If I ask for code, always use Kotlin.", "instruction", "code language", "Kotlin", "always use Kotlin")
+            add("f3", "ممكن تخلي ردودك قصيرة على طول؟", "preference", "reply length", "قصيرة", "تخلي ردودك قصيرة")
+            assertEquals(setOf("nurse", "Kotlin", "قصيرة"), service.listActive(spaceId).map { it.valueText }.toSet())
+
+            // A lasting preference stays when the user only wants something else today.
+            add("p1", "I always drink mint tea in the evening.", "preference", "drink", "mint tea", "always drink mint tea")
+            val momentary = add("p2", "Tonight I just feel like hot chocolate.", "preference", "drink", "hot chocolate", "just feel like hot chocolate")
+            assertEquals("momentary", momentary.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            val arabic = add("p3", "النهارده بس نفسي في كشري.", "preference", "food", "كشري", "نفسي في كشري")
+            assertEquals("momentary", arabic.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            val drinks = service.listActive(spaceId).filter { it.predicate == "drink" }
+            assertEquals(listOf("mint tea"), drinks.map { it.valueText })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * The model often saves a statement with `memory_save` (pending) during the turn, and extraction then keeps the
+     * same statement as an active fact. When the user later corrects it, the pending copy of the old claim stayed in
+     * the confirmation queue (memory eval run 46682512319: "User lives in Giza" pending after the move). A newer active
+     * memory now settles pending copies of itself and of what it replaced, and nothing else.
+     */
+    @Test fun aNewerActiveMemorySettlesPendingCopiesOfItselfAndOfWhatItReplaced() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-settle").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            suspend fun toolSave(predicate: String, value: String, display: String) =
+                (service.saveFromTool(spaceId, MemoryType.FACT, "user", predicate, value, display) as Outcome.Success).value
+            fun extract(id: String, text: String, op: String, value: String, quote: String) =
+                processor.processCandidates(
+                    spaceId,
+                    listOf(UserTurnSample(id, text)),
+                    listOf(ExtractionCandidate(op, "fact", "user", "lives in", value, displayText = "User lives in $value.", quote = quote, confidence = 0.9)),
+                )
+
+            val giza = toolSave("lives in", "Giza", "User lives in Giza.")
+            val sister = toolSave("sister", "Mona", "User's sister is Mona.")
+            extract("t1", "I live in Giza.", "ADD", "Giza", "I live in Giza")
+            assertEquals(listOf("Giza"), service.listActive(spaceId).map { it.valueText })
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(giza.id)!!.status, "the pending copy of the same statement is settled")
+
+            // A hedged plan about the same place is a different claim and keeps waiting.
+            extract("t2", "Maybe I'll move to Cairo next year.", "ADD", "Cairo", "move to Cairo")
+            val hedged = service.listPendingConfirmation(spaceId).single { it.valueText == "Cairo" }
+
+            // A doubted restatement of the old claim waits for confirmation beside the active fact.
+            extract("t2b", "I think I still live in Giza, not sure.", "ADD", "Giza", "I still live in Giza")
+            val staleCopy = service.listPendingConfirmation(spaceId).single { it.valueText == "Giza" }
+            val alexandriaCopy = toolSave("lives in", "Alexandria", "User has moved to Alexandria.")
+            extract("t3", "Actually, I moved to Alexandria last month.", "SUPERSEDE", "Alexandria", "I moved to Alexandria")
+
+            val active = service.listActive(spaceId)
+            assertEquals(listOf("Alexandria"), active.map { it.valueText })
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(alexandriaCopy.id)!!.status, "the pending copy of the new statement is settled")
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(staleCopy.id)!!.status, "a pending copy of the replaced claim is settled")
+            assertEquals(active.single().id, store.memories.get(staleCopy.id)!!.superseded_by)
+            assertTrue(store.memories.history(staleCopy.id).any { it.reason == "settled_by_newer_memory" })
+            assertEquals(
+                setOf(sister.id, hedged.id),
+                service.listPendingConfirmation(spaceId).map { it.id }.toSet(),
+                "unrelated and hedged pending memories still wait for the user",
+            )
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * T-R1-MEM-04: until 2026-12-01 the app never embedded a memory, so "Who is my boss?" could not find "User's manager
+     * is Karim." With an embedding route, [MemoryEmbeddings] embeds active memories once (content-hash cache), embeds the
+     * query, and hybrid retrieval matches by meaning. Without one, nothing is sent and search stays keyword-only.
+     */
+    @Test fun memoryEmbeddingsLetSearchMatchByMeaningOnlyWithAnEmbeddingRoute() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-embed").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            // A tiny "meaning" space: one dimension per concept, so only the vector path links "boss" to "manager".
+            val concepts = listOf(setOf("boss", "manager", "supervisor"), setOf("vegetarian", "meat", "dinner"), setOf("live", "alexandria", "home"))
+            fun vector(text: String): FloatArray {
+                val words = text.lowercase().split(Regex("[^a-z]+"))
+                return FloatArray(concepts.size + 1) { i -> if (i < concepts.size) words.count { it in concepts[i] }.toFloat() else 0.1f }
+            }
+            val embedCalls = mutableListOf<List<String>>()
+            val port = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override fun stream(request: InferenceRequest) = flow<InferenceEvent> { }
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest): Outcome<dev.kira.domain.providers.EmbedResult> {
+                    embedCalls += request.texts
+                    return Outcome.Success(dev.kira.domain.providers.EmbedResult(request.texts.map(::vector), request.route.modelId, TokenUsage(7, 0, 0, 0)))
+                }
+            }
+            val accounts = dev.kira.domain.providers.AccountRepository(store, secrets)
+            val routes = dev.kira.domain.providers.RouteRepository(store)
+            val selector = dev.kira.domain.providers.RouteSelector(accounts, routes, dev.kira.domain.providers.CatalogService(pinnedPublicKey = null))
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
+            val embeddings = MemoryEmbeddings(
+                store,
+                EmbeddingService(store, selector, dev.kira.domain.providers.DialectRegistry(listOf(port)), usageSink = { billed += it }),
+                service,
+            )
+            val retriever = HybridRetriever(store, service, VectorIndex(store))
+            fun add(id: String, text: String, predicate: String, value: String, display: String) = processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample(id, text)),
+                listOf(ExtractionCandidate("ADD", "fact", "user", predicate, value, displayText = display, quote = text.trimEnd('.'), confidence = 0.9)),
+            )
+            add("m1", "My manager is Karim.", "manager", "Karim", "User's manager is Karim.")
+            add("m2", "I am vegetarian.", "diet", "vegetarian", "User is vegetarian.")
+            fun found(query: String, vector: Pair<String, FloatArray>?) =
+                retriever.retrieve(spaceId, query, vector, matchAnyTerm = true).map { it.item.valueText }
+
+            // No embedding route: nothing is sent, and the keyword search cannot link "boss" to "manager".
+            assertEquals(Outcome.Success(null), embeddings.sync(spaceId))
+            assertEquals(null, embeddings.query("boss", spaceId))
+            assertTrue(embedCalls.isEmpty())
+            assertFalse("Karim" in found("boss", null))
+
+            // With the user's embedding route, active memories are embedded once and the query matches by meaning.
+            val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k") as Outcome.Success).value
+            routes.addRoute(account.id, "text-embedding-3-small", role = ModelRole.EMBEDDINGS)
+            assertEquals(Outcome.Success("text-embedding-3-small"), embeddings.sync(spaceId))
+            assertEquals(setOf("User's manager is Karim.", "User is vegetarian."), embedCalls.single().toSet())
+            embeddings.sync(spaceId)
+            assertEquals(1, embedCalls.size, "unchanged memories are not embedded again")
+            val query = assertNotNull(embeddings.query("boss", spaceId))
+            assertEquals("Karim", found("boss", query).first())
+            assertFalse("vegetarian" in found("boss", query).take(1))
+
+            // Each embedding call is billed to the space.
+            assertEquals(listOf("memory_embedding", "memory_query_embedding"), billed.map { it.purpose })
+            assertTrue(billed.all { it.spaceId == spaceId && it.usage == TokenUsage(7, 0, 0, 0) })
         } finally {
             store.close()
             dir.deleteRecursively()

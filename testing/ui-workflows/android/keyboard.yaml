@@ -5,36 +5,123 @@
   "steps": [
     {
       "summary": "Start the keyboard check from the Chats composer.",
-      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
-      "expect": {"element": {"selector": {"resource_id": "chat.composer.input"}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Tap the editor to show the device's software keyboard.",
-      "action": {"selector": {"resource_id": "chat.composer.input", "visible": true}},
-      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "absent"}, "timeout_ms": 8000}
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.input",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Enter the first line using a normal Android key event.",
-      "action": {"command": "keyboard.press", "params": {"keys": ["a"]}}
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "a"
+          ]
+        }
+      }
     },
     {
       "summary": "Insert a newline in the focused composer.",
-      "action": {"command": "keyboard.press", "params": {"keys": ["enter"]}}
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "enter"
+          ]
+        }
+      }
     },
     {
       "summary": "Enter the second line and verify the multiline draft.",
-      "action": {"command": "keyboard.press", "params": {"keys": ["b"]}},
-      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "text": "a\nb"}, "state": "present"}, "timeout_ms": 8000}
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "b"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text": "a\nb"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
       "summary": "Capture the multiline composer and keyboard.",
-      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 10000}},
-      "expect": {"element": {"selector": {"resource_id": "nav.chat"}, "state": "absent"}, "timeout_ms": 8000}
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
     },
     {
-      "summary": "Dismiss the keyboard and verify that the navigation returns.",
-      "action": {"command": "keyboard.dismiss", "params": {}},
-      "expect": {"element": {"selector": {"resource_id": "nav.chat", "visible": true}, "state": "present"}, "timeout_ms": 8000}
+      "summary": "Close the keyboard with Back, as a user does, and verify that the navigation returns. (keyboard.dismiss in ui-test-actions v4.5.1 can time out reading the IME state and press nothing.)",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "back"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     }
   ]
 }

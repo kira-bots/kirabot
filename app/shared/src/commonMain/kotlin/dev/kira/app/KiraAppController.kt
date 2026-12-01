@@ -32,6 +32,7 @@ import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.voice.PcmFrame
@@ -99,6 +100,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -153,6 +155,9 @@ data class KiraUiSnapshot(
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
 private const val LOCK_TIMEOUT_MILLIS = 60_000L
 
+/** How often the app asks T3 for milestones of the threads it watches. */
+private const val T3_POLL_MILLIS = 20_000L
+
 /** Voice messages are captured as 16 kHz mono PCM, enough for speech and accepted by every transcription path. */
 private const val VOICE_SAMPLE_RATE = 16_000
 
@@ -162,6 +167,9 @@ private const val MAX_VOICE_PCM_BYTES = VOICE_SAMPLE_RATE * 2 * 300
 /** Shorter taps are treated as accidental and discarded. */
 private const val MIN_VOICE_MILLIS = 500L
 private const val WAV_HEADER_BYTES = 44L
+
+/** Reply states that offer Regenerate: finished, stopped by the user, failed, or cut off. Never one still streaming. */
+private val REGENERABLE_REPLY_STATES = setOf(MessageState.COMPLETE, MessageState.STOPPED, MessageState.INTERRUPTED, MessageState.FAILED)
 private const val VOICE_FILE_NAME = "voice-message.wav"
 /** The unsent voice draft, kept in the encrypted store so it survives an app kill; it also holds the recording from GC. */
 private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft"
@@ -193,6 +201,9 @@ class KiraAppController(
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
     private var runtime: KiraRuntime? = null
+
+    /** The open runtime, for tests in this module that set up accounts without a provider round trip. */
+    internal val runtimeForTests: KiraRuntime? get() = runtime
 
     /** The space the pending attachments were stored in; they are only ever sent there. */
     private var pendingSpace: SpaceId? = null
@@ -297,8 +308,13 @@ class KiraAppController(
         runtime = rt
         rt.startup()
         rt.startOutbox(scope)
+        // Memories saved while memory search was off, or before an update, are embedded in the background.
+        scope.launch { rt.syncMemoryEmbeddings() }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
-            scope.launch { refreshAll() }
+            scope.launch {
+                refreshAll()
+                rt.syncMemoryEmbeddings()
+            }
         })
         val picker = ChatModelPicker(
             rt = rt,
@@ -355,7 +371,29 @@ class KiraAppController(
             }
         }
         observeLock(lock)
+        watchT3Milestones(rt)
         return rt
+    }
+
+    /**
+     * Polls T3 for the milestones of the threads Kira launched or wrote to, while the app runs, so a finished,
+     * failed or waiting agent run reaches the Inbox (T-R1-T3-06). It runs on [Dispatchers.Default] so its wait is
+     * wall-clock time even under a test scheduler. A failed poll is logged and tried again on the next tick.
+     */
+    private fun watchT3Milestones(rt: KiraRuntime) {
+        scope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(T3_POLL_MILLIS)
+                if (!rt.t3Monitor.hasWatches()) continue
+                try {
+                    if (rt.t3Monitor.pollWatchedMachines() > 0) refreshAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    rt.logs.log(LogLevel.WARN, "t3", "milestone poll failed: ${e::class.simpleName}")
+                }
+            }
+        }
     }
 
     /**
@@ -1255,16 +1293,19 @@ class KiraAppController(
     /**
      * A reply that fails while streaming (the provider refused it, the connection dropped) keeps its error code on
      * the stored message. Without this the chat showed an empty reply and no reason; now it gets the same banner,
-     * with the same next step, as a send that failed before streaming.
+     * with the same next step, as a send that failed before streaming. That includes interrupted replies: a dropped
+     * connection or a provider error (HTTP 5xx) used to leave only an "Interrupted" label, with no reason and no
+     * Retry.
      */
     private fun reportFailedReply(rt: KiraRuntime, cid: ChatId) {
         val reply = rt.store.messages.list(cid.value).lastOrNull { it.role == "assistant" } ?: return
-        if (reply.state != MessageState.FAILED.wire) return
+        if (reply.state != MessageState.FAILED.wire && reply.state != MessageState.INTERRUPTED.wire) return
         val issue = when (reply.error_code) {
             KiraError.Cancelled.messageKey -> null
             "error.network" -> ChatIssue.NETWORK
             "error.rate_limit" -> ChatIssue.RATE_LIMIT
-            "error.auth", "error.quota", "error.policy", "error.provider_unavailable" -> ChatIssue.PROVIDER_SETTINGS
+            "error.provider_unavailable" -> ChatIssue.PROVIDER_UNAVAILABLE
+            "error.auth", "error.quota", "error.policy" -> ChatIssue.PROVIDER_SETTINGS
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
@@ -1282,7 +1323,8 @@ class KiraAppController(
     private fun genericChatIssue(error: KiraError): ChatIssue = when (error) {
         is KiraError.Network -> ChatIssue.NETWORK
         is KiraError.RateLimit -> ChatIssue.RATE_LIMIT
-        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy, is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_SETTINGS
+        is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_UNAVAILABLE
+        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy -> ChatIssue.PROVIDER_SETTINGS
         is KiraError.Storage -> ChatIssue.STORE_UNAVAILABLE
         else -> ChatIssue.SEND_FAILED
     }
@@ -1326,6 +1368,7 @@ class KiraAppController(
         scope.launch {
             rt.memoryService.confirm(memoryId)
             refreshAll()
+            rt.syncMemoryEmbeddings()
         }
     }
 
@@ -1607,6 +1650,24 @@ class KiraAppController(
         }
     }
 
+    /**
+     * Turns memory search by meaning on or off (T-R1-MEM-04). On, memories and memory searches are embedded by the
+     * provider Settings names ([memorySearchAccount]); off, its embedding route is removed and search is keyword-only.
+     */
+    fun setMemorySearchEnabled(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.routes.listCached().filter { it.role == ModelRole.EMBEDDINGS }.forEach { rt.routes.removeRoute(it.id) }
+            if (enabled) {
+                val account = memorySearchAccount(rt) ?: return@launch refreshAll()
+                val model = embeddingModelFor(account.dialect) ?: return@launch refreshAll()
+                rt.routes.addRoute(account.id, model, role = ModelRole.EMBEDDINGS)
+            }
+            refreshAll()
+            rt.syncMemoryEmbeddings()
+        }
+    }
+
     /** Closes the provider setup form the picker opened. */
     fun clearModelSetupRequest() {
         _ui.update { it.copy(modelSetupRequest = null) }
@@ -1824,9 +1885,11 @@ class KiraAppController(
                     attachments = attachments,
                     voiceDurationMillis = voiceMillis,
                     versions = versions[m.id].orEmpty().map { it.value },
-                    canModify = m.state == MessageState.COMPLETE && when (m.role.wire) {
-                        "user" -> m.text.isNotBlank()
-                        "assistant" -> m.parentId != null
+                    canModify = when (m.role.wire) {
+                        "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
+                        // A reply the user stopped, or one that failed or was cut off, can be regenerated too. Stop
+                        // raises no banner, so without this a stopped reply had no way to be answered again.
+                        "assistant" -> m.parentId != null && m.state in REGENERABLE_REPLY_STATES
                         else -> false
                     },
                 )
@@ -1958,6 +2021,8 @@ class KiraAppController(
                     appLockEnabled = appLockEnabled,
                     appLockSupport = appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
+                    memorySearchOn = rt.memorySearchRoute() != null,
+                    memorySearchProvider = (rt.memorySearchRoute()?.let { rt.accounts.getCached(it.accountId) } ?: memorySearchAccount(rt))?.label,
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
                 ),
@@ -1997,3 +2062,20 @@ private fun withLiveText(messages: List<ChatMessageUi>, live: Map<String, String
             live[m.id]?.takeIf { m.stateLabel == MessageState.STREAMING.wire && it != m.text }?.let { m.copy(text = it) } ?: m
         }
     }
+
+/** The embedding model Kira uses for memory search on each provider that offers one (T-R1-MEM-04, catalog). */
+internal fun embeddingModelFor(dialect: Dialect): String? = when (dialect) {
+    Dialect.OPENAI_RESPONSES -> "text-embedding-3-small"
+    Dialect.GEMINI -> "gemini-embedding-001"
+    else -> null
+}
+
+/**
+ * The account memory search would use: the account of the chat model Kira picks when it can embed, else the first
+ * enabled account that can. Settings names it before the user turns memory search on.
+ */
+internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
+    val eligible = rt.accounts.listCached().filter { it.enabled && embeddingModelFor(it.dialect) != null }
+    val main = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value?.account
+    return eligible.firstOrNull { it.id == main?.id } ?: eligible.firstOrNull()
+}

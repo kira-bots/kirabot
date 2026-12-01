@@ -125,7 +125,7 @@ jobs:
           exit 1
       - name: Start the loopback streaming fixture
         run: |
-          nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
           adb -s emulator-5554 reverse tcp:8765 tcp:8765
       - name: Start the model picker provider fixture
@@ -154,7 +154,7 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=reminders=adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@fc1ecef36c8e8c7cecb8565d7ec63bdc87e4ed55 # v4.5.1
         with:
@@ -163,11 +163,17 @@ jobs:
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "28"
+          duration-minutes: "32"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          # The observer revokes notifications before reminders.yaml, which accepts Kira's own prompt for them.
+          app-environment: '{"dev.kira.app.uitest":["notifications"]}'
+          # Notifications are allowed up front so the seeded workflows never meet the permission prompt, and exact
+          # alarms are allowed as a user does under "Alarms & reminders" (without it Android delivers them inexactly).
           launch: |
             adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell appops set dev.kira.app.uitest SCHEDULE_EXACT_ALARM allow
             adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
@@ -182,6 +188,13 @@ jobs:
       - name: Check that the voice message was transcribed and only its text reached the model
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-voice.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
+      - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
+      - name: Check the reminders fire with Kira killed, in Doze and after a reboot, and open the Inbox
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        timeout-minutes: 15
+        run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |
@@ -199,6 +212,7 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-streaming-fixture.log
+            ${{ runner.temp }}/kira-chat-requests.jsonl
             ${{ runner.temp }}/kira-provider-fixture.log
             ${{ runner.temp }}/kira-provider-requests.jsonl
             ${{ runner.temp }}/kira-android-build.log
@@ -292,7 +306,7 @@ jobs:
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
       - name: Start the observer
         id: ios_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/adaptive.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@fc1ecef36c8e8c7cecb8565d7ec63bdc87e4ed55 # v4.5.1
         with:
@@ -301,7 +315,7 @@ jobs:
           ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "15"
+          duration-minutes: "25"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
@@ -319,6 +333,9 @@ jobs:
       - name: Check which model served the picker workflow
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
+      - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}
         run: |
@@ -435,8 +452,22 @@ jobs:
         # chat.yaml sets up an OpenAI-compatible provider at this address and streams a reply from it.
         run: |
           py="$(command -v python3 || command -v python)"
-          nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+      - name: Allow the workflow to restart Kira
+        id: apps
+        env:
+          UI_TARGET: ${{ matrix.target }}
+        # chat.yaml restarts Kira with app.launch on this ID. The harness can stop only processes it started, so it
+        # runs restart-desktop.sh, which stops the Kira that launch-desktop.sh started and starts it again.
+        run: |
+          bash_path="$(command -v bash)"
+          if [[ "$UI_TARGET" == windows ]]; then bash_path="$(cygpath -w "$bash_path")"; fi
+          py="$(command -v python3 || command -v python)"
+          apps=$("$py" -c 'import json, sys; print(json.dumps({"kira-restart": {"argv": [sys.argv[1], "testing/ci/restart-desktop.sh", sys.argv[2]], "cwd": sys.argv[3]}}))' \
+            "$bash_path" "$UI_TARGET" "$GITHUB_WORKSPACE")
+          echo "$apps"
+          echo "json=$apps" >> "$GITHUB_OUTPUT"
       - name: Start the observer
         env:
           UI_TARGET: ${{ matrix.target }}
@@ -457,11 +488,37 @@ jobs:
           target: ${{ matrix.target }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "10"
+          duration-minutes: "12"
+          desktop-apps: ${{ steps.apps.outputs.json }}
           launch: testing/ci/launch-desktop.sh ${{ matrix.target }}
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check Kira really restarted
+        if: ${{ !cancelled() }}
+        # The harness cannot see the helper's exit status, so its log is the record: the old process stopped and
+        # the new one was still running after the start check.
+        run: |
+          log="$RUNNER_TEMP/kira-desktop.log.restart"
+          cat "$log"
+          grep -q 'started again' "$log"
+          if grep -qE 'start failed|would not stop' "$log"; then echo "::error::the restart helper reported a failure"; exit 1; fi
+          # The Kira the helper started is not the one it stopped. Both PID lists come from the helper's log: on
+          # Linux the harness tears down its X display when the flow ends, which takes Kira with it, so a live
+          # process list here would say nothing about the restart.
+          before=$(sed -n '/restart requested/,/stopped/p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
+          after=$(sed -n '/started again/,$p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
+          echo "Kira before the restart: ${before:-none}; after: ${after:-none}"
+          test -n "$before"
+          test -n "$after"
+          for pid in $after; do
+            if grep -qx "$pid" <<<"$before"; then echo "::error::Kira pid $pid was running before the restart"; exit 1; fi
+          done
+      - name: Check the chat request reached the fixture model once
+        if: ${{ !cancelled() }}
+        run: |
+          py="$(command -v python3 || command -v python)"
+          "$py" testing/ci/check-chat-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl" "Summarize the release notes." kira-ui-fixture
       - name: Check the Java Access Bridge tree (Windows)
         if: ${{ !cancelled() && matrix.target == 'windows' }}
         run: |
@@ -480,6 +537,8 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-desktop.log*
+            ${{ runner.temp }}/kira-chat-requests.jsonl
+            ${{ runner.temp }}/kira-streaming-fixture.log
             ${{ runner.temp }}/kira-jab/
             ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/

@@ -61,9 +61,33 @@ internal object RoutingEvalSet {
         else -> ToolScope.BASE
     }
 
-    val rows: List<Row> by lazy {
-        val text = checkNotNull(RoutingEvalSet::class.java.getResource("/evals/routing.tsv")) { "evals/routing.tsv is missing" }.readText()
-        text.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.map { line ->
+    /** The 300 labeled turns the router was developed against. */
+    val rows: List<Row> by lazy { rowsFrom("routing.tsv") }
+
+    /**
+     * The held-out turns (`routing-heldout.tsv`, 2026-12-01): never used to tune T0, the router or the planner. Their
+     * results are evidence only while nothing is changed because of them.
+     */
+    val heldOut: List<Row> by lazy { rowsFrom("routing-heldout.tsv") }
+
+    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET=heldout` picks [heldOut], anything else [rows]. */
+    fun selected(): Pair<String, List<Row>> =
+        if (System.getenv("KIRA_LIVE_ROUTING_SET")?.trim() == "heldout") "held-out" to heldOut else "development" to rows
+
+    /** The slice a held-out row belongs to, from its id prefix (h-eg, h-en, h-mx, h-in, h-ms); the category otherwise. */
+    fun sliceOf(row: Row): String = if (row.id.startsWith("h-")) SLICES[row.id.substringBeforeLast('-')] ?: row.category else row.category
+
+    private val SLICES = mapOf(
+        "h-eg" to "Egyptian Arabic",
+        "h-en" to "English",
+        "h-mx" to "Mixed and Franco-Arabic",
+        "h-in" to "Indirect requests",
+        "h-ms" to "Multi-step tasks",
+    )
+
+    private fun rowsFrom(name: String): List<Row> {
+        val text = checkNotNull(RoutingEvalSet::class.java.getResource("/evals/$name")) { "evals/$name is missing" }.readText()
+        return text.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.map { line ->
             val cols = line.split('\t')
             require(cols.size == 5) { "bad row: $line" }
             val groups = if (cols[2] == "-") {

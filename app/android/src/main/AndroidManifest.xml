@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
@@ -40,9 +41,24 @@
             </intent-filter>
         </activity>
 
+        <!-- Direct-boot aware: a reminder due after a reboot fires before the user first unlocks the phone. -->
         <receiver
             android:name="dev.kira.platform.notifications.KiraReminderReceiver"
+            android:directBootAware="true"
             android:exported="false" />
+
+        <!-- A reboot or an update clears every alarm; this arms Kira's pending reminders again. A phone with a lock
+             screen sends BOOT_COMPLETED only after the first unlock, so LOCKED_BOOT_COMPLETED arms them before it. -->
+        <receiver
+            android:name="dev.kira.platform.notifications.KiraAlarmRestoreReceiver"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="dev.kira.platform.background.KiraBackgroundJobService"

@@ -41,7 +41,9 @@ import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.memory.AutomaticMemoryExtractor
+import dev.kira.domain.memory.EmbeddingService
 import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryEmbeddings
 import dev.kira.domain.memory.MemoryExtractionProcessor
 import dev.kira.domain.memory.MemoryService
 import dev.kira.domain.memory.MemoryStatus
@@ -68,6 +70,8 @@ import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StoredAttachment
@@ -173,6 +177,8 @@ class KiraRuntime(
     val budgetGuard: BudgetGuard,
     val memoryService: MemoryService,
     val hybridRetriever: HybridRetriever,
+    /** Embeds memories and memory queries on the user's chosen embedding route (T-R1-MEM-04). */
+    val memoryEmbeddings: MemoryEmbeddings,
     val extractionProcessor: MemoryExtractionProcessor,
     val taintTracker: TaintTracker,
     val effectBroker: EffectBroker,
@@ -222,6 +228,23 @@ class KiraRuntime(
         syncProviderDestinations(policy, accounts)
         mcpService.syncDestinations()
         t3Machines.syncDestinations()
+    }
+
+    /** The enabled route used to embed memories, or null while memory search is keyword-only (T-R1-MEM-04). */
+    fun memorySearchRoute(): ProviderRoute? = routes.listCached().firstOrNull { it.role == ModelRole.EMBEDDINGS && it.enabled }
+
+    /** Embeds every space's active memories on the chosen embedding route; nothing happens without one. */
+    suspend fun syncMemoryEmbeddings() {
+        if (memorySearchRoute() == null) return
+        for (space in store.spaces.list()) {
+            try {
+                memoryEmbeddings.sync(SpaceId(space.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logs.log(LogLevel.WARN, "memory", "embedding sync failed: ${e::class.simpleName}")
+            }
+        }
     }
 
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
@@ -316,6 +339,11 @@ class KiraRuntime(
             val memoryService = MemoryService(store)
             val vectorIndex = VectorIndex(store)
             val hybridRetriever = HybridRetriever(store, memoryService, vectorIndex)
+            val memoryEmbeddings = MemoryEmbeddings(
+                store,
+                EmbeddingService(store, routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService)),
+                memoryService,
+            )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
 
             val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP)
@@ -355,8 +383,8 @@ class KiraRuntime(
             val t3Machines = MachineService(store, secrets, t3Transport, policy, tokenRefresher = t3Refresher, clock = clock)
             val t3Projection = T3Projection(store, t3Machines, t3Transport)
             val t3Summarizer = T3Summarizer(store, t3Projection)
-            val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport)
             val t3Monitor = T3Monitor(store, t3Projection, clock)
+            val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport, t3Monitor)
             val t3SignIn = LoopbackOAuthSignIn(t3OAuth, policy, EgressPurpose.T3)
             val t3Pairing = T3PairingFlow(t3McpClient, t3SignIn, t3Transport, t3Machines, policy, secrets, clock)
 
@@ -469,6 +497,7 @@ class KiraRuntime(
                 // Without the retriever the engine never adds relevant memories to the prompt (Issue #35).
                 retriever = hybridRetriever,
                 retrievalGate = turnRouter,
+                queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
@@ -509,6 +538,7 @@ class KiraRuntime(
                 budgetGuard = budgetGuard,
                 memoryService = memoryService,
                 hybridRetriever = hybridRetriever,
+                memoryEmbeddings = memoryEmbeddings,
                 extractionProcessor = extractionProcessor,
                 taintTracker = taintTracker,
                 effectBroker = effectBroker,

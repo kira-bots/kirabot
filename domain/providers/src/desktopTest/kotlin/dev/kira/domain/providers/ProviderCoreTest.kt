@@ -180,4 +180,35 @@ class ProviderCoreTest {
             assertTrue(elapsedMs < 250.0, "1000 cached route resolutions took ${elapsedMs}ms")
         }
     }
+
+    /**
+     * Memory search adds an embedding route (T-R1-MEM-04). With no FAST route, a FAST request used to fall back to the
+     * lowest-priority route of any role, and Auto (cheapest) to the cheapest: the embedding model. Chat turns and the
+     * planner would then have been sent to a model that cannot chat.
+     */
+    @Test fun chatRequestsNeverFallBackToEmbeddingTranscriptionOrLiveVoiceRoutes() = runTest {
+        withStore { store, secrets ->
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null))
+            val openai = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k1") as Outcome.Success).value
+
+            val embed = (routes.addRoute(openai.id, "text-embedding-3-small", role = ModelRole.EMBEDDINGS, priority = 0) as Outcome.Success).value
+            val transcribe = (routes.addRoute(openai.id, "gpt-4o-mini-transcribe", role = ModelRole.TRANSCRIPTION, priority = 0) as Outcome.Success).value
+            val live = (routes.addRoute(openai.id, "gpt-realtime-mini", role = ModelRole.VOICE_LIVE, priority = 0) as Outcome.Success).value
+            val main = (routes.addRoute(openai.id, "gpt-4o-mini", role = ModelRole.MAIN, priority = 5) as Outcome.Success).value
+            val special = setOf(embed.id, transcribe.id, live.id)
+
+            for (role in listOf(ModelRole.MAIN, ModelRole.FAST)) {
+                for (cheapest in listOf(false, true)) {
+                    val chosen = (selector.select(role, autoCheapest = cheapest) as Outcome.Success).value.route.id
+                    assertEquals(main.id, chosen, "$role (cheapest $cheapest) chose a specialised route")
+                }
+            }
+            // The specialised roles still find their own routes.
+            assertEquals(embed.id, (selector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true)) as Outcome.Success).value.route.id)
+            assertEquals(live.id, (selector.select(ModelRole.VOICE_LIVE) as Outcome.Success).value.route.id)
+            assertTrue(special.none { it == (selector.select(ModelRole.FAST) as Outcome.Success).value.route.id })
+        }
+    }
 }

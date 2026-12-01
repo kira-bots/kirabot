@@ -109,6 +109,7 @@ import dev.kira.ui.search.SearchScreen
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
@@ -126,10 +127,17 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 fun KiraApp(
     controller: KiraAppController? = remember { currentKiraKoinOrNull()?.let(::KiraAppController) },
+    /** `kira://` links from the host (a tapped reminder notification); each new value opens its destination. */
+    deepLinks: StateFlow<String?>? = null,
     showGallery: Boolean = false,
     seedPopulated: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
     requestMicrophone: suspend () -> Boolean = { true },
+    /**
+     * Asks the platform to let Kira post notifications; called once a reminder exists. A host that needs no
+     * runtime permission (or already has it) leaves it null or does nothing.
+     */
+    requestNotifications: (() -> Unit)? = null,
     voiceForeground: Boolean = true,
     /** The host's file picker for chat attachments (AT-CHAT-02); null hides the attach button. */
     pickFile: (suspend () -> FilePickResult)? = null,
@@ -169,6 +177,13 @@ fun KiraApp(
 
     LaunchedEffect(controller, seedPopulated) {
         controller?.start(seedPopulated = seedPopulated)
+    }
+    val hasReminders = ui.inbox.reminders.isNotEmpty()
+    LaunchedEffect(hasReminders) {
+        if (hasReminders) requestNotifications?.invoke()
+    }
+    LaunchedEffect(deepLinks) {
+        deepLinks?.collect { link -> if (link != null) route = DeepLinkRouter.resolve(link).route }
     }
     LaunchedEffect(ui.darkTheme) {
         onDarkThemeChanged?.invoke(ui.darkTheme)
@@ -405,6 +420,7 @@ fun KiraApp(
                                             onRestoreBackupFromFile = openBackupFile?.takeIf { controller != null }?.let { open ->
                                                 { passphrase -> controller?.restoreBackupFromFile(passphrase, open) }
                                             },
+                                            onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

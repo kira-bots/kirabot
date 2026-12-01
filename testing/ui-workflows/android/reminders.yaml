@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart Kira. Notifications were revoked just before this flow, and Kira still holds the reminder from workspace.yaml, so it asks for them at once. The fixture answers each \"Reminder test\" prompt with a reminder_create due minutes ahead.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Allow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Allow notifications in the system prompt; Kira's shell is then usable.",
+      "action": {
+        "command": "alert.accept",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask for the first reminder in the real composer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Reminder test: stretch in a few minutes.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send it: the model calls reminder_create and the reply confirms the reminder.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reminder set."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Ask for the second reminder.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Reminder test: water later today.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send it and wait for the second confirmation.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reminder set.",
+            "index": 1
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Inbox.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Both reminders are listed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Stretch break"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The second one too.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Drink water"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Kill Kira the way Android does in the background (Home, then the process is killed). The device checks after this workflow wait for the reminders with Kira not running, in Doze and across a reboot.",
+      "action": {
+        "command": "app.kill",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "preserve_state": true
+        }
+      }
+    }
+  ]
+}

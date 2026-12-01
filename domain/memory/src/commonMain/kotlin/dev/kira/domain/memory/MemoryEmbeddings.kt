@@ -1,0 +1,49 @@
+package dev.kira.domain.memory
+
+import dev.kira.core.database.KiraStore
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+
+/**
+ * The embedding job (T-R1-MEM-04): keeps a space's active memories embedded on the user's chosen embedding route, and
+ * embeds the queries that search them. With no embedding route, both do nothing and memory search stays FTS only.
+ *
+ * Until 2026-12-01 [EmbeddingService] existed but nothing in the app called it, so no memory was ever embedded and
+ * [HybridRetriever] never received a query vector: memory search was keyword-only (found by the R1 memory eval).
+ */
+class MemoryEmbeddings(
+    private val store: KiraStore,
+    private val service: EmbeddingService,
+    private val memoryService: MemoryService,
+) {
+    /**
+     * Embeds the space's active memories whose text has no vector for the route's model yet. The content-hash cache
+     * skips the rest, so calling this after every change is cheap. A failure leaves the memories FTS-searchable, and
+     * the next call tries again. Returns the embedding model id, or null when no embedding route is configured.
+     */
+    suspend fun sync(spaceId: SpaceId): Outcome<String?> {
+        val items = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+            .map { it.id to textOf(it.display_text, it.value_text) }
+            .filter { it.second.isNotBlank() }
+        var model: String? = null
+        for (batch in items.chunked(BATCH)) {
+            when (val r = service.embedAndStore(OWNER_KIND, batch, spaceId)) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> model = r.value ?: return r
+            }
+        }
+        return Outcome.Success(model)
+    }
+
+    /** The query's vector and its model id, or null when no embedding route is configured or the call failed. */
+    suspend fun query(text: String, spaceId: SpaceId): Pair<String, FloatArray>? =
+        text.takeIf { it.isNotBlank() }?.let { service.embedQuery(it, spaceId) }
+
+    companion object {
+        const val OWNER_KIND = "memory"
+        private const val BATCH = 64
+
+        /** The display sentence is self-contained ("User's manager is Karim."); the value alone is a fallback. */
+        internal fun textOf(display: String, value: String): String = display.trim().ifEmpty { value.trim() }
+    }
+}

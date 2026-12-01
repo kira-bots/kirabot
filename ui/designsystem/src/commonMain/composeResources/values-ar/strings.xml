@@ -55,6 +55,7 @@
     <string name="chat_issue_model_unavailable">النموذج الذي اخترته لهذه المحادثة غير متاح الآن. اختر نموذجاً آخر أو بدّل إلى الوضع التلقائي.</string>
     <string name="chat_issue_network">تعذّر الاتصال. تحقّق من اتصالك ثم أعد المحاولة.</string>
     <string name="chat_issue_provider_settings">تحقّق من مزوّد النموذج وحسابك في الإعدادات قبل إعادة المحاولة.</string>
+    <string name="chat_issue_provider_unavailable">تعذّر على مزوّد النموذج الرد الآن. أعد المحاولة.</string>
     <string name="chat_issue_rate_limit">المزوّد مشغول. انتظر قليلاً ثم أعد المحاولة.</string>
     <string name="chat_issue_send_failed">تعذّر إكمال الرد. أعد المحاولة.</string>
     <string name="chat_issue_store_failed">تعذّر على كيرا فتح خزنتك المشفّرة. أعد المحاولة؛ لم تتغيّر بياناتك.</string>
@@ -442,4 +443,6 @@
     <string name="settings_backup_save_failed">تعذّر حفظ ملف النسخة الاحتياطية. لم تتغيّر النسخة الموجودة على هذا الجهاز.</string>
     <string name="settings_backup_unreadable_file">تعذّرت قراءة هذا الملف. لم يتغيّر شيء.</string>
     <string name="settings_backup_file_too_large">هذا الملف أكبر من أن يكون نسخة احتياطية من Kira. لم يتغيّر شيء.</string>
+    <string name="memory_search_by_meaning">البحث في الذكريات بالمعنى</string>
+    <string name="memory_search_by_meaning_detail">يرسل ذكرياتك وعمليات البحث فيها إلى %1$s لتتطابق الكلمات المتقاربة (مثل «مديري» و«رئيسي في العمل»). عند الإيقاف: البحث بالكلمات فقط.</string>
 </resources>

@@ -2,6 +2,7 @@ package dev.kira.domain.memory
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Memory_item
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -97,6 +98,45 @@ object SensitivityClassifier {
             norm.contains(nkw)
         }
     }
+}
+
+/**
+ * Whether what the user said is settled enough to keep as a fact (R1 memory qualification, 2026-12-01). The model's
+ * own confidence is not enough: it saved "I might move abroad next year, not sure yet" as an active fact. The check
+ * reads the quote and the sentence of the user's message it comes from, in English and Arabic (MSA and Egyptian).
+ * Conditionals ("if I ask for code, use Kotlin") and Egyptian "ممكن" ("could you") are left out: users state firm
+ * instructions and requests with them.
+ */
+object CommitmentClassifier {
+    private val HEDGES = listOf(
+        "might", "maybe", "perhaps", "possibly", "probably", "not sure", "unsure", "not certain", "uncertain",
+        "undecided", "thinking about", "thinking of", "considering", "i may", "we may", "hopefully", "i guess",
+        "يمكن", "ربما", "احتمال", "مش متأكد", "مش متأكدة", "مش اكيد", "مش عارف", "لست متأكدا", "لست متأكدة",
+        "غير متأكد", "لسه مش", "بفكر", "أفكر",
+    ).map(::comparable)
+
+    /** Words that make a preference about this moment only: "today I just want coffee" is not a lasting taste. */
+    private val MOMENTARY = listOf(
+        "today", "tonight", "right now", "for now", "this time", "just this once", "at the moment",
+        "النهارده", "النهاردة", "اليوم", "الليلة", "دلوقتي", "المرة دي", "هذه المرة",
+    ).map(::comparable)
+
+    /** The quote, or the user's sentence that holds it, hedges: "might", "not sure", "يمكن", "مش متأكد". */
+    fun isUncertain(quote: String, userText: String): Boolean = HEDGES.any { has(quote, userText, it) }
+
+    /** A preference stated for now only ("today", "النهارده"). */
+    fun isMomentary(quote: String, userText: String): Boolean = MOMENTARY.any { has(quote, userText, it) }
+
+    private fun has(quote: String, userText: String, marker: String): Boolean {
+        val q = comparable(quote)
+        val sentence = userText.split('.', '!', '?', '؟', '\n').map(::comparable).firstOrNull { q.isNotEmpty() && q in it }
+        return listOfNotNull(q, sentence).any { " $it ".contains(" $marker ") }
+    }
+
+    /** Normalized letters and digits separated by single spaces. */
+    internal fun comparable(text: String): String =
+        ArabicNormalizer.normalizeText(text).lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
+            .split(' ').filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 /**
@@ -308,7 +348,15 @@ class MemoryExtractionProcessor(
                 results += ExtractionOutcome.Rejected("sensitive_disabled", c)
                 continue
             }
-            val needsConfirmation = sensitivity == MemorySensitivity.SENSITIVE || policy.askBeforeSavingAnything || op == ExtractionOp.ASK
+            // A preference for this moment only is not a memory, and must not replace a lasting one.
+            if (type == MemoryType.PREFERENCE && CommitmentClassifier.isMomentary(c.quote, matchedTurn.text)) {
+                results += ExtractionOutcome.Rejected("momentary", c)
+                continue
+            }
+            // Something the user hedged is never kept as a fact: it waits for them to confirm it.
+            val uncertain = CommitmentClassifier.isUncertain(c.quote, matchedTurn.text)
+            val needsConfirmation = sensitivity == MemorySensitivity.SENSITIVE || policy.askBeforeSavingAnything ||
+                op == ExtractionOp.ASK || uncertain
             val canonSubject = PredicateCanonicalizer.canonicalSubject(c.subject)
             val canonPred = PredicateCanonicalizer.canonicalPredicate(c.predicate)
             val display = c.displayText?.takeIf { it.isNotBlank() } ?: "${c.subject} ${c.predicate}: ${c.value}"
@@ -333,7 +381,7 @@ class MemoryExtractionProcessor(
                         sourceMessageId = matchedTurn.messageId,
                         quoteText = c.quote,
                         extractedByRoute = extractedByRoute,
-                        reason = c.reason,
+                        reason = if (uncertain) "uncertain_statement" else c.reason,
                     ).toDomain()
                     results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                 }
@@ -349,6 +397,7 @@ class MemoryExtractionProcessor(
                         reason = c.reason ?: "user_preference_changed",
                         byActor = "auto",
                     ).toDomain()
+                    retireSettledPending(spaceId, replaced, earlier = existing)
                     results += ExtractionOutcome.Applied(ExtractionOp.SUPERSEDE, replaced)
                 }
                 op == ExtractionOp.CONFIRM && existing != null -> {
@@ -383,6 +432,7 @@ class MemoryExtractionProcessor(
                         results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                     } else {
                         val updated = store.memories.updateValue(existing.id, c.value.trim(), display.trim(), c.confidence, byActor = "auto", reason = c.reason).toDomain()
+                        retireSettledPending(spaceId, updated, earlier = existing)
                         results += ExtractionOutcome.Applied(ExtractionOp.UPDATE, updated)
                     }
                 }
@@ -405,11 +455,38 @@ class MemoryExtractionProcessor(
                         extractedByRoute = extractedByRoute,
                         reason = c.reason,
                     ).toDomain()
+                    retireSettledPending(spaceId, created, earlier = null)
                     results += ExtractionOutcome.Applied(ExtractionOp.ADD, created)
                 }
             }
         }
         return results
+    }
+
+    /**
+     * A new active memory settles pending ones that say the same thing (often the model's own `memory_save` copy of
+     * the statement, made during the turn) or that state what it just replaced ([earlier]). Left pending, the user
+     * would be asked to confirm what they already said, or what they have since corrected (memory eval, 2026-12-01:
+     * "User lives in Giza" stayed pending after "Actually, I moved to Alexandria").
+     */
+    private fun retireSettledPending(spaceId: SpaceId, kept: MemoryItem, earlier: Memory_item?) {
+        fun subjectOf(s: String) = PredicateCanonicalizer.canonicalSubject(s.lowercase())
+        val subject = subjectOf(kept.subject)
+        val values = setOfNotNull(
+            comparableMemoryText(kept.valueText).ifEmpty { null },
+            earlier?.let { comparableMemoryText(it.value_text).ifEmpty { null } },
+        )
+        val displays = setOfNotNull(
+            comparableMemoryText(kept.displayText).ifEmpty { null },
+            earlier?.let { comparableMemoryText(it.display_text).ifEmpty { null } },
+        )
+        store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.PENDING_CONFIRMATION.wire)
+            .filter { it.id != kept.id && it.origin == MemoryOrigin.AUTO.wire }
+            .filter { row ->
+                comparableMemoryText(row.display_text) in displays ||
+                    (subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) in values)
+            }
+            .forEach { store.memories.retirePending(it.id, kept.id, reason = "settled_by_newer_memory") }
     }
 
     private fun findMatchingActive(

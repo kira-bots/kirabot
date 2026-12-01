@@ -78,7 +78,11 @@ class NativeToolsTest {
                 egressBroker = broker,
                 clock = KiraClock { 1_760_000_000_000L },
             )
-            val ctx = ToolContext(SpaceId(space.id), ChatId(chat.id), RunId("run-1"), isTainted = false)
+            val userMessage = store.messages.list(chat.id).single { it.role == "user" }
+            val ctx = ToolContext(
+                SpaceId(space.id), ChatId(chat.id), RunId("run-1"), isTainted = false,
+                userMessageId = userMessage.id, userMessageText = "Let's discuss the Riyadh deployment schedule",
+            )
 
             // calculator
             val calc = assertIs<ToolOutcome.Result>(
@@ -110,6 +114,20 @@ class NativeToolsTest {
             assertEquals("pending_confirmation", saved.data["status"]?.jsonPrimitive?.content)
             val savedMemId = saved.data["id"]!!.jsonPrimitive.content
             assertTrue(saved.provenanceRefs.single().startsWith("m:"))
+            // AT-AMEM-02: the model's save cites the user message that started the run (it had no source before
+            // the R1 memory qualification, 2026-12-01).
+            assertEquals(listOf(userMessage.id), store.memories.sources(savedMemId).map { it.message_id })
+            // Saving the same thing again, worded differently, keeps the one memory.
+            val again = assertIs<ToolOutcome.Result>(
+                registry.get("memory_save")!!.invoke(ctx, buildJsonObject {
+                    put("type", "preference")
+                    put("subject", "User")
+                    put("predicate", "likes")
+                    put("value", "Dark mode.")
+                }),
+            )
+            assertEquals(savedMemId, again.data["id"]!!.jsonPrimitive.content)
+            assertEquals(1, memoryService.listPendingConfirmation(SpaceId(space.id)).size)
             // Confirm memory explicitly -> now visible in memory_search
             memoryService.confirm(savedMemId)
             val foundMem = assertIs<ToolOutcome.Result>(

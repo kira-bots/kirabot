@@ -4,6 +4,9 @@ import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.BackgroundCall
+import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.CapabilityRequirements
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.EmbedRequest
@@ -133,9 +136,11 @@ class EmbeddingService(
     private val routeSelector: RouteSelector,
     private val dialects: DialectRegistry,
     private val targetDimensions: Int = DEFAULT_DIMENSIONS,
+    /** Records each embedding call's tokens, so embedding is counted against usage and budgets like any call. */
+    private val usageSink: BackgroundUsageSink? = null,
 ) {
     /** Embeds and persists a batch of `(ownerId, text)` items; skips items whose content hash matches existing row. */
-    suspend fun embedAndStore(ownerKind: String, items: List<Pair<String, String>>): Outcome<String?> {
+    suspend fun embedAndStore(ownerKind: String, items: List<Pair<String, String>>, spaceId: SpaceId? = null): Outcome<String?> {
         if (items.isEmpty()) return Outcome.Success(null)
         val resolved = when (
             val r = routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true))
@@ -164,6 +169,7 @@ class EmbeddingService(
         return when (result) {
             is Outcome.Failure -> result
             is Outcome.Success -> {
+                usageSink?.record(BackgroundCall("memory_embedding", resolved, result.value.usage, spaceId = spaceId))
                 result.value.vectors.forEachIndexed { idx, vec ->
                     val (ownerId, _, hash) = toEmbed[idx]
                     val q = Int8Quantizer.quantize(vec)
@@ -175,12 +181,13 @@ class EmbeddingService(
     }
 
     /** Embeds one query string; returns null when no embedding route is configured. */
-    suspend fun embedQuery(text: String): Pair<String, FloatArray>? {
+    suspend fun embedQuery(text: String, spaceId: SpaceId? = null): Pair<String, FloatArray>? {
         val resolved = (routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true)) as? Outcome.Success)?.value
             ?: return null
         val port = (dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return null
         val res = (port.embed(EmbedRequest(resolved.route, resolved.account, listOf(text), targetDimensions)) as? Outcome.Success)?.value
             ?: return null
+        usageSink?.record(BackgroundCall("memory_query_embedding", resolved, res.usage, spaceId = spaceId))
         val vec = res.vectors.firstOrNull() ?: return null
         return resolved.route.modelId to vec
     }

@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -148,9 +149,11 @@ class StreamingRecoveryFlowTest {
         assertEquals("stopped", partial.stateLabel)
         assertEquals("Partial answer", partial.text, "Stop keeps what already arrived")
         assertNull(stopped.chat.issue, "stopping is not an error")
+        // Stop raises no banner, so Regenerate on the reply is how the user asks again; it used to be hidden.
+        assertTrue(partial.canModify, "a stopped reply can be regenerated")
 
         fixture.mode = Mode.ANSWER
-        controller.retryLastTurn()
+        controller.regenerateReply(partial.id)
         val answered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
         assertNull(answered.chat.messages.last { !it.isUser }.stateLabel, "the retried reply is complete")
         assertEquals(1, answered.chat.messages.count { it.isUser }, "retry answers the same prompt; nothing is resent as new")
@@ -169,12 +172,18 @@ class StreamingRecoveryFlowTest {
         val dropped = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.stateLabel != null }
         val interrupted = assertNotNull(dropped.chat.messages.lastOrNull { !it.isUser })
         assertEquals("interrupted", interrupted.stateLabel, "a lost connection is never shown as a finished reply")
+        assertEquals("Before the drop", interrupted.text, "what arrived before the drop is kept")
+        assertTrue(interrupted.canModify, "an interrupted reply can be regenerated")
         assertEquals(0, fixture.answers, "Kira does not resend on its own")
+        // The chat says why and offers Retry; an interrupted reply used to get neither.
+        assertEquals(ChatIssue.NETWORK, controller.ui.first { it.chat.issue != null }.chat.issue)
 
         fixture.mode = Mode.ANSWER
         controller.retryLastTurn()
         val recovered = controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Full answer" }
         assertNull(recovered.chat.messages.last { !it.isUser }.stateLabel)
+        assertNull(recovered.chat.issue, "a successful retry clears the banner")
+        assertEquals(1, recovered.chat.messages.count { it.isUser }, "retry answers the same prompt; nothing is resent as new")
         assertEquals(1, fixture.answers)
     }
 
@@ -209,6 +218,7 @@ class StreamingRecoveryFlowTest {
             val relaunched = controller.ui.first { ui -> ui.chat.activeChatId == chat && ui.chat.messages.any { !it.isUser } }
             assertFalse(relaunched.chat.streaming, "nothing is left streaming after a restart")
             assertEquals("interrupted", relaunched.chat.messages.last { !it.isUser }.stateLabel)
+            assertNull(relaunched.chat.issue, "a reply interrupted before the restart raises no banner on opening the chat")
             assertEquals(0, fixture.answers, "startup recovery resends nothing")
 
             controller.retryLastTurn()

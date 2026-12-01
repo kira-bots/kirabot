@@ -35,6 +35,13 @@ data class ToolContext(
     val runId: RunId,
     val isTainted: Boolean,
     val privateDataAccessed: Boolean = false,
+    /**
+     * The user message that started this run, and its text. Tools that record something the user said (memory_save)
+     * cite it as the source, so nothing is stored without provenance (ADR-015, AT-AMEM-02). Null when the run has
+     * no stored user message, such as a live voice session.
+     */
+    val userMessageId: String? = null,
+    val userMessageText: String = "",
 )
 
 sealed interface ToolOutcome {

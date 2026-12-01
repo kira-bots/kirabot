@@ -349,7 +349,10 @@ class RouteSelector(
                 else -> Outcome.Success(chosen)
             }
         }
+        // A chat turn never falls back to a route kept for embeddings, transcription or live voice: such a model cannot
+        // answer a chat request, and an embedding model is also the cheapest, so Auto (cheapest) would pick it.
         val candidates = resolved.filter { it.capabilities.satisfies(requirements) }
+            .filter { role !in CHAT_ROLES || it.route.role == null || it.route.role in CHAT_ROLES }
         if (candidates.isEmpty()) {
             return Outcome.Failure(KiraError.Policy("no configured route satisfies required capabilities"))
         }
@@ -382,6 +385,9 @@ class RouteSelector(
     companion object {
         /** Detail prefix of the failure returned when the user's explicit route can't be used. */
         const val SELECTED_ROUTE_UNAVAILABLE: String = "selected_route_unavailable"
+
+        /** Roles that answer chat turns; routes kept for any other role are never their fallback. */
+        private val CHAT_ROLES = setOf(ModelRole.MAIN, ModelRole.FAST)
 
         fun isSelectedRouteUnavailable(error: KiraError): Boolean =
             error is KiraError.ProviderUnavailable && error.detail?.startsWith(SELECTED_ROUTE_UNAVAILABLE) == true

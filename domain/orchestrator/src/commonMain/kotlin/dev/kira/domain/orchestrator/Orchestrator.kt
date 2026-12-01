@@ -27,8 +27,10 @@ import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ResolvedRoute
+import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.failWhenIdle
 import dev.kira.domain.tools.effects.EffectBroker
 import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.Proposal
@@ -51,6 +53,8 @@ data class OrchestratorLimits(
     val maxWallClockMillis: Long = 5L * 60 * 1000,
     val maxRetriesPerTool: Int = 2,
     val maxToolResultChars: Int = 6_000,
+    /** A model step that sends nothing for this long ends as a network failure; tool time is not counted. */
+    val streamIdleMillis: Long = STREAM_IDLE_MILLIS,
 )
 
 /**
@@ -167,7 +171,7 @@ class Orchestrator(
                 val pendingCalls = linkedMapOf<String, MutableToolCall>()
                 var stepFailed: KiraError? = null
 
-                port.stream(request).collect { event ->
+                port.stream(request).failWhenIdle(limits.streamIdleMillis).collect { event ->
                     when (event) {
                         is InferenceEvent.TextDelta -> {
                             stepText.append(event.text)
@@ -241,6 +245,7 @@ class Orchestrator(
                                 spaceId = spaceId,
                                 chatId = chatId,
                                 runId = runId,
+                                userMessage = userMessage,
                                 call = tc,
                                 callCache = callCache,
                                 toolErrors = toolErrors,
@@ -299,6 +304,7 @@ class Orchestrator(
         spaceId: SpaceId,
         chatId: ChatId,
         runId: RunId,
+        userMessage: Message,
         call: MutableToolCall,
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
@@ -367,6 +373,8 @@ class Orchestrator(
             runId = runId,
             isTainted = taintTracker.isTainted(runId),
             privateDataAccessed = privateDataState.accessed,
+            userMessageId = userMessage.id.value,
+            userMessageText = userMessage.text,
         )
         if (call.name in PRIVATE_DATA_READ_TOOLS) {
             privateDataState.accessed = true

@@ -84,6 +84,7 @@ import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_network
 import dev.kira.ui.designsystem.resources.chat_issue_provider_settings
+import dev.kira.ui.designsystem.resources.chat_issue_provider_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_rate_limit
 import dev.kira.ui.designsystem.resources.chat_issue_send_failed
 import dev.kira.ui.designsystem.resources.chat_issue_store_failed
@@ -172,6 +173,9 @@ enum class ChatIssue(val message: StringResource) {
     STORE_KEY_UNREADABLE(Res.string.chat_issue_store_key_unreadable),
     STORE_FAILED(Res.string.chat_issue_store_failed),
     PROVIDER_SETTINGS(Res.string.chat_issue_provider_settings),
+
+    /** The provider failed on its side (HTTP 5xx, overloaded); nothing in the user's settings needs changing. */
+    PROVIDER_UNAVAILABLE(Res.string.chat_issue_provider_unavailable),
     NETWORK(Res.string.chat_issue_network),
     RATE_LIMIT(Res.string.chat_issue_rate_limit),
     SEND_FAILED(Res.string.chat_issue_send_failed),
@@ -281,32 +285,40 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ModelChip(picker = modelPicker, onClick = modelActions::open)
-                Box(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = localizedSpaceName(state.activeSpace),
-                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("chat.space").then(
-                            if (spaceMenu) {
-                                Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
-                                    .padding(vertical = 10.dp)
-                            } else Modifier,
-                        ),
-                    )
-                    if (spaceMenu) {
-                        val newSpaceLabel = stringResource(Res.string.space_new)
-                        KiraMenu(
-                            expanded = showSpaces,
-                            onDismiss = { showSpaces = false },
-                            items = state.spaceNames.map { space ->
-                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
-                            } + listOfNotNull(
-                                onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                // The chip and the space share the free width. The space keeps its own width (up to a cap) and
+                // the chip shrinks first, so at 200% text on a phone neither is squeezed to nothing.
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ModelChip(picker = modelPicker, onClick = modelActions::open, modifier = Modifier.weight(1f, fill = false))
+                    Box(modifier = Modifier.widthIn(max = 160.dp)) {
+                        Text(
+                            text = localizedSpaceName(state.activeSpace),
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("chat.space").then(
+                                if (spaceMenu) {
+                                    Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
+                                        .padding(vertical = 10.dp)
+                                } else Modifier,
                             ),
                         )
+                        if (spaceMenu) {
+                            val newSpaceLabel = stringResource(Res.string.space_new)
+                            KiraMenu(
+                                expanded = showSpaces,
+                                onDismiss = { showSpaces = false },
+                                items = state.spaceNames.map { space ->
+                                    KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                                } + listOfNotNull(
+                                    onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                                ),
+                            )
+                        }
                     }
                 }
                 if (state.activeChatId != null && chatActions !== ChatActions.None) {
@@ -345,6 +357,7 @@ fun ChatScreen(
                     retryLabel = action?.first,
                     onRetry = action?.second,
                     modifier = Modifier.testTag("chat.error"),
+                    retryTestTag = "chat.error.retry",
                 )
             }
 

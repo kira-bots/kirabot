@@ -59,7 +59,12 @@ fun KiraTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
             bodySmall = typography.caption,
         )
     }
-    CompositionLocalProvider(LocalKiraColors provides colors, LocalKiraTypography provides typography) {
+    val reducedMotion = systemReducesMotion()
+    CompositionLocalProvider(
+        LocalKiraColors provides colors,
+        LocalKiraTypography provides typography,
+        LocalKiraReducedMotion provides reducedMotion,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = material, content = content)
     }
 }

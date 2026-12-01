@@ -7,6 +7,7 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.notifications.CalendarEventDto
 import dev.kira.domain.notifications.CalendarPort
+import dev.kira.domain.orchestrator.PlannerFallbackReason
 import dev.kira.domain.orchestrator.RouteTier
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
@@ -45,6 +46,7 @@ class LiveRoutingEvalTest {
         val modelCalls: Int,
         val retrievedMemory: Boolean,
         val tier: RouteTier?,
+        val fallbackReason: PlannerFallbackReason?,
         val reply: String?,
         val costMicros: Long,
         val tokensIn: Long,
@@ -58,7 +60,8 @@ class LiveRoutingEvalTest {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
         if (key.isEmpty() || System.getenv("KIRA_LIVE_ROUTING") != "1") return
         val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
-        val rows = RoutingEvalSet.rows.filter { it.category !in RoutingEvalSet.NEEDS_SERVERS }
+        val (setName, set) = RoutingEvalSet.selected()
+        val rows = set.filter { it.category !in RoutingEvalSet.NEEDS_SERVERS }
         val results = mutableListOf<Result>()
         val failures = mutableListOf<String>()
 
@@ -98,6 +101,7 @@ class LiveRoutingEvalTest {
                             modelCalls = usage.size,
                             retrievedMemory = route?.plan?.retrieveMemory == true,
                             tier = route?.tier,
+                            fallbackReason = route?.fallbackReason,
                             reply = reply,
                             costMicros = usage.sumOf { it.cost_micros },
                             tokensIn = usage.sumOf { it.tokens_in },
@@ -121,16 +125,16 @@ class LiveRoutingEvalTest {
             }
         }
 
-        val report = report(model, rows.size, results, failures)
+        val report = report(model, setName, rows.size, results, failures)
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
 
-    private fun report(model: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
+    private fun report(model: String, setName: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
-        val out = StringBuilder("## Routing eval, model half (`$model`, through the app)\n\n")
-        out.append("- Turns: ${results.size} of $planned planned (all 300 minus the T3 and MCP turns, which need a paired machine or a server).\n")
+        val out = StringBuilder("## Routing eval, model half (`$model`, $setName set, through the app)\n\n")
+        out.append("- Turns: ${results.size} of $planned planned (the $setName set minus the T3 and MCP turns, which need a paired machine or a server).\n")
         out.append("- Model calls in all: ${results.sumOf { it.modelCalls }}; input tokens ${results.sumOf { it.tokensIn }}; cost ${"$%.4f".format(results.sumOf { it.costMicros } / 1e6)} (catalog prices).\n\n")
         out.append("| Category | Turns | Selection correct | Tool outside labels | Mean model calls | Retrieved memory |\n| --- | --- | --- | --- | --- | --- |\n")
         results.groupBy { it.row.category }.forEach { (category, rs) ->
@@ -138,6 +142,17 @@ class LiveRoutingEvalTest {
                 "| $category | ${rs.size} | ${rs.count { it.selectionCorrect }} | ${rs.count { it.calledOutsideLabels }} | " +
                     "${"%.2f".format(rs.map { it.modelCalls }.average())} | ${rs.count { it.retrievedMemory }} |\n",
             )
+        }
+
+        if (results.any { it.row.id.startsWith("h-") }) {
+            out.append("\n| Slice | Turns | Selection correct | Tool outside labels | Mean model calls | Asked the planner |\n| --- | --- | --- | --- | --- | --- |\n")
+            results.groupBy { RoutingEvalSet.sliceOf(it.row) }.forEach { (slice, rs) ->
+                out.append(
+                    "| $slice | ${rs.size} | ${rs.count { it.selectionCorrect }} (${pct(rs.count { it.selectionCorrect }, rs.size)}) | " +
+                        "${rs.count { it.calledOutsideLabels }} | ${"%.2f".format(rs.map { it.modelCalls }.average())} | " +
+                        "${rs.count { it.tier == RouteTier.PLANNED || it.tier == RouteTier.PLANNER_FALLBACK }} |\n",
+                )
+            }
         }
 
         val trivial = results.filter { it.row.isTrivial }
@@ -153,6 +168,8 @@ class LiveRoutingEvalTest {
         out.append("| Turns retrieving memory with nothing needed | $unneeded/${results.size} (${pct(unneeded, results.size)}) | ≤ 15% (AT-ORCH-02) |\n")
         out.append("| Memory retrieved where stored facts are needed | ${needMemory.count { it.retrievedMemory }}/${needMemory.size} | reported |\n")
         out.append("| Turns that asked the planner | ${results.count { it.tier == RouteTier.PLANNED || it.tier == RouteTier.PLANNER_FALLBACK }}/${results.size} | reported |\n")
+        val fallbacks = results.filter { it.tier == RouteTier.PLANNER_FALLBACK }
+        out.append("| Planner turns that fell back to T0's plan | ${fallbacks.size} (${fallbacks.groupingBy { it.fallbackReason }.eachCount().entries.joinToString { "${it.key}: ${it.value}" }.ifEmpty { "none" }}) | reported |\n")
 
         val wrong = results.filter { it.answered && !it.selectionCorrect }
         if (wrong.isNotEmpty()) {

@@ -243,4 +243,42 @@ class T3McpTransportTest {
         transport.launchThread(target, "p1", "Fix", "Go", "approval-required", "req-m2")
         assertEquals(null, calls.last().second["modelSelection"], "no selection leaves the project's default to T3")
     }
+
+    /**
+     * T3 0.1.13 nests the thread under `thread` and keeps run states in `recentRuns`. Reading the top level instead
+     * made every thread look idle, lost the active run id an interrupt needs, and labelled the user's prompt as the
+     * agent's reply (found by the live T3 agent run, 2026-12-01).
+     */
+    @Test fun readsT3ThreadReadResultsInT3013Shape() = runTest {
+        val payload = """{"thread":{"threadId":"th-7","projectId":"p1","title":"Fix the build","createdBy":"user",""" +
+            """"status":"running","latestRunId":"run-2","activeRunId":"run-2","providerInstanceId":"opencode","model":"opencode/big-pickle",""" +
+            """"runCount":2,"itemCount":4,"pendingRequestCount":0,"archived":false,"settled":false},""" +
+            """"recentRuns":[{"runId":"run-2","ordinal":2,"status":"running","providerInstanceId":"opencode","model":"opencode/big-pickle"},""" +
+            """{"runId":"run-1","ordinal":1,"status":"interrupted","providerInstanceId":"opencode","model":"opencode/big-pickle"}],""" +
+            """"items":[""" +
+            """{"position":0,"itemId":"i0","runId":"run-1","createdBy":"user","type":"user_message","status":"completed","title":null,"text":"Say hello","textTruncated":false},""" +
+            """{"position":1,"itemId":"i1","runId":"run-1","createdBy":"agent","type":"reasoning","status":"completed","title":null,"text":"Thinking about it","textTruncated":false},""" +
+            """{"position":2,"itemId":"i2","runId":"run-1","createdBy":"agent","type":"command_execution","status":"completed","title":"ls","text":null,"textTruncated":false},""" +
+            """{"position":3,"itemId":"i3","runId":"run-2","createdBy":"agent","type":"assistant_message","status":"completed","title":null,"text":"Hello","textTruncated":false}""" +
+            """],"nextPosition":4,"hasMore":false}"""
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
+                Outcome.Success(McpCallResult(if (toolName == "t3_thread_read") payload else "{}"))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
+                Outcome.Success(JsonObject(emptyMap()))
+        }
+        val thread = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(T3McpTransport(fakeMcp).readThread(target, "th-7")).value
+        assertEquals("Fix the build", thread.title)
+        assertEquals("p1", thread.projectId)
+        assertEquals("running", thread.status, "the thread's status, not a default idle")
+        assertEquals("run-2", thread.activeRunId)
+        assertEquals("running", thread.runStatus, "the active run's status")
+        assertEquals(mapOf("run-2" to "running", "run-1" to "interrupted"), thread.runStatuses)
+        assertEquals(4L, thread.lastPosition)
+        assertEquals(listOf("user", "reasoning", "command_execution", "assistant"), thread.items.map { it.role })
+        assertEquals(listOf("Say hello", "Thinking about it", "ls", "Hello"), thread.items.map { it.text }, "a null text falls back to the title")
+        assertEquals(listOf("Hello"), thread.items.filter { it.role == "assistant" }.map { it.text }, "only the agent's message is its reply")
+    }
 }

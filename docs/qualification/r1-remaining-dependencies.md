@@ -47,6 +47,16 @@ The owner does not need to provide:
 
 ## 2. Can be completed on GitHub Actions without the owner (queued)
 
+**Update 2026-12-01:** every row below has now run. The results are in the [R1 completion report](r1-completion-report.md):
+- T3 launch, completion, interrupt and Inbox: pass against a real OpenCode agent (§2.4).
+- Desktop send on macOS, Windows and Linux: pass (§2.1).
+- Cancel and retry through the Android and iOS UI: pass (§2.2).
+- Killed-app reminders on the emulator: pass in Doze; reboot fixed and rerun (§2.6). iOS was not run.
+- 200% text, reduced motion and tablet widths: pass, with gaps listed (§2.3).
+- Memory extraction quality: measured (§2.5).
+
+The table is kept as the plan it was.
+
 | Test | What is missing | How it will run | Is an emulator or simulator enough? | Evidence | R1? |
 | --- | --- | --- | --- | --- | --- |
 | Successful T3 launch, send, interrupt and milestone notification | The CI T3 has no agent provider, so it refuses launches ("no default model"). Kira sends no `modelSelection` (#60). | Give the CI T3 an agent: T3's ACP mock agent, or Codex with the existing OpenAI secret in a dispatch-only job. Add a model choice to Kira's launch. Then launch, wait for `thread.run_settled`, and check the Inbox item from `T3Monitor`. | Yes. It is a real T3 server. | `t3-real` report | Required |

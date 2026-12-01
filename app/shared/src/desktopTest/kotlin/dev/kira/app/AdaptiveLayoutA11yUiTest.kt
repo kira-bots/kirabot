@@ -1,14 +1,20 @@
 package dev.kira.app
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
@@ -55,10 +61,16 @@ class AdaptiveLayoutA11yUiTest {
         return App(isolatedKira(testPlatform(directory, InMemorySecretStore())).koin)
     }
 
-    private fun shell(width: Width, language: KiraLanguage, block: DesktopComposeUiTest.(App) -> Unit) =
+    /** [fontScale] 2 is the platform's largest text setting (200%), as a user who needs large text sets it. */
+    private fun shell(width: Width, language: KiraLanguage, fontScale: Float = 1f, block: DesktopComposeUiTest.(App) -> Unit) =
         runDesktopComposeUiTest(width = width.dp, height = 900) {
             val app = app()
-            setContent { KiraApp(controller = app.controller, seedPopulated = true) }
+            setContent {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
+                    KiraApp(controller = app.controller, seedPopulated = true)
+                }
+            }
             waitUntil(timeoutMillis = 20_000) { app.controller.ui.value.ready }
             // Seeding sets the voice captions last; audit the populated screens, not a half-seeded one.
             waitUntil(timeoutMillis = 30_000) { app.controller.ui.value.voice.captionsText.isNotEmpty() }
@@ -119,7 +131,60 @@ class AdaptiveLayoutA11yUiTest {
     @Test fun desktopEnglish() = audit(Width.DESKTOP, KiraLanguage.EN)
     @Test fun desktopArabic() = audit(Width.DESKTOP, KiraLanguage.AR)
 
-    private fun audit(width: Width, language: KiraLanguage) = shell(width, language) {
+    // 200% text (AT-UI-02): the same audit with the largest system font scale.
+
+    @Test fun phoneEnglishLargeText() = audit(Width.PHONE, KiraLanguage.EN, fontScale = 2f)
+    @Test fun phoneArabicLargeText() = audit(Width.PHONE, KiraLanguage.AR, fontScale = 2f)
+    @Test fun tabletArabicLargeText() = audit(Width.TABLET, KiraLanguage.AR, fontScale = 2f)
+
+    // The model picker sheet and a confirmation dialog, over the screen that opens them, at 100% and 200% text.
+
+    @Test fun pickerAndDialogPhoneEnglish() = auditOverlays(Width.PHONE, KiraLanguage.EN)
+    @Test fun pickerAndDialogPhoneArabicLargeText() = auditOverlays(Width.PHONE, KiraLanguage.AR, fontScale = 2f)
+    @Test fun pickerAndDialogPhoneEnglishLargeText() = auditOverlays(Width.PHONE, KiraLanguage.EN, fontScale = 2f)
+    @Test fun pickerAndDialogTabletArabicLargeText() = auditOverlays(Width.TABLET, KiraLanguage.AR, fontScale = 2f)
+
+    private fun auditOverlays(width: Width, language: KiraLanguage, fontScale: Float = 1f) {
+        shell(width, language, fontScale) {
+            onNodeWithTag("chat.model").performClick()
+            waitForIdle()
+            onNodeWithTag("picker.sheet").assertExists()
+            val problems = auditScreen("model picker") + squeezedText("model picker")
+            if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        }
+        shell(width, language, fontScale) {
+            onNodeWithTag("nav.memory").performClick()
+            waitForIdle()
+            val before = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+            // An active memory's Forget asks first; a pending one's does not.
+            onAllNodes(hasTestTagPrefix("memory.forget.", except = "memory.forget.pending.")).onFirst().performClick()
+            waitForIdle()
+            val after = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+            assertTrue(after >= before + 2, "the dialog's Forget and Cancel buttons are audited ($before clickable nodes before, $after after)")
+            val problems = auditScreen("forget-memory dialog")
+            if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        }
+    }
+
+    /**
+     * Text squeezed into a sliver: narrower than 32 dp and more than three times as tall as it is wide. At large
+     * text a Row of badges crushed the price badge into a one-character column (iOS, 2026-12-01).
+     */
+    private fun DesktopComposeUiTest.squeezedText(screen: String): List<String> {
+        val narrow = with(density) { 32.dp.toPx() }
+        return onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { node ->
+            val text = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ").orEmpty()
+            val (w, h) = node.size.width to node.size.height
+            if (node.layoutInfo.isPlaced && text.length > 3 && w < narrow && h > 3 * w) "$screen: text \"$text\" squeezed to ${w}x$h px" else null
+        }
+    }
+
+    private fun hasTestTagPrefix(prefix: String, except: String) = SemanticsMatcher("test tag starts with $prefix, not $except") { node ->
+        val tag = node.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
+        tag.startsWith(prefix) && !tag.startsWith(except)
+    }
+
+    private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {
         val problems = mutableListOf<String>()
         problems += auditScreen("chat")
         for (destination in listOf("memory", "machines", "inbox")) {
@@ -131,7 +196,7 @@ class AdaptiveLayoutA11yUiTest {
         onNodeWithTag("nav.settings").performClick()
         waitForIdle()
         problems += auditScreen("settings")
-        if (problems.isNotEmpty()) fail("${width.name} ${language.name}: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+        if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
     }
 
     /** Labels, target sizes and overflow for every clickable control on the current screen. */

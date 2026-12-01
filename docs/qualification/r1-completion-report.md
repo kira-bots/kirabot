@@ -11,9 +11,24 @@ Rules followed:
 - A result marked **CI (emulator)** or **CI (simulator)** is not a device result. Runner latencies are indicative, not device numbers.
 - The held-out routing set was never used to change the router.
 
-All work is on branch `r1/recovery` ([PR PENDING-PR](https://github.com/kira-bots/kirabot/pulls)), 20 commits on top of `main` at `a0e5c08`.
+All work is on branch `r1/recovery` ([PR PENDING-PR](https://github.com/kira-bots/kirabot/pulls)), 24 commits on top of `main` at `a0e5c08`.
 
-**Bottom line:** PENDING-BOTTOM-LINE
+**Bottom line:** every test the owner asked for ran on GitHub Actions. Thirteen Kira bugs were found and fixed with regression tests (§6).
+
+Passing on emulators, the simulator and desktop:
+- desktop chat on macOS, Windows and Linux;
+- cancellation and recovery on Android and iOS;
+- 200% text and Arabic on Android, iOS and the desktop audit;
+- the T3 agent against a real T3 Code;
+- OpenAI and Gemini end to end;
+- reminders with Kira killed, in Doze and after a reboot (Android emulator).
+
+R1 is **not** fully qualified. Three measured targets fail, all for reasons named in this report:
+- **AT-AMEM-04 memory retrieval:** recall@5 is 0.75 in English and 0.58 in Arabic, against 0.85.
+- **AT-ORCH-02 held-out over-retrieval:** 18.9% against 15%.
+- **The AT-ORCH-06 planner budget:** the planner never answers within 600 ms from a runner.
+
+Each needs an owner decision, not a code fix this campaign could make honestly (§8). The physical-device, credential and store rows are unchanged.
 
 ## 1. Qualification matrix
 
@@ -21,23 +36,23 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: the
 
 | Feature | Scenario | Android emulator | iOS simulator | macOS | Windows | Linux | Live API | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Desktop chat | Provider set up from the picker, real UI send, streaming, Stop shown while streaming, "Answered by", restart keeps the chat, the prompt reached the provider exactly once | n/a | n/a | Pass | Pass | Pass | n/a | ui PENDING-UI |
+| Desktop chat | Provider set up from the picker, real UI send, streaming, Stop shown while streaming, "Answered by", restart keeps the chat, the prompt reached the provider exactly once | n/a | n/a | Pass | Pass | Pass | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) |
 | Desktop chat | Real OpenAI and Gemini, provider switching, model choice, history, restart | n/a | n/a | — | — | Pass (app controller, not UI clicks) | Pass | providers-app [46724538411](https://github.com/kira-bots/kirabot/actions/runs/46724538411) |
-| Recovery | Stop keeps the partial reply; Regenerate keeps it as version 1 | Pass | PENDING-IOS-REC | covered by the desktop chat flows (Stop shown, then complete) | | | n/a | ui PENDING-UI |
-| Recovery | HTTP 500 then Retry; dropped stream then Retry; restart keeps the recovered reply; each prompt sent exactly twice | Pass (fixed) | PENDING-IOS-REC | | | | n/a | ui PENDING-UI, `check-recovery-log.py` |
+| Recovery | Stop keeps the partial reply; Regenerate keeps it as version 1 | Pass | covered by the desktop chat flows (Stop shown, then complete) | | | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) |
+| Recovery | HTTP 500 then Retry; dropped stream then Retry; restart keeps the recovered reply; each prompt sent exactly twice | Pass (fixed) | | | | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836), `check-recovery-log.py` |
 | Recovery | Provider stalls with no data | unit and orchestrator tests | | | | | n/a | gate [46722023315](https://github.com/kira-bots/kirabot/actions/runs/46722023315) |
-| Accessibility | 200% text, Arabic RTL, landscape, navigation, composer | Pass (fixed) | Not run | desktop audit | | | n/a | ui PENDING-UI, `AdaptiveLayoutA11yUiTest` |
+| Accessibility | 200% text, Arabic RTL, landscape, navigation, composer | Pass (fixed) | Pass (fixed) | desktop audit | | | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836), ui [46747462867](https://github.com/kira-bots/kirabot/actions/runs/46747462867) (iOS), `AdaptiveLayoutA11yUiTest` |
 | Accessibility | Labels, 24 dp targets, nothing off-window: 5 screens × phone/tablet/desktop × EN/AR, 200% on phone and tablet, model picker and dialog | desktop renderer | | | | | n/a | gate [46722547526](https://github.com/kira-bots/kirabot/actions/runs/46722547526) |
 | Accessibility | Reduced motion | Pass (animator scale 0) | code + desktop pixel test | code + desktop pixel test | — | — | n/a | gate 46720201326 |
-| Accessibility | Hardware keyboard and IME | Pass | | | | | n/a | ui PENDING-UI |
+| Accessibility | Hardware keyboard and IME | Pass | | | | | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) |
 | T3 agent | Model selection, launch, completion, Inbox, unknown model, denied launch, mode above limit, interrupt, input request | n/a | n/a | n/a | n/a | real T3 Code 0.1.13 + OpenCode on the runner | Pass | t3-agent 46687391823 |
 | Memory | Extraction precision and recall, EN/AR/Egyptian | | | | | eval | Pass | memory-eval [46722781540](https://github.com/kira-bots/kirabot/actions/runs/46722781540) |
 | Memory | Hedged statements never active; no memory without a source; no sensitive item active; space isolation | | | | | eval | Pass | memory-eval [46722781540](https://github.com/kira-bots/kirabot/actions/runs/46722781540) |
 | Memory | Updates and contradictions | | | | | eval | Pass (fixed) | memory-eval [46722781540](https://github.com/kira-bots/kirabot/actions/runs/46722781540) |
 | Memory | Retrieval recall@5 ≥ 0.85 per language (AT-AMEM-04) | | | | | eval | Fail (EN 0.75, AR 0.58) | memory-eval [46722781540](https://github.com/kira-bots/kirabot/actions/runs/46722781540) |
-| Reminders | Scheduled from chat in the real UI, listed in the Inbox, notification permission prompt | Pass (fixed) | Not run | | | | n/a | ui PENDING-UI |
+| Reminders | Scheduled from chat in the real UI, listed in the Inbox, notification permission prompt | Pass (fixed) | Not run | | | | n/a | ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) |
 | Reminders | App killed, deep Doze (forced), posted on time | Pass | Not run | | | | n/a | ui 46717335141 |
-| Reminders | Reboot with a PIN: re-armed before unlock, posted once, not repeated, tap opens the Inbox | PENDING-REBOOT | Not run | | | | n/a | ui PENDING-UI |
+| Reminders | Reboot with a PIN: re-armed before unlock, posted once, not repeated, tap opens the Inbox | Pass (fixed twice) | Not run | | | | n/a | ui [46727552815](https://github.com/kira-bots/kirabot/actions/runs/46727552815) |
 | Routing | Held-out set, 74 turns through the app | | | | | eval | Fail (AT-ORCH-02 retrieval) | routing-heldout [46725081246](https://github.com/kira-bots/kirabot/actions/runs/46725081246) |
 | OpenAI + Gemini | Chat, switching, streaming, Arabic, attachments, voice messages, restart, bad key | | | | | app controller | Pass | providers-app [46724538411](https://github.com/kira-bots/kirabot/actions/runs/46724538411) |
 | Gemini Live | English, Egyptian Arabic, barge-in | | | | | protocol | Pass | gemini-voice 46686488880 |
@@ -55,7 +70,7 @@ What ran: the macOS (26 steps), Windows (28) and Linux (30) chat workflows drive
 
 The job then checks the fixture log: the prompt reached the provider exactly once, and the restarted Kira is a new process.
 
-Results: Pass on all three in ui PENDING-UI (first full pass in ui 46712482309).
+Results: Pass on all three in ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) (first full pass in ui 46712482309).
 
 Real providers on desktop: `LiveProvidersAppTest` drives the same app controller the desktop UI uses, on a Linux runner, against OpenAI `gpt-4o-mini` and Gemini `gemini-3.5-flash-lite`. It covers picker choice, switching providers with history carried across, streaming, Arabic, a restart, and a bad key (§4). It does not click the desktop UI with a real key: PR workflows carry no secrets, and the live workflow runs no UI.
 
@@ -69,8 +84,8 @@ What ran: the Android (40 steps) and iOS (37 steps) recovery workflows use the r
 - `check-recovery-log.py` then checks each prompt reached the provider exactly twice: the fault, then the user's retry. No automatic resend, no duplicate.
 
 Results:
-- Android: Pass in ui 46717335141 and ui PENDING-UI.
-- iOS: steps 1 to 11 (Stop, partial kept, Regenerate) passed in ui 46712482309. Step 12 failed on the harness, not Kira: AXe trees carry no visibility state, so a text-plus-visible match never matched. The step now matches the counter by its tag and text. Full flow: PENDING-IOS-REC.
+- Android: Pass in ui 46717335141 and ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836).
+- iOS: steps 1 to 11 (Stop, partial kept, Regenerate) passed in ui 46712482309. Step 12 failed on the harness, not Kira: AXe trees carry no visibility state, so a text-plus-visible match never matched. The step now matches the counter by its tag and text. Full flow, 37 steps, with the provider-log check: Pass in ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836).
 
 Timeouts: a provider that accepted a turn and then sent nothing was a real gap (§6, fix 11). Streaming requests have no socket timeout, so the reply spun until Stop, with no error and no Retry. A model step that sends no event for 180 s now ends as a network failure, and the reply shows Interrupted with Retry. It is covered by `StreamIdleTest` and `OrchestratorAndRouterTest.aModelStepThatGoesSilentEndsTheTurnAsANetworkFailure` (gate [46722023315](https://github.com/kira-bots/kirabot/actions/runs/46722023315)). No UI workflow waits out 180 s.
 
@@ -84,6 +99,11 @@ What ran:
   - type Arabic in the RTL composer;
   - landscape at 200% in Arabic: composer fits, Inbox opens;
   - back to portrait and English.
+- **iOS simulator** (`ios/adaptive.yaml`, 27 steps):
+  - the largest text the harness maps (accessibility-extra-large, about 235% body text) and a restart;
+  - composer and navigation fit;
+  - open the model picker and choose Auto;
+  - switch to Arabic, restart at the large size, navigate, switch back.
 - **Android keyboard** (`keyboard.yaml`): software keyboard, multiline draft, close with Back.
 - **Desktop renderer** (`AdaptiveLayoutA11yUiTest`): each screen (chat, memory, machines, Inbox, Settings) is checked at phone, tablet and desktop widths in English and Arabic, at 200% on phone (EN, AR) and tablet (AR). Every clickable node must have an accessible label, a target of at least 24 dp, and stay inside the window. Also checked:
   - layout: floating bar on phones, sidebar on tablets, inspector on desktop;
@@ -94,12 +114,12 @@ What ran:
   - The live-voice orb animated forever on iOS and desktop whatever the setting (§6, fix 10). It now reads iOS Reduce Motion and macOS "Reduce motion" and draws still.
   - `ReducedMotionTest` compares captured frames: the orb moves normally and stands still when reduced.
 
-Results: Android Pass (ui 46717335141 and ui PENDING-UI). Desktop audit: Pass, every screen, width, language and text size, picker and dialog included ([46722547526](https://github.com/kira-bots/kirabot/actions/runs/46722547526)).
+Results: Android Pass (ui 46717335141 and ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836)). Desktop audit: Pass, every screen, width, language and text size, picker and dialog included ([46722547526](https://github.com/kira-bots/kirabot/actions/runs/46722547526)). iOS simulator: Pass (fixed), all 27 steps of `ios/adaptive.yaml` in ui [46747462867](https://github.com/kira-bots/kirabot/actions/runs/46747462867), in both attempts. In attempt 1 the tour flow hit a driver timeout (HTTP 504) clicking Back on a correctly drawn Voice screen; the logged rerun (attempt 2) passed every iOS flow: smoke, tour, picker, recovery with its log check, and adaptive. Its first run (46730567025) showed the picker's price badge crushed into a one-character column at the large size (fix 13) and checked the Language heading with a `text` selector that AXe does not match (corrected to `label`).
 
 Found and fixed: at 200% on a phone the model chip squeezed the space chip to zero width and the New chat button to 10 px (fix 6). The Android landscape expectation was a flow error: about 731 dp less insets is under the 720 dp rail breakpoint.
 
 Not covered:
-- iOS dynamic type at its largest size, run in the simulator;
+- iOS text sizes above accessibility-extra-large (the harness maps 200% to it);
 - a tablet emulator (the desktop renderer covers tablet widths);
 - real TalkBack and VoiceOver (§8);
 - Windows and Linux reduced motion: Kira reads no system setting there.
@@ -177,7 +197,9 @@ What ran on the Android emulator:
 
 Results:
 - Steps 1 and 2: Pass in ui 46717335141. Exact alarm with `exactAllowReason=permission`; first reminder posted 0 s after due, deep idle state IDLE.
-- Step 3 failed in ui 46717335141: 0 of 4 alarms armed after the reboot. That was a Kira bug (fix 9): Android sends `BOOT_COMPLETED` only after the first unlock, and the alarm list was in credential-protected storage. The fix is direct-boot-aware receivers, `LOCKED_BOOT_COMPLETED`, and the list in device-protected storage (codes, times and deep links only). Rerun: PENDING-REBOOT.
+- Step 3 failed in ui 46717335141: 0 of 4 alarms armed after the reboot. That was a Kira bug (fix 9): Android sends `BOOT_COMPLETED` only after the first unlock, and the alarm list was in credential-protected storage. The fix is direct-boot-aware receivers, `LOCKED_BOOT_COMPLETED`, and the list in device-protected storage (codes, times and deep links only).
+- With fix 9, ui [46722720836](https://github.com/kira-bots/kirabot/actions/runs/46722720836) passed step 3 while the user was still `RUNNING_LOCKED`: 4 of 4 alarms re-armed, the second reminder posted 1 s after it was due, and exactly one Kira notification.
+- Step 4 then failed: the tap left the launcher on screen. That reminder had been built before the unlock, when PackageManager hides Kira's launcher activity, so its intent was empty (fix 12). Rerun with fix 12, ui [46727552815](https://github.com/kira-bots/kirabot/actions/runs/46727552815): all four steps pass. The first reminder was posted 3 s after due in deep idle. After the reboot, with the user `RUNNING_LOCKED`, 4 of 4 alarms were armed; the second reminder was posted 0 s after due and was the only Kira notification. After the PIN unlock, the tap opened Kira on the Inbox. Every Android UI workflow passed in the same run.
 
 Earlier bugs found by this test and fixed (fix 5):
 - Kira never asked for `POST_NOTIFICATIONS`;
@@ -272,8 +294,10 @@ All are on `r1/recovery`; each has a regression test or a CI check that fails wi
 | 9 | After a reboot on a locked phone no reminder was armed until the first unlock. | Direct-boot-aware receivers, `LOCKED_BOOT_COMPLETED`, alarm list in device-protected storage. | `897e1d0`; device check step 3 |
 | 10 | Voice orb ignored reduced motion on iOS and desktop. | `LocalKiraReducedMotion` from each platform; the orb draws still. | `0fcd32f`; `ReducedMotionTest` |
 | 11 | A stalled provider stream spun forever. | `failWhenIdle` (180 s without an event) → Interrupted with Retry. | `897e1d0`; `StreamIdleTest`, orchestrator test |
+| 12 | A reminder posted before the first unlock after a reboot opened nothing when tapped: PackageManager hid the launcher activity, so the notification held an empty intent. | Look up the launcher activity with both direct-boot match flags and name it explicitly. | `51cb8da`; device check step 4 |
+| 13 | The model picker crushed each model's price badge into a one-character column: badges and price sat in one non-wrapping `Row`. Seen at the largest iOS text size; the desktop audit shows it also on a phone at 100%. | Badges wrap in a `FlowRow`. | `d5a56ca`; the new squeezed-text check in `AdaptiveLayoutA11yUiTest` (`7cfe7fb`) fails 3 of 4 picker cases on the old code ([46746763770](https://github.com/kira-bots/kirabot/actions/runs/46746763770)) and passes with the fix ([46746771605](https://github.com/kira-bots/kirabot/actions/runs/46746771605)) |
 
-Test and flow corrections (not Kira bugs): Android landscape breakpoint expectation, `app.permission.set` not replayable (moved to an observer `--prepare` hook, and `check-ui-flows.py` now rejects non-replayable commands), the startup notification prompt, the iOS autocorrect of "changelog", the iOS version counter selector, the picker wait in the live test, and the memory-search test starting its controller.
+Test and flow corrections (not Kira bugs): Android landscape breakpoint expectation, `app.permission.set` not replayable (moved to an observer `--prepare` hook, and `check-ui-flows.py` now rejects non-replayable commands), the startup notification prompt, the iOS autocorrect of "changelog", the iOS version counter selector, the picker wait in the live test, the memory-search test starting its controller, and the iOS language heading checked by `label` instead of `text`.
 
 Merged PRs: PENDING-PR. Earlier R1 PRs merged on 2026-11-30 and 2026-12-01 are #74 to #88.
 
@@ -282,6 +306,8 @@ Merged PRs: PENDING-PR. Earlier R1 PRs merged on 2026-11-30 and 2026-12-01 are #
 - `keyboard.dismiss` on Android times out after 5 s reading `dumpsys input_method` and then presses nothing. It happened in two of three runs; the flow now presses Back.
 - `app.permission.set` is accepted in a flow but refused by replay.
 - AXe iOS trees carry no visibility or selection state, so a `visible` expectation never matches there.
+- On iOS an exact `text` selector does not match a heading that a `label` selector finds (`ios/adaptive.yaml` steps 15 and 25).
+- The iOS session can hang: element_not_found on a visible composer, then transport timeouts (ui-test-actions#50; one rerun of 46730567025, logged). A click can also return HTTP 504 `driver_timeout` with the target on screen (tour step 13 in 46747462867 attempt 1; logged, rerun passed).
 
 ## 7. OpenCode
 

@@ -355,8 +355,8 @@ class KiraRuntime(
             val t3Machines = MachineService(store, secrets, t3Transport, policy, tokenRefresher = t3Refresher, clock = clock)
             val t3Projection = T3Projection(store, t3Machines, t3Transport)
             val t3Summarizer = T3Summarizer(store, t3Projection)
-            val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport)
             val t3Monitor = T3Monitor(store, t3Projection, clock)
+            val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport, t3Monitor)
             val t3SignIn = LoopbackOAuthSignIn(t3OAuth, policy, EgressPurpose.T3)
             val t3Pairing = T3PairingFlow(t3McpClient, t3SignIn, t3Transport, t3Machines, policy, secrets, clock)
 

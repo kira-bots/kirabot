@@ -1,0 +1,79 @@
+# Held-out routing eval set (written 2026-12-01). Never used to tune T0, the router or the planner; do not change
+# them on the strength of these rows and then report these rows as evidence. Same columns and context as routing.tsv
+# (its memories, the Groceries note and the three calendar events). Ids name the slice: h-eg Egyptian Arabic, h-en
+# English, h-mx mixed language and Franco-Arabic, h-in indirect requests, h-ms multi-step tasks. Synthetic, no real
+# personal data. Columns: id, category, tools, retrieval, text.
+h-eg-01	calc	calculator	-	احسبلي ٣٥٠ في ١٢ بكام
+h-eg-02	datetime	datetime	-	النهارده كام في الشهر؟
+h-eg-03	reminder	reminder_create,datetime?	-	فكرني أكلم ماما بكرة الساعة ٨ بالليل
+h-eg-04	memory_recall	memory_search?	mem	هو ميعاد دكتور حداد إمتى؟
+h-eg-05	memory_save	memory_save	-	خلي في بالك إني بطلت أحط سكر في القهوة
+h-eg-06	note_create	note_create	-	اعملي نوتة اسمها مشتريات العيد فيها لبس وكحك وهدايا
+h-eg-07	checklist	checklist_add,note_list?	-	ضيف عيش وجبنة على نوتة Groceries
+h-eg-08	calendar	calendar_read,datetime?	-	ورايا إيه بكرة؟
+h-eg-09	chitchat	-	-	إزيك يا كيرا
+h-eg-10	chitchat	-	-	تسلم إيدك
+h-eg-11	direct	-	-	إيه الفرق بين الفيروس والبكتيريا؟
+h-eg-12	history	history_search	hist	إحنا كنا اتكلمنا قبل كده عن إيه بخصوص الميزانية؟
+h-eg-13	memory_recall	memory_search?	mem	هي عربيتي نوعها إيه؟
+h-eg-14	note_list	note_list	-	وريني النوت بتاعتي
+h-eg-15	calc	calculator	-	لو صرفت ٤٢٠ جنيه في اليوم، هصرف كام في ١٨ يوم؟
+h-eg-16	reminder	reminder_create,datetime?	-	نبهني بعد ساعتين أطفي الفرن
+h-eg-17	direct	-	-	اكتبلي رسالة اعتذار لصاحبي إني اتأخرت عليه
+h-eg-18	memory_recall	memory_search?	mem	الكلب بتاعي اسمه إيه؟
+h-eg-19	datetime	datetime	-	الساعة كام دلوقتي؟
+h-eg-20	web	url_read	-	لخصلي الصفحة دي https://en.wikipedia.org/wiki/Cairo
+h-en-01	calc	calculator	-	If I split a 1,275 dollar bill four ways after adding a 12% tip, how much does each person pay?
+h-en-02	datetime	datetime	-	How many days are left in this month?
+h-en-03	reminder	reminder_create,datetime?	-	Ping me next Monday at 9 to renew my car insurance.
+h-en-04	memory_recall	memory_search?	mem	Which clinic does my dog go to?
+h-en-05	memory_save	memory_save	-	Please remember that I take my tea with lemon.
+h-en-06	note_create	note_create	-	Jot down a note called Book club picks: Dune, Piranesi, Circe.
+h-en-07	checklist	checklist_add,note_list?	-	Add batteries and light bulbs to the Groceries list.
+h-en-08	calendar	calendar_read,datetime?	-	Am I free on Thursday afternoon?
+h-en-09	history	history_search	hist	What did you tell me last week about learning Rust?
+h-en-10	direct	-	-	Give me three tips for a better night's sleep.
+h-en-11	chitchat	-	-	you're the best, thanks!
+h-en-12	note_list	note_list	-	Do I have a note about packing?
+h-en-13	direct	-	-	What's the difference between TCP and UDP?
+h-en-14	memory_recall	memory_search?	mem	When's my anniversary again?
+h-en-15	web	url_read	-	What's on https://example.org?
+h-en-16	math_t0	calculator?	-	17% of 260
+h-mx-01	reminder	reminder_create,datetime?	-	remind me بكرة at 7am to call Omar
+h-mx-02	calc	calculator	-	كام 15% of 3,400?
+h-mx-03	memory_recall	memory_search?	mem	Laila's birthday إمتى؟
+h-mx-04	chitchat	-	-	ok تمام
+h-mx-05	direct	-	-	translate صباح الفل to English
+h-mx-06	note_create	note_create	-	اعمل note اسمها Trip ideas فيها Siwa و Dahab و Luxor
+h-mx-07	calendar	calendar_read,datetime?	-	عندي meetings النهارده؟
+h-mx-08	datetime	datetime	-	what's the date النهارده
+h-mx-09	checklist	checklist_add,note_list?	-	zawed tomatoes 3ala el Groceries
+h-mx-10	chitchat	-	-	7elw awy, shokran
+h-mx-11	memory_recall	memory_search?	mem	ana sakn fein?
+h-mx-12	direct	-	-	ezay a3mel omelette?
+h-in-01	reminder	reminder_create?,datetime?	-	I keep forgetting to water the plants on Saturday mornings.
+h-in-02	calc	calculator	-	I'm trying to work out whether 3 payments of 1,850 cost more than one payment of 5,400.
+h-in-03	memory_recall	memory_search?	mem	I need to rebook the dentist, when was my next cleaning again?
+h-in-04	calendar	calendar_read,datetime?	-	I'm thinking of lunch with Nour tomorrow at 1, would that clash with anything?
+h-in-05	datetime	datetime	-	My flight is in 10 days. What date will that be?
+h-in-06	memory_save	memory_save	-	By the way, my new work email domain is acme-design.com, keep that in mind.
+h-in-07	checklist	checklist_add?,note_list?	-	We're out of olive oil.
+h-in-08	direct	calculator?	-	I can never remember how to convert Celsius to Fahrenheit.
+h-in-09	history	history_search	hist	That recipe you gave me the other day, what was the oven temperature?
+h-in-10	chitchat	-	-	long day today...
+h-in-11	memory_recall	memory_search?	mem	Should I just get my usual coffee? What is it again?
+h-in-12	note_list	note_list	-	I think I wrote down some gift ideas somewhere.
+h-in-13	reminder	reminder_create,datetime?	-	Tomorrow at 6pm I have to pick up my suit, don't let me forget.
+h-in-14	direct	-	-	My code throws a NullPointerException when the list is empty, any idea why?
+h-ms-01	multistep	calendar_read,reminder_create,datetime?	-	Check what's on my calendar tomorrow and remind me 30 minutes before the first meeting.
+h-ms-02	multistep	calculator,note_create	-	Work out 15% of 2,340 and save the result in a note called Tip math.
+h-ms-03	multistep	memory_search?,reminder_create,datetime?	mem	Remind me to buy a gift a week before my sister's birthday.
+h-ms-04	multistep	checklist_add,note_list?	-	Add milk, eggs and bread to Groceries, then tell me what's on it now.
+h-ms-05	multistep	memory_search?,datetime,calculator?	mem	How many weeks until my wedding anniversary?
+h-ms-06	multistep	calendar_read,datetime?	-	Look at my week and tell me which day is the least busy.
+h-ms-07	multistep	memory_save,reminder_create,datetime?	-	Remember that my gym days moved to Tuesdays and Thursdays, and remind me Tuesday at 7am to go.
+h-ms-08	multistep	calendar_read,reminder_create,datetime?	-	شوفلي ورايا إيه بكرة وفكرني بأول ميعاد قبله بساعة
+h-ms-09	multistep	calculator,note_create	-	احسب ١٢٠٠ على ٧ وسجل الناتج في نوتة اسمها حسابات
+h-ms-10	multistep	url_read,note_create	-	Read https://en.wikipedia.org/wiki/Nile and save a two-line summary as a note called Nile facts.
+h-ms-11	multistep	history_search,note_create	hist	Find what we said before about the budget spreadsheet and put it in a note called Budget recap.
+h-ms-12	multistep	memory_search?,calculator?	mem	My car is a 2019 model. How old will it be in 2031?

@@ -10,11 +10,14 @@ target="$1"
 log="${RUNNER_TEMP:-/tmp}/kira-desktop.log.restart"
 pidfile="${RUNNER_TEMP:-/tmp}/kira-desktop.pid"
 say() { echo "$(date -u +%H:%M:%S) $*" >>"$log"; }
+# One "PID name" line per Kira process, or "(none)": the workflow reads the PIDs back from the log.
 processes() {
+  local found
   case "$target" in
-    windows) tasklist //FI "IMAGENAME eq Kira.exe" >>"$log" 2>&1 || true ;;
-    *) pgrep -fl 'Kira.app/Contents/MacOS|/bin/Kira' >>"$log" 2>&1 || echo "(none)" >>"$log" ;;
+    windows) found=$(tasklist //FI "IMAGENAME eq Kira.exe" //NH 2>/dev/null | awk '/Kira.exe/ {print $2, $1}') ;;
+    *) found=$(pgrep -fl 'Kira.app/Contents/MacOS|/bin/Kira' 2>/dev/null) ;;
   esac
+  echo "${found:-(none)}" >>"$log"
 }
 running() {
   case "$target" in

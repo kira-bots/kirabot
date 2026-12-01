@@ -108,6 +108,8 @@ data class T3ThreadDto(
     val items: List<T3ThreadItem> = emptyList(),
     val clientRequestId: String? = null,
     val runStatus: String? = null,
+    /** Status of each recent run by run id, from `t3_thread_read`'s `recentRuns`. */
+    val runStatuses: Map<String, String> = emptyMap(),
 )
 
 data class T3PendingRequestDto(
@@ -600,10 +602,12 @@ class T3Summarizer(
  * T3 control effect executor and `outcome_unknown` reconciler (T-R1-T3-05, AT-T3-04/05).
  * Enforces `T3-Mode-Limit`, passes `effect.clientRequestId` for target-side dedupe, and reconciles
  * crashed dispatches by inspecting the target thread's items for `clientRequestId`.
+ * With a [monitor], a thread Kira launches or writes to is watched, so its milestones reach the Inbox.
  */
 class T3EffectAdapter(
     private val machines: MachineService,
     private val transport: T3TransportPort,
+    private val monitor: T3Monitor? = null,
 ) : EffectExecutor, Reconciler {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -631,8 +635,12 @@ class T3EffectAdapter(
                     is Outcome.Failure -> return DispatchResult.Failed(parsed.error.detail ?: "invalid model selection")
                     is Outcome.Success -> parsed.value
                 }
+                monitor?.primeCursor(machineId)
                 when (val res = transport.launchThread(target, projectId, title, message, runtimeMode, reqId, selection)) {
-                    is Outcome.Success -> DispatchResult.Succeeded("thread:${res.value.threadId}")
+                    is Outcome.Success -> {
+                        monitor?.watch(machineId, res.value.threadId, effect.spaceId)
+                        DispatchResult.Succeeded("thread:${res.value.threadId}")
+                    }
                     is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
@@ -645,8 +653,12 @@ class T3EffectAdapter(
                 val message = args["message"]?.jsonPrimitive?.contentOrNull
                     ?: return DispatchResult.Failed("missing message")
                 val mode = args["mode"]?.jsonPrimitive?.contentOrNull ?: "auto"
+                monitor?.primeCursor(machineId)
                 when (val res = transport.sendMessage(target, threadId, message, mode, reqId)) {
-                    is Outcome.Success -> DispatchResult.Succeeded("run:${res.value}")
+                    is Outcome.Success -> {
+                        monitor?.watch(machineId, threadId, effect.spaceId)
+                        DispatchResult.Succeeded("run:${res.value}")
+                    }
                     is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
@@ -710,7 +722,7 @@ class T3EffectAdapter(
                 when (val thread = transport.readThread(target, threadId)) {
                     is Outcome.Success -> {
                         // Only treat interrupt as succeeded if T3 explicitly reports interrupted/cancelled (Issue #15).
-                        val status = (thread.value.runStatus ?: thread.value.status).lowercase()
+                        val status = (thread.value.runStatuses[runId] ?: thread.value.runStatus ?: thread.value.status).lowercase()
                         if (thread.value.activeRunId != runId && status in setOf("interrupted", "cancelled")) {
                             ReconcileResult.SUCCEEDED
                         } else {
@@ -787,6 +799,17 @@ class T3Monitor(
     fun unwatch(machineId: String, threadId: String) {
         store.t3.removeWatch(machineId, threadId)
     }
+
+    /**
+     * T3 starts a machine's milestone stream from "now" when Kira has no cursor yet, so a run that settles before
+     * Kira's first poll would never reach the Inbox. Kira takes its first cursor before it launches or sends.
+     */
+    suspend fun primeCursor(machineId: String) {
+        if (store.t3.getMachine(machineId)?.event_cursor == null) projection.pollOnce(machineId)
+    }
+
+    /** True when some thread is watched, so the app only polls T3 while there is something to report. */
+    fun hasWatches(): Boolean = store.t3.listWatches().isNotEmpty()
 
     /** Polls all watched machines and posts deduplicated inbox items (high priority for `needs_input`). */
     suspend fun pollWatchedMachines(): Int {

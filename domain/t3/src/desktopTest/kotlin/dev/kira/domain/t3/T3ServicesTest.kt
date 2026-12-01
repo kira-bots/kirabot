@@ -84,6 +84,8 @@ class T3ServicesTest {
                                 T3ThreadItem(2, "assistant", "Compile check passed"),
                                 T3ThreadItem(3, "user", "Now run tests", clientRequestId = sentClientIds.lastOrNull()),
                             ),
+                            runStatus = "running",
+                            runStatuses = mapOf("run-9" to "running", "run-8" to "interrupted"),
                         ),
                     )
                 override suspend fun pollEvents(target: T3MachineTarget, cursor: String?) =
@@ -202,6 +204,27 @@ class T3ServicesTest {
             ).value
             assertEquals(ReconcileResult.UNKNOWN, adapter.reconcile(launchProp.effect))
 
+            // An interrupt reconciles against the run it named, not whichever run is newest: run-8 was interrupted
+            // while run-9 (the active run) is still running.
+            suspend fun interruptOf(runId: String) = assertIs<Outcome.Success<Proposal>>(
+                broker.propose(
+                    EffectRequest(
+                        spaceId = spaceId,
+                        runId = null,
+                        kind = T3EffectAdapter.KIND_INTERRUPT,
+                        tool = "t3_interrupt",
+                        target = "${machine.id}/t1",
+                        args = buildJsonObject {
+                            put("machine_id", machine.id)
+                            put("thread_id", "t1")
+                            put("run_id", runId)
+                        },
+                    ),
+                ),
+            ).value.effect
+            assertEquals(ReconcileResult.SUCCEEDED, adapter.reconcile(interruptOf("run-8")))
+            assertEquals(ReconcileResult.UNKNOWN, adapter.reconcile(interruptOf("run-9")), "the active run is still running")
+
             // T3's own refusal code proves nothing ran, so the launch is FAILED, never OUTCOME_UNKNOWN (#60).
             // A transport error after send still leaves it unknown.
             suspend fun launch(title: String, extra: Map<String, String> = emptyMap()): dev.kira.core.model.Effect {
@@ -273,6 +296,17 @@ class T3ServicesTest {
                     },
                 ),
             )
+
+            // With the monitor, a thread Kira launches is watched so its milestones reach the Inbox. A machine with no
+            // milestone cursor gets one before the launch: T3 starts a cursorless poll from "now", so a run that settled
+            // before Kira's first poll would otherwise be missed.
+            val watching = T3EffectAdapter(machines, transport, monitor)
+            store.t3.updateCursor(machine.id, null)
+            val watched = launch("Watched launch")
+            assertEquals(EffectState.SUCCEEDED, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(watched.id, watching)).value.state)
+            assertEquals("cur-2", store.t3.getMachine(machine.id)?.event_cursor, "the cursor is taken before the launch")
+            assertTrue(monitor.hasWatches())
+            assertTrue(store.t3.listWatches().any { it.thread_id == "t2" && it.space_id == spaceId.value }, "the launched thread is watched in its space")
 
             // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
             machines.removeMachine(machine.id)

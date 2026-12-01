@@ -493,15 +493,15 @@ jobs:
           cat "$log"
           grep -q 'started again' "$log"
           if grep -qE 'start failed|would not stop' "$log"; then echo "::error::the restart helper reported a failure"; exit 1; fi
-          # The Kira running now is not the one the restart stopped.
-          case "${{ matrix.target }}" in
-            windows) now=$(tasklist //FI "IMAGENAME eq Kira.exe" //NH | awk '/Kira.exe/ {print $2}') ;;
-            *) now=$(pgrep -f 'Kira.app/Contents/MacOS|/bin/Kira' || true) ;;
-          esac
-          echo "Kira processes at the end: ${now:-none}"
-          test -n "$now"
-          before=$(sed -n '/restart requested/,/stopped/p' "$log" | grep -oE '(^| )[0-9]{2,7}( |$)' | tr -d ' ' | sort -u)
-          for pid in $now; do
+          # The Kira the helper started is not the one it stopped. Both PID lists come from the helper's log: on
+          # Linux the harness tears down its X display when the flow ends, which takes Kira with it, so a live
+          # process list here would say nothing about the restart.
+          before=$(sed -n '/restart requested/,/stopped/p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
+          after=$(sed -n '/started again/,$p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
+          echo "Kira before the restart: ${before:-none}; after: ${after:-none}"
+          test -n "$before"
+          test -n "$after"
+          for pid in $after; do
             if grep -qx "$pid" <<<"$before"; then echo "::error::Kira pid $pid was running before the restart"; exit 1; fi
           done
       - name: Check the chat request reached the fixture model once

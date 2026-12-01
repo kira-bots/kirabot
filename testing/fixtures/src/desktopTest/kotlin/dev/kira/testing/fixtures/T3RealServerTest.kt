@@ -112,8 +112,10 @@ class T3RealServerTest {
         }
 
         try {
+            // The agent run (section 3b) waits on a real model, an interrupt and the Inbox, so it gets longer.
+            val timeoutMs = if (System.getenv("KIRA_T3_AGENT_MODEL").isNullOrBlank()) 240_000L else 1_200_000L
             runBlocking {
-                withTimeout(240_000) {
+                withTimeout(timeoutMs) {
                     val mcp = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.T3)
                     val transport = T3McpTransport(mcp)
                     val oauth = McpOAuthClient(broker, purpose = EgressPurpose.T3)
@@ -241,13 +243,22 @@ class T3RealServerTest {
                     if (agentModel.isNotEmpty()) {
                         val target = machines.targetFor(machineId)!!
                         val instance = agentModel.substringBefore('/')
-                        val model = agentModel.substringAfter('/')
+                        val requested = agentModel.substringAfter('/')
+                        // The app's wiring: the adapter takes the milestone cursor before a launch and watches the thread.
                         val monitor = T3Monitor(store, projection)
+                        val agentAdapter = T3EffectAdapter(machines, transport, monitor)
                         val listed = (catalog as? Outcome.Success)?.value?.providers?.firstOrNull { it.providerInstanceId == instance }
+                        val listedIds = listed?.models?.map { it.id }.orEmpty()
+                        // T3 lists at most 8 models per provider and refuses one it did not list (model_unavailable), so
+                        // when the requested model is not among them the run uses a listed OpenAI model (the job's key).
+                        val model = requested.takeIf { it in listedIds }
+                            ?: listedIds.firstOrNull { it.startsWith("openai/gpt-4o") }
+                            ?: listedIds.firstOrNull { it.startsWith("openai/") }
+                            ?: requested
                         check(
-                            "agent: the catalog lists the agent provider and model",
-                            listed != null && listed.models.any { it.id == model },
-                            "instance=$instance (${listed?.driverKind}), models=${listed?.models?.take(12)?.map { it.id }}",
+                            "agent: the catalog lists the agent provider and the model the run uses",
+                            listed != null && model in listedIds,
+                            "instance=$instance (${listed?.driverKind}), requested=$requested, using=$model, models=$listedIds",
                         )
                         suspend fun threads() = (transport.listThreads(target) as? Outcome.Success)?.value.orEmpty()
                         suspend fun waitSettled(threadId: String, seconds: Int): String {
@@ -255,10 +266,11 @@ class T3RealServerTest {
                             var last = "unknown"
                             while (System.currentTimeMillis() < deadline) {
                                 val waited = transport.waitThread(target, threadId, null, 15_000)
-                                val read = transport.readThread(target, threadId)
-                                last = ((read as? Outcome.Success)?.value?.let { it.runStatus ?: it.status } ?: waited.toString()).lowercase()
-                                if ((waited as? Outcome.Success)?.value?.completed == true) return last
-                                if (last in setOf("completed", "failed", "interrupted", "cancelled", "error", "idle")) return last
+                                val read = (transport.readThread(target, threadId) as? Outcome.Success)?.value
+                                // The latest run's own status; a thread with no run yet only has the thread status.
+                                last = (read?.let { it.runStatus ?: it.status } ?: waited.toString()).lowercase()
+                                if (last in setOf("completed", "failed", "interrupted", "cancelled", "rolled_back")) return last
+                                if (read != null && read.runStatus == null && last == "idle" && read.items.isNotEmpty()) return last
                             }
                             return "timed out ($last)"
                         }
@@ -274,7 +286,7 @@ class T3RealServerTest {
 
                         // The user denies the launch on Kira's approval sheet: nothing reaches T3.
                         val beforeDeny = threads().map { it.threadId }
-                        val denied = launchEffect(effects, adapter, spaceId, machineId, projectId, "Kira CI denied", "approval-required", instance, model, deny = true)
+                        val denied = launchEffect(effects, agentAdapter, spaceId, machineId, projectId, "Kira CI denied", "approval-required", instance, model, deny = true)
                         val afterDeny = threads().map { it.threadId }
                         check(
                             "agent: a launch the user denies never reaches T3",
@@ -282,7 +294,7 @@ class T3RealServerTest {
                             "effect=${denied.first}, receipt=${denied.second}, threads ${beforeDeny.size} -> ${afterDeny.size}",
                         )
                         // A runtime mode above the pairing's limit is refused by Kira before any call.
-                        val overLimit = launchEffect(effects, adapter, spaceId, machineId, projectId, "Kira CI full access", "full-access", instance, model)
+                        val overLimit = launchEffect(effects, agentAdapter, spaceId, machineId, projectId, "Kira CI full access", "full-access", instance, model)
                         check(
                             "agent: a runtime mode above the machine's limit is refused",
                             overLimit.first == EffectState.FAILED && threads().size == afterDeny.size,
@@ -291,20 +303,19 @@ class T3RealServerTest {
 
                         // A launch on the chosen model runs to completion; the reply arrives and the Inbox says so.
                         val run = launchEffect(
-                            effects, adapter, spaceId, machineId, projectId, "Kira CI agent run", "approval-required", instance, model,
+                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI agent run", "approval-required", instance, model,
                             message = "Reply with exactly the word ready and nothing else. Do not use any tools.",
                         )
                         val runThread = run.second?.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")
                         check("agent: the launch with a model selection succeeds", run.first == EffectState.SUCCEEDED && runThread != null, "effect=${run.first}, receipt=${run.second}")
                         if (runThread != null) {
-                            monitor.watch(machineId, runThread, spaceId)
                             val started = System.currentTimeMillis()
                             val status = waitSettled(runThread, 240)
                             val items = (transport.readThread(target, runThread) as? Outcome.Success)?.value?.items.orEmpty()
-                            val reply = items.lastOrNull { it.role != "user" }?.text.orEmpty()
+                            val reply = items.lastOrNull { it.role == "assistant" }?.text.orEmpty()
                             check(
                                 "agent: the run completes with the agent's reply",
-                                "ready" in reply.lowercase() && !status.startsWith("timed out") && status !in setOf("failed", "error"),
+                                status == "completed" && "ready" in reply.lowercase(),
                                 "status=$status after ${(System.currentTimeMillis() - started) / 1000} s, reply=${reply.take(120)}, items=${items.size}",
                             )
                             val inbox = inboxAfterPolling(runThread, 60) { "completed" in it.lowercase() }
@@ -313,7 +324,7 @@ class T3RealServerTest {
 
                         // An unknown model: T3 refuses the launch or the run fails; either way Kira's record matches.
                         val beforeBad = threads().map { it.threadId }.toSet()
-                        val bad = launchEffect(effects, adapter, spaceId, machineId, projectId, "Kira CI bad model", "approval-required", instance, "kira-no-such-model")
+                        val bad = launchEffect(effects, agentAdapter, spaceId, machineId, projectId, "Kira CI bad model", "approval-required", instance, "kira-no-such-model")
                         val badThread = bad.second?.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")
                         if (badThread == null) {
                             check(
@@ -322,7 +333,6 @@ class T3RealServerTest {
                                 "effect=${bad.first}, receipt=${bad.second}",
                             )
                         } else {
-                            monitor.watch(machineId, badThread, spaceId)
                             val status = waitSettled(badThread, 120)
                             val inbox = inboxAfterPolling(badThread, 60) { "failed" in it.lowercase() }
                             check("agent: a run on an unknown model fails and the Inbox says so", inbox != null, "status=$status, inbox=$inbox")
@@ -330,13 +340,12 @@ class T3RealServerTest {
 
                         // A command needs the owner's permission: the Inbox flags it, and Kira cancels the run.
                         val slow = launchEffect(
-                            effects, adapter, spaceId, machineId, projectId, "Kira CI cancel", "approval-required", instance, model,
+                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI cancel", "approval-required", instance, model,
                             message = "Use your shell tool to run the command `sleep 150`, then reply with the word done.",
                         )
                         val slowThread = slow.second?.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")
                         check("agent: the long run starts", slow.first == EffectState.SUCCEEDED && slowThread != null, "effect=${slow.first}, receipt=${slow.second}")
                         if (slowThread != null) {
-                            monitor.watch(machineId, slowThread, spaceId)
                             val needsInput = inboxAfterPolling(slowThread, 90) { "input" in it.lowercase() }
                             note("agent: permission request", needsInput?.let { "Inbox: $it" } ?: "no needs-input milestone within 90 s (the agent may have run the command without asking)")
                             val pending = (transport.listPendingRequests(target, slowThread) as? Outcome.Success)?.value.orEmpty()
@@ -345,7 +354,7 @@ class T3RealServerTest {
                             val stop = if (runId == null) {
                                 null to "no active run"
                             } else {
-                                controlEffect(effects, adapter, spaceId, T3EffectAdapter.KIND_INTERRUPT, "t3_interrupt", "$machineId/$slowThread") {
+                                controlEffect(effects, agentAdapter, spaceId, T3EffectAdapter.KIND_INTERRUPT, "t3_interrupt", "$machineId/$slowThread") {
                                     put("machine_id", machineId)
                                     put("thread_id", slowThread)
                                     put("run_id", runId)
@@ -355,13 +364,13 @@ class T3RealServerTest {
                             val after = waitSettled(slowThread, 60)
                             check(
                                 "agent: Kira's interrupt stops the run",
-                                stop.first == EffectState.SUCCEEDED && after in setOf("interrupted", "cancelled", "idle", "completed"),
+                                stop.first == EffectState.SUCCEEDED && after in setOf("interrupted", "cancelled"),
                                 "run=$runId, effect=${stop.first}, receipt=${stop.second}, status after=$after",
                             )
                             val items = (transport.readThread(target, slowThread) as? Outcome.Success)?.value?.items.orEmpty()
                             check(
                                 "agent: the interrupted run never reported done",
-                                items.none { it.role != "user" && it.text.trim().lowercase().endsWith("done") },
+                                items.none { it.role == "assistant" && it.text.trim().lowercase().endsWith("done") },
                                 "last=${items.lastOrNull()?.text?.take(120)}",
                             )
                         }

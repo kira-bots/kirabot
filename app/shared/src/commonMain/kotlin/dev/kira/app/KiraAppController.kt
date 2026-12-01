@@ -99,6 +99,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -152,6 +153,9 @@ data class KiraUiSnapshot(
 
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
 private const val LOCK_TIMEOUT_MILLIS = 60_000L
+
+/** How often the app asks T3 for milestones of the threads it watches. */
+private const val T3_POLL_MILLIS = 20_000L
 
 /** Voice messages are captured as 16 kHz mono PCM, enough for speech and accepted by every transcription path. */
 private const val VOICE_SAMPLE_RATE = 16_000
@@ -358,7 +362,29 @@ class KiraAppController(
             }
         }
         observeLock(lock)
+        watchT3Milestones(rt)
         return rt
+    }
+
+    /**
+     * Polls T3 for the milestones of the threads Kira launched or wrote to, while the app runs, so a finished,
+     * failed or waiting agent run reaches the Inbox (T-R1-T3-06). It runs on [Dispatchers.Default] so its wait is
+     * wall-clock time even under a test scheduler. A failed poll is logged and tried again on the next tick.
+     */
+    private fun watchT3Milestones(rt: KiraRuntime) {
+        scope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(T3_POLL_MILLIS)
+                if (!rt.t3Monitor.hasWatches()) continue
+                try {
+                    if (rt.t3Monitor.pollWatchedMachines() > 0) refreshAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    rt.logs.log(LogLevel.WARN, "t3", "milestone poll failed: ${e::class.simpleName}")
+                }
+            }
+        }
     }
 
     /**

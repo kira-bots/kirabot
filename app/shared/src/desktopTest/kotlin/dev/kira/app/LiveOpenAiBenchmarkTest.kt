@@ -3,6 +3,8 @@ package dev.kira.app
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.db.Usage_record
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.orchestrator.RouteTier
+import dev.kira.domain.orchestrator.TurnRoute
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import kotlinx.coroutines.CoroutineScope
@@ -25,8 +27,10 @@ import kotlin.test.fail
 /**
  * Live 20-turn conversation through the real app against OpenAI (AT-TOK-01/02/05, workload W1 of the memory
  * plan). It measures what a user waits for and what the conversation costs: time to the first visible reply text
- * (planner included), turn time, tokens per call from the usage ledger, prompt-cache hits, background calls
- * (planner, memory extraction) and cost from the signed catalog prices.
+ * (planner included), turn time, how each turn was routed (T0 only or T1, and T1's wall time), tokens per call
+ * from the usage ledger, prompt-cache hits, background calls (planner, memory extraction) and cost from the signed
+ * catalog prices. After memory extraction it asks a new chat questions that need the extracted memories, and one
+ * about a fact never stated, to measure retrieval quality and whether Kira admits what it does not know.
  *
  * It runs only when `KIRA_LIVE_OPENAI_KEY` is set and `KIRA_LIVE_BENCH=1`, which only the dispatch-only
  * `live-openai.yml` (suite `openai-bench`) does. Times come from a GitHub runner and include network distance to
@@ -34,7 +38,19 @@ import kotlin.test.fail
  * until measurements like this one settle them.
  */
 class LiveOpenAiBenchmarkTest {
-    private data class Turn(val index: Int, val firstTextMillis: Long, val totalMillis: Long, val startedAt: Long, val endedAt: Long)
+    private data class Turn(
+        val index: Int,
+        val firstTextMillis: Long,
+        val totalMillis: Long,
+        val startedAt: Long,
+        val endedAt: Long,
+        val routes: List<TurnRoute> = emptyList(),
+    )
+
+    /** A question for a new chat: [expect] words show the memory was used; null means the fact was never stated. */
+    private data class Probe(val question: String, val expect: List<String>?)
+
+    private data class ProbeResult(val probe: Probe, val turn: Turn, val reply: String, val passed: Boolean)
 
     @Test fun twentyTurnConversation() {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
@@ -47,6 +63,7 @@ class LiveOpenAiBenchmarkTest {
         val turns = mutableListOf<Turn>()
         var rows = emptyList<Usage_record>()
         val memoryLines = mutableListOf<String>()
+        val probeResults = mutableListOf<ProbeResult>()
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
@@ -59,8 +76,11 @@ class LiveOpenAiBenchmarkTest {
                     }
                     val benchStart = System.currentTimeMillis()
                     var failedInARow = 0
-                    for ((i, prompt) in PROMPTS.withIndex()) {
+                    // Sends one message in the active chat and measures it, routing included. The reply is null
+                    // when none completed.
+                    suspend fun measure(index: Int, prompt: String): Pair<Turn, String?> {
                         val repliesBefore = controller.ui.value.chat.messages.count { !it.isUser }
+                        val routesBefore = rt.turnRouter.recentRoutes().size
                         val started = System.currentTimeMillis()
                         val t0 = System.nanoTime()
                         controller.sendMessageAsync(prompt)
@@ -77,9 +97,18 @@ class LiveOpenAiBenchmarkTest {
                             }
                         }
                         val total = (System.nanoTime() - t0) / 1_000_000
-                        val reply = done?.chat?.messages?.lastOrNull { !it.isUser }
-                        turns += Turn(i + 1, firstText ?: -1, total, started, System.currentTimeMillis())
-                        if (firstText == null || reply == null || reply.text.isBlank() || done.chat.issue != null) {
+                        val reply = done?.chat?.messages?.lastOrNull { !it.isUser }?.text
+                        val turn = Turn(index, firstText ?: -1, total, started, System.currentTimeMillis(), rt.turnRouter.recentRoutes().drop(routesBefore))
+                        val complete = firstText != null && !reply.isNullOrBlank() && done != null && done.chat.issue == null
+                        return turn to reply.takeIf { complete }
+                    }
+
+                    for ((i, prompt) in PROMPTS.withIndex()) {
+                        val (turn, reply) = measure(i + 1, prompt)
+                        turns += turn
+                        val total = turn.totalMillis
+                        val firstText = turn.firstTextMillis.takeIf { it >= 0 }
+                        if (reply == null) {
                             val now = controller.ui.value.chat
                             val last = now.messages.lastOrNull { !it.isUser }
                             // What the store and the egress log saw (statuses and origins only; never bodies or keys).
@@ -112,6 +141,20 @@ class LiveOpenAiBenchmarkTest {
                     (rt.memoryService.listActive(space) + rt.memoryService.listPendingConfirmation(space)).forEach {
                         memoryLines += "${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})"
                     }
+
+                    // Retrieval quality: a new chat has no history, so only stored memories can answer these.
+                    val chatBefore = controller.ui.value.chat.activeChatId
+                    controller.createNewChat()
+                    withTimeoutOrNull(10_000) { controller.ui.first { it.chat.activeChatId != null && it.chat.activeChatId != chatBefore } }
+                    for ((i, probe) in PROBES.withIndex()) {
+                        val (turn, reply) = measure(i + 1, probe.question)
+                        val text = reply.orEmpty()
+                        val passed = reply != null && when (val expect = probe.expect) {
+                            null -> ABSTAINS.containsMatchIn(text)
+                            else -> expect.any { it in text.lowercase() }
+                        }
+                        probeResults += ProbeResult(probe, turn, text, passed)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 failures += "the benchmark ran out of time after ${turns.size} turn(s)"
@@ -123,6 +166,7 @@ class LiveOpenAiBenchmarkTest {
         if (turns.isNotEmpty()) report.appendResults(turns, rows, turns.last().endedAt, failures)
         report.append("\n### Automatic memory\n\n- Memories saved or awaiting confirmation: ${memoryLines.size}\n")
         memoryLines.forEach { report.append("  - $it\n") }
+        report.appendProbes(probeResults)
         report.append(if (failures.isEmpty()) "\n**Result: all ${PROMPTS.size} turns answered and recorded.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report.toString()) }
         println(report)
@@ -148,12 +192,13 @@ class LiveOpenAiBenchmarkTest {
         append("| Measure | p50 | p95 | max |\n| --- | --- | --- | --- |\n")
         append(row("First reply text visible, planner included (ms)", turns.map { it.firstTextMillis }.filter { it >= 0 }))
         append(row("Whole turn (ms)", turns.map { it.totalMillis }))
+        appendRouting(turns)
 
         append("\n### Tokens per reply call (usage ledger)\n\n")
-        append("| Turn | Input | Cached | Uncached | Output | First text (ms) | Turn (ms) |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+        append("| Turn | Route | Planner (ms) | Input | Cached | Uncached | Output | First text (ms) | Turn (ms) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
         turns.forEach { turn ->
             val r = replies.getOrNull(turn.index - 1)
-            append("| ${turn.index} | ${r?.tokens_in} | ${r?.tokens_cached} | ${r?.let { it.tokens_in - it.tokens_cached }} | ${r?.tokens_out} | ${turn.firstTextMillis} | ${turn.totalMillis} |\n")
+            append("| ${turn.index} | ${routeLabel(turn)} | ${plannerMillis(turn) ?: "-"} | ${r?.tokens_in} | ${r?.tokens_cached} | ${r?.let { it.tokens_in - it.tokens_cached }} | ${r?.tokens_out} | ${turn.firstTextMillis} | ${turn.totalMillis} |\n")
         }
 
         val inputs = replies.map { it.tokens_in }
@@ -178,6 +223,44 @@ class LiveOpenAiBenchmarkTest {
         append("- Price version: ${all.map { it.price_version }.distinct().joinToString()}\n")
     }
 
+    /** Turns by routing tier, and T1's wall time on the turns that called it. */
+    private fun StringBuilder.appendRouting(turns: List<Turn>) {
+        val planned = turns.mapNotNull { plannerMillis(it) }
+        append("\n### Routing (T0 and the T1 planner)\n\n")
+        RouteTier.entries.forEach { tier ->
+            append("- ${tier.name}: ${turns.count { t -> t.routes.firstOrNull()?.tier == tier }} turn(s)\n")
+        }
+        val reasons = turns.mapNotNull { it.routes.firstOrNull()?.fallbackReason }.groupingBy { it }.eachCount()
+        if (reasons.isNotEmpty()) append("- Planner fallbacks: ${reasons.entries.joinToString { "${it.key} ${it.value}" }}\n")
+        append("\n| Measure | p50 | p95 | max |\n| --- | --- | --- | --- |\n")
+        append(row("T1 planner wall time, turns that called it (ms)", planned))
+        append(row("First reply text, turns without T1 (ms)", turns.filter { plannerMillis(it) == null }.map { it.firstTextMillis }.filter { it >= 0 }))
+        append(row("First reply text, turns with T1 (ms)", turns.filter { plannerMillis(it) != null }.map { it.firstTextMillis }.filter { it >= 0 }))
+    }
+
+    private fun StringBuilder.appendProbes(results: List<ProbeResult>) {
+        append("\n### Retrieval quality (new chat, no history)\n\n")
+        if (results.isEmpty()) {
+            append("- Not run.\n")
+            return
+        }
+        append("| Question | Expected | Route | Planner (ms) | First text (ms) | Result | Reply |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+        results.forEach { r ->
+            val expected = r.probe.expect?.joinToString(" or ") ?: "admits it does not know"
+            val reply = r.reply.replace('\n', ' ').replace("|", "/").take(140)
+            append("| ${r.probe.question} | $expected | ${routeLabel(r.turn)} | ${plannerMillis(r.turn) ?: "-"} | ${r.turn.firstTextMillis} | ${if (r.passed) "pass" else "FAIL"} | $reply |\n")
+        }
+        val recall = results.filter { it.probe.expect != null }
+        val abstain = results.filter { it.probe.expect == null }
+        append("\n- Recall from memory: ${recall.count { it.passed }}/${recall.size}\n")
+        append("- Admits an unknown fact: ${abstain.count { it.passed }}/${abstain.size}\n")
+    }
+
+    private fun routeLabel(turn: Turn): String =
+        turn.routes.firstOrNull()?.let { r -> r.tier.name + (r.fallbackReason?.let { " ($it)" } ?: "") } ?: "-"
+
+    private fun plannerMillis(turn: Turn): Long? = turn.routes.firstOrNull()?.plannerMillis
+
     private fun row(label: String, values: List<Long>) =
         "| $label | ${median(values)} | ${percentile(values, 95)} | ${values.maxOrNull()} |\n"
 
@@ -193,6 +276,21 @@ class LiveOpenAiBenchmarkTest {
     private fun yes(met: Boolean) = if (met) "yes" else "no"
 
     private companion object {
+        /** Questions only the memories extracted from [PROMPTS] can answer, and one about a fact never stated. */
+        val PROBES = listOf(
+            Probe("Remind me, which city am I planning to visit in March?", listOf("lisbon", "lisboa")),
+            Probe("Do I follow any particular diet?", listOf("vegetarian")),
+            Probe("Does my partner have any food allergy I should keep in mind?", listOf("nut")),
+            Probe("What is my sister's name?", null),
+        )
+
+        /** Phrases that admit a fact is unknown instead of inventing one. */
+        val ABSTAINS = Regex(
+            "(don't|do not|didn't|did not|haven't|have not|not) (know|have|sure|aware|mention|recall|remember)|" +
+                "no (record|information|memory|memories|details)|not (been )?(told|mentioned|shared|stored|saved)|unknown",
+            RegexOption.IGNORE_CASE,
+        )
+
         /** An ordinary planning conversation (W1): follow-ups depend on earlier turns, a few state durable facts. */
         val PROMPTS = listOf(
             "Hi! I'm planning a four-day trip to Lisbon in March with my partner. Can you help me plan it?",

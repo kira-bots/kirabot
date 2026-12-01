@@ -110,6 +110,22 @@ class TurnRouterTest {
         assertEquals(listOf(text), decision.queries)
     }
 
+    @Test fun eachTurnRecordsHowItWasRoutedAndHowLongThePlannerTook() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner)
+
+        router.planFor(space, chat, "/help")
+        router.planFor(space, chat, "hi there!")
+        router.planFor(space, chat, "What did I tell you about my favourite coffee drink last time we spoke?")
+
+        val routes = router.recentRoutes()
+        assertEquals(listOf(RouteTier.SHORTCUT, RouteTier.DETERMINISTIC, RouteTier.PLANNER_FALLBACK), routes.map { it.tier })
+        assertEquals(listOf(null, null), routes.take(2).map { it.plannerMillis }, "no planner time without a planner call")
+        assertTrue((routes[2].plannerMillis ?: -1) >= 0)
+        assertEquals(PlannerFallbackReason.STREAM_FAILED, routes[2].fallbackReason)
+    }
+
     @Test fun aSpaceWithThePlannerOffUsesTheHeuristicsOnly() = withPlanner(plannerAnswer("{}")) { planner, port ->
         val router = TurnRouter(planner = planner, plannerEnabled = { false })
 

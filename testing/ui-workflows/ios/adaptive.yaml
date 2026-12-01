@@ -216,7 +216,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "اللغة"
+            "label": "اللغة"
           },
           "state": "present"
         },
@@ -368,7 +368,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Language"
+            "label": "Language"
           },
           "state": "present"
         },

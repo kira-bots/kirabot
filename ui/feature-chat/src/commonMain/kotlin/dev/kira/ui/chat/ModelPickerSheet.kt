@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
 import androidx.compose.foundation.background
@@ -5,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -579,7 +583,9 @@ private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
             )
             Text(subtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (badges.isNotEmpty() || price != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Wraps onto more lines at large text sizes. A single Row squeezed the last badge (the price) into a
+                // one-character column at iOS accessibility sizes (ios/adaptive.yaml, 2026-12-01).
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     badges.take(5).forEach { Badge(it) }
                     price?.let { Badge(it) }
                 }

@@ -313,7 +313,11 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         valueText: String,
         displayText: String,
     ) {
-        val combined = "$displayText $subject $predicate $valueText"
+        // The user's own words that support the memory are searchable too: an extracted value can drop a detail
+        // the user stated ("four days" from "a four-day trip to Lisbon in March"), and the live bench missed it.
+        val quotes = scope.db.memoryQueries.sourcesForMemory(memoryId).executeAsList()
+            .joinToString(" ") { it.quote_text }
+        val combined = "$displayText $subject $predicate $valueText $quotes"
         scope.db.memoryQueries.upsertMemorySearch(
             memory_id = memoryId,
             space_id = spaceId,

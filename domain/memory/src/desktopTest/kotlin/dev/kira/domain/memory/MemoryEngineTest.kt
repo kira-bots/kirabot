@@ -186,6 +186,13 @@ class MemoryEngineTest {
             assertTrue(retriever.retrieve(sharedSpace, question).isEmpty())
             assertEquals(listOf(personal.id), retriever.retrieve(sharedSpace, question, matchAnyTerm = true).map { it.item.id })
             assertTrue(retriever.retrieve(isolatedSpace, question, matchAnyTerm = true).isEmpty())
+            // The source quote is searchable: the extracted value kept "four-day" and dropped the month the user said.
+            val trip = MemoryExtractionProcessor(store, service).processCandidates(
+                sharedSpace,
+                listOf(UserTurnSample("m-trip", "I'm planning a four-day trip to Lisbon in March with my partner.")),
+                listOf(ExtractionCandidate("ADD", "context", "trip to lisbon", "duration", "four-day", quote = "planning a four-day trip to Lisbon in March", confidence = 0.9)),
+            ).filterIsInstance<ExtractionOutcome.Applied>().single().memory
+            assertTrue(trip.id in retriever.retrieve(sharedSpace, "Which city am I planning to visit in March?", matchAnyTerm = true).map { it.item.id })
             // A word also finds its longer forms: the live bench asked about a "diet" stored as a dietary preference.
             val diet = (service.saveExplicit(sharedSpace, MemoryType.PREFERENCE, "dietary preference", "is", "vegetarian", "I'm vegetarian, by the way.") as Outcome.Success).value
             assertEquals(listOf(diet.id), retriever.retrieve(sharedSpace, "Do I follow any particular diet?", matchAnyTerm = true).map { it.item.id })

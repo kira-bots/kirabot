@@ -87,4 +87,12 @@ tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
             excludeTestsMatching("dev.kira.app.OrchestrationOverheadTest")
         }
     }
+    if (latencyGate) {
+        // The step's log carries the measured numbers and, on failure, the whole assertion message.
+        testLogging {
+            showStandardStreams = true
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            events("passed", "failed")
+        }
+    }
 }

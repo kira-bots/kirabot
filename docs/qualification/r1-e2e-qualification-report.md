@@ -1,4 +1,4 @@
-Owner: Sol 6.2 (lead) · Date: 2026-11-30 (Africa/Cairo) · Status: In review. CI evidence only; physical hardware and owner credentials pending.
+Owner: Sol 6.2 (lead) · Date: 2026-11-30, updated 2026-12-01 (Africa/Cairo) · Status: In review. CI evidence only; physical hardware and owner credentials pending.
 
 # Kira Bot R1: end-to-end qualification report
 
@@ -15,7 +15,7 @@ This report records what the R1 app was shown to do through its real UI, driven 
   - voice on real audio hardware;
   - reminders firing with the app killed;
   - a successful T3 launch (needs an agent provider on the T3 host);
-  - the Anthropic, Gemini and OpenRouter APIs (keys not provisioned);
+  - the Anthropic and OpenRouter APIs (keys not provisioned);
   - Linux beyond the model picker (no send, no settings flows);
   - every physical-device row.
 - **Not reachable in the app yet** (R1 scope, open issues):
@@ -32,17 +32,17 @@ All work is on branch `e2e/r1-qualification`. It was merged with the redesign br
 
 | Layer | What runs | Where |
 | --- | --- | --- |
-| UI end to end | ui-test-actions **v4.4.0** (latest stable, released 2026-11-29) pinned to `fc67fd7fbd1b89953f3eccd76a2871fe3f50e157`. Earlier runs in this report used v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
+| UI end to end | ui-test-actions **v4.5.1** (released 2026-12-01) pinned to `fc1ecef36c8e8c7cecb8565d7ec63bdc87e4ed55`: all 26 flows passed on all five targets in [run 46610563234](https://github.com/kira-bots/kirabot/actions/runs/46610563234). Earlier runs in this report used v4.4.0 (`fc67fd7f`) and v4.3.2 (`f873dd45`). Flows in `testing/ui-workflows/<target>/*.yaml` click, type, restart the app and assert on the accessibility tree. | `ui.yml`: Android API 36 emulator (`a11y_daemon`), iOS simulator (AXe), macOS (`macos_ax`), Windows (Java Access Bridge), Linux (AT-SPI through the experimental Java ATK Wrapper) |
 | Provider fixture | `testing/ci/provider-fixture.py`, an OpenAI-compatible server on the runner. It serves `/v1/models` (two chat models and one embedding model) and records every request to `kira-provider-requests.jsonl`. `check-fixture-log.py` fails the job unless the answer request used the model chosen in the UI. | Android and iOS UI jobs |
-| Live provider | `live-openai.yml` (dispatch only, repository secrets, cheap models). Suite `openai` runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. Suite `openai-voice` runs `VoiceLiveSmokeTest`. Suites `anthropic`, `gemini`, `openrouter` and `other-providers` run `ProviderLiveSmokeTest` once their secrets exist. | ubuntu runner |
+| Live provider | `live-openai.yml` (dispatch only, repository secrets, cheap models). Suite `openai` runs `OpenAiLiveSmokeTest` through the app's own adapter, route selector and model picker service. Suite `openai-voice` runs `VoiceLiveSmokeTest`. Suites `anthropic`, `gemini`, `openrouter` and `other-providers` run `ProviderLiveSmokeTest` once their secrets exist; `gemini` has run (§1 of the remaining-dependencies list). Suite `gemini-voice` runs `GeminiLiveSmokeTest`. Suite `openai-bench` runs the 20-turn latency and token benchmark. | ubuntu runner |
 | Real protocol servers | `integration.yml` jobs `mcp-reference` and `t3-real`. They start the official MCP reference server (`@modelcontextprotocol/server-everything` 2.4.0) and the published T3 Code server (`t3` 0.1.13) on the runner. Kira's production client, services and effect broker talk to them over HTTP, through the egress broker. | ubuntu runner |
 | Unit, contract and red-team | `pr.yml`: 357 JVM tests plus iOS simulator tests. `integration.yml`: egress/SSRF, SQLCipher durability kill loop, Android device tests, OS secret stores. | GitHub-hosted runners |
 | Flow schema | `testing/ci/check-ui-flows.py` (new) checks every flow against the v4.4.0 replay schema in the PR policy job. | `pr.yml` |
 
 **Fixture versus live.**
 - Every UI chat reply below comes from the local fixture, not a real provider.
-- The only real provider calls in this qualification are the OpenAI calls in §4, chat and voice.
-- No result for Anthropic, Gemini or OpenRouter is a live result.
+- The real provider calls in this qualification are the OpenAI calls in §4 (chat, voice and the benchmark) and, since 2026-12-01, the Gemini chat and Gemini Live probes.
+- No result for Anthropic or OpenRouter is a live result.
 
 ## 2. Platform results
 
@@ -119,7 +119,8 @@ Status per feature:
 | Behavior | Status | Evidence |
 | --- | --- | --- |
 | OpenAI: model list, streaming, strict tool call, planner JSON, picker route | **Live** | §4 |
-| Anthropic, Gemini, OpenRouter, OpenAI-compatible adapters | Logic (fixtures) | `providers/*` tests. No live run: the keys are not provisioned. |
+| Gemini adapter and Gemini Live | **Live** | Suites `gemini` ([run 46619427784](https://github.com/kira-bots/kirabot/actions/runs/46619427784)) and `gemini-voice` ([run 46622748938](https://github.com/kira-bots/kirabot/actions/runs/46622748938)). |
+| Anthropic, OpenRouter, OpenAI-compatible adapters | Logic (fixtures) | `providers/*` tests. No live run: the keys are not provisioned. |
 | OpenAI-compatible local server | E2E (fixture) | The Android and iOS flows configure one through Settings. |
 | Planner, tool routing, step and token caps | Logic | `OrchestratorAndRouterTest`; evals (AT-ORCH-01/02) not run |
 | Budgets warn at 80% and block at 100%; usage ledger | Logic | `UsageServiceTest`. A budget-blocked model shows as unavailable in the picker. |
@@ -245,9 +246,9 @@ Upstream ui-test-actions reports (duplicate check done first):
    - saving an export or backup to a user-chosen file or another device (clipboard and app-private storage only);
    - showing deep-link `ResolvedLink.notice`.
 5. **No outbox worker.** The 30-day trash purge runs at app start.
-6. **Hardware and credentials.** Every row in [r1-device-matrix.md](r1-device-matrix.md) is pending: live voice latency and AEC, background recording, killed-app reminders, mobile T3 pairing, biometrics, store installs. Live Anthropic, Gemini and OpenRouter runs need owner keys. Signed release artifacts need owner store credentials.
+6. **Hardware and credentials.** Every row in [r1-device-matrix.md](r1-device-matrix.md) is pending: live voice latency and AEC, background recording, killed-app reminders, mobile T3 pairing, biometrics, store installs. Live Anthropic and OpenRouter runs need owner keys. Signed release artifacts need owner store credentials.
 7. **Not measured:**
-   - performance targets: AT-ORCH-06 latency and token benchmarks (AT-CHAT-05 search is now measured on a runner, §3);
+   - performance targets: AT-ORCH-06 local tool invocation overhead. AT-ORCH-06 latency and the AT-TOK token targets are measured on a runner ([run 46624418806](https://github.com/kira-bots/kirabot/actions/runs/46624418806)), and AT-CHAT-05 search is measured too (§3);
    - evaluation suites (EV rows).
 
    They stay hypotheses with their named proof gates.

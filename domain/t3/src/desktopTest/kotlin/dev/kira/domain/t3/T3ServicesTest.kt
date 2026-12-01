@@ -5,12 +5,17 @@ import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.ChatId
 import dev.kira.core.model.EffectState
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.orchestrator.ToolContext
+import dev.kira.domain.orchestrator.ToolOutcome
+import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.tools.effects.EffectBroker
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.Proposal
@@ -37,6 +42,8 @@ class T3ServicesTest {
             var reportedEnvId = "env-mac-1"
             var dropSendResponse = false
             var launchError: KiraError? = null
+            var launchCalls = 0
+            var lastSelection: T3ModelSelection? = null
             val sentClientIds = mutableListOf<String>()
             var threadListCalls = 0
             val transport = object : T3TransportPort {
@@ -89,8 +96,18 @@ class T3ServicesTest {
                             ),
                         ),
                     )
-                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String): Outcome<T3ThreadDto> =
-                    launchError?.let { Outcome.Failure(it) } ?: Outcome.Success(T3ThreadDto("t2", projectId, title, "running", 1))
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String, modelSelection: T3ModelSelection?): Outcome<T3ThreadDto> {
+                    launchCalls++
+                    lastSelection = modelSelection
+                    return launchError?.let { Outcome.Failure(it) } ?: Outcome.Success(T3ThreadDto("t2", projectId, title, "running", 1))
+                }
+                override suspend fun listModels(target: T3MachineTarget) = Outcome.Success(
+                    T3ModelCatalog(
+                        inheritedProviderInstanceId = null,
+                        inheritedModel = null,
+                        providers = listOf(T3ProviderModels("codex", "codex", "Codex", listOf(T3ModelDto("gpt-5.3-codex", "GPT-5.3 Codex")))),
+                    ),
+                )
                 override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String): Outcome<String> {
                     sentClientIds += clientRequestId
                     return if (dropSendResponse) Outcome.Failure(KiraError.Network("dropped after apply"))
@@ -187,7 +204,7 @@ class T3ServicesTest {
 
             // T3's own refusal code proves nothing ran, so the launch is FAILED, never OUTCOME_UNKNOWN (#60).
             // A transport error after send still leaves it unknown.
-            suspend fun launch(title: String): dev.kira.core.model.Effect {
+            suspend fun launch(title: String, extra: Map<String, String> = emptyMap()): dev.kira.core.model.Effect {
                 val p = assertIs<Outcome.Success<Proposal>>(
                     broker.propose(
                         EffectRequest(
@@ -200,6 +217,7 @@ class T3ServicesTest {
                                 put("machine_id", machine.id)
                                 put("title", title)
                                 put("message", "Go")
+                                extra.forEach { (k, v) -> put(k, v) }
                             },
                         ),
                     ),
@@ -214,6 +232,47 @@ class T3ServicesTest {
             val unclear = launch("Unclear launch")
             assertEquals(EffectState.OUTCOME_UNKNOWN, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(unclear.id, adapter)).value.state)
             launchError = null
+
+            // A launch on a chosen model sends T3's modelSelection. Half a selection is refused before T3 is called (#60).
+            val chosen = launch("Chosen model", mapOf("provider_instance_id" to "codex", "model" to "gpt-5.3-codex"))
+            assertEquals(EffectState.SUCCEEDED, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(chosen.id, adapter)).value.state)
+            assertEquals(T3ModelSelection("codex", "gpt-5.3-codex"), lastSelection)
+            val callsBeforeHalf = launchCalls
+            val half = launch("Half a selection", mapOf("model" to "gpt-5.3-codex"))
+            assertEquals(EffectState.FAILED, assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(half.id, adapter)).value.state)
+            assertEquals(callsBeforeHalf, launchCalls, "T3 is never called with half a selection")
+
+            // The assistant finds the models with t3_models and names the chosen one in the approval summary.
+            val registry = ToolRegistry()
+            registerT3Tools(registry, summarizer, projection, machines, transport)
+            val ctx = ToolContext(spaceId, ChatId("c1"), RunId("r1"), isTainted = false)
+            val models = assertIs<ToolOutcome.Result>(registry.get("t3_models")!!.invoke(ctx, buildJsonObject { put("machine_id", machine.id) }))
+            assertTrue("No default model" in models.displayText && "GPT-5.3 Codex" in models.displayText, models.displayText)
+            assertTrue(models.tainted, "model names come from the machine")
+            val proposed = assertIs<ToolOutcome.ProposedEffect>(
+                registry.get("t3_launch")!!.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("machine_id", machine.id)
+                        put("title", "Add tests")
+                        put("message", "Go")
+                        put("provider_instance_id", "codex")
+                        put("model", "gpt-5.3-codex")
+                    },
+                ),
+            )
+            assertTrue("gpt-5.3-codex (codex)" in proposed.displaySummary, proposed.displaySummary)
+            assertIs<ToolOutcome.Error>(
+                registry.get("t3_launch")!!.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("machine_id", machine.id)
+                        put("title", "Add tests")
+                        put("message", "Go")
+                        put("provider_instance_id", "codex")
+                    },
+                ),
+            )
 
             // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
             machines.removeMachine(machine.id)

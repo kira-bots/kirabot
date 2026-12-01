@@ -10,14 +10,19 @@ import dev.kira.domain.mcp.McpTransportKind
 import dev.kira.domain.t3.T3EnvironmentInfo
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3MilestoneEvent
+import dev.kira.domain.t3.T3ModelCatalog
+import dev.kira.domain.t3.T3ModelDto
+import dev.kira.domain.t3.T3ModelSelection
 import dev.kira.domain.t3.T3PendingRequestDto
 import dev.kira.domain.t3.T3PollResult
+import dev.kira.domain.t3.T3ProviderModels
 import dev.kira.domain.t3.T3ProjectDto
 import dev.kira.domain.t3.T3ThreadDto
 import dev.kira.domain.t3.T3ThreadItem
 import dev.kira.domain.t3.T3TransportPort
 import dev.kira.domain.t3.T3WaitResult
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -260,6 +265,7 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
         message: String,
         runtimeMode: String,
         clientRequestId: String,
+        modelSelection: T3ModelSelection?,
     ): Outcome<T3ThreadDto> {
         val args = buildJsonObject {
             if (projectId != null) put("projectId", projectId)
@@ -267,6 +273,12 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
             put("message", message)
             put("runtimeMode", runtimeMode)
             put("clientRequestId", clientRequestId)
+            if (modelSelection != null) {
+                put("modelSelection", buildJsonObject {
+                    put("instanceId", modelSelection.providerInstanceId)
+                    put("model", modelSelection.model)
+                })
+            }
         }
         return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_launch", args)) {
             is Outcome.Failure -> res
@@ -282,6 +294,33 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
             }
         }
     }
+
+    override suspend fun listModels(target: T3MachineTarget): Outcome<T3ModelCatalog> =
+        when (val res = mcp.callTool(target.toMcpEndpoint(), "orchestrator_capabilities", JsonObject(emptyMap()))) {
+            is Outcome.Failure -> res
+            is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
+                is Outcome.Failure -> parsed
+                is Outcome.Success -> {
+                    val obj = parsed.value
+                    fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val providers = (obj["providers"] as? JsonArray).orEmpty().mapNotNull { el ->
+                        val p = el as? JsonObject ?: return@mapNotNull null
+                        val instanceId = p.text("providerInstanceId") ?: return@mapNotNull null
+                        T3ProviderModels(
+                            providerInstanceId = instanceId,
+                            driverKind = p.text("driverKind").orEmpty(),
+                            displayName = p.text("displayName") ?: instanceId,
+                            models = (p["models"] as? JsonArray).orEmpty().mapNotNull { m ->
+                                val model = m as? JsonObject ?: return@mapNotNull null
+                                val id = model.text("id") ?: return@mapNotNull null
+                                T3ModelDto(id, model.text("label") ?: id)
+                            },
+                        )
+                    }
+                    Outcome.Success(T3ModelCatalog(obj.text("inheritedProviderInstanceId"), obj.text("inheritedModel"), providers))
+                }
+            }
+        }
 
     override suspend fun sendMessage(
         target: T3MachineTarget,

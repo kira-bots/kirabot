@@ -225,7 +225,9 @@ class OrchestrationOverheadTest {
                                 val kira = st.any { it.className.startsWith("dev.kira") }
                                 val idle = t.state != Thread.State.RUNNABLE && !kira
                                 if (idle) return@forEach
-                                val key = "${t.state} " + st.take(10).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                                fun f(e: StackTraceElement) = "${e.className.substringAfterLast('.')}.${e.methodName}:${e.lineNumber}"
+                                val key = "${t.name.replace(Regex("\\d+"), "#")} ${t.state} " + st.take(2).joinToString(" < ", transform = ::f) +
+                                    " | " + st.filter { it.className.startsWith("dev.kira") }.take(6).joinToString(" < ", transform = ::f)
                                 samples.merge(key, 1, Int::plus)
                             }
                         }

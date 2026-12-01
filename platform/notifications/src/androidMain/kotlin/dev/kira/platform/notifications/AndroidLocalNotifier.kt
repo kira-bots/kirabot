@@ -34,7 +34,7 @@ class KiraReminderReceiver : BroadcastReceiver() {
 
         // Kira's launcher activity, named explicitly: no activity declares a `kira://` intent filter, so an implicit
         // ACTION_VIEW intent would resolve to nothing and the tap would do nothing. The activity routes the link.
-        val launch = (context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()).apply {
+        val launch = launcherIntent(context).apply {
             putExtra(EXTRA_DEEP_LINK, deepLink)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -57,6 +57,26 @@ class KiraReminderReceiver : BroadcastReceiver() {
 
     companion object {
         const val CHANNEL_ID = "kira_reminders"
+
+        /**
+         * Kira's launcher activity as an explicit intent. A reminder can fire before the first unlock after a reboot,
+         * and until then PackageManager hides components that are not direct-boot aware: getLaunchIntentForPackage
+         * returned null, the notification carried an empty intent, and tapping it did nothing (found by the emulator
+         * reboot check, 2026-12-01). The lookup therefore matches aware and unaware components alike.
+         */
+        internal fun launcherIntent(context: Context): Intent {
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { return it }
+            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
+            val flags = PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentActivities(query, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentActivities(query, flags)
+            }
+            val activity = matches.firstOrNull()?.activityInfo ?: return query
+            return Intent(query).setClassName(activity.packageName, activity.name)
+        }
         const val EXTRA_TITLE = "kira.notif.title"
         const val EXTRA_BODY = "kira.notif.body"
         const val EXTRA_DEEP_LINK = "kira.notif.deep_link"

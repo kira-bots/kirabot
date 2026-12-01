@@ -181,7 +181,7 @@ class BoundedPlannerFlowTest {
                 }
 
                 // Warm-up: first connections, class loading and the first database pages are not what is measured.
-                repeat(3) { overhead("Write a short line about the sea, number $it") }
+                repeat(10) { overhead("Write a short line about the sea, number $it") }
                 val plain = (1..20).map { overhead("Write a short line about autumn leaves, number $it") }
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(20).all { it.tier == RouteTier.DETERMINISTIC })
                 // Statements about the user search memory with T0's query and need no planner.

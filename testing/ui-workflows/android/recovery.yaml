@@ -74,7 +74,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Stop test: write the changelog.",
+          "text": "Stop test: write the release notes.",
           "replace": true,
           "selector": {
             "resource_id": "chat.composer.input"

@@ -51,7 +51,7 @@ class RoutingEvalTest {
         val total: Int,
     )
 
-    @Test fun theRouterOffersTheRightToolsAndRetrievesOnlyWhenNeeded() = runBlocking {
+    @Test fun theRouterOffersTheRightToolsAndRetrievesOnlyWhenNeeded(): Unit = runBlocking {
         val rows = RoutingEvalSet.rows
         assertEquals(300, rows.size, "the routing set has 300 labeled turns")
         assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")
@@ -68,7 +68,7 @@ class RoutingEvalTest {
      * numbers are evidence for the qualification report, and a miss here must not lead to tuning the router on
      * these rows (they would stop being held out).
      */
-    @Test fun heldOutRoutingReport() = runBlocking {
+    @Test fun heldOutRoutingReport(): Unit = runBlocking {
         val rows = RoutingEvalSet.heldOut
         assertEquals(74, rows.size, "the held-out set has 74 labeled turns")
         assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")

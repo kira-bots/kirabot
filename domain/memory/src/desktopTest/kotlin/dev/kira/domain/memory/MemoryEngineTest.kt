@@ -381,4 +381,54 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * Hedged statements wait for the user's confirmation, and a preference for this moment only is not saved and
+     * does not replace a lasting one (found by the R1 memory qualification, 2026-12-01). The sentences differ from
+     * the live eval set's on purpose.
+     */
+    @Test fun hedgedStatementsWaitForConfirmationAndMomentaryPreferencesAreNotSaved() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-commitment").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            fun add(id: String, text: String, type: String, predicate: String, value: String, quote: String) =
+                processor.processCandidates(
+                    spaceId,
+                    listOf(UserTurnSample(id, text)),
+                    listOf(ExtractionCandidate("ADD", type, "user", predicate, value, quote = quote, confidence = 0.9)),
+                )
+
+            // Hedged in the quote itself, in the rest of the sentence, and in Egyptian and MSA Arabic.
+            add("h1", "I'll probably sell my car before the summer.", "fact", "plans", "sell the car", "probably sell my car")
+            add("h2", "Thinking of learning the oud, not sure yet.", "fact", "plans", "learn the oud", "learning the oud")
+            add("h3", "يمكن أغيّر شغلي السنة الجاية.", "fact", "plans", "شغلي", "أغيّر شغلي السنة الجاية")
+            add("h4", "ربما أنتقل إلى عمّان، لست متأكدة بعد.", "fact", "plans", "الانتقال إلى عمان", "أنتقل إلى عمّان")
+            val pending = service.listPendingConfirmation(spaceId)
+            assertEquals(4, pending.size, "every hedged statement waits for confirmation: $pending")
+            assertTrue(service.listActive(spaceId).isEmpty(), "no hedged statement is an active fact")
+            assertTrue(pending.all { m -> store.memories.history(m.id).any { it.reason == "uncertain_statement" } }, "each records why it waits")
+
+            // Firm statements, including conditionals and Egyptian "could you", are kept as they were before.
+            add("f1", "I work as a nurse at a primary school.", "fact", "job", "nurse", "work as a nurse")
+            add("f2", "If I ask for code, always use Kotlin.", "instruction", "code language", "Kotlin", "always use Kotlin")
+            add("f3", "ممكن تخلي ردودك قصيرة على طول؟", "preference", "reply length", "قصيرة", "تخلي ردودك قصيرة")
+            assertEquals(setOf("nurse", "Kotlin", "قصيرة"), service.listActive(spaceId).map { it.valueText }.toSet())
+
+            // A lasting preference stays when the user only wants something else today.
+            add("p1", "I always drink mint tea in the evening.", "preference", "drink", "mint tea", "always drink mint tea")
+            val momentary = add("p2", "Tonight I just feel like hot chocolate.", "preference", "drink", "hot chocolate", "just feel like hot chocolate")
+            assertEquals("momentary", momentary.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            val arabic = add("p3", "النهارده بس نفسي في كشري.", "preference", "food", "كشري", "نفسي في كشري")
+            assertEquals("momentary", arabic.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            val drinks = service.listActive(spaceId).filter { it.predicate == "drink" }
+            assertEquals(listOf("mint tea"), drinks.map { it.valueText })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

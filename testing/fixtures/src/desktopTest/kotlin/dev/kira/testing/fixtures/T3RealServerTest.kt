@@ -249,12 +249,18 @@ class T3RealServerTest {
                         val agentAdapter = T3EffectAdapter(machines, transport, monitor)
                         val listed = (catalog as? Outcome.Success)?.value?.providers?.firstOrNull { it.providerInstanceId == instance }
                         val listedIds = listed?.models?.map { it.id }.orEmpty()
-                        // T3 lists at most 8 models per provider and refuses one it did not list (model_unavailable), so
-                        // when the requested model is not among them the run uses a listed OpenAI model (the job's key).
-                        val model = requested.takeIf { it in listedIds }
-                            ?: listedIds.firstOrNull { it.startsWith("openai/gpt-4o") }
-                            ?: listedIds.firstOrNull { it.startsWith("openai/") }
+                        // T3 lists at most 8 models per provider, the set changes between calls, and it refuses a model it
+                        // does not list right now (model_unavailable). So each launch picks from the current list: the
+                        // requested model when listed, else a listed OpenAI model (the job's key).
+                        fun pick(ids: List<String>) = requested.takeIf { it in ids }
+                            ?: ids.firstOrNull { it.startsWith("openai/gpt-4o") }
+                            ?: ids.firstOrNull { it.startsWith("openai/") }
                             ?: requested
+                        suspend fun currentModel(): String = pick(
+                            (transport.listModels(target) as? Outcome.Success)?.value?.providers
+                                ?.firstOrNull { it.providerInstanceId == instance }?.models?.map { it.id }.orEmpty(),
+                        )
+                        val model = pick(listedIds)
                         check(
                             "agent: the catalog lists the agent provider and the model the run uses",
                             listed != null && model in listedIds,
@@ -302,8 +308,10 @@ class T3RealServerTest {
                         )
 
                         // A launch on the chosen model runs to completion; the reply arrives and the Inbox says so.
+                        val runModel = currentModel()
+                        note("agent: model for the run", runModel)
                         val run = launchEffect(
-                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI agent run", "approval-required", instance, model,
+                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI agent run", "approval-required", instance, runModel,
                             message = "Reply with exactly the word ready and nothing else. Do not use any tools.",
                         )
                         val runThread = run.second?.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")
@@ -316,7 +324,8 @@ class T3RealServerTest {
                             check(
                                 "agent: the run completes with the agent's reply",
                                 status == "completed" && "ready" in reply.lowercase(),
-                                "status=$status after ${(System.currentTimeMillis() - started) / 1000} s, reply=${reply.take(120)}, items=${items.size}",
+                                "status=$status after ${(System.currentTimeMillis() - started) / 1000} s, reply=${reply.take(120)}, " +
+                                    "items=${items.map { "${it.role}: ${it.text.take(80)}" }}",
                             )
                             val inbox = inboxAfterPolling(runThread, 60) { "completed" in it.lowercase() }
                             check("agent: the Inbox reports the completed run", inbox != null, inbox ?: "no inbox item for $runThread")
@@ -340,7 +349,7 @@ class T3RealServerTest {
 
                         // A command needs the owner's permission: the Inbox flags it, and Kira cancels the run.
                         val slow = launchEffect(
-                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI cancel", "approval-required", instance, model,
+                            effects, agentAdapter, spaceId, machineId, projectId, "Kira CI cancel", "approval-required", instance, currentModel(),
                             message = "Use your shell tool to run the command `sleep 150`, then reply with the word done.",
                         )
                         val slowThread = slow.second?.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")

@@ -4,7 +4,7 @@
 # English, h-mx mixed language and Franco-Arabic, h-in indirect requests, h-ms multi-step tasks. Synthetic, no real
 # personal data. Columns: id, category, tools, retrieval, text.
 h-eg-01	calc	calculator	-	احسبلي ٣٥٠ في ١٢ بكام
-h-eg-02	datetime	datetime	-	النهارده كام في الشهر؟
+h-eg-02	datetime	datetime	-	احنا يوم إيه في الأسبوع النهارده؟
 h-eg-03	reminder	reminder_create,datetime?	-	فكرني أكلم ماما بكرة الساعة ٨ بالليل
 h-eg-04	memory_recall	memory_search?	mem	هو ميعاد دكتور حداد إمتى؟
 h-eg-05	memory_save	memory_save	-	خلي في بالك إني بطلت أحط سكر في القهوة
@@ -21,7 +21,7 @@ h-eg-15	calc	calculator	-	لو صرفت ٤٢٠ جنيه في اليوم، هصر
 h-eg-16	reminder	reminder_create,datetime?	-	نبهني بعد ساعتين أطفي الفرن
 h-eg-17	direct	-	-	اكتبلي رسالة اعتذار لصاحبي إني اتأخرت عليه
 h-eg-18	memory_recall	memory_search?	mem	الكلب بتاعي اسمه إيه؟
-h-eg-19	datetime	datetime	-	الساعة كام دلوقتي؟
+h-eg-19	datetime	datetime	-	معاك الوقت؟ عايز أعرف الساعة بالظبط
 h-eg-20	web	url_read	-	لخصلي الصفحة دي https://en.wikipedia.org/wiki/Cairo
 h-en-01	calc	calculator	-	If I split a 1,275 dollar bill four ways after adding a 12% tip, how much does each person pay?
 h-en-02	datetime	datetime	-	How many days are left in this month?

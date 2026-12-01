@@ -285,32 +285,40 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ModelChip(picker = modelPicker, onClick = modelActions::open)
-                Box(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = localizedSpaceName(state.activeSpace),
-                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("chat.space").then(
-                            if (spaceMenu) {
-                                Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
-                                    .padding(vertical = 10.dp)
-                            } else Modifier,
-                        ),
-                    )
-                    if (spaceMenu) {
-                        val newSpaceLabel = stringResource(Res.string.space_new)
-                        KiraMenu(
-                            expanded = showSpaces,
-                            onDismiss = { showSpaces = false },
-                            items = state.spaceNames.map { space ->
-                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
-                            } + listOfNotNull(
-                                onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                // The chip and the space share the free width. The space keeps its own width (up to a cap) and
+                // the chip shrinks first, so at 200% text on a phone neither is squeezed to nothing.
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ModelChip(picker = modelPicker, onClick = modelActions::open, modifier = Modifier.weight(1f, fill = false))
+                    Box(modifier = Modifier.widthIn(max = 160.dp)) {
+                        Text(
+                            text = localizedSpaceName(state.activeSpace),
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("chat.space").then(
+                                if (spaceMenu) {
+                                    Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
+                                        .padding(vertical = 10.dp)
+                                } else Modifier,
                             ),
                         )
+                        if (spaceMenu) {
+                            val newSpaceLabel = stringResource(Res.string.space_new)
+                            KiraMenu(
+                                expanded = showSpaces,
+                                onDismiss = { showSpaces = false },
+                                items = state.spaceNames.map { space ->
+                                    KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                                } + listOfNotNull(
+                                    onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                                ),
+                            )
+                        }
                     }
                 }
                 if (state.activeChatId != null && chatActions !== ChatActions.None) {

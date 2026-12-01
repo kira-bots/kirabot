@@ -337,6 +337,12 @@ jobs:
           mkdir -p "$ws" && cd "$ws"
           git init -q && git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m init
           echo "KIRA_T3_WORKSPACE_NAME=kira-ci-workspace" >> "$GITHUB_ENV"
+          # Diagnostic only: whether OpenCode answers on the job's key by itself, outside T3, so a failed agent run
+          # can be placed on the right side. Its output is a model reply and OpenCode's own errors, never the key.
+          echo "--- OpenCode alone ---"
+          opencode models openai 2>&1 | head -n 15 || true
+          timeout 120 opencode run -m openai/gpt-4o-mini "Reply with exactly the word ready and nothing else." 2>&1 | tail -n 20 || echo "OpenCode alone did not answer (exit $?)"
+          echo "--- end ---"
           nohup t3 start > "$RUNNER_TEMP/t3.log" 2>&1 &
           for _ in $(seq 1 180); do
             if curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null 2>&1; then break; fi

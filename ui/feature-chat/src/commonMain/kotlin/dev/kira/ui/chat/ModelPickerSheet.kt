@@ -318,7 +318,8 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             color = Kira.colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.testTag("chat.route"),
+            // Shrinks with the chip, so a narrow header ellipsizes the label and keeps the chevron.
+            modifier = Modifier.weight(1f, fill = false).testTag("chat.route"),
         )
         KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 12.dp)
     }

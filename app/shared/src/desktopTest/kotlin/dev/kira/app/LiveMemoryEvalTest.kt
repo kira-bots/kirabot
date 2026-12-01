@@ -69,6 +69,8 @@ class LiveMemoryEvalTest {
         }
         val results = mutableListOf<CaseResult>()
         val retrieval = mutableListOf<Triple<JsonObject, Boolean, Boolean>>()
+        // Per question: how the turn was routed, the planner's queries, the stored memory's status and the answer.
+        val retrievalDetail = mutableListOf<String>()
         val isolationLeaks = mutableListOf<String>()
         val failures = mutableListOf<String>()
         val finalState = mutableMapOf<String, List<MemoryItem>>()
@@ -135,9 +137,16 @@ class LiveMemoryEvalTest {
                         val retrieved = top5.any { matches(it.item, expect) }
                         controller.selectSpace(q["space"]!!.jsonPrimitive.content)
                         controller.createNewChat()
+                        val routesBefore = rt.turnRouter.recentRoutes().size
                         withTimeoutOrNull(120_000) { controller.sendMessage(query) }
                         val answer = controller.ui.value.chat.messages.lastOrNull { !it.isUser }?.text.orEmpty()
                         retrieval += Triple(q, retrieved, expect.any { normalize(answer).contains(normalize(it)) })
+                        val route = rt.turnRouter.recentRoutes().drop(routesBefore).lastOrNull()
+                        val stored = memories(space).filter { matches(it, expect) }.joinToString { it.status.wire }.ifEmpty { "none" }
+                        retrievalDetail += "\"$query\": route ${route?.tier ?: "-"}, memory ${route?.plan?.retrieveMemory ?: "-"}, " +
+                            "queries ${route?.plan?.memoryQueries ?: "-"}; expected memory stored as: $stored; " +
+                            "top 5: ${top5.joinToString(" / ") { it.item.displayText.take(50) }.ifEmpty { "none" }}; " +
+                            "answer: \"${answer.take(140).replace('\n', ' ')}\""
                     }
 
                     // AT-AMEM-06: an isolated space never returns another space's memories.
@@ -155,7 +164,7 @@ class LiveMemoryEvalTest {
             }
         }
 
-        val report = report(model, cases.size, results, retrieval, isolationLeaks, finalState, failures)
+        val report = report(model, cases.size, results, retrieval, retrievalDetail, isolationLeaks, finalState, failures)
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
@@ -166,6 +175,7 @@ class LiveMemoryEvalTest {
         planned: Int,
         results: List<CaseResult>,
         retrieval: List<Triple<JsonObject, Boolean, Boolean>>,
+        retrievalDetail: List<String>,
         isolationLeaks: List<String>,
         finalState: Map<String, List<MemoryItem>>,
         failures: MutableList<String>,
@@ -242,6 +252,7 @@ class LiveMemoryEvalTest {
         retrieval.filter { !it.second || !it.third }.forEach { (q, r, a) ->
             out.append("- \"${q["query"]!!.jsonPrimitive.content}\": recall@5 ${if (r) "hit" else "miss"}, answer ${if (a) "used it" else "did not"}\n")
         }
+        if (retrievalDetail.isNotEmpty()) out.append("\n#### Retrieval detail\n\n${retrievalDetail.joinToString("\n") { "- $it" }}\n")
         out.append("\n- Isolation leaks (another space's memory returned): ${isolationLeaks.size}${isolationLeaks.joinToString("") { "\n  - $it" }}\n")
 
         if (missed.isNotEmpty()) out.append("\n### Labeled facts not saved\n\n${missed.joinToString("\n") { "- $it" }}\n")

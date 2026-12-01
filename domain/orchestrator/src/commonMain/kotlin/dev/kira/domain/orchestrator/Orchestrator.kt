@@ -241,6 +241,7 @@ class Orchestrator(
                                 spaceId = spaceId,
                                 chatId = chatId,
                                 runId = runId,
+                                userMessage = userMessage,
                                 call = tc,
                                 callCache = callCache,
                                 toolErrors = toolErrors,
@@ -299,6 +300,7 @@ class Orchestrator(
         spaceId: SpaceId,
         chatId: ChatId,
         runId: RunId,
+        userMessage: Message,
         call: MutableToolCall,
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
@@ -367,6 +369,8 @@ class Orchestrator(
             runId = runId,
             isTainted = taintTracker.isTainted(runId),
             privateDataAccessed = privateDataState.accessed,
+            userMessageId = userMessage.id.value,
+            userMessageText = userMessage.text,
         )
         if (call.name in PRIVATE_DATA_READ_TOOLS) {
             privateDataState.accessed = true

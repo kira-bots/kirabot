@@ -1,5 +1,6 @@
 package dev.kira.domain.memory
 
+import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Memory_item
 import dev.kira.core.database.storeDispatcher
@@ -209,6 +210,9 @@ class MemoryService(
         }
         val isolated = isIsolated(spaceId)
         val scope = if (isolated) MemoryScopeKind.SPACE else MemoryScopeKind.PERSONAL
+        // The model often saves what the user already said in an earlier turn, or the same thing twice in one turn.
+        // A memory with the same subject and value, or the same sentence, already exists, so it is not stored again.
+        sameAsExisting(spaceId, isolated, subject, valueText, displayText)?.let { return@withContext Outcome.Success(it) }
         try {
             val row = store.memories.create(
                 spaceId = spaceId.value,
@@ -226,12 +230,32 @@ class MemoryService(
                 pinned = false,
                 sourceMessageId = sourceMessageId,
                 quoteText = quoteText,
+                quoteEnd = quoteText.length.toLong(),
             )
             Outcome.Success(row.toDomain())
         } catch (e: Exception) {
             Outcome.Failure(KiraError.Storage(e::class.simpleName))
         }
     }
+
+    /** An active or pending memory of this space that says the same thing: same subject and value, or same sentence. */
+    private fun sameAsExisting(spaceId: SpaceId, isolated: Boolean, subject: String, valueText: String, displayText: String): MemoryItem? {
+        val canonSubject = PredicateCanonicalizer.canonicalSubject(subject.lowercase())
+        val value = comparable(valueText)
+        val display = comparable(displayText)
+        return listOf(MemoryStatus.ACTIVE, MemoryStatus.PENDING_CONFIRMATION)
+            .flatMap { store.memories.listVisible(spaceId.value, isolated, it.wire) }
+            .firstOrNull { row ->
+                (value.isNotEmpty() && PredicateCanonicalizer.canonicalSubject(row.subject.lowercase()) == canonSubject && comparable(row.value_text) == value) ||
+                    (display.isNotEmpty() && comparable(row.display_text) == display)
+            }
+            ?.toDomain()
+    }
+
+    /** Normalized letters and digits only, so case, punctuation and Arabic spelling variants do not matter. */
+    private fun comparable(text: String): String =
+        ArabicNormalizer.normalizeText(text).lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
+            .split(' ').filter { it.isNotEmpty() }.joinToString(" ")
 
     suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
         store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire).map { it.toDomain() }

@@ -742,6 +742,8 @@ fun KiraErrorBanner(
     retryLabel: String? = null,
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** Test tag for the action, so UI workflows can press it without matching translated text. */
+    retryTestTag: String? = null,
 ) {
     val shape = RoundedCornerShape(KiraRadius.m)
     Row(
@@ -765,6 +767,7 @@ fun KiraErrorBanner(
                 style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                 color = Kira.colors.danger,
                 modifier = Modifier
+                    .let { if (retryTestTag != null) it.testTag(retryTestTag) else it }
                     .kiraClickable(shape = RoundedCornerShape(6.dp), onClick = onRetry)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )

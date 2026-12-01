@@ -5,13 +5,16 @@ It lists two chat models and one embedding model, answers with the model ID it w
 line per chat request (model, streaming, planner, attachment marker seen, voice transcript seen, audio seen) to the log
 named by KIRA_FIXTURE_LOG, so a workflow can check which model Kira actually called. `/v1/audio/transcriptions` turns any
 WAV upload into a fixed transcript for the voice message workflow and logs a `transcription` row. No credentials or
-request content are read into the log.
+request content are read into the log. Prompts named in fixture_faults.py get a provider fault on their first attempt
+(recovery workflows); the log records the fault and attempt number only.
 """
 
 import json
 import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import fixture_faults
 
 PORT = int(os.environ.get("KIRA_FIXTURE_PORT", "8766"))
 LOG = os.environ.get("KIRA_FIXTURE_LOG")
@@ -105,10 +108,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
         audio = "RIFF" in decoded or "audio/wav" in decoded
         planner = bool(request.get("response_format"))
         stream = bool(request.get("stream"))
+        fault, attempt = fixture_faults.classify(request) if stream else (None, 0)
         self.log_row({"kind": "chat", "model": model, "stream": stream, "planner": planner, "attachment": attachment,
-                      "voice": voice, "audio": audio})
+                      "voice": voice, "audio": audio, "fault": fault, "attempt": attempt})
         if model not in CHAT_MODELS:
             self.send_json(404, {"error": {"message": f"model {model} not found", "type": "invalid_request_error", "code": "model_not_found"}})
+            return
+        if fault:
+            fixture_faults.serve(self, fault, attempt, lambda text, finish_reason=None: self.write_chunk(model, text, finish_reason))
             return
         if planner:
             text = json.dumps({

@@ -162,6 +162,9 @@ private const val MAX_VOICE_PCM_BYTES = VOICE_SAMPLE_RATE * 2 * 300
 /** Shorter taps are treated as accidental and discarded. */
 private const val MIN_VOICE_MILLIS = 500L
 private const val WAV_HEADER_BYTES = 44L
+
+/** Reply states that offer Regenerate: finished, stopped by the user, failed, or cut off. Never one still streaming. */
+private val REGENERABLE_REPLY_STATES = setOf(MessageState.COMPLETE, MessageState.STOPPED, MessageState.INTERRUPTED, MessageState.FAILED)
 private const val VOICE_FILE_NAME = "voice-message.wav"
 /** The unsent voice draft, kept in the encrypted store so it survives an app kill; it also holds the recording from GC. */
 private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft"
@@ -1255,16 +1258,19 @@ class KiraAppController(
     /**
      * A reply that fails while streaming (the provider refused it, the connection dropped) keeps its error code on
      * the stored message. Without this the chat showed an empty reply and no reason; now it gets the same banner,
-     * with the same next step, as a send that failed before streaming.
+     * with the same next step, as a send that failed before streaming. That includes interrupted replies: a dropped
+     * connection or a provider error (HTTP 5xx) used to leave only an "Interrupted" label, with no reason and no
+     * Retry.
      */
     private fun reportFailedReply(rt: KiraRuntime, cid: ChatId) {
         val reply = rt.store.messages.list(cid.value).lastOrNull { it.role == "assistant" } ?: return
-        if (reply.state != MessageState.FAILED.wire) return
+        if (reply.state != MessageState.FAILED.wire && reply.state != MessageState.INTERRUPTED.wire) return
         val issue = when (reply.error_code) {
             KiraError.Cancelled.messageKey -> null
             "error.network" -> ChatIssue.NETWORK
             "error.rate_limit" -> ChatIssue.RATE_LIMIT
-            "error.auth", "error.quota", "error.policy", "error.provider_unavailable" -> ChatIssue.PROVIDER_SETTINGS
+            "error.provider_unavailable" -> ChatIssue.PROVIDER_UNAVAILABLE
+            "error.auth", "error.quota", "error.policy" -> ChatIssue.PROVIDER_SETTINGS
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
@@ -1282,7 +1288,8 @@ class KiraAppController(
     private fun genericChatIssue(error: KiraError): ChatIssue = when (error) {
         is KiraError.Network -> ChatIssue.NETWORK
         is KiraError.RateLimit -> ChatIssue.RATE_LIMIT
-        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy, is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_SETTINGS
+        is KiraError.ProviderUnavailable -> ChatIssue.PROVIDER_UNAVAILABLE
+        is KiraError.Auth, is KiraError.Quota, is KiraError.Policy -> ChatIssue.PROVIDER_SETTINGS
         is KiraError.Storage -> ChatIssue.STORE_UNAVAILABLE
         else -> ChatIssue.SEND_FAILED
     }
@@ -1824,9 +1831,11 @@ class KiraAppController(
                     attachments = attachments,
                     voiceDurationMillis = voiceMillis,
                     versions = versions[m.id].orEmpty().map { it.value },
-                    canModify = m.state == MessageState.COMPLETE && when (m.role.wire) {
-                        "user" -> m.text.isNotBlank()
-                        "assistant" -> m.parentId != null
+                    canModify = when (m.role.wire) {
+                        "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
+                        // A reply the user stopped, or one that failed or was cut off, can be regenerated too. Stop
+                        // raises no banner, so without this a stopped reply had no way to be answered again.
+                        "assistant" -> m.parentId != null && m.state in REGENERABLE_REPLY_STATES
                         else -> false
                     },
                 )

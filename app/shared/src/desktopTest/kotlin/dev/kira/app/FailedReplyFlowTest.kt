@@ -61,7 +61,15 @@ class FailedReplyFlowTest {
 
     @Test fun aRejectedKeyPointsToProviderSettings() = failedTurn(401, "Incorrect API key provided", ChatIssue.PROVIDER_SETTINGS)
 
-    private fun failedTurn(status: Int, error: String, expected: ChatIssue) = runBlocking {
+    @Test fun aRateLimitSaysToWait() = failedTurn(429, "Rate limit reached", ChatIssue.RATE_LIMIT)
+
+    // A provider's own failure interrupts the reply. It used to show no banner and no Retry, and an error before the
+    // stream pointed the user at their settings, which were fine.
+    @Test fun aServerErrorOffersRetry() = failedTurn(500, "The server had an error", ChatIssue.PROVIDER_UNAVAILABLE, "interrupted")
+
+    @Test fun anOverloadedProviderOffersRetry() = failedTurn(503, "Service unavailable", ChatIssue.PROVIDER_UNAVAILABLE, "interrupted")
+
+    private fun failedTurn(status: Int, error: String, expected: ChatIssue, state: String = "failed") = runBlocking {
         val server = Fixture(status, error).also { fixture = it }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
@@ -76,7 +84,7 @@ class FailedReplyFlowTest {
 
                 val chat = controller.ui.value.chat
                 val reply = assertNotNull(chat.messages.lastOrNull { !it.isUser }, "the failed reply is kept")
-                assertEquals("failed", reply.stateLabel)
+                assertEquals(state, reply.stateLabel)
                 assertEquals(expected, chat.issue, "the chat says why the reply failed")
                 assertTrue(!chat.streaming)
             }

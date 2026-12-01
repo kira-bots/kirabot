@@ -84,6 +84,7 @@ import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_network
 import dev.kira.ui.designsystem.resources.chat_issue_provider_settings
+import dev.kira.ui.designsystem.resources.chat_issue_provider_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_rate_limit
 import dev.kira.ui.designsystem.resources.chat_issue_send_failed
 import dev.kira.ui.designsystem.resources.chat_issue_store_failed
@@ -172,6 +173,9 @@ enum class ChatIssue(val message: StringResource) {
     STORE_KEY_UNREADABLE(Res.string.chat_issue_store_key_unreadable),
     STORE_FAILED(Res.string.chat_issue_store_failed),
     PROVIDER_SETTINGS(Res.string.chat_issue_provider_settings),
+
+    /** The provider failed on its side (HTTP 5xx, overloaded); nothing in the user's settings needs changing. */
+    PROVIDER_UNAVAILABLE(Res.string.chat_issue_provider_unavailable),
     NETWORK(Res.string.chat_issue_network),
     RATE_LIMIT(Res.string.chat_issue_rate_limit),
     SEND_FAILED(Res.string.chat_issue_send_failed),
@@ -345,6 +349,7 @@ fun ChatScreen(
                     retryLabel = action?.first,
                     onRetry = action?.second,
                     modifier = Modifier.testTag("chat.error"),
+                    retryTestTag = "chat.error.retry",
                 )
             }
 

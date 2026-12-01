@@ -55,6 +55,7 @@
     <string name="chat_issue_model_unavailable">The model you picked for this chat can't answer right now. Choose another model or switch to Auto.</string>
     <string name="chat_issue_network">Couldn't connect. Check your connection and retry.</string>
     <string name="chat_issue_provider_settings">Check your model provider and account in Settings before trying again.</string>
+    <string name="chat_issue_provider_unavailable">The model provider couldn't answer just now. Try again.</string>
     <string name="chat_issue_rate_limit">The provider is busy. Wait a moment, then retry.</string>
     <string name="chat_issue_send_failed">Kira couldn't complete the response. Try again.</string>
     <string name="chat_issue_store_failed">Kira couldn't open your encrypted vault. Retry; your data hasn't been changed.</string>

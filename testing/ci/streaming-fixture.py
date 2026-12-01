@@ -2,13 +2,16 @@
 """Local OpenAI-compatible endpoint for the real-app streaming workflows (Android and desktop).
 
 With KIRA_FIXTURE_LOG set, every chat request is appended there as one JSON line (model, planner or answer, and
-the last user message), so a workflow can check which model answered and that a prompt was sent exactly once."""
+the last user message), so a workflow can check which model answered and that a prompt was sent exactly once.
+Prompts named in fixture_faults.py get a provider fault on their first attempt (recovery workflows)."""
 
 import json
 import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import fixture_faults
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -28,9 +31,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
-        log_request(request)
+        fault, attempt = fixture_faults.classify(request)
+        log_request(request, fault, attempt)
         if request.get("model") != "kira-ui-fixture" or not request.get("stream"):
             self.send_error(400)
+            return
+        if fault:
+            fixture_faults.serve(self, fault, attempt, self.write_chunk)
             return
 
         self.send_response(200)
@@ -61,19 +68,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
 LOG_LOCK = threading.Lock()
 
 
-def log_request(request):
+def log_request(request, fault=None, attempt=0):
     path = os.environ.get("KIRA_FIXTURE_LOG")
     if not path:
         return
-    users = [m for m in request.get("messages", []) if m.get("role") == "user"]
-    content = users[-1].get("content") if users else None
-    if isinstance(content, list):
-        content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
     row = {
         "kind": "chat",
         "model": request.get("model"),
         "planner": bool(request.get("response_format")),
-        "last_user": (content or "")[:500],
+        "last_user": fixture_faults.last_user_text(request)[:500],
+        "fault": fault,
+        "attempt": attempt,
         "at": time.time(),
     }
     with LOG_LOCK, open(path, "a", encoding="utf-8") as log:

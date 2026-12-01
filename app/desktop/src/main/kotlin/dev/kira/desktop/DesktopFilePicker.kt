@@ -4,6 +4,7 @@ import dev.kira.app.FilePickResult
 import dev.kira.app.PICK_READ_LIMIT
 import dev.kira.app.PickedFile
 import dev.kira.app.mimeTypeForFileName
+import dev.kira.app.FileSaveResult
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.ByteArrayOutputStream
@@ -16,7 +17,7 @@ import kotlinx.coroutines.withContext
  * The desktop attach dialog (AT-CHAT-02): the platform's native file dialog, opened from the composition's
  * thread, which is the AWT event thread. The file is read off that thread, at most [PICK_READ_LIMIT] bytes.
  */
-internal suspend fun pickDesktopFile(owner: Frame?, title: String): FilePickResult {
+internal suspend fun pickDesktopFile(owner: Frame?, title: String, readLimit: Int = PICK_READ_LIMIT): FilePickResult {
     val dialog = FileDialog(owner, title, FileDialog.LOAD).apply { isMultipleMode = false }
     dialog.isVisible = true
     val directory = dialog.directory
@@ -33,8 +34,8 @@ internal suspend fun pickDesktopFile(owner: Frame?, title: String): FilePickResu
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(64 * 1024)
                 var total = 0
-                while (total < PICK_READ_LIMIT) {
-                    val n = input.read(buffer, 0, minOf(buffer.size, PICK_READ_LIMIT - total))
+                while (total < readLimit) {
+                    val n = input.read(buffer, 0, minOf(buffer.size, readLimit - total))
                     if (n < 0) break
                     out.write(buffer, 0, n)
                     total += n
@@ -43,5 +44,22 @@ internal suspend fun pickDesktopFile(owner: Frame?, title: String): FilePickResu
             }
             FilePickResult.Picked(PickedFile(name, type, bytes))
         }.getOrElse { FilePickResult.Unreadable }
+    }
+}
+
+/**
+ * The desktop save dialog for chat exports and backups (C-11, AT-BACKUP-01). The file is written off the AWT event
+ * thread; an existing file is replaced only after the dialog's own overwrite confirmation.
+ */
+internal suspend fun saveDesktopFile(owner: Frame?, title: String, suggestedName: String, bytes: ByteArray): FileSaveResult {
+    val dialog = FileDialog(owner, title, FileDialog.SAVE).apply { file = suggestedName }
+    dialog.isVisible = true
+    val directory = dialog.directory
+    val name = dialog.file
+    dialog.dispose()
+    if (directory == null || name == null) return FileSaveResult.CANCELLED
+    return withContext(Dispatchers.IO) {
+        runCatching { File(directory, name).writeBytes(bytes) }
+            .fold(onSuccess = { FileSaveResult.SAVED }, onFailure = { FileSaveResult.FAILED })
     }
 }

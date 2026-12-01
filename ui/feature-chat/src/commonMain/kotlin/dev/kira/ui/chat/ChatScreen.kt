@@ -2,6 +2,7 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.files.FileSaver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -225,6 +226,8 @@ fun ChatScreen(
     modelActions: ModelPickerActions = ModelPickerActions.None,
     organize: ChatOrganizeUi = ChatOrganizeUi(),
     chatActions: ChatActions = ChatActions.None,
+    /** The host's save dialog for chat exports; null keeps export to the clipboard only. */
+    fileSaver: FileSaver? = null,
     focusMessageId: String? = null,
     onEditMessage: (String, String) -> Unit = { _, _ -> },
     onRegenerate: (String) -> Unit = {},
@@ -573,6 +576,7 @@ fun ChatScreen(
                 actions = chatActions,
                 streaming = state.streaming,
                 onDismiss = { showChatActions = false },
+                fileSaver = fileSaver,
             )
         }
         if (showNewSpace && onCreateSpace != null) {

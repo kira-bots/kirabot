@@ -19,6 +19,13 @@ import kotlin.coroutines.cancellation.CancellationException
  * the app's private blob storage at [PATH]. A wrong passphrase or a damaged archive fails with
  * [KiraError.Auth] before anything is written, so a failed restore never changes the store.
  */
+/** The name Kira suggests when the user saves the backup to a file. */
+const val BACKUP_FILE_NAME: String = "kira-backup.kirabackup"
+const val BACKUP_MIME_TYPE: String = "application/octet-stream"
+
+/** Backup files larger than this are refused before they are read into memory for a restore. */
+const val MAX_BACKUP_FILE_BYTES: Int = 512 * 1024 * 1024
+
 class LocalBackupVault(
     private val blobs: BlobStorage,
     private val service: BackupService,
@@ -42,6 +49,19 @@ class LocalBackupVault(
 
     suspend fun restore(passphrase: String): Outcome<RestoreReport> = runOperation {
         val bytes = blobs.read(PATH) ?: return@runOperation Outcome.Failure(KiraError.Storage(NO_BACKUP))
+        service.restoreEncrypted(store, bytes, passphrase)
+    }
+
+    /** The device's encrypted archive as it is stored, to save to a file the user picks. */
+    suspend fun archive(): Outcome<ByteArray> = runOperation {
+        blobs.read(PATH)?.let { Outcome.Success(it) } ?: Outcome.Failure(KiraError.Storage(NO_BACKUP))
+    }
+
+    /**
+     * Restores an archive the user picked from a file, for example one made on another device. It goes through the
+     * same decryption and checks as [restore], so a wrong passphrase or a damaged file changes nothing.
+     */
+    suspend fun restoreFrom(bytes: ByteArray, passphrase: String): Outcome<RestoreReport> = runOperation {
         service.restoreEncrypted(store, bytes, passphrase)
     }
 

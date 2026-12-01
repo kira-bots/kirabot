@@ -432,4 +432,14 @@
     <string name="mcp_add_failed_denied">رفض الخادم الوصول. تحقّق من الرمز، أو سجّل الدخول مرة أخرى.</string>
     <string name="mcp_add_failed">لم يكتمل الاتصال. حاول مرة أخرى.</string>
     <string name="mcp_refresh_tools">تحديث الأدوات</string>
+    <string name="chat_actions_save_md">حفظ كملف Markdown</string>
+    <string name="chat_actions_save_json">حفظ كملف JSON</string>
+    <string name="chat_actions_saved">حُفظت المحادثة في الملف الذي اخترته.</string>
+    <string name="chat_actions_save_failed">تعذّر حفظ الملف. لم يتغيّر شيء.</string>
+    <string name="backup_save_file">حفظ النسخة الاحتياطية في ملف</string>
+    <string name="backup_restore_file">الاستعادة من ملف</string>
+    <string name="settings_backup_saved_file">حُفظت النسخة الاحتياطية المشفّرة في الملف الذي اخترته.</string>
+    <string name="settings_backup_save_failed">تعذّر حفظ ملف النسخة الاحتياطية. لم تتغيّر النسخة الموجودة على هذا الجهاز.</string>
+    <string name="settings_backup_unreadable_file">تعذّرت قراءة هذا الملف. لم يتغيّر شيء.</string>
+    <string name="settings_backup_file_too_large">هذا الملف أكبر من أن يكون نسخة احتياطية من Kira. لم يتغيّر شيء.</string>
 </resources>

@@ -54,6 +54,9 @@ import dev.kira.ui.chat.VoiceComposerUi
 import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.chat.VoiceDraftUi
 import dev.kira.ui.chat.VoiceMessageActions
+import dev.kira.domain.backup.RestoreReport
+import dev.kira.ui.designsystem.files.FileSaveOutcome
+import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.designsystem.security.BiometricAuthenticator
@@ -1032,7 +1035,7 @@ class KiraAppController(
         override fun move(spaceId: String) = organize(leaveChat = true) { sid, cid ->
             conversationManagement.move(sid, cid, SpaceId(spaceId))
         }
-        override fun export(markdown: Boolean, space: Boolean) {
+        override fun export(markdown: Boolean, space: Boolean, toFile: Boolean) {
             val rt = runtime ?: return
             val selection = conversationSelection.value
             val sid = selection.spaceId ?: return
@@ -1046,7 +1049,7 @@ class KiraAppController(
                 _ui.update {
                     it.copy(
                         chatOrganize = when (result) {
-                            is Outcome.Success -> it.chatOrganize.copy(export = ChatExportUi(markdown, result.value), failed = false)
+                            is Outcome.Success -> it.chatOrganize.copy(export = ChatExportUi(markdown, result.value, toFile), failed = false)
                             is Outcome.Failure -> it.chatOrganize.copy(export = null, failed = true)
                         },
                     )
@@ -1681,25 +1684,65 @@ class KiraAppController(
      */
     fun restoreEncryptedBackup(passphrase: String) {
         val rt = runtime ?: return
+        runBackupOperation(rt) { restoredStatus(rt, rt.backupVault.restore(passphrase), passphrase) }
+    }
+
+    /**
+     * Copies the device's encrypted backup to a file the user picks. The archive stays encrypted with the passphrase
+     * it was made with; a cancelled dialog changes nothing and shows nothing.
+     */
+    fun saveBackupToFile(saver: FileSaver) {
+        val rt = runtime ?: return
         runBackupOperation(rt) {
-            val status = when (val out = rt.backupVault.restore(passphrase)) {
-                is Outcome.Success -> SettingsStatus.BackupRestored(
-                    chats = out.value.chatsRestored,
-                    memories = out.value.memoriesRestored,
-                    notes = out.value.notesRestored,
-                    quarantined = out.value.mcpServersQuarantined + out.value.t3MachinesQuarantined,
-                )
-                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+            when (val archive = rt.backupVault.archive()) {
+                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(archive.error, ""))
+                is Outcome.Success -> when (saver.save(BACKUP_FILE_NAME, BACKUP_MIME_TYPE, archive.value)) {
+                    FileSaveOutcome.SAVED -> SettingsStatus.BackupSavedToFile
+                    FileSaveOutcome.FAILED -> SettingsStatus.BackupFileSaveFailed
+                    FileSaveOutcome.CANCELLED -> null
+                }
             }
-            if (status is SettingsStatus.BackupRestored) {
-                rt.syncAllDestinations()
-                refreshAll()
-            }
-            status
         }
     }
 
-    private fun runBackupOperation(rt: KiraRuntime, operation: suspend () -> SettingsStatus) {
+    /**
+     * Restores a backup file the user picks, for example one saved on another device. Like [restoreEncryptedBackup],
+     * a wrong passphrase or a damaged file fails before any write.
+     */
+    fun restoreBackupFromFile(passphrase: String, open: suspend () -> FilePickResult, maxBytes: Int = MAX_BACKUP_FILE_BYTES) {
+        val rt = runtime ?: return
+        runBackupOperation(rt) {
+            when (val picked = open()) {
+                FilePickResult.Cancelled -> null
+                FilePickResult.Unreadable -> SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
+                is FilePickResult.Picked -> if (picked.file.bytes.size > maxBytes) {
+                    SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
+                } else {
+                    restoredStatus(rt, rt.backupVault.restoreFrom(picked.file.bytes, passphrase), passphrase)
+                }
+            }
+        }
+    }
+
+    private suspend fun restoredStatus(rt: KiraRuntime, out: Outcome<RestoreReport>, passphrase: String): SettingsStatus {
+        val status = when (out) {
+            is Outcome.Success -> SettingsStatus.BackupRestored(
+                chats = out.value.chatsRestored,
+                memories = out.value.memoriesRestored,
+                notes = out.value.notesRestored,
+                quarantined = out.value.mcpServersQuarantined + out.value.t3MachinesQuarantined,
+            )
+            is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+        }
+        if (status is SettingsStatus.BackupRestored) {
+            rt.syncAllDestinations()
+            refreshAll()
+        }
+        return status
+    }
+
+    /** Runs one backup action at a time. A null status (a cancelled dialog) leaves no result line. */
+    private fun runBackupOperation(rt: KiraRuntime, operation: suspend () -> SettingsStatus?) {
         if (_ui.value.settings.backupBusy) return
         _ui.update { it.copy(settings = it.settings.copy(backupBusy = true, status = null)) }
         scope.launch {

@@ -1,6 +1,8 @@
 package dev.kira.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -12,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -89,6 +92,11 @@ class MainActivity : FragmentActivity() {
                 documentResult?.invoke(uri)
                 documentResult = null
             }
+            var createResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
+            val create = rememberLauncherForActivityResult(CreateTypedDocument()) { uri ->
+                createResult?.invoke(uri)
+                createResult = null
+            }
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
@@ -104,6 +112,28 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                         if (uri == null) FilePickResult.Cancelled else withContext(Dispatchers.IO) { readPickedDocument(uri) }
+                    },
+                    saveFile = { name, mimeType, bytes ->
+                        val uri = withContext(Dispatchers.Main) {
+                            suspendCancellableCoroutine { continuation ->
+                                createResult = { created -> if (continuation.isActive) continuation.resume(created) }
+                                create.launch(name to mimeType)
+                            }
+                        }
+                        if (uri == null) FileSaveResult.CANCELLED else withContext(Dispatchers.IO) { writeDocument(uri, bytes) }
+                    },
+                    openBackupFile = {
+                        val uri = withContext(Dispatchers.Main) {
+                            suspendCancellableCoroutine { continuation ->
+                                documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
+                                document.launch(arrayOf("*/*"))
+                            }
+                        }
+                        if (uri == null) {
+                            FilePickResult.Cancelled
+                        } else {
+                            withContext(Dispatchers.IO) { readPickedDocument(uri, MAX_BACKUP_FILE_BYTES + 1) }
+                        }
                     },
                     requestMicrophone = {
                         withContext(Dispatchers.Main) {
@@ -150,16 +180,22 @@ class MainActivity : FragmentActivity() {
     }
 
     /** Reads a picked document through the content resolver; the app never needs storage permissions. */
-    private fun readPickedDocument(uri: Uri): FilePickResult = runCatching {
+    private fun readPickedDocument(uri: Uri, readLimit: Int = PICK_READ_LIMIT): FilePickResult = runCatching {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }.orEmpty()
         val type = contentResolver.getType(uri)?.takeUnless { it == "application/octet-stream" }
             ?: mimeTypeForFileName(name)
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readAtMost(PICK_READ_LIMIT) }
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readAtMost(readLimit) }
             ?: return FilePickResult.Unreadable
         FilePickResult.Picked(PickedFile(name, type, bytes))
     }.getOrElse { FilePickResult.Unreadable }
+
+    /** Writes a document the user created with the system dialog, replacing any content it had. */
+    private fun writeDocument(uri: Uri, bytes: ByteArray): FileSaveResult = runCatching {
+        contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return FileSaveResult.FAILED
+        FileSaveResult.SAVED
+    }.getOrElse { FileSaveResult.FAILED }
 
     private fun applySystemBars(dark: Boolean) {
         val style = if (dark) {
@@ -198,4 +234,15 @@ class MainActivity : FragmentActivity() {
         /** The activity that hosts system prompts. Weak, so a destroyed activity is never kept alive. */
         @Volatile var current: WeakReference<MainActivity>? = null
     }
+}
+
+/** `ACTION_CREATE_DOCUMENT` with the suggested name and MIME type chosen per call: (name, MIME type). */
+private class CreateTypedDocument : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+        Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(input.second)
+            .putExtra(Intent.EXTRA_TITLE, input.first)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = intent?.data?.takeIf { resultCode == Activity.RESULT_OK }
 }

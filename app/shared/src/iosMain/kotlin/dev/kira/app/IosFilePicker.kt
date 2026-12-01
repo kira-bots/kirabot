@@ -3,6 +3,8 @@ package dev.kira.app
 import kotlin.coroutines.resume
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +13,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSData
 import platform.Foundation.NSDataReadingMappedIfSafe
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.dataWithBytes
+import platform.Foundation.writeToURL
 import platform.Foundation.NSMakeRange
 import platform.Foundation.NSURL
 import platform.Foundation.dataWithContentsOfURL
@@ -20,6 +26,7 @@ import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIViewController
 import platform.UniformTypeIdentifiers.UTType
 import platform.UniformTypeIdentifiers.UTTypeAudio
+import platform.UniformTypeIdentifiers.UTTypeData
 import platform.UniformTypeIdentifiers.UTTypeImage
 import platform.UniformTypeIdentifiers.UTTypeJSON
 import platform.UniformTypeIdentifiers.UTTypePDF
@@ -36,13 +43,16 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
     /** Held while the sheet is open: UIKit keeps only a weak reference to its delegate. */
     private var delegate: NSObject? = null
 
-    suspend fun pick(): FilePickResult {
+    suspend fun pick(): FilePickResult =
+        pick(listOf(UTTypeImage, UTTypePDF, UTTypeText, UTTypeJSON, UTTypeXML, UTTypeAudio), PICK_READ_LIMIT)
+
+    /** Any file, for restoring a backup made on this or another device. */
+    suspend fun pickBackup(): FilePickResult = pick(listOf(UTTypeData), MAX_BACKUP_FILE_BYTES + 1)
+
+    private suspend fun pick(types: List<UTType>, readLimit: Int): FilePickResult {
         val url = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<NSURL?> { continuation ->
-                val picker = UIDocumentPickerViewController(
-                    forOpeningContentTypes = listOf(UTTypeImage, UTTypePDF, UTTypeText, UTTypeJSON, UTTypeXML, UTTypeAudio),
-                    asCopy = true,
-                )
+                val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
                 val callback = object : NSObject(), UIDocumentPickerDelegateProtocol {
                     override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                         delegate = null
@@ -61,13 +71,52 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 host().presentViewController(picker, animated = true, completion = null)
             }
         } ?: return FilePickResult.Cancelled
-        return withContext(Dispatchers.IO) { read(url) }
+        return withContext(Dispatchers.IO) { read(url, readLimit) }
     }
 
-    private fun read(url: NSURL): FilePickResult {
+    /**
+     * Saves a chat export or backup with the document picker's export mode: the bytes go to a temporary file, the
+     * user picks where its copy goes, and the temporary file is removed either way.
+     */
+    suspend fun save(suggestedName: String, bytes: ByteArray): FileSaveResult {
+        val url = NSURL.fileURLWithPath(NSTemporaryDirectory().trimEnd('/') + "/" + suggestedName)
+        if (!withContext(Dispatchers.IO) { writeTemporary(url, bytes) }) return FileSaveResult.FAILED
+        try {
+            val exported = withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Boolean> { continuation ->
+                    val picker = UIDocumentPickerViewController(forExportingURLs = listOf(url), asCopy = true)
+                    val callback = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                        override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                            delegate = null
+                            if (continuation.isActive) continuation.resume(true)
+                        }
+
+                        override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                            delegate = null
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    }
+                    delegate = callback
+                    picker.delegate = callback
+                    continuation.invokeOnCancellation { picker.dismissViewControllerAnimated(true, null) }
+                    host().presentViewController(picker, animated = true, completion = null)
+                }
+            }
+            return if (exported) FileSaveResult.SAVED else FileSaveResult.CANCELLED
+        } finally {
+            NSFileManager.defaultManager.removeItemAtURL(url, null)
+        }
+    }
+
+    private fun writeTemporary(url: NSURL, bytes: ByteArray): Boolean {
+        val data = if (bytes.isEmpty()) NSData() else bytes.usePinned { NSData.dataWithBytes(it.addressOf(0), bytes.size.toULong()) }
+        return data.writeToURL(url, atomically = true)
+    }
+
+    private fun read(url: NSURL, readLimit: Int): FilePickResult {
         val name = url.lastPathComponent.orEmpty()
         val data = NSData.dataWithContentsOfURL(url, NSDataReadingMappedIfSafe, null) ?: return FilePickResult.Unreadable
-        val length = minOf(data.length.toLong(), PICK_READ_LIMIT.toLong()).toInt()
+        val length = minOf(data.length.toLong(), readLimit.toLong()).toInt()
         val bytes = if (length == 0) {
             ByteArray(0)
         } else {

@@ -35,7 +35,13 @@ import dev.kira.ui.designsystem.resources.app_lock_turned_on
 import dev.kira.ui.designsystem.resources.backup_export
 import dev.kira.ui.designsystem.resources.backup_passphrase_hint
 import dev.kira.ui.designsystem.resources.backup_restore
+import dev.kira.ui.designsystem.resources.backup_restore_file
 import dev.kira.ui.designsystem.resources.backup_restore_note
+import dev.kira.ui.designsystem.resources.backup_save_file
+import dev.kira.ui.designsystem.resources.settings_backup_file_too_large
+import dev.kira.ui.designsystem.resources.settings_backup_save_failed
+import dev.kira.ui.designsystem.resources.settings_backup_saved_file
+import dev.kira.ui.designsystem.resources.settings_backup_unreadable_file
 import dev.kira.ui.designsystem.resources.backup_sheet_body
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.settings_backup_exported
@@ -53,7 +59,7 @@ import org.jetbrains.compose.resources.stringResource
 const val MIN_BACKUP_PASSPHRASE: Int = 8
 
 /** Why a backup export or restore did not complete. Each maps to its own localized message. */
-enum class BackupFailure { SHORT_PASSPHRASE, WRONG_PASSPHRASE, NO_BACKUP, FAILED }
+enum class BackupFailure { SHORT_PASSPHRASE, WRONG_PASSPHRASE, NO_BACKUP, FAILED, UNREADABLE_FILE, FILE_TOO_LARGE }
 
 /** The result line for diagnostics, backup and restore. Failures use the danger tone, never the success one. */
 @Composable
@@ -82,8 +88,12 @@ internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Mod
                 BackupFailure.WRONG_PASSPHRASE -> Res.string.settings_backup_wrong_passphrase
                 BackupFailure.NO_BACKUP -> Res.string.settings_backup_none
                 BackupFailure.FAILED -> Res.string.settings_backup_failed
+                BackupFailure.UNREADABLE_FILE -> Res.string.settings_backup_unreadable_file
+                BackupFailure.FILE_TOO_LARGE -> Res.string.settings_backup_file_too_large
             },
         ) to KiraPillTone.DANGER
+        SettingsStatus.BackupSavedToFile -> stringResource(Res.string.settings_backup_saved_file) to KiraPillTone.SUCCESS
+        SettingsStatus.BackupFileSaveFailed -> stringResource(Res.string.settings_backup_save_failed) to KiraPillTone.DANGER
         is SettingsStatus.AppLockChanged ->
             stringResource(if (status.on) Res.string.app_lock_turned_on else Res.string.app_lock_turned_off) to KiraPillTone.SUCCESS
         is SettingsStatus.AppLockUnchanged -> stringResource(
@@ -109,11 +119,14 @@ internal fun BackupSheet(
     onExport: (String) -> Unit,
     onRestore: (String) -> Unit,
     onDismiss: () -> Unit,
+    onSaveToFile: (() -> Unit)? = null,
+    onRestoreFromFile: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var passphrase by remember { mutableStateOf("") }
     val backupStatus = status?.takeIf {
-        it is SettingsStatus.BackupExported || it is SettingsStatus.BackupRestored || it is SettingsStatus.BackupFailed
+        it is SettingsStatus.BackupExported || it is SettingsStatus.BackupRestored || it is SettingsStatus.BackupFailed ||
+            it is SettingsStatus.BackupSavedToFile || it is SettingsStatus.BackupFileSaveFailed
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.backup.sheet")) { close ->
         Column(
@@ -146,6 +159,24 @@ internal fun BackupSheet(
                 style = KiraButtonStyle.Secondary,
                 modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore"),
             )
+            onSaveToFile?.let { save ->
+                KiraButton(
+                    text = stringResource(Res.string.backup_save_file),
+                    onClick = save,
+                    enabled = backupAvailable && !busy,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.fillMaxWidth().testTag("settings.backup.save_file"),
+                )
+            }
+            onRestoreFromFile?.let { restoreFile ->
+                KiraButton(
+                    text = stringResource(Res.string.backup_restore_file),
+                    onClick = { restoreFile(passphrase) },
+                    enabled = passphrase.isNotEmpty() && !busy,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore_file"),
+                )
+            }
             Text(
                 text = stringResource(Res.string.backup_restore_note),
                 style = Kira.typography.caption,

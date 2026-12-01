@@ -13,6 +13,12 @@ sealed interface FilePickResult {
     data object Unreadable : FilePickResult
 }
 
+/** What a host's save dialog did with the bytes it was given (chat exports and backups). */
+enum class FileSaveResult { SAVED, CANCELLED, FAILED }
+
+/** A host's save dialog: writes the bytes to a file the user picks, starting from the suggested name. */
+typealias SaveFile = suspend (suggestedName: String, mimeType: String, bytes: ByteArray) -> FileSaveResult
+
 /** Images go to vision models as they are, so they keep a lower limit than documents (T-R1-CORE-05). */
 const val MAX_IMAGE_BYTES: Int = 10 * 1024 * 1024
 const val MAX_FILE_BYTES: Int = 25 * 1024 * 1024

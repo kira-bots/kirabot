@@ -90,6 +90,12 @@ sealed interface SettingsStatus {
 
     data class BackupFailed(val reason: BackupFailure) : SettingsStatus
 
+    /** The encrypted archive was written to the file the user chose. */
+    data object BackupSavedToFile : SettingsStatus
+
+    /** The save dialog reported a write failure; the device's own backup is unchanged. */
+    data object BackupFileSaveFailed : SettingsStatus
+
     /** App lock was switched; [on] is the new state. */
     data class AppLockChanged(val on: Boolean) : SettingsStatus
 
@@ -143,6 +149,10 @@ fun SettingsScreen(
     onOpenGallery: () -> Unit,
     onSaveModel: suspend (ModelSetupInput) -> Boolean,
     showGallery: Boolean = true,
+    /** Saves the device's backup to a file the user picks; null hides the button. */
+    onSaveBackupToFile: (() -> Unit)? = null,
+    /** Restores a backup file the user picks with this passphrase; null hides the button. */
+    onRestoreBackupFromFile: ((passphrase: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -380,6 +390,8 @@ fun SettingsScreen(
             busy = state.backupBusy,
             onExport = onExportBackup,
             onRestore = onRestoreBackup,
+            onSaveToFile = onSaveBackupToFile,
+            onRestoreFromFile = onRestoreBackupFromFile,
             onDismiss = { showBackup = false },
         )
     }

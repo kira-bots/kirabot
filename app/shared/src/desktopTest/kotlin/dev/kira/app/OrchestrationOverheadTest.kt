@@ -283,6 +283,24 @@ class OrchestrationOverheadTest {
                     ms { rt.store.runs.finishToolCall(row.id, run.space_id, "succeeded", null, 1) }
                 }
 
+                // Diagnostic: what a new store connection costs with the key as the driver passes it now (the text
+                // x'<hex>' through `pragma key`) and with the driver's hex-key mode, on fresh files.
+                val keyHex = (1..32).joinToString("") { "%02x".format(it * 7) }
+                fun props(hexMode: Boolean) = java.util.Properties().apply {
+                    setProperty("cipher", "sqlcipher"); setProperty("legacy", "4"); setProperty("synchronous", "FULL")
+                    if (hexMode) { setProperty("hexkey_mode", "SQLCIPHER"); setProperty("key", keyHex) } else setProperty("key", "x'$keyHex'")
+                }
+                fun connect(file: java.io.File, hexMode: Boolean) = java.sql.DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}", props(hexMode))
+                fun openCost(hexMode: Boolean): List<Long> {
+                    val file = java.io.File(dir, "probe-$hexMode.db")
+                    connect(file, hexMode).use { c -> c.createStatement().use { it.execute("PRAGMA journal_mode=WAL"); it.execute("CREATE TABLE t(x)"); it.execute("INSERT INTO t VALUES (1)") } }
+                    return (1..20).map { ms { connect(file, hexMode).use { c -> c.createStatement().use { it.executeQuery("SELECT x FROM t").use { r -> r.next() } } } } }
+                }
+                val textKeyOpen = openCost(false)
+                val hexKeyOpen = openCost(true)
+                val sameKey = runCatching { connect(java.io.File(dir, "probe-false.db"), true).use { c -> c.createStatement().use { it.executeQuery("SELECT x FROM t").use { r -> r.next() } } } }
+                println("AT-ORCH-06 store connection open+read (ms): key as text p50 ${textKeyOpen.sorted()[10]} max ${textKeyOpen.max()}; hex-key mode p50 ${hexKeyOpen.sorted()[10]} max ${hexKeyOpen.max()}; text-keyed file opens in hex-key mode: ${sameKey.getOrNull() ?: sameKey.exceptionOrNull()}")
+
                 val calls = measured.values.flatten().sorted()
                 val callRows = rt.store.runs.forChat(assertNotNull(controller.ui.value.chat.activeChatId)).flatMap { rt.store.runs.toolCalls(it.id) }
                 assertTrue(callRows.count { it.status == "succeeded" } >= calls.size, "every measured call succeeded in the journal")

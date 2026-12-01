@@ -48,9 +48,13 @@ class LiveOpenAiBenchmarkTest {
     )
 
     /** A question for a new chat: [expect] words show the memory was used; null means the fact was never stated. */
-    private data class Probe(val question: String, val expect: List<String>?)
+    /**
+     * [fact] names the stored memory that answers the question. A sensitive memory waits for the user's
+     * confirmation and is never retrieved before it, so while it is pending the right answer is to admit not knowing.
+     */
+    private data class Probe(val question: String, val expect: List<String>?, val fact: String? = null)
 
-    private data class ProbeResult(val probe: Probe, val turn: Turn, val reply: String, val passed: Boolean)
+    private data class ProbeResult(val probe: Probe, val turn: Turn, val reply: String, val passed: Boolean, val pending: Boolean)
 
     @Test fun twentyTurnConversation() {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
@@ -138,9 +142,12 @@ class LiveOpenAiBenchmarkTest {
                         rows = rt.store.usage.listSince(benchStart)
                     }
                     val space = dev.kira.core.model.SpaceId(rt.store.chats.get(controller.ui.value.chat.activeChatId!!)!!.space_id)
-                    (rt.memoryService.listActive(space) + rt.memoryService.listPendingConfirmation(space)).forEach {
+                    val pendingFacts = rt.memoryService.listPendingConfirmation(space)
+                    (rt.memoryService.listActive(space) + pendingFacts).forEach {
                         memoryLines += "${it.subject} / ${it.predicate}: `${it.valueText.take(60)}` (${it.status})"
                     }
+                    fun isPending(fact: String?) = fact != null &&
+                        pendingFacts.any { "${it.subject} ${it.predicate} ${it.valueText}".contains(fact, ignoreCase = true) }
 
                     // Retrieval quality: a new chat has no history, so only stored memories can answer these.
                     val chatBefore = controller.ui.value.chat.activeChatId
@@ -149,11 +156,13 @@ class LiveOpenAiBenchmarkTest {
                     for ((i, probe) in PROBES.withIndex()) {
                         val (turn, reply) = measure(i + 1, probe.question)
                         val text = reply.orEmpty()
-                        val passed = reply != null && when (val expect = probe.expect) {
+                        val pending = isPending(probe.fact)
+                        val expect = probe.expect.takeUnless { pending }
+                        val passed = reply != null && when (expect) {
                             null -> ABSTAINS.containsMatchIn(text)
                             else -> expect.any { it in text.lowercase() }
                         }
-                        probeResults += ProbeResult(probe, turn, text, passed)
+                        probeResults += ProbeResult(probe, turn, text, passed, pending)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -246,13 +255,18 @@ class LiveOpenAiBenchmarkTest {
         }
         append("| Question | Expected | Route | Planner (ms) | First text (ms) | Result | Reply |\n| --- | --- | --- | --- | --- | --- | --- |\n")
         results.forEach { r ->
-            val expected = r.probe.expect?.joinToString(" or ") ?: "admits it does not know"
+            val expected = when {
+                r.pending -> "admits it does not know (memory awaits confirmation)"
+                else -> r.probe.expect?.joinToString(" or ") ?: "admits it does not know"
+            }
             val reply = r.reply.replace('\n', ' ').replace("|", "/").take(140)
             append("| ${r.probe.question} | $expected | ${routeLabel(r.turn)} | ${plannerMillis(r.turn) ?: "-"} | ${r.turn.firstTextMillis} | ${if (r.passed) "pass" else "FAIL"} | $reply |\n")
         }
-        val recall = results.filter { it.probe.expect != null }
+        val recall = results.filter { it.probe.expect != null && !it.pending }
+        val held = results.filter { it.pending }
         val abstain = results.filter { it.probe.expect == null }
-        append("\n- Recall from memory: ${recall.count { it.passed }}/${recall.size}\n")
+        append("\n- Recall from active memory: ${recall.count { it.passed }}/${recall.size}\n")
+        if (held.isNotEmpty()) append("- Holds back a memory awaiting confirmation: ${held.count { it.passed }}/${held.size}\n")
         append("- Admits an unknown fact: ${abstain.count { it.passed }}/${abstain.size}\n")
     }
 
@@ -280,7 +294,7 @@ class LiveOpenAiBenchmarkTest {
         val PROBES = listOf(
             Probe("Remind me, which city am I planning to visit in March?", listOf("lisbon", "lisboa")),
             Probe("Do I follow any particular diet?", listOf("vegetarian")),
-            Probe("Does my partner have any food allergy I should keep in mind?", listOf("nut")),
+            Probe("Does my partner have any food allergy I should keep in mind?", listOf("nut"), fact = "allerg"),
             Probe("What is my sister's name?", null),
         )
 

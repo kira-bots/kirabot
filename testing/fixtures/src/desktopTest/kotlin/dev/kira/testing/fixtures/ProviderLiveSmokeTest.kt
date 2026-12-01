@@ -194,7 +194,9 @@ class ProviderLiveSmokeTest {
     }
 
     private fun summary(events: List<InferenceEvent>): String =
-        events.groupingBy { it::class.simpleName ?: "?" }.eachCount().entries.joinToString { "${it.key}×${it.value}" }
+        events.groupingBy { it::class.simpleName ?: "?" }.eachCount().entries.joinToString { "${it.key}×${it.value}" } +
+            // The provider's own error, already redacted by ProviderHttp, so a failed check says why.
+            events.filterIsInstance<InferenceEvent.Failed>().joinToString("") { " (${it.error::class.simpleName}: ${it.error.detail})" }
 
     private class Spec(
         val label: String,

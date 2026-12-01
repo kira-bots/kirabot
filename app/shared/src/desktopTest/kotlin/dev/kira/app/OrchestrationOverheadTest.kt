@@ -4,6 +4,8 @@ import dev.kira.app.PlannerFixture.Companion.FAST_PLAN
 import dev.kira.app.PlannerFixture.Companion.PLANNER_DELAY_MS
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.SpaceId
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.orchestrator.ContextPlanner
@@ -11,6 +13,11 @@ import dev.kira.domain.orchestrator.PlannerFallbackReason
 import dev.kira.domain.orchestrator.RouteTier
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -142,6 +149,30 @@ class OrchestrationOverheadTest {
                     return (result.atNanos - assertNotNull(sent)) / 1_000_000
                 }
 
+                // The same loopback request without the tool loop, so the report shows what the HTTP hop itself
+                // costs: from a plain JDK client, and from Kira's own egress client (no Kira logic around it).
+                suspend fun arrival(send: suspend () -> Unit): Long {
+                    val before = fixture.replyRequests.size
+                    val sent = System.nanoTime()
+                    send()
+                    return (fixture.replyRequests[before].atNanos - sent) / 1_000_000
+                }
+                val body = """{"model":"fixture-chat","stream":true,"messages":[{"role":"user","content":"ping"}]}"""
+                val plain = java.net.http.HttpClient.newBuilder().build()
+                val plainRequest = java.net.http.HttpRequest.newBuilder(java.net.URI("${fixture.baseUrl}/chat/completions"))
+                    .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build()
+                val egress = rt.broker.client(EgressPurpose.PROVIDER, assertNotNull(Origin.parse(fixture.baseUrl)))
+                suspend fun viaPlain() = arrival { plain.send(plainRequest, java.net.http.HttpResponse.BodyHandlers.discarding()) }
+                suspend fun viaEgress() = arrival {
+                    egress.post("${fixture.baseUrl}/chat/completions") {
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }.bodyAsText()
+                }
+                repeat(10) { viaPlain(); viaEgress() }
+                val plainHop = (1..20).map { viaPlain() }
+                val egressHop = (1..20).map { viaEgress() }
+
                 // Warm-up for each tool: class loading, first statements and the JIT are not what is measured.
                 tools.forEach { tool -> repeat(5) { overhead(tool, "Warm-up for ${tool.first}, number $it, write about the river") } }
                 val measured = tools.associate { tool ->
@@ -154,7 +185,8 @@ class OrchestrationOverheadTest {
                 assertTrue(callRows.count { it.status == "succeeded" } >= calls.size, "every measured call succeeded in the journal")
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary = "AT-ORCH-06 local tool invocation overhead (ms, ${calls.size} calls): p50 ${p(calls, 50)} p95 ${p(calls, 95)} max ${calls.last()}; " +
-                    measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" }
+                    measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" } +
+                    ". Loopback request alone: plain JDK client p50 ${p(plainHop, 50)} p95 ${p(plainHop, 95)}; Kira's egress client p50 ${p(egressHop, 50)} p95 ${p(egressHop, 95)}"
                 println(summary)
                 assertTrue(p(calls, 95) <= 50, "local tool overhead p95 > 50 ms. $summary")
             }

@@ -240,13 +240,19 @@ class KiraModulesTest {
     }
 
     @Test fun realConversationFlowRetrievesMemoriesAndNeverLeaksThemIntoIsolatedSpaces() = runTest {
-        val prompts = mutableListOf<String>()
+        val prompts = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val personalExtractions = java.util.Collections.synchronizedList(mutableListOf<String>())
         val capturingOpenAi = object : InferencePort {
             override val dialect = Dialect.OPENAI_RESPONSES
             override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<RemoteModel>())
             override suspend fun embed(request: EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
             override fun stream(request: InferenceRequest) = flow {
-                prompts += request.systemPrompt.orEmpty() + "\n" + request.messages.joinToString("\n")
+                val text = request.systemPrompt.orEmpty() + "\n" + request.messages.joinToString("\n")
+                // The personal chat's own memory extraction can run during a later turn (its debounce runs in
+                // virtual time). It reads the personal space's memories by design, so it is kept apart; every other
+                // request, including extraction of the isolated chat, is checked.
+                val personalExtraction = request.responseSchema?.name == "memory_extraction" && ISOLATED_QUESTION !in text
+                if (personalExtraction) personalExtractions += text else prompts += text
                 emit(InferenceEvent.TextDelta("ok"))
                 emit(InferenceEvent.Usage(TokenUsage(inputTokens = 5, outputTokens = 1)))
                 emit(InferenceEvent.Completed(StopReason.END_TURN))
@@ -278,7 +284,7 @@ class KiraModulesTest {
         rt.store.spaces.create("Clinic", MemoryScope.ISOLATED.wire)
         controller.selectSpace("Clinic")
         prompts.clear()
-        controller.sendMessage("When is my felucca ride? What do I like to drink?")
+        controller.sendMessage(ISOLATED_QUESTION)
         val isolatedPrompt = prompts.joinToString("\n")
         assertTrue(isolatedPrompt.isNotEmpty(), "the isolated space turn never reached the provider")
         assertFalse("[m:${profile.id}]" in isolatedPrompt, "personal profile memory leaked into an isolated space")
@@ -287,5 +293,9 @@ class KiraModulesTest {
         assertFalse("cardamom" in isolatedPrompt, "personal memory text leaked into an isolated space: ${leakedIn("cardamom")}")
         assertFalse("Booked a felucca" in isolatedPrompt, "personal memory text leaked into an isolated space: ${leakedIn("Booked a felucca")}")
         controller.shutdown()
+    }
+
+    private companion object {
+        const val ISOLATED_QUESTION = "When is my felucca ride? What do I like to drink?"
     }
 }

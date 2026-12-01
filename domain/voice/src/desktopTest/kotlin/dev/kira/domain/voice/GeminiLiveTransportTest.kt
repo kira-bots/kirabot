@@ -3,6 +3,7 @@ package dev.kira.domain.voice
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogSink
+import io.ktor.websocket.Frame
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -23,6 +24,14 @@ class GeminiLiveTransportTest {
         assertTrue(transport.isSetupComplete("""{"setupComplete":{}}"""))
         assertFalse(transport.isSetupComplete("""{"serverContent":{"turnComplete":true}}"""))
         assertFalse(transport.isSetupComplete("not json"))
+    }
+
+    @Test fun messagesInBinaryFramesAreRead() {
+        // Live run 46622048058 read no text frame in 90 s: Gemini Live sends its JSON in binary frames.
+        val setup = """{"setupComplete":{}}"""
+        assertEquals(setup, transport.serverText(Frame.Binary(true, setup.encodeToByteArray())))
+        assertEquals(setup, transport.serverText(Frame.Text(setup)))
+        assertEquals(null, transport.serverText(Frame.Ping(ByteArray(0))))
     }
 
     @Test fun theUsersPiecesBecomeOneFinalCaptionWhenTheModelAnswers() {

@@ -14,6 +14,7 @@ import io.ktor.http.Url
 import io.ktor.http.encodeURLParameter
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -278,6 +279,13 @@ class GeminiLiveTransport(
     /** The user's words so far this turn: Gemini sends input transcription in pieces. */
     private val userTranscript = StringBuilder()
 
+    /** Gemini Live sends its JSON messages in binary frames; text frames are read the same way. */
+    internal fun serverText(frame: Frame): String? = when (frame) {
+        is Frame.Text -> frame.readText()
+        is Frame.Binary -> frame.readBytes().decodeToString()
+        else -> null
+    }
+
     /** True for the `setupComplete` message, after which the client may send audio. */
     internal fun isSetupComplete(rawText: String): Boolean =
         runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull()?.containsKey("setupComplete") == true
@@ -369,7 +377,7 @@ class GeminiLiveTransport(
                 // The client must wait for setupComplete before sending anything else, so audio is accepted only after.
                 var ready = false
                 for (frame in ws.incoming) {
-                    val text = (frame as? Frame.Text)?.readText() ?: continue
+                    val text = serverText(frame) ?: continue
                     if (isSetupComplete(text)) {
                         ready = true
                         break
@@ -384,8 +392,8 @@ class GeminiLiveTransport(
                 sessionMutex.withLock { session = ws }
                 emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
                 for (frame in ws.incoming) {
-                    if (frame !is Frame.Text) continue
-                    parseServerMessage(frame.readText()).forEach { emit(it) }
+                    val text = serverText(frame) ?: continue
+                    parseServerMessage(text).forEach { emit(it) }
                 }
                 val wasClosed = sessionMutex.withLock {
                     session = null

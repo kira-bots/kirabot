@@ -10,6 +10,12 @@ target="$1"
 log="${RUNNER_TEMP:-/tmp}/kira-desktop.log.restart"
 pidfile="${RUNNER_TEMP:-/tmp}/kira-desktop.pid"
 say() { echo "$(date -u +%H:%M:%S) $*" >>"$log"; }
+processes() {
+  case "$target" in
+    windows) tasklist //FI "IMAGENAME eq Kira.exe" >>"$log" 2>&1 || true ;;
+    *) pgrep -fl 'Kira.app/Contents/MacOS|/bin/Kira' >>"$log" 2>&1 || echo "(none)" >>"$log" ;;
+  esac
+}
 running() {
   case "$target" in
     macos) pgrep -f 'Kira.app/Contents/MacOS' >/dev/null ;;
@@ -21,7 +27,8 @@ wait_gone() {
   for _ in $(seq 1 "$1"); do running || return 0; sleep 1; done
   return 1
 }
-say "restart requested on $target"
+say "restart requested on $target; Kira processes now:"
+processes
 case "$target" in
   macos) osascript -e 'tell application "Kira" to quit' >>"$log" 2>&1 || true ;;
   linux) kill -TERM "$(cat "$pidfile")" 2>>"$log" || true ;;
@@ -43,8 +50,11 @@ else
     exit 1
   fi
 fi
+say "Kira processes after the stop:"
+processes
 if testing/ci/start-desktop-app.sh "$target" >>"$log" 2>&1; then
-  say "started again"
+  say "started again; Kira processes now:"
+  processes
 else
   say "start failed"
   exit 1

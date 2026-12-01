@@ -477,6 +477,15 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Check Kira really restarted
+        if: ${{ !cancelled() }}
+        # The harness cannot see the helper's exit status, so its log is the record: the old process stopped and
+        # the new one was still running after the start check.
+        run: |
+          log="$RUNNER_TEMP/kira-desktop.log.restart"
+          cat "$log"
+          grep -q 'started again' "$log"
+          ! grep -qE 'start failed|would not stop' "$log"
       - name: Check the chat request reached the fixture model once
         if: ${{ !cancelled() }}
         run: |

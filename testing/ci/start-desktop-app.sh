@@ -43,7 +43,10 @@ esac
 sleep 8
 # A screenshot-only smoke flow can't tell a running app from a crashed one, so check the process (issue #36).
 if [[ "$target" != macos ]] && ! alive "$pid"; then
-  echo "Kira exited during launch:" >&2
-  cat "$log" >&2 || true
+  status=0
+  wait "$pid" || status=$?
+  echo "Kira (pid $pid) exited during launch with status $status:" >&2
+  cat "$log" "$log.atk" >&2 2>/dev/null || true
   exit 1
 fi
+echo "Kira is running (pid ${pid:-from open -a})"

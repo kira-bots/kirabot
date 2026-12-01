@@ -158,8 +158,11 @@ fun interface TurnExecutor {
     ): Flow<InferenceEvent>
 }
 
-/** Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5). */
-data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList())
+/**
+ * Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5).
+ * [contextLimited] means the planner was needed but did not answer, so memory was searched with the user's words only.
+ */
+data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList(), val contextLimited: Boolean = false)
 
 /**
  * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner (T-R1-ORCH-02, architecture
@@ -519,13 +522,13 @@ class ConversationEngine(
         val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
             .map { it.toDomain() }
         val profileBlock = ProfileBlockBuilder.build(activeMemories)
-        val retrieved = retrieveFor(spaceId, chatId, userText)
+        val retrieval = retrieveFor(spaceId, chatId, userText)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
             profileBlock = profileBlock,
             rollingSummary = null,
             recentHistory = activeHistory,
-            retrievedMemories = retrieved,
+            retrievedMemories = retrieval.memories,
             maxContextTokens = contextWindow,
         )
         return buildString {
@@ -534,6 +537,10 @@ class ConversationEngine(
                 append("\n\n")
                 append(block)
             }
+            retrieval.note?.let { note ->
+                append("\n\n")
+                append(note)
+            }
         }
     }
 
@@ -541,17 +548,27 @@ class ConversationEngine(
      * Memories for this turn. With a [retrievalGate], turns it judges need none (small talk, a question with no
      * personal reference) add only the always-on profile block, and the planner's queries replace the raw text.
      */
-    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): List<RetrievedMemory> {
-        val retriever = retriever ?: return emptyList()
-        val gate = retrievalGate ?: return retriever.retrieve(spaceId, userText, matchAnyTerm = true)
+    private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
+
+    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
+        val retriever = retriever ?: return Retrieval(emptyList())
+        val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, matchAnyTerm = true))
         val decision = gate.decide(spaceId, chatId, userText)
-        if (!decision.memory) return emptyList()
+        if (!decision.memory) return Retrieval(emptyList())
         val queries = decision.queries.filter { it.isNotBlank() }.ifEmpty { listOf(userText) }
-        return queries
+        val memories = queries
             .flatMap { retriever.retrieve(spaceId, it, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+        // The turn asked for personal context. When none was found, or the planner that would have searched better
+        // did not answer, the model is told so rather than left to fill the gap with a confident guess.
+        val note = when {
+            memories.isEmpty() -> NO_MEMORY_MATCHED_NOTE
+            decision.contextLimited -> LIMITED_MEMORY_SEARCH_NOTE
+            else -> null
+        }
+        return Retrieval(memories, note)
     }
 
     private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {
@@ -716,5 +733,15 @@ class ConversationEngine(
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"
+
+        /** Added to the system prompt when a turn looked for personal memories and found none. */
+        const val NO_MEMORY_MATCHED_NOTE =
+            "## Memory Note\nNo stored memory matched this message. If the answer depends on a personal fact that " +
+                "is not in this prompt, say you don't know it instead of guessing."
+
+        /** Added when the planner did not answer, so memories were searched with the user's own words only. */
+        const val LIMITED_MEMORY_SEARCH_NOTE =
+            "## Memory Note\nMemories were searched with the user's words only, so some may be missing. If the " +
+                "answer depends on a personal fact that is not in this prompt, say you don't know it instead of guessing."
     }
 }

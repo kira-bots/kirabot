@@ -29,7 +29,7 @@ class TurnRouter(
     /** Paired T3 machine names: naming one brings in the T3 tools. */
     private val knownT3Names: () -> Set<String> = { emptySet() },
 ) : RetrievalGate {
-    private class Planned(val text: String, val plan: RetrievalPlan)
+    private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
     private val lock = Mutex()
     private val latest = mutableMapOf<ChatId, Planned>()
@@ -39,8 +39,12 @@ class TurnRouter(
     suspend fun recentRoutes(): List<TurnRoute> = lock.withLock { routes.toList() }
 
     override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
-        val plan = planFor(spaceId, chatId, userText)
-        return RetrievalDecision(memory = plan.retrieveMemory, queries = plan.memoryQueries)
+        val planned = route(spaceId, chatId, userText)
+        // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)
+        // the engine tells the model that memory was searched with the user's words only.
+        val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK &&
+            planned.route.fallbackReason != PlannerFallbackReason.DISABLED
+        return RetrievalDecision(memory = planned.plan.retrieveMemory, queries = planned.plan.memoryQueries, contextLimited = limited)
     }
 
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
@@ -51,7 +55,10 @@ class TurnRouter(
     }
 
     /** Runs T0 and, when needed, T1 for [userText], and remembers the plan for the chat's turn. */
-    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalPlan {
+    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalPlan =
+        route(spaceId, chatId, userText).plan
+
+    private suspend fun route(spaceId: SpaceId, chatId: ChatId, userText: String): Planned {
         val route: TurnRoute
         val plan = when (
             val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
@@ -80,12 +87,13 @@ class TurnRouter(
                 RetrievalPlan()
             }
         }
+        val planned = Planned(userText, plan, route)
         lock.withLock {
-            latest[chatId] = Planned(userText, plan)
+            latest[chatId] = planned
             routes.addLast(route)
             while (routes.size > MAX_ROUTES) routes.removeFirst()
         }
-        return plan
+        return planned
     }
 
     private companion object {

@@ -62,8 +62,11 @@ class OrchestrationOverheadTest {
                     return (fixture.replyRequests[before].atNanos - sent) / 1_000_000
                 }
 
-                // Warm-up: first connections, class loading and the first database pages are not what is measured.
+                // Warm-up: first connections, class loading, the first database pages and the JIT are not what is
+                // measured. Both paths are warmed: memory search measured first and cold took 162 ms at p50 on CI while
+                // the same search after it took 91 ms.
                 repeat(10) { overhead("Write a short line about the sea, number $it") }
+                repeat(10) { overhead("My Lisbon trip notes about Alfama, warm-up $it, are useful to me.") }
                 val plain = (1..20).map { overhead("Write a short line about autumn leaves, number $it") }
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(20).all { it.tier == RouteTier.DETERMINISTIC })
                 // Statements about the user search memory with T0's query and need no planner.

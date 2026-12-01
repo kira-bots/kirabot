@@ -1,5 +1,7 @@
 package dev.kira.app
 
+import dev.kira.ui.designsystem.files.FileSaveOutcome
+import dev.kira.ui.designsystem.files.FileSaver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -131,8 +133,23 @@ fun KiraApp(
     voiceForeground: Boolean = true,
     /** The host's file picker for chat attachments (AT-CHAT-02); null hides the attach button. */
     pickFile: (suspend () -> FilePickResult)? = null,
+    /** The host's save dialog for chat exports and backups (C-11, AT-BACKUP-01); null keeps them on the device. */
+    saveFile: SaveFile? = null,
+    /** The host's open dialog for any file type, used to restore a backup file; null hides restore from a file. */
+    openBackupFile: (suspend () -> FilePickResult)? = null,
 ) {
     val attachScope = rememberCoroutineScope()
+    val fileSaver: FileSaver? = remember(saveFile) {
+        saveFile?.let { save ->
+            FileSaver { name, mime, bytes ->
+                when (save(name, mime, bytes)) {
+                    FileSaveResult.SAVED -> FileSaveOutcome.SAVED
+                    FileSaveResult.CANCELLED -> FileSaveOutcome.CANCELLED
+                    FileSaveResult.FAILED -> FileSaveOutcome.FAILED
+                }
+            }
+        }
+    }
     // Recording asks for the microphone first; a refusal is explained in the chat instead of failing silently.
     val voiceActions: VoiceMessageActions = remember(controller, requestMicrophone) {
         val actions = controller?.voiceActions ?: return@remember VoiceMessageActions.None
@@ -281,6 +298,7 @@ fun KiraApp(
                                         modelActions = controller?.modelPicker ?: ModelPickerActions.None,
                                         organize = ui.chatOrganize,
                                         chatActions = controller?.chatActions ?: ChatActions.None,
+                                        fileSaver = fileSaver?.takeIf { controller != null },
                                         focusMessageId = (route as KiraRoute.Chat).focusMessageId,
                                         onEditMessage = { id, text -> controller?.editMessage(id, text) },
                                         onRegenerate = { controller?.regenerateReply(it) },
@@ -381,6 +399,12 @@ fun KiraApp(
                                             onOpenGallery = { if (showGallery) route = KiraRoute.Gallery },
                                             onSaveModel = { controller?.configureModel(it) == true },
                                             showGallery = showGallery,
+                                            onSaveBackupToFile = fileSaver?.takeIf { controller != null }?.let { saver ->
+                                                { controller?.saveBackupToFile(saver) }
+                                            },
+                                            onRestoreBackupFromFile = openBackupFile?.takeIf { controller != null }?.let { open ->
+                                                { passphrase -> controller?.restoreBackupFromFile(passphrase, open) }
+                                            },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

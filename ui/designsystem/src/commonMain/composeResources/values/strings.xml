@@ -432,4 +432,14 @@
     <string name="mcp_add_failed_denied">The server refused access. Check the token, or sign in again.</string>
     <string name="mcp_add_failed">Connecting didn't finish. Try again.</string>
     <string name="mcp_refresh_tools">Refresh tools</string>
+    <string name="chat_actions_save_md">Save as Markdown file</string>
+    <string name="chat_actions_save_json">Save as JSON file</string>
+    <string name="chat_actions_saved">Saved the chat to the file you chose.</string>
+    <string name="chat_actions_save_failed">Couldn't save the file. Nothing was changed.</string>
+    <string name="backup_save_file">Save backup to a file</string>
+    <string name="backup_restore_file">Restore from a file</string>
+    <string name="settings_backup_saved_file">Saved the encrypted backup to the file you chose.</string>
+    <string name="settings_backup_save_failed">Couldn't save the backup file. The backup on this device is unchanged.</string>
+    <string name="settings_backup_unreadable_file">Couldn't read that file. Nothing was changed.</string>
+    <string name="settings_backup_file_too_large">That file is too large to be a Kira backup. Nothing was changed.</string>
 </resources>

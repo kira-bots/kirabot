@@ -86,6 +86,8 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             requestMicrophone = ::requestMicrophonePermission,
             voiceForeground = foreground,
             pickFile = filePicker::pick,
+            saveFile = { name, _, bytes -> filePicker.save(name, bytes) },
+            openBackupFile = filePicker::pickBackup,
         )
     }
 }

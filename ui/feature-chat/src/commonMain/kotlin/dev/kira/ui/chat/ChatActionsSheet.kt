@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +59,20 @@ import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_export_space_json
 import dev.kira.ui.designsystem.resources.chat_export_space_markdown
 import dev.kira.ui.designsystem.resources.chat_move_to_space
+import dev.kira.ui.designsystem.resources.chat_actions_save_failed
+import dev.kira.ui.designsystem.resources.chat_actions_save_json
+import dev.kira.ui.designsystem.resources.chat_actions_save_md
+import dev.kira.ui.designsystem.resources.chat_actions_saved
+import dev.kira.ui.designsystem.files.FileSaveOutcome
+import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.designsystem.files.safeFileStem
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.launch
 
-/** A chat export ready for the clipboard. */
+/** A chat export ready for the clipboard, or for a file the user picks when [toFile] is set. */
 @Immutable
-data class ChatExportUi(val markdown: Boolean, val text: String)
+data class ChatExportUi(val markdown: Boolean, val text: String, val toFile: Boolean = false)
 
 @Immutable
 data class ChatSpaceUi(val id: String, val name: String)
@@ -89,7 +98,7 @@ interface ChatActions {
     fun trash()
     fun restore(chatId: String)
     fun deleteForever(chatId: String)
-    fun export(markdown: Boolean, space: Boolean = false)
+    fun export(markdown: Boolean, space: Boolean = false, toFile: Boolean = false)
     fun consumeExport(export: ChatExportUi)
     fun move(spaceId: String)
 
@@ -101,7 +110,7 @@ interface ChatActions {
             override fun trash() = Unit
             override fun restore(chatId: String) = Unit
             override fun deleteForever(chatId: String) = Unit
-            override fun export(markdown: Boolean, space: Boolean) = Unit
+            override fun export(markdown: Boolean, space: Boolean, toFile: Boolean) = Unit
             override fun consumeExport(export: ChatExportUi) = Unit
             override fun move(spaceId: String) = Unit
         }
@@ -113,18 +122,44 @@ interface ChatActions {
  * Rows are tagged by list position (most recent first) so UI workflows can address them.
  */
 @Composable
-fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, streaming: Boolean, onDismiss: () -> Unit) {
+fun ChatActionsSheet(
+    organize: ChatOrganizeUi,
+    actions: ChatActions,
+    streaming: Boolean,
+    onDismiss: () -> Unit,
+    /** The host's save dialog; null hides the save-to-file buttons. */
+    fileSaver: FileSaver? = null,
+) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+    var saved by remember { mutableStateOf<FileSaveOutcome?>(null) }
     var showSpaces by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    // The save outlives this effect: consuming the export clears organize.export, which restarts the effect
+    // and would cancel a save that is still waiting on the system dialog.
+    val saveScope = rememberCoroutineScope()
     LaunchedEffect(organize.export) {
         organize.export?.let {
-            clipboard.setText(AnnotatedString(it.text))
-            copied = it.markdown to it.text.length
             actions.consumeExport(it)
+            if (it.toFile && fileSaver != null) {
+                copied = null
+                saved = null
+                val stem = safeFileStem(organize.title, fallback = "kira-chat")
+                saveScope.launch {
+                    val outcome = fileSaver.save(
+                        suggestedName = if (it.markdown) "$stem.md" else "$stem.json",
+                        mimeType = if (it.markdown) "text/markdown" else "application/json",
+                        bytes = it.text.encodeToByteArray(),
+                    )
+                    saved = outcome.takeUnless { o -> o == FileSaveOutcome.CANCELLED }
+                }
+            } else {
+                saved = null
+                clipboard.setText(AnnotatedString(it.text))
+                copied = it.markdown to it.text.length
+            }
         }
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
@@ -184,6 +219,32 @@ fun ChatActionsSheet(organize: ChatOrganizeUi, actions: ChatActions, streaming: 
                     onClick = { actions.export(markdown = false) },
                     style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.export.json"),
+                )
+            }
+            if (fileSaver != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_save_md),
+                        onClick = { actions.export(markdown = true, toFile = true) },
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("chat.actions.save.md"),
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_save_json),
+                        onClick = { actions.export(markdown = false, toFile = true) },
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("chat.actions.save.json"),
+                    )
+                }
+            }
+            saved?.let { outcome ->
+                Text(
+                    text = stringResource(
+                        if (outcome == FileSaveOutcome.SAVED) Res.string.chat_actions_saved else Res.string.chat_actions_save_failed,
+                    ),
+                    style = Kira.typography.caption,
+                    color = if (outcome == FileSaveOutcome.SAVED) Kira.colors.onSurfaceVariant else Kira.colors.danger,
+                    modifier = Modifier.testTag("chat.actions.saved"),
                 )
             }
             copied?.let { (markdown, length) ->

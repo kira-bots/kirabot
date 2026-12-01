@@ -1,5 +1,6 @@
 package dev.kira.desktop
 
+import dev.kira.app.MAX_BACKUP_FILE_BYTES
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,6 +130,8 @@ fun main() {
                 seedPopulated = seedPopulated,
                 voiceForeground = visible && !windowState.isMinimized,
                 pickFile = { pickDesktopFile(window, "Kira") },
+                saveFile = { name, _, bytes -> saveDesktopFile(window, "Kira", name, bytes) },
+                openBackupFile = { pickDesktopFile(window, "Kira", readLimit = MAX_BACKUP_FILE_BYTES + 1) },
             )
         }
     }

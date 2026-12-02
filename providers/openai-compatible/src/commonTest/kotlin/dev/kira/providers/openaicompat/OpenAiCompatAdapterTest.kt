@@ -204,6 +204,48 @@ class OpenAiCompatAdapterTest {
         broker.close()
     }
 
+    // Live Android run 46801334517: "remember two things" made Gemini call memory_save twice in one step. Its
+    // OpenAI-compatible stream gave both calls the same index, so the second call's arguments were appended to the first
+    // and the follow-up request was refused with HTTP 400. A new id is a new call, whatever its index.
+    @Test fun parallelCallsStreamedWithTheSameIndexStayApart() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"teal\"}"},"extra_content":{"google":{"thought_signature":"sig-A"}}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"id":"call_2","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"Cairo\"}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember two things"))))),
+        ).toList()
+        assertEquals(listOf("call_1", "call_2"), events.filterIsInstance<InferenceEvent.ToolCallStart>().map { it.callId })
+        val args = events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().groupBy({ it.callId }, { it.argsDelta })
+        assertEquals(listOf("{\"text\":\"teal\"}"), args["call_1"])
+        assertEquals(listOf("{\"text\":\"Cairo\"}"), args["call_2"])
+        val ends = events.filterIsInstance<InferenceEvent.ToolCallEnd>()
+        assertEquals(listOf("call_1", "call_2"), ends.map { it.callId })
+        assertEquals(listOf("sig-A", null), ends.map { it.thoughtSignature })
+        assertEquals(StopReason.TOOL_USE, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+        broker.close()
+    }
+
+    // The usual OpenAI shape: the id only on a call's first delta, later deltas carry just the index.
+    @Test fun argumentDeltasWithoutAnIdContinueTheCallAtTheirIndex() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"calc","arguments":"{\"x\":"}},{"index":1,"id":"call_b","type":"function","function":{"name":"calc","arguments":"{\"x\":"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("1 and 2"))))),
+        ).toList()
+        val args = events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().groupBy({ it.callId }, { it.argsDelta })
+        assertEquals("{\"x\":1}", args["call_a"]!!.joinToString(""))
+        assertEquals("{\"x\":2}", args["call_b"]!!.joinToString(""))
+        assertEquals(listOf("call_a", "call_b"), events.filterIsInstance<InferenceEvent.ToolCallEnd>().map { it.callId })
+        broker.close()
+    }
+
     @Test fun aToolCallIsSentBackWithItsThoughtSignatureAndOthersWithout() = runTest {
         val (adapter, broker) = localAdapter("")
         val body = adapter.buildChatCompletionsRequestBody(

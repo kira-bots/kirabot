@@ -11,7 +11,10 @@ Only `GET .../models` and `POST .../chat/completions` are forwarded. One JSON li
 provider, path, the model Kira asked for, the model the provider says answered, whether it streamed, status, time to
 first byte and total time, whether the app closed the stream early (Stop), the structured-output schema name (planner and
 memory extraction calls; none for a chat turn), and the first 60 characters of the last user message (workflow prompts are synthetic).
-Keys, headers and bodies are never logged.
+For tool calling it also logs structure only: the tool calls each streamed answer made (name, whether it had an id, its
+index, whether it carried a Gemini thought signature) and, for a refused request, an outline of the messages sent (role,
+and per tool call whether it had an id and a signature and whether its arguments were valid JSON).
+Keys, headers and message text beyond that prefix are never logged.
 """
 
 import http.client
@@ -49,6 +52,56 @@ def schema_name(payload):
     if not isinstance(fmt, dict):
         return None
     return (fmt.get("json_schema") or {}).get("name") or fmt.get("type")
+
+
+def outline(payload):
+    """The messages' structure, without their text: enough to see why a provider refused a tool follow-up."""
+    out = []
+    for message in payload.get("messages") or []:
+        item = {"role": message.get("role")}
+        if message.get("tool_call_id") is not None:
+            item["tool_call_id"] = bool(message.get("tool_call_id"))
+        calls = message.get("tool_calls")
+        if calls:
+            item["tool_calls"] = []
+            for call in calls:
+                args = (call.get("function") or {}).get("arguments")
+                try:
+                    json.loads(args) if isinstance(args, str) else None
+                    args_ok = isinstance(args, str)
+                except ValueError:
+                    args_ok = False
+                sig = ((call.get("extra_content") or {}).get("google") or {}).get("thought_signature")
+                item["tool_calls"].append({"name": (call.get("function") or {}).get("name"), "id": bool(call.get("id")),
+                                           "signature": bool(sig), "args_json": args_ok})
+        out.append(item)
+    return out
+
+
+class ToolCallScan:
+    """Reads a streamed answer's SSE lines and keeps the structure of each tool call delta it carried."""
+
+    def __init__(self):
+        self.pending = b""
+        self.calls = []
+
+    def feed(self, chunk):
+        self.pending += chunk
+        *lines, self.pending = self.pending.split(b"\n")
+        for line in lines:
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            for choice in event.get("choices") or [] if isinstance(event, dict) else []:
+                for call in (choice.get("delta") or {}).get("tool_calls") or []:
+                    sig = ((call.get("extra_content") or {}).get("google") or {}).get("thought_signature")
+                    if len(self.calls) < 50:
+                        self.calls.append({"index": call.get("index"), "id": bool(call.get("id")),
+                                           "name": (call.get("function") or {}).get("name"), "signature": bool(sig)})
 
 
 class RelayHandler(BaseHTTPRequestHandler):
@@ -106,12 +159,14 @@ class RelayHandler(BaseHTTPRequestHandler):
             first = None
             answered = None
             buffered = b""
+            scan = ToolCallScan()
             while True:
                 chunk = upstream.read1(65536) if hasattr(upstream, "read1") else upstream.read(65536)
                 if not chunk:
                     break
                 if first is None:
                     first = round((time.monotonic() - started) * 1000)
+                scan.feed(chunk)
                 if answered is None and len(buffered) < 65536:
                     buffered += chunk
                     answered = self.answered_model(buffered)
@@ -123,6 +178,10 @@ class RelayHandler(BaseHTTPRequestHandler):
                     row["client_closed"] = True
                     break
             row.update(status=upstream.status, answered=answered, first_byte_ms=first, total_ms=round((time.monotonic() - started) * 1000))
+            if scan.calls:
+                row["tool_call_deltas"] = scan.calls
+            if any(m.get("tool_calls") or m.get("role") == "tool" for m in payload.get("messages") or []):
+                row["request_outline"] = outline(payload)
             if upstream.status != 200:
                 # The provider's error message, which names the field it refused. Provider error bodies carry no key.
                 row["error_body"] = buffered.decode("utf-8", "ignore")[:600]

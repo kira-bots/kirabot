@@ -142,7 +142,10 @@ class OpenAiCompatAdapter(
             is Outcome.Success -> c.value
         }
         val payload = buildChatCompletionsRequestBody(request).toString()
+        // The call each `index` is currently streaming. Gemini's OpenAI-compatible endpoint can stream parallel calls
+        // without distinct indexes, so a delta with a new `id` always starts a new call (live Android run 46801334517).
         val activeCallsByIndex = mutableMapOf<Int, String>()
+        val startedCalls = linkedSetOf<String>()
         val signatures = mutableMapOf<String, String>()
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
@@ -198,13 +201,15 @@ class OpenAiCompatAdapter(
                             val id = tc["id"]?.jsonPrimitive?.contentOrNull
                             val name = fn?.get("name")?.jsonPrimitive?.contentOrNull
                             val signature = thoughtSignatureOf(tc)
-                            if (id != null && !activeCallsByIndex.containsKey(index)) {
+                            if (id != null && id !in startedCalls) {
                                 activeCallsByIndex[index] = id
+                                startedCalls += id
                                 sawToolCall = true
                                 send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty(), thoughtSignature = signature))
                             }
-                            val callId = activeCallsByIndex[index] ?: id ?: "compat_call_$index".also {
+                            val callId = id ?: activeCallsByIndex[index] ?: "compat_call_$index".also {
                                 activeCallsByIndex[index] = it
+                                startedCalls += it
                                 sawToolCall = true
                                 send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty(), thoughtSignature = signature))
                             }
@@ -230,7 +235,7 @@ class OpenAiCompatAdapter(
                 if (!sawTerminalEvent) {
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
-                    activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it, thoughtSignature = signatures[it])) }
+                    startedCalls.forEach { send(InferenceEvent.ToolCallEnd(it, thoughtSignature = signatures[it])) }
                     lastUsage?.let { send(InferenceEvent.Usage(it)) }
                     send(InferenceEvent.Completed(stopReason))
                 }

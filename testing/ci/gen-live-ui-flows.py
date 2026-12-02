@@ -155,12 +155,14 @@ def flow(target):
     new_chat()
     choose_model(OPENAI_MODEL)
     type_into("Ask for a long answer, so the reply is still streaming when Stop is pressed.", "chat.composer.input",
-              "Count from 1 to 300, one number per line, with no other text.")
+              "Write the numbers from 1 to 1000 in English words, one per line, with no other text.")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("Stop is offered while the real reply streams in.", sel(resource_id="chat.composer.stop"), 20000)
-    shot("Capture the reply mid-stream.")
-    tap("Stop the reply.", sel(resource_id="chat.composer.stop"))
+    # Stop at once: a 300-number reply finished in 1.5 s (live run 46802356451), so a screenshot that waited for the
+    # screen to settle let the reply end first and the tap landed on the voice button that replaces Stop.
+    tap("Stop the reply while it streams.", sel(resource_id="chat.composer.stop"))
     wait("The turn ends and the composer is ready again.", sel(resource_id="chat.composer.voice"), 15000)
+    shot("Capture the stopped reply with its partial text.")
     step("The stopped reply keeps its partial text and can be regenerated.", None, present(sel(resource_id="chat.message.regenerate")))
     if not ios:
         dismiss_keyboard("Dismiss the software keyboard.")

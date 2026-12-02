@@ -1390,7 +1390,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Count from 1 to 300, one number per line, with no other text.",
+          "text": "Write the numbers from 1 to 1000 in English words, one per line, with no other text.",
           "replace": false,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -1402,7 +1402,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "text_contains": "Count from 1 to 300, one number per line, with no other text."
+            "text_contains": "Write the numbers from 1 to 1000 in English words, one per line, with no other text."
           },
           "state": "present"
         },
@@ -1441,17 +1441,7 @@
       }
     },
     {
-      "summary": "Capture the reply mid-stream.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 500,
-          "timeout_ms": 10000
-        }
-      }
-    },
-    {
-      "summary": "Stop the reply.",
+      "summary": "Stop the reply while it streams.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.stop"
@@ -1478,6 +1468,16 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the stopped reply with its partial text.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
       }
     },
     {

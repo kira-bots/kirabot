@@ -310,7 +310,7 @@ jobs:
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
       - name: Start the observer
         id: ios_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/gallery.yaml testing/ui-workflows/ios/adaptive.yaml
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml testing/ui-workflows/ios/adaptive.yaml
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@fc1ecef36c8e8c7cecb8565d7ec63bdc87e4ed55 # v4.5.1
         with:

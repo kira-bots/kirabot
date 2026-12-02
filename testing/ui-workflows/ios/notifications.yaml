@@ -14,6 +14,28 @@
       }
     },
     {
+      "summary": "Wait for the system notification prompt. Kira asks once the store is open and the sample reminders are listed, a few seconds after launch (ui 46808354588 tried to accept it after 1.5 s, before it was shown).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Would Like to Send You Notifications"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Would Like to Send You Notifications"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Capture the system notification prompt over Kira.",
       "action": {
         "command": "screenshot.capture",

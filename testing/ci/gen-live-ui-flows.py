@@ -11,7 +11,10 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 # The long reply the live flows stop mid-stream; live-openai.yml's relay check names the same prompt.
-STOP_PROMPT = "Write a 2,000-word story about a lighthouse keeper."
+# It must outlast the Stop checks on a slow iOS simulator (a 700-word reply ended first in 46936143979), yet its
+# regenerated copy must finish within one 30 s element.wait (a 2,000-word reply took 33.5 s in 46952718075).
+# gpt-4o-mini streamed about 60 words/s there, so 1,200 words is about 20 s.
+STOP_PROMPT = "Write a 1,200-word story about a lighthouse keeper."
 
 
 def flow(target):

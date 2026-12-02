@@ -1351,7 +1351,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Write a 2,000-word story about a lighthouse keeper.",
+          "text": "Write a 1,200-word story about a lighthouse keeper.",
           "replace": true,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -1362,7 +1362,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "text_contains": "Write a 2,000-word story about a lighthouse keeper."
+            "text_contains": "Write a 1,200-word story about a lighthouse keeper."
           },
           "state": "present"
         },

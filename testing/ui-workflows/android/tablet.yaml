@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The observer set the emulator's display to a tablet (1600x2560 px at 280 dpi, about 914 dp wide). Restart Kira: at 720 dp or more it uses the wide layout with a sidebar.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "sidebar.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The phone's floating navigation bar is not used on a tablet.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.floating-bar"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the tablet layout in portrait.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Start a new chat from the sidebar.",
+      "action": {
+        "selector": {
+          "resource_id": "sidebar.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type in the composer: the wide layout keeps it usable.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Tablet layout check",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard: the sidebar stays.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "sidebar.new-chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory from the sidebar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Inbox from the sidebar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Turn the tablet to landscape (about 1463 dp wide).",
+      "action": {
+        "command": "device.orientation",
+        "params": {
+          "orientation": "landscape",
+          "wait_settled_ms": 3000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "sidebar.new-chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Back to Chats in landscape.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the tablet layout in landscape.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Back to portrait.",
+      "action": {
+        "command": "device.orientation",
+        "params": {
+          "orientation": "portrait",
+          "wait_settled_ms": 3000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "sidebar.new-chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

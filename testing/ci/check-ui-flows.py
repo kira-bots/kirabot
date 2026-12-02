@@ -5,6 +5,8 @@ ui-test-actions validates a workflow only when the UI job runs it, so a schema m
 simulator run. This mirrors the rules of the pinned release (workflow.py and explore.py at a03b5390; the replay schema is
 unchanged since v4.4.0):
 
+- The top level holds only `version` (1), `steps`, `target`, `inputs` and `blocks` (workflow.py expand_steps; a
+  `description` key made v4.5.1 refuse theme.yaml before its first step in ui 46808354588).
 - Step fields are limited to the replay set.
 - `before`/`expect` hold `element` (`selector` + `state` of present/absent only) and/or `pixel`, plus
   `timeout_ms` in 100..10000. Richer states (selected, checked, ...) are selector `properties` or an
@@ -35,6 +37,7 @@ SELECTOR_KEYS = {"id", "role", "name", "name_contains", "text", "text_contains",
                  "enabled", "visible", "index", "properties", "within", "has_child"}
 PROPERTY_FLAGS = {"focused", "selected", "checked", "editable", "checkable", "clickable",
                   "scrollable", "password", "adjustable", "expanded", "modal"}
+TOP_LEVEL_FIELDS = {"version", "steps", "target", "inputs", "blocks"}
 TARGETS = {"android", "ios", "macos", "windows", "linux"}
 NOT_REPLAYABLE = {
     "element.click": "use a selector click or element.perform_action with action click",
@@ -109,6 +112,9 @@ def flow_errors(flow, name):
     errors = []
     if not isinstance(flow, dict) or not isinstance(flow.get("steps"), list) or not flow["steps"]:
         return [f"{name}: needs a non-empty steps list"]
+    if flow.get("version") != 1:
+        errors.append(f"{name}: version must be 1")
+    errors += [f"{name}: unknown top-level field '{k}'" for k in flow if k not in TOP_LEVEL_FIELDS]
     if flow.get("target") not in TARGETS:
         errors.append(f"{name}: unknown target {flow.get('target')!r}")
     for i, step in enumerate(flow["steps"], 1):
@@ -158,7 +164,7 @@ def flow_errors(flow, name):
 
 
 def self_test():
-    good = {"target": "android", "steps": [
+    good = {"version": 1, "target": "android", "steps": [
         {"summary": "ok", "expect": {"element": {"selector": {"resource_id": "a", "properties": {"checked": True}}, "state": "present"}, "timeout_ms": 10000}},
         {"action": {"command": "element.wait", "params": {"selector": {"label": "x"}, "state": "present", "timeout_ms": 25000}},
          "expect": {"element": {"selector": {"label": "x"}, "state": "present"}, "timeout_ms": 10000}},
@@ -166,7 +172,7 @@ def self_test():
         {"action": {"selector": {"label": "Set up provider", "index": 0}}},
     ]}
     assert flow_errors(good, "good") == [], flow_errors(good, "good")
-    bad = {"target": "android", "steps": [
+    bad = {"version": 1, "target": "android", "description": "notes", "steps": [
         {"expect": {"element": {"selector": {"resource_id": "a"}, "state": "selected"}, "timeout_ms": 15000}},
         {"summary": "no expect"},
         {"action": {"selector": {"color": "red"}}},
@@ -176,11 +182,12 @@ def self_test():
         {"action": {"command": "app.permission.set", "params": {"id": "x", "permission": "notifications", "state": "denied"}}},
     ]}
     errs = flow_errors(bad, "bad")
-    ios = {"target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
+    assert any("version must be 1" in e for e in flow_errors({"target": "ios", "steps": good["steps"]}, "v")), "missing version"
+    ios = {"version": 1, "target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
     assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
     ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}
     assert flow_errors(ios, "ios") == [], flow_errors(ios, "ios")
-    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click", "replay refuses ui.settle", "replay refuses app.permission.set"):
+    for needle in ("state: 'selected'", "out of range (100..10000)", "assertion-only", "unknown selector key 'color'", "non-negative integer", "replay refuses element.click", "replay refuses ui.settle", "replay refuses app.permission.set", "unknown top-level field 'description'"):
         assert any(needle in e for e in errs), (needle, errs)
     print("check-ui-flows self-test passed")
 

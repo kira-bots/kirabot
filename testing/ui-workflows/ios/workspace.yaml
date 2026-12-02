@@ -4,7 +4,7 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Start the workspace workflow from a fresh app shell.",
+      "summary": "Start the workspace workflow from a fresh app shell. Arabic search is checked on Android only: AXe types ASCII only (HTTP 502 in ui 46799230999).",
       "action": {
         "command": "app.restart",
         "params": {
@@ -1286,6 +1286,5 @@
         }
       }
     }
-  ],
-  "description": "On iOS the Arabic search step is left out: AXe types ASCII only (text.insert of Arabic returned HTTP 502 driver_error in ui 46799230999 and live 46803648288). Android workspace.yaml searches Arabic through the real UI, and diacritic normalization is unit-tested (ArabicNormalizerTest, core/database SearchTest)."
+  ]
 }

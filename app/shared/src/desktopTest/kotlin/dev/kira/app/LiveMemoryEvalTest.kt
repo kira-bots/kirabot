@@ -76,6 +76,8 @@ class LiveMemoryEvalTest {
         val isolationLeaks = mutableListOf<String>()
         val failures = mutableListOf<String>()
         val finalState = mutableMapOf<String, List<MemoryItem>>()
+        // Why each memory has its status (origin, and the reason its history records), for the update and keep table.
+        val why = mutableMapOf<String, String>()
 
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -135,6 +137,9 @@ class LiveMemoryEvalTest {
                         results += CaseResult(case, created, outcomes, quoteProblems)
                     }
                     personas.forEach { finalState[it] = memories(spaceId(it)) }
+                    finalState.values.flatten().forEach { m ->
+                        why[m.id] = "${m.origin.wire}; " + rt.store.memories.history(m.id).joinToString(", ") { "${it.change} ${it.reason ?: "-"}" }
+                    }
 
                     // Retrieval: the raw question through the hybrid retriever (top 5), and the app's own answer.
                     rt.syncMemoryEmbeddings()
@@ -173,7 +178,7 @@ class LiveMemoryEvalTest {
             }
         }
 
-        val report = report(model, cases.size, results, retrieval, retrievalDetail, isolationLeaks, finalState, failures)
+        val report = report(model, cases.size, results, retrieval, retrievalDetail, isolationLeaks, finalState, why, failures)
             .replaceFirst("\n\n|", "\n- Memory search by meaning: ${searchModel?.let { "on ($it)" } ?: "off (keywords only)"}.\n\n|")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
@@ -188,6 +193,7 @@ class LiveMemoryEvalTest {
         retrievalDetail: List<String>,
         isolationLeaks: List<String>,
         finalState: Map<String, List<MemoryItem>>,
+        why: Map<String, String>,
         failures: MutableList<String>,
     ): String {
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.2f".format(n.toDouble() / of)
@@ -243,7 +249,7 @@ class LiveMemoryEvalTest {
         }
 
         // AT-AMEM-03: clear updates replace the old fact with history; a passing remark changes nothing.
-        out.append("\n### Updates and contradictions\n\n| Case | Result | Memories now |\n| --- | --- | --- |\n")
+        out.append("\n### Updates and contradictions\n\n| Case | Result | Memories now (origin; history) | Extraction outcomes per turn |\n| --- | --- | --- | --- |\n")
         var updatesOk = 0
         val updates = results.filter { it.case.kind == "update" || it.case.kind == "keep" }
         updates.forEach { r ->
@@ -253,7 +259,8 @@ class LiveMemoryEvalTest {
             val staleOnly = active.any { matches(it, r.case.stale) && !matches(it, r.case.final) }
             val ok = hasFinal && !staleOnly
             if (ok) updatesOk++
-            out.append("| ${r.case.id} (${r.case.kind}) | ${if (ok) "PASS" else "FAIL"} | ${now.joinToString("; ") { describe(it) }.replace("|", "/").ifEmpty { "none" }} |\n")
+            val memoriesNow = now.joinToString("; ") { "${describe(it)} (${why[it.id] ?: "-"})" }.replace("|", "/").ifEmpty { "none" }
+            out.append("| ${r.case.id} (${r.case.kind}) | ${if (ok) "PASS" else "FAIL"} | $memoriesNow | ${r.outcomes.joinToString(" / ").ifEmpty { "-" }} |\n")
         }
 
         val byLang = retrieval.groupBy { it.first["lang"]!!.jsonPrimitive.content.let { l -> if (l == "en") "English" else "Arabic (MSA and Egyptian)" } }

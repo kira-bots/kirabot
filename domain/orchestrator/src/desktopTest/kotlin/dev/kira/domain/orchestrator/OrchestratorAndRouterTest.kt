@@ -333,10 +333,12 @@ class OrchestratorAndRouterTest {
         listOf(
             "thank you so much", "great, thanks a lot", "that helps, thanks", "haha that's funny", "good night",
             "شكرا جزيلا", "تصبح على خير", "ok cool, see you tomorrow", "تمام يا كيرا ميرسي", "merci ya Kira, tamam",
+            "thank you, that helped a lot", "ok that was very helpful, thanks",
         ).forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
         listOf(
             "thanks! what's my wife's name?", "شكرا، فين بيشتغل اخويا؟", "great, so what do I usually eat for lunch",
             "Suggest a dinner recipe for me.", "اقترح عليا أكلة للغدا",
+            "thanks, that helps. Now plan my week around my gym schedule",
         ).forEach { assertTrue(useful(it), "a request lost T1: $it") }
     }
 

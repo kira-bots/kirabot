@@ -123,6 +123,7 @@ object DeterministicRouter {
         "love it", "hi", "hello", "hey", "good morning", "good afternoon", "good evening", "good night", "morning",
         "bye", "goodbye", "see you", "see ya", "take care", "ok", "okay", "sure", "got it", "sounds good",
         "no worries", "all good", "lol", "haha", "long day", "rough day", "tired", "exhausted",
+        "that helped", "that helps", "helped a lot", "very helpful", "so helpful", "super helpful",
         "شكرا", "متشكر", "متشكره", "تسلم", "تسلمي", "مرسي", "ميرسي", "الف شكر", "جزاك الله خير", "مرحبا", "اهلا",
         "اهلين", "السلام عليكم", "صباح الخير", "صباح النور", "مساء الخير", "مساء النور", "تصبح على خير",
         "تصبحي على خير", "مع السلامه", "باي", "سلام", "تمام", "ماشي", "اوك", "حلو", "جميل", "رائع", "ممتاز", "برافو",
@@ -136,7 +137,8 @@ object DeterministicRouter {
     /** A turn of at most five words that holds a social phrase (see [SOCIAL_PHRASES]). */
     private fun isSocial(norm: String): Boolean {
         val words = socialWords(norm)
-        if (words.isEmpty() || words.split(' ').size > 5) return false
+        // Six words: "thank you, that helped a lot" (routing-dev2 d2-41) is still only thanks.
+        if (words.isEmpty() || words.split(' ').size > 6) return false
         return SOCIAL_PHRASES.any { " $words ".contains(" $it ") }
     }
 

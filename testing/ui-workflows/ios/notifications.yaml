@@ -95,6 +95,25 @@
         },
         "timeout_ms": 8000
       }
+    },
+    {
+      "summary": "Restart Kira so the next workflow starts with no menu open.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     }
   ]
 }

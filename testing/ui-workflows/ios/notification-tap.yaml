@@ -4,6 +4,19 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "The pushed reminder appears as a banner over Kira (the prepare hook relaunched Kira on Chats just before the push).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Simulated reminder for the notification tap workflow"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      }
+    },
+    {
       "summary": "The observer pushed a reminder notification (testing/ci/ios-reminder-push.apns, deep link kira://reminders/...) with simctl while Kira was open on Chats. Kira's notification delegate shows it as a banner; tap the banner.",
       "action": {
         "selector": {

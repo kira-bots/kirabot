@@ -132,14 +132,19 @@ def flow(target):
     shot("Capture the OpenAI reply with its route label.")
     choose_model(GEMINI_MODEL)
     ask("Ask the Gemini model a question with a checkable answer.", "What is the capital of Japan? Reply with only the city name.", "Tokyo")
-    ask("Ask in Arabic.", "ما عاصمة مصر؟ أجب بكلمة واحدة فقط.", "القاهرة")
-    shot("Capture the Gemini replies in English and Arabic.")
+    if not ios:
+        # AXe, the iOS simulator driver, types ASCII only: typing Arabic returned HTTP 502 driver_error (live 46803648288).
+        ask("Ask in Arabic.", "ما عاصمة مصر؟ أجب بكلمة واحدة فقط.", "القاهرة")
+    shot("Capture the Gemini replies.")
 
     # 3. Restart: the chat, its replies and the manual model choice survive.
     step("Restart Kira.", {"command": "app.restart", "params": {"id": APP, "wait_ready": True}})
     wait("The restored chat is shown.", sel(label_contains="Change model"), 20000)
     step("The manual Gemini choice survived the restart.", None, present(sel(label_contains=f"Model: {GEMINI_MODEL}")), 10000)
-    step("The Arabic reply survived the restart.", None, present(sel(text_contains="القاهرة")), 10000)
+    if ios:
+        step("The Gemini reply survived the restart.", None, present(sel(text_contains="Tokyo")), 10000)
+    else:
+        step("The Arabic reply survived the restart.", None, present(sel(text_contains="القاهرة")), 10000)
 
     # 4. Automatic memory from a real model. Extraction runs once a chat has been quiet for 20 seconds, so the
     # stop/regenerate chat runs while this one waits.

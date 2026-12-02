@@ -414,14 +414,7 @@
       }
     },
     {
-      "summary": "Capture the partial response while Stop is available.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 200,
-          "timeout_ms": 5000
-        }
-      },
+      "summary": "Stop is offered while the reply is still streaming (checked before the screenshot: an iOS screenshot took 6.4 s of the fixture's 7 s stream in ui 46799230999).",
       "expect": {
         "element": {
           "selector": {
@@ -430,6 +423,16 @@
           "state": "present"
         },
         "timeout_ms": 3000
+      }
+    },
+    {
+      "summary": "Capture the partial response.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 200,
+          "timeout_ms": 5000
+        }
       }
     },
     {

@@ -922,7 +922,7 @@
       }
     },
     {
-      "summary": "Capture the Gemini replies in English and Arabic.",
+      "summary": "Capture the Gemini replies.",
       "action": {
         "command": "screenshot.capture",
         "params": {

@@ -227,6 +227,27 @@
       }
     },
     {
+      "summary": "Scroll past the bottom sheet section so its trigger is not clipped at the screen edge (ui 46799230999).",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.menu.open"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
       "summary": "Bring the sheet trigger into view.",
       "action": {
         "command": "element.scroll_into_view",

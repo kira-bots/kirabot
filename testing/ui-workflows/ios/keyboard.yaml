@@ -84,22 +84,13 @@
       }
     },
     {
-      "summary": "Capture the multiline composer and keyboard.",
+      "summary": "Capture the multiline composer. The key presses arrive as hardware-keyboard input, and iOS hides the software keyboard on hardware input (ui 46799230999), so step 2 is the check that the navigation hides while it shows.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.chat"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 8000
       }
     },
     {

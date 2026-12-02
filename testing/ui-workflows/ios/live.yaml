@@ -946,108 +946,7 @@
       }
     },
     {
-      "summary": "Ask in Arabic.",
-      "action": {
-        "command": "text.insert",
-        "params": {
-          "text": "ما عاصمة مصر؟ أجب بكلمة واحدة فقط.",
-          "replace": false,
-          "selector": {
-            "resource_id": "chat.composer.input"
-          },
-          "method": "native"
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "ما عاصمة مصر؟ أجب بكلمة واحدة فقط."
-          },
-          "state": "present"
-        },
-        "timeout_ms": 5000
-      }
-    },
-    {
-      "summary": "Send it.",
-      "action": {
-        "selector": {
-          "resource_id": "chat.composer.send",
-          "visible": true
-        }
-      }
-    },
-    {
-      "summary": "The real model answers with 'القاهرة', which the question does not contain.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "text_contains": "القاهرة"
-          },
-          "state": "present",
-          "timeout_ms": 30000
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "text_contains": "القاهرة"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "The reply names the route that answered it.",
-      "expect": {
-        "element": {
-          "selector": {
-            "text_contains": "Answered by"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "The turn finished.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "resource_id": "chat.composer.voice"
-          },
-          "state": "present",
-          "timeout_ms": 30000
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.composer.voice"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "The turn did not fail: no error banner.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.error"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 5000
-      }
-    },
-    {
-      "summary": "Capture the Gemini replies in English and Arabic.",
+      "summary": "Capture the Gemini replies.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -1101,11 +1000,11 @@
       }
     },
     {
-      "summary": "The Arabic reply survived the restart.",
+      "summary": "The Gemini reply survived the restart.",
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "القاهرة"
+            "text_contains": "Tokyo"
           },
           "state": "present"
         },

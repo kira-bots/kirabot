@@ -460,7 +460,6 @@ jobs:
             "--stopped=Write a 700-word story about a lighthouse keeper" \
             "openai:gpt-4o-mini:1:What is 17 times 3" \
             "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
-            "gemini:gemini-3.5-flash-lite:1:ما عاصمة مصر" \
             "openai:gpt-4o-mini:2:Write a 700-word story about a lighthouse keeper"
       - name: Remove the bearer
         if: always()

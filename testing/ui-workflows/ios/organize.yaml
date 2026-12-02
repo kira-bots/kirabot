@@ -441,14 +441,11 @@
       }
     },
     {
-      "summary": "The trashed chat is listed in the trash.",
+      "summary": "The trashed chat is listed in the trash. (The chat options sheet is not an ancestor of its rows in the iOS tree; the title field shows another chat.)",
       "expect": {
         "element": {
           "selector": {
-            "within": {
-              "resource_id": "chat.actions.sheet"
-            },
-            "text_contains": "Organize evidence"
+            "label": "Organize evidence"
           },
           "state": "present"
         },

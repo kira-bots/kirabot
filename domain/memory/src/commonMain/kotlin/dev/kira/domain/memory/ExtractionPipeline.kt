@@ -363,7 +363,15 @@ class MemoryExtractionProcessor(
 
             val existing = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), c.predicate.trim(), canonSubject, canonPred)
 
+            // The model's own memory_save copy of the statement may already be waiting (live Android run 46803336826:
+            // "allergic to penicillin" waited once from the tool; extraction would have queued it a second time).
+            val waiting = if (needsConfirmation) findWaitingCopy(spaceId, canonSubject, c.value, display) else null
+
             when {
+                needsConfirmation && waiting != null &&
+                    (waiting.sensitivity == MemorySensitivity.SENSITIVE.wire || sensitivity == MemorySensitivity.NORMAL) -> {
+                    results += ExtractionOutcome.Applied(ExtractionOp.ASK, waiting.toDomain())
+                }
                 needsConfirmation -> {
                     val pending = store.memories.create(
                         spaceId = spaceId.value,
@@ -383,6 +391,8 @@ class MemoryExtractionProcessor(
                         extractedByRoute = extractedByRoute,
                         reason = if (uncertain) "uncertain_statement" else c.reason,
                     ).toDomain()
+                    // A waiting copy that is not marked sensitive gives way to this one, so the flag is never lost.
+                    waiting?.let { store.memories.retirePending(it.id, pending.id, reason = "settled_by_newer_memory") }
                     results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                 }
                 op == ExtractionOp.SUPERSEDE && existing != null -> {
@@ -487,6 +497,21 @@ class MemoryExtractionProcessor(
                     (subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) in values)
             }
             .forEach { store.memories.retirePending(it.id, kept.id, reason = "settled_by_newer_memory") }
+    }
+
+    /** A pending memory of this space that already says the same thing: same subject and value, or same sentence. */
+    private fun findWaitingCopy(spaceId: SpaceId, canonSubject: String, value: String, display: String): Memory_item? {
+        fun subjectOf(s: String) = PredicateCanonicalizer.canonicalSubject(s.lowercase())
+        val subject = subjectOf(canonSubject)
+        val comparableValue = comparableMemoryText(value)
+        val comparableDisplay = comparableMemoryText(display)
+        return store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.PENDING_CONFIRMATION.wire)
+            .firstOrNull { row ->
+                row.origin == MemoryOrigin.AUTO.wire && (
+                    (comparableDisplay.isNotEmpty() && comparableMemoryText(row.display_text) == comparableDisplay) ||
+                        (comparableValue.isNotEmpty() && subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) == comparableValue)
+                    )
+            }
     }
 
     private fun findMatchingActive(

@@ -439,6 +439,51 @@ class MemoryEngineTest {
      * the confirmation queue (memory eval run 46682512319: "User lives in Giza" pending after the move). A newer active
      * memory now settles pending copies of itself and of what it replaced, and nothing else.
      */
+    // Live Android run 46803336826: "Please remember ... I am allergic to penicillin" made Gemini call memory_save, which
+    // queued the fact for confirmation; extraction then queued the same sensitive fact again, so the user would be asked twice.
+    @Test fun extractionDoesNotQueueAStatementThatIsAlreadyWaiting() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-waiting").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val text = "I am allergic to penicillin."
+            fun extract(id: String, sensitivity: String) = processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample(id, text)),
+                listOf(
+                    ExtractionCandidate(
+                        "ADD", "fact", "user", "allergy", "penicillin", displayText = "Allergic to penicillin.",
+                        quote = "I am allergic to penicillin", confidence = 0.9, sensitivity = sensitivity,
+                    ),
+                ),
+            )
+
+            val fromTool = (
+                service.saveFromTool(spaceId, MemoryType.FACT, "user", "allergy", "penicillin", "Allergic to penicillin", sensitivity = MemorySensitivity.SENSITIVE) as Outcome.Success
+                ).value
+            extract("t1", "sensitive")
+            assertEquals(listOf(fromTool.id), service.listPendingConfirmation(spaceId).map { it.id }, "asked once, not twice")
+
+            // A waiting copy the model did not mark sensitive gives way to extraction's sensitive one: the flag is kept.
+            val plain = (service.saveFromTool(spaceId, MemoryType.FACT, "user", "allergy", "pollen", "Allergic to pollen") as Outcome.Success).value
+            processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample("t2", "I am allergic to pollen.")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "allergy", "pollen", displayText = "Allergic to pollen.", quote = "I am allergic to pollen", confidence = 0.9, sensitivity = "sensitive")),
+            )
+            val pollen = service.listPendingConfirmation(spaceId).single { it.valueText == "pollen" }
+            assertEquals(MemorySensitivity.SENSITIVE, pollen.sensitivity)
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(plain.id)!!.status)
+            assertEquals(2, service.listPendingConfirmation(spaceId).size)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun aNewerActiveMemorySettlesPendingCopiesOfItselfAndOfWhatItReplaced() = runTest {
         val dir = Files.createTempDirectory("kira-mem-settle").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

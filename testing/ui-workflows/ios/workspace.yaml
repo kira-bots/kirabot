@@ -239,13 +239,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring settings.backup into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -762,13 +761,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring settings.backup into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -1016,13 +1014,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring settings.backup into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -1268,13 +1265,12 @@
       }
     },
     {
-      "summary": "Bring diagnostics into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring settings.diagnostics into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.diagnostics"
           }
         }
       },

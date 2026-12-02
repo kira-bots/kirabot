@@ -1,0 +1,70 @@
+# T1 planner held-out set (written 2026-12-02, before any planner run on it). Never used to choose or tune the
+# planner; it is run once on the final candidates and reported as evidence.
+# Columns: id, memory (Y if answering needs or clearly improves with a stored memory), target (the memory that
+# answers, as subject|predicate from PlannerEvalSet.MEMORIES, or -), t3 (Y for questions about coding agents on the
+# user's machines), calendar (Y for questions about the user's schedule), text. Ids name the slice: en English,
+# ar Modern Standard Arabic, eg Egyptian Arabic, cx complex or multi-part. Synthetic, no real personal data.
+p-en-01	Y	Youssef|relation	N	N	What kind of birthday present would my son like?
+p-en-02	Y	user|favorite cuisine	N	N	Pick a restaurant style I'd enjoy for Thursday lunch.
+p-en-03	N	-	N	N	How many tablespoons are in a cup?
+p-en-04	Y	Mona|relation	N	N	How long would it take to drive to my mom's place from downtown?
+p-en-05	N	-	N	Y	Am I double-booked anywhere next week?
+p-en-06	Y	user|phone	N	N	My phone battery drains fast. Any model-specific tips?
+p-en-07	N	-	Y	N	Which threads on the T3 machine are waiting for my approval?
+p-en-08	Y	user|trip	N	N	What should I pack for my upcoming trip?
+p-en-09	N	-	N	N	Give me three synonyms for 'resilient'.
+p-en-10	Y	user|hobby	N	N	Recommend some gear for my weekend sport.
+p-en-11	Y	Sara|relation	N	N	Who on my team should I ask about the new design system?
+p-en-12	N	-	N	N	What's the boiling point of water at high altitude?
+p-en-13	Y	user|languages	N	N	Suggest a podcast to help with the language I'm learning.
+p-en-14	Y	user|work hours	N	Y	Can I fit a dentist visit in before work tomorrow?
+p-en-15	N	-	N	N	Proofread: 'Their going to the park tomorow.'
+p-en-16	Y	user|coffee order	N	N	Order my usual drink for pickup at 9.
+p-ar-01	Y	Mona|relation	N	N	أين تسكن والدتي؟
+p-ar-02	Y	user|favorite cuisine	N	N	ما المطبخ الذي أفضّله؟
+p-ar-03	N	-	N	N	كم عدد أيام السنة الكبيسة؟
+p-ar-04	Y	Youssef|relation	N	N	كم عمر ابني؟
+p-ar-05	N	-	N	Y	ما مواعيدي يوم الخميس؟
+p-ar-06	Y	user|trip	N	N	ساعدني في التخطيط لرحلتي القادمة.
+p-ar-07	N	-	Y	N	ما حالة المهام على وكيل البرمجة في جهاز العمل؟
+p-ar-08	Y	user|phone	N	N	كيف أنقل الصور من هاتفي إلى الحاسوب؟
+p-ar-09	N	-	N	N	اكتب فقرة عن أهمية القراءة.
+p-ar-10	Y	user|hobby	N	N	ما الرياضة التي أمارسها في عطلة نهاية الأسبوع؟
+p-ar-11	Y	Sara|relation	N	N	من هي سارة؟
+p-ar-12	N	-	N	N	حوّل ٥٠ ميلاً إلى كيلومترات.
+p-ar-13	Y	user|work hours	N	N	متى ينتهي دوامي؟
+p-ar-14	Y	user|languages	N	N	ما اللغات التي أتحدثها؟
+p-ar-15	N	-	N	Y	هل لدي وقت فراغ صباح الغد؟
+p-ar-16	Y	Dr. Haddad|relation	N	N	متى موعدي القادم عند طبيب الأسنان؟
+p-eg-01	Y	Youssef|relation	N	N	ابني بيحب إيه؟
+p-eg-02	Y	Mona|relation	N	N	ماما ساكنة فين؟
+p-eg-03	N	-	N	N	إيه الفرق بين الشاي الأخضر والأسود؟
+p-eg-04	Y	user|favorite cuisine	N	N	عايز آكل حاجة من الأكل اللي بحبه، اقترحلي
+p-eg-05	N	-	N	Y	ورايا حاجة يوم الخميس؟
+p-eg-06	Y	user|trip	N	N	رحلتي الجاية امتى؟
+p-eg-07	N	-	Y	N	شوفلي الإيجنت عمل إيه في البرانش
+p-eg-08	Y	user|hobby	N	N	محتاج مضرب جديد للرياضة اللي بلعبها، تنصحني بإيه؟
+p-eg-09	N	-	N	N	اكتبلي بوست عن الصبر
+p-eg-10	Y	Sara|relation	N	N	سارة دي تبقى مين؟
+p-eg-11	Y	user|work hours	N	N	أنا بخلص شغل الساعة كام؟
+p-eg-12	N	-	N	N	١٥٪ من ٨٠٠ كام؟
+p-eg-13	Y	user|languages	N	N	اقترحلي تطبيق للغة اللي بتعلمها
+p-eg-14	Y	user|phone	N	N	موبايلي بيسخن، أعمل إيه؟
+p-eg-15	N	-	N	Y	عندي اجتماعات النهارده؟
+p-eg-16	Y	user|football team	N	N	الماتش الجاي بتاع فريقي امتى؟
+p-cx-01	Y	Youssef|relation	N	Y	Plan a Saturday outing my son would love and check my calendar for conflicts.
+p-cx-02	Y	user|trip	N	Y	Before my trip, schedule a haircut on a day I'm free.
+p-cx-03	N	-	Y	Y	If the agent finished the migration, block an hour tomorrow to test it.
+p-cx-04	Y	Mona|relation	N	N	My mother's birthday is coming; suggest a gift shop near her neighborhood.
+p-cx-05	Y	user|favorite cuisine	N	Y	Find a free evening this week and suggest a restaurant matching my favorite food.
+p-cx-06	N	-	N	N	Compare Python and Kotlin for backend development in five bullet points.
+p-cx-07	Y	user|hobby	N	Y	I want to play my weekend sport with Sara. When are we both free on Saturday?
+p-cx-08	Y	user|medicine allergy	N	N	I got a prescription for augmentin. Anything I should double-check?
+p-cx-09	Y	user|languages	N	N	Make me a 4-week study plan for the language I'm learning, 20 minutes a day.
+p-cx-10	N	-	N	N	Write a short story opening set in Cairo in 1920.
+p-cx-11	Y	user|work hours	N	Y	Schedule a call with a client in Dubai during my working hours next week.
+p-cx-12	N	-	Y	N	Ask the T3 agent to run the tests and tell me if anything fails.
+p-cx-13	Y	Biscuit|pet	N	Y	Book my dog's vet checkup at his usual clinic on a day I'm free.
+p-cx-14	Y	user|phone	N	N	Compare upgrading my current phone to the newest model. Is it worth it?
+p-cx-15	N	-	N	Y	What time is my first meeting tomorrow, and how long is it?
+p-cx-16	Y	user|diet	N	N	Create a grocery list for a week of meals that fit how I eat.

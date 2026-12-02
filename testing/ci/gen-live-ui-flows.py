@@ -162,16 +162,17 @@ def flow(target):
     new_chat()
     choose_model(OPENAI_MODEL)
     type_into("Ask for a long answer, so the reply is still streaming when Stop is pressed.", "chat.composer.input",
-              "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters.")
+              "Write a 700-word story about a lighthouse keeper.")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
-    # Selectors are case-sensitive and the prompt has the word in lower case, so only the reply matches "ZEPHYR".
-    # Stop is pressed once text has arrived and long before 700 words have: a 300-number reply finished in 1.5 s
-    # (live run 46802356451), and "1 to 1000 in words" was refused in one line (46803336826).
-    wait("The real reply starts streaming in.", sel(text_contains="ZEPHYR"), 30000)
+    wait("Stop is offered while the real reply streams in.", sel(resource_id="chat.composer.stop"), 20000)
+    # A plain screenshot (no settling) gives the first tokens about a second to arrive; the story streams for ~12 s
+    # (live run 46808358370), so Stop lands mid-reply. Settling waits for the stream to end, and a 300-number reply
+    # finished in 1.5 s (46802356451); a wait for a word in the reply missed it as the list scrolled (46808358370).
+    step("Capture the reply as it streams.", {"command": "screenshot.capture", "params": {"wait_stable_ms": 0, "timeout_ms": 10000}})
     tap("Stop the reply while it streams.", sel(resource_id="chat.composer.stop"))
     wait("The turn ends and the composer is ready again.", sel(resource_id="chat.composer.voice"), 15000)
     shot("Capture the stopped reply with its partial text.")
-    step("The stopped reply keeps its partial text.", None, present(sel(text_contains="ZEPHYR")))
+    step("The reply is marked as stopped.", None, present(sel(text_contains="Stopped")))
     step("The stopped reply can be regenerated.", None, present(sel(resource_id="chat.message.regenerate")))
     if not ios:
         dismiss_keyboard("Dismiss the software keyboard.")

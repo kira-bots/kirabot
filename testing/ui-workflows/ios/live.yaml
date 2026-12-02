@@ -1289,7 +1289,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters.",
+          "text": "Write a 700-word story about a lighthouse keeper.",
           "replace": false,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -1301,7 +1301,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "text_contains": "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters."
+            "text_contains": "Write a 700-word story about a lighthouse keeper."
           },
           "state": "present"
         },
@@ -1318,25 +1318,35 @@
       }
     },
     {
-      "summary": "The real reply starts streaming in.",
+      "summary": "Stop is offered while the real reply streams in.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "ZEPHYR"
+            "resource_id": "chat.composer.stop"
           },
           "state": "present",
-          "timeout_ms": 30000
+          "timeout_ms": 20000
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "ZEPHYR"
+            "resource_id": "chat.composer.stop"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the reply as it streams.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 0,
+          "timeout_ms": 10000
+        }
       }
     },
     {
@@ -1380,11 +1390,11 @@
       }
     },
     {
-      "summary": "The stopped reply keeps its partial text.",
+      "summary": "The reply is marked as stopped.",
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "ZEPHYR"
+            "text_contains": "Stopped"
           },
           "state": "present"
         },

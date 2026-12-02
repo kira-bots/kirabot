@@ -37,6 +37,10 @@ import dev.kira.providers.openai.OpenAiResponsesAdapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -150,7 +154,7 @@ class LivePlannerBenchTest {
                             .any { it.item.id == idByKey[target] }
                     }
 
-                    suspend fun call(c: Candidate, text: String): Call {
+                    suspend fun single(c: Candidate, text: String): Call {
                         val account = accounts.getValue(c.provider)
                         val route = ProviderRoute(id = RouteId("bench-${c.label}"), accountId = account.id, modelId = c.model, displayName = c.model, role = ModelRole.FAST, priority = 0, enabled = true, createdAt = 1L, updatedAt = 1L)
                         val reasoning = BundledCatalog.default.models.firstOrNull { it.id == c.model }?.capabilities?.reasoning ?: false
@@ -178,6 +182,33 @@ class LivePlannerBenchTest {
                         val plan = if (error == null) runCatching { json.decodeFromString<RetrievalPlan>(out.toString().trim()) }.getOrNull() else null
                         if (plan == null && error == null) error = "not a plan: ${out.take(80)}"
                         return Call(millis, first, plan, usage, error)
+                    }
+
+                    // hedge=N sends N identical calls at once and takes the first valid plan; the others are cancelled
+                    // (their tokens still count: every call's usage is summed).
+                    suspend fun call(c: Candidate, text: String): Call {
+                        val hedge = c.variant?.split('+')?.firstOrNull { it.startsWith("hedge=") }?.substringAfter('=')?.toInt() ?: 1
+                        if (hedge <= 1) return single(c, text)
+                        val started = System.nanoTime()
+                        return coroutineScope {
+                            val calls = List(hedge) { async { single(c, text) } }
+                            val done = mutableListOf<Call>()
+                            var winner: Call? = null
+                            val pending = calls.toMutableList()
+                            while (winner == null && pending.isNotEmpty()) {
+                                val (d, r) = select<Pair<Deferred<Call>, Call>> { pending.forEach { d -> d.onAwait { d to it } } }
+                                pending.remove(d)
+                                done += r
+                                if (r.plan != null) winner = r
+                            }
+                            pending.forEach { it.cancel() }
+                            val best = winner ?: done.first()
+                            val tokens = done.mapNotNull { it.usage }
+                            best.copy(
+                                millis = (System.nanoTime() - started) / 1_000_000,
+                                usage = TokenUsage(inputTokens = tokens.sumOf { it.inputTokens } * hedge / done.size, outputTokens = tokens.sumOf { it.outputTokens } * hedge / done.size),
+                            )
+                        }
                     }
 
                     // One warm-up call each, outside the results: a new connection's TLS setup is not the steady state.
@@ -230,7 +261,8 @@ class LivePlannerBenchTest {
                     options["skip_reasoning_summary"] = JsonPrimitive(true)
                 }
                 "tier" -> options[OpenAiResponsesAdapter.SERVICE_TIER] = JsonPrimitive(v)
-                else -> fail("unknown variant $part (think=, budget=, effort= or tier=)")
+                "hedge" -> Unit
+                else -> fail("unknown variant $part (think=, budget=, effort=, tier= or hedge=)")
             }
         }
         return request.copy(options = JsonObject(options))
@@ -333,7 +365,7 @@ class LivePlannerBenchTest {
         const val GEMINI_BASE = "https://generativelanguage.googleapis.com"
         const val CALL_CAP_MILLIS = 10_000L
         const val DEFAULT_CANDIDATES =
-            "openai:gpt-4o-mini,openai:gpt-5.4-nano#effort=none,openai:gpt-5.4-mini#effort=none,openai:gpt-4o-mini#tier=priority," +
-                "gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite,gemini:gemini-flash-lite-latest,gemini:gemini-3.8-flash#think=low"
+            "openai:gpt-4o-mini,openai:gpt-5.4-nano#effort=none,openai:gpt-5.4-nano#effort=none+hedge=2,openai:gpt-5.4-mini#effort=none," +
+                "gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#hedge=2,gemini:gemini-flash-lite-latest,gemini:gemini-flash-lite-latest#hedge=2"
     }
 }

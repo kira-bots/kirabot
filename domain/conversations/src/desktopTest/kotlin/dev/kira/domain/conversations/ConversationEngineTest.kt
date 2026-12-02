@@ -37,9 +37,9 @@ import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.usage.BudgetGuard
 import dev.kira.domain.usage.UsageService
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -164,21 +164,21 @@ class ConversationEngineTest {
     }
 
     @Test fun cancelMarksPartialReplyStoppedAndNetworkErrorMarksInterrupted() = runTest {
-        val started = CompletableDeferred<Unit>()
         withEnv(
             onStream = {
                 flow {
                     emit(InferenceEvent.TextDelta("Partial answer"))
-                    started.complete(Unit)
                     delay(60_000L)
                 }
             },
         ) { store, spaceId, chatId, engine, _ ->
             val sent = engine.send(spaceId, chatId, "Long question")
             assertIs<Outcome.Success<SendResult>>(sent)
-            started.await()
-            assertTrue(engine.cancel(chatId))
             val assistantId = sent.value.assistantMessage!!.id.value
+            // Wait for the engine to show the text, not for the fake provider to have sent it: failWhenIdle hands events
+            // over through a channel, so the provider can run ahead of the engine (gate run 46808345318).
+            engine.liveReplies.first { it[assistantId] == "Partial answer" }
+            assertTrue(engine.cancel(chatId))
             val row = store.messages.get(assistantId)!!
             assertEquals(MessageState.STOPPED.wire, row.state)
             assertEquals("Partial answer", store.messages.parts(assistantId).first { it.kind == "text" }.body)
@@ -309,18 +309,20 @@ class ConversationEngineTest {
     }
 
     @Test fun cancelRecordsEstimatedUsageAndImmediateFailureClearsStreamingChats() = runTest {
-        val started = CompletableDeferred<Unit>()
         withEnv(
             onStream = {
                 flow {
                     emit(InferenceEvent.TextDelta("Some partial output tokens"))
-                    started.complete(Unit)
                     delay(60_000L)
                 }
             },
         ) { store, spaceId, chatId, engine, usage ->
-            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Cancel me"))
-            started.await()
+            val sent = engine.send(spaceId, chatId, "Cancel me")
+            assertIs<Outcome.Success<SendResult>>(sent)
+            val assistantId = sent.value.assistantMessage!!.id.value
+            // Wait for the engine to show the text, not for the fake provider to have sent it: failWhenIdle hands events
+            // over through a channel, so the provider can run ahead of the engine (gate run 46808345318).
+            engine.liveReplies.first { it[assistantId] == "Some partial output tokens" }
             assertTrue(engine.cancel(chatId))
             assertTrue(chatId !in engine.streamingChats.value)
             val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))

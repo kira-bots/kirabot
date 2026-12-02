@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The observer pushed a reminder notification (testing/ci/ios-reminder-push.apns, deep link kira://reminders/...) with simctl while Kira was open on Chats. Kira's notification delegate shows it as a banner; tap the banner.",
+      "action": {
+        "selector": {
+          "label_contains": "Simulated reminder for the notification tap workflow"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the Inbox the tap opened.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "The banner is gone and Kira's shell is usable.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    }
+  ]
+}

@@ -5,6 +5,11 @@ import KiraShared
 /// The iOS host (T-R1-PLAT-02): a SwiftUI scene that shows the shared Compose UI.
 @main
 struct KiraIOSApp: App {
+    init() {
+        // Before launch finishes, so a reminder tap that starts Kira reaches the delegate.
+        IosNotificationHandlingKt.installNotificationHandling()
+    }
+
     var body: some Scene {
         WindowGroup {
             ComposeRoot()

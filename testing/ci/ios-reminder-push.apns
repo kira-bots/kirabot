@@ -1,0 +1,10 @@
+{
+  "Simulator Target Bundle": "dev.kira.app.uitest",
+  "aps": {
+    "alert": {
+      "title": "Stretch break",
+      "body": "Simulated reminder for the notification tap workflow"
+    }
+  },
+  "deep_link": "kira://reminders/notification-tap-test"
+}

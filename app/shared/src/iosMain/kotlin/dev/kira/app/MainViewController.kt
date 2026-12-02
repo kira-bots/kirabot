@@ -57,6 +57,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
         ),
     )
     registerResumeObservers()
+    installNotificationHandling()
     return ComposeUIViewController {
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
@@ -89,6 +90,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             },
             requestMicrophone = ::requestMicrophonePermission,
             requestNotifications = ::requestNotificationPermission,
+            deepLinks = notificationDeepLinks,
             voiceForeground = foreground,
             pickFile = filePicker::pick,
             saveFile = { name, _, bytes -> filePicker.save(name, bytes) },

@@ -4,17 +4,7 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Start Kira. The sample workspace already holds reminders, so Kira asks for permission to post notifications at once (until 2026-12-02 the iOS app never asked, and no reminder was ever shown).",
-      "action": {
-        "command": "app.restart",
-        "params": {
-          "id": "dev.kira.app.uitest",
-          "wait_ready": true
-        }
-      }
-    },
-    {
-      "summary": "Wait for the system notification prompt. Kira asks once the store is open and the sample reminders are listed, a few seconds after launch (ui 46808354588 tried to accept it after 1.5 s, before it was shown).",
+      "summary": "Wait, without restarting, for the notification prompt Kira shows at the session's launch: the sample workspace holds reminders. ui 46904627487 restarted Kira while the prompt showed, and iOS did not show it again.",
       "action": {
         "command": "element.wait",
         "params": {

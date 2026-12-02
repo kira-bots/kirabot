@@ -69,7 +69,7 @@ class PlannerHedgeAndModelTest {
         dialect: Dialect = Dialect.OPENAI_RESPONSES,
         modelId: String = "gpt-4.1-mini",
         role: ModelRole = ModelRole.FAST,
-        hedge: Int = ContextPlanner.DEFAULT_HEDGE,
+        hedge: Int? = null,
         behave: (Int, InferenceRequest) -> Pair<Long, List<InferenceEvent>>,
         block: suspend TestScope.(Setup) -> Unit,
     ) = runTest {
@@ -163,6 +163,32 @@ class PlannerHedgeAndModelTest {
         val billedRoute = s.billed.first().route
         assertEquals("gpt-5.4-mini", billedRoute.route.modelId)
         assertEquals(750_000, assertNotNull(billedRoute.pricing, "priced from the catalog").inputMicrosPerMillion)
+    }
+
+    // planner-bench 46801388844 (development set): gpt-5.4-mini within budget on 92% of turns with three calls, 77% with
+    // two; flash-lite 98% with three, 96% with two, so it keeps two.
+    @Test fun gpt54MiniPlansWithThreeHedgedCalls() = withPlanner(
+        modelId = "gpt-5.5",
+        role = ModelRole.MAIN,
+        behave = { i, _ -> if (i < 2) 5_000L to plan("slow") else 200L to plan("third") },
+    ) { s ->
+        val planned = s.planner.plan(ChatId("c1"), "What do I usually eat for lunch?", fallback)
+        assertEquals(3, s.port.requests.size)
+        assertEquals(listOf("third"), planned.memoryQueries, "the third call's plan arrives within the budget")
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, s.billed.size, "every call sent is billed")
+    }
+
+    @Test fun flashLitePlansWithTwoHedgedCalls() = withPlanner(
+        dialect = Dialect.GEMINI,
+        modelId = "gemini-3.8-flash",
+        role = ModelRole.MAIN,
+        behave = { _, _ -> 10L to plan("lunch") },
+    ) { s ->
+        s.planner.plan(ChatId("c1"), "What do I usually eat for lunch?", fallback)
+        assertEquals(2, s.port.requests.size)
+        assertEquals(3, ContextPlanner.hedgeFor("gpt-5.4-mini"))
+        assertEquals(ContextPlanner.DEFAULT_HEDGE, ContextPlanner.hedgeFor("gemini-3.5-flash-lite"))
     }
 
     @Test fun aGeminiRouteWithoutTheFastRolePlansWithFlashLiteAtMinimalThinking() = withPlanner(

@@ -289,11 +289,11 @@ class ContextPlanner(
     private val usageSink: BackgroundUsageSink? = null,
     /** The most T1 may add to a turn before it falls back to T0's plan (AT-ORCH-06). */
     private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
-    /** Identical planner calls sent at once; the first valid plan wins. */
-    private val hedge: Int = DEFAULT_HEDGE,
+    /** Identical planner calls sent at once; the first valid plan wins. Null: [hedgeFor] the planner's model. */
+    private val hedge: Int? = null,
 ) {
     init {
-        require(hedge >= 1) { "hedge must be at least 1" }
+        require(hedge == null || hedge >= 1) { "hedge must be at least 1" }
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -384,7 +384,7 @@ class ContextPlanner(
         // caller's dispatcher in its own job, so the turn waits only up to the budget; a call still running then is
         // cancelled, finishes unwinding, and records its usage without holding the turn.
         val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())
-        val calls = List(hedge) { scope.async { attempt(port, req, resolved, chatId) } }
+        val calls = List(hedge ?: hedgeFor(modelId)) { scope.async { attempt(port, req, resolved, chatId) } }
         val outcome = try {
             withTimeoutOrNull(budgetMillis) {
                 val pending = calls.toMutableList()
@@ -501,6 +501,17 @@ class ContextPlanner(
 
         /** Two hedged calls (planner-bench run 46794046103: 92% within budget against 67% for one call). */
         const val DEFAULT_HEDGE: Int = 2
+
+        /**
+         * Planner models that need more than [DEFAULT_HEDGE] calls. Chosen on the development set in one run
+         * (planner-bench 46801388844, 2026-12-02): gpt-5.4-mini answered within the budget on 92% of turns with three
+         * calls against 77% with two, and recall@5 as deployed rose from 63% to 73%, for $1.07 instead of $0.72 per
+         * 1,000 plans. gemini-3.5-flash-lite gained nothing from a third call (98% against 96%, recall the same).
+         */
+        val PLANNER_HEDGE: Map<String, Int> = mapOf("gpt-5.4-mini" to 3)
+
+        /** How many identical calls T1 sends to [modelId]. */
+        fun hedgeFor(modelId: String): Int = PLANNER_HEDGE[modelId] ?: DEFAULT_HEDGE
 
         /**
          * The model T1 uses on an account whose Fast role has no route of its own, chosen on the planner development

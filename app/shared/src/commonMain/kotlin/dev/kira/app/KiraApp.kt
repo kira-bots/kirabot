@@ -489,7 +489,7 @@ fun KiraApp(
                                         placeholder = strings.tabSearch,
                                         leadingIcon = KiraIconKind.SEARCH,
                                         singleLine = true,
-                                        modifier = Modifier.testTag("nav.search"),
+                                        inputModifier = Modifier.testTag("nav.search"),
                                     )
 
                                     if (ui.chat.spaceNames.size > 1) {

@@ -196,7 +196,8 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
                     value = text,
                     onValueChange = { text = it },
                     placeholder = stringResource(Res.string.voice_transcript),
-                    modifier = Modifier.fillMaxWidth().testTag("chat.voice.transcript"),
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("chat.voice.transcript"),
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

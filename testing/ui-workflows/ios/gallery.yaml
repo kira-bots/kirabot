@@ -390,6 +390,43 @@
       }
     },
     {
+      "summary": "Bring the top row fully into view: after the RTL switch the dark switch sat clipped at the top edge, and its toggle missed (ui 46936044279).",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.close"
+          },
+          "container_selector": {
+            "resource_id": "gallery.root"
+          },
+          "direction": "up",
+          "max_scrolls": 5
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.dark",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Switch to the dark theme.",
       "action": {
         "command": "element.toggle",

@@ -160,7 +160,8 @@ internal fun NewSpaceSheet(
                 onValueChange = { name = it },
                 placeholder = stringResource(Res.string.space_name),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("space.new.name"),
+                modifier = Modifier.fillMaxWidth(),
+                inputModifier = Modifier.testTag("space.new.name"),
             )
             if (taken) {
                 Text(

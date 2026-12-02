@@ -34,8 +34,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.theme",
-            "text_contains": "Light mode"
+            "text": "Light mode"
           },
           "state": "present"
         },
@@ -57,15 +56,13 @@
       "action": {
         "selector": {
           "resource_id": "shell.theme",
-          "text_contains": "Light mode",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.theme",
-            "text_contains": "Light mode"
+            "text": "Light mode"
           },
           "state": "absent"
         },
@@ -113,8 +110,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.theme",
-            "text_contains": "Dark mode"
+            "text": "Dark mode"
           },
           "state": "present"
         },
@@ -136,15 +132,13 @@
       "action": {
         "selector": {
           "resource_id": "shell.theme",
-          "text_contains": "Dark mode",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.theme",
-            "text_contains": "Dark mode"
+            "text": "Dark mode"
           },
           "state": "absent"
         },
@@ -192,8 +186,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.theme",
-            "text_contains": "Light mode"
+            "text": "Light mode"
           },
           "state": "present"
         },
@@ -246,5 +239,6 @@
         "timeout_ms": 8000
       }
     }
-  ]
+  ],
+  "description": ""
 }

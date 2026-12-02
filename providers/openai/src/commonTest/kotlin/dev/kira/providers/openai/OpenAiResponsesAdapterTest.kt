@@ -241,6 +241,11 @@ class OpenAiResponsesAdapterTest {
         assertEquals("auto", body["reasoning"]!!.jsonObject["summary"]!!.jsonPrimitive.content)
         assertTrue("reasoning.encrypted_content" in body["include"].toString())
         assertTrue(""""type":"web_search"""" in body["tools"].toString())
+        assertFalse(body.containsKey("service_tier"), "no tier unless the caller asks")
+        val priority = adapter.buildResponsesRequestBody(
+            req.copy(options = kotlinx.serialization.json.buildJsonObject { put(OpenAiResponsesAdapter.SERVICE_TIER, kotlinx.serialization.json.JsonPrimitive("priority")) }),
+        )
+        assertEquals("priority", priority["service_tier"]!!.jsonPrimitive.content)
         broker.close()
     }
 

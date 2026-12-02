@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Loopback relay from Kira's OpenAI-compatible provider to the real OpenAI and Gemini APIs, for live UI workflows.
+
+The app under test is set up through its own UI with an OpenAI-compatible provider at
+http://127.0.0.1:8767/openai/v1 or /gemini/v1 and a placeholder key. This relay replaces that key with the real one
+from the job's environment (KIRA_RELAY_OPENAI_KEY, KIRA_RELAY_GEMINI_KEY) and forwards the request unchanged to
+api.openai.com or to Gemini's OpenAI-compatible endpoint, streaming the answer back as it arrives. So the app talks
+to real models, and the key never enters the app, the workflow files or the uploaded evidence.
+
+Only `GET .../models` and `POST .../chat/completions` are forwarded. One JSON line per call goes to KIRA_RELAY_LOG:
+provider, path, the model Kira asked for, the model the provider says answered, whether it streamed, status, time to
+first byte and total time, and the first 60 characters of the last user message (workflow prompts are synthetic).
+Keys, headers and bodies are never logged.
+"""
+
+import http.client
+import json
+import os
+import ssl
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("KIRA_RELAY_PORT", "8767"))
+LOG = os.environ.get("KIRA_RELAY_LOG")
+UPSTREAMS = {
+    "openai": ("api.openai.com", "/v1", "KIRA_RELAY_OPENAI_KEY"),
+    "gemini": ("generativelanguage.googleapis.com", "/v1beta/openai", "KIRA_RELAY_GEMINI_KEY"),
+}
+MAX_BODY = 32 * 1024 * 1024
+CONTEXT = ssl.create_default_context()
+
+
+def last_user_text(payload):
+    for message in reversed(payload.get("messages") or []):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content[:60]
+        if isinstance(content, list):
+            return " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")[:60]
+    return ""
+
+
+class RelayHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def log_row(self, row):
+        if LOG:
+            with open(LOG, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"t": round(time.time(), 3), **row}, ensure_ascii=False) + "\n")
+
+    def route(self, method):
+        """(provider, upstream path) for an allowed call, or None."""
+        parts = self.path.split("?", 1)[0].split("/", 3)  # "", provider, "v1", rest
+        if len(parts) != 4 or parts[1] not in UPSTREAMS or parts[2] != "v1":
+            return None
+        rest = parts[3]
+        if (method, rest) not in {("GET", "models"), ("POST", "chat/completions")}:
+            return None
+        return parts[1], UPSTREAMS[parts[1]][1] + "/" + rest
+
+    def forward(self, method, body=None):
+        if self.path == "/health":
+            self.send_response(204)
+            self.end_headers()
+            return
+        target = self.route(method)
+        if target is None:
+            self.send_error(404)
+            return
+        provider, upstream_path = target
+        host, _, key_env = UPSTREAMS[provider]
+        key = os.environ.get(key_env, "")
+        if not key:
+            self.send_error(503, f"no key for {provider}")
+            return
+        payload = {}
+        if body:
+            try:
+                payload = json.loads(body)
+            except ValueError:
+                self.send_error(400)
+                return
+        started = time.monotonic()
+        row = {"provider": provider, "path": upstream_path, "requested": payload.get("model"), "stream": bool(payload.get("stream")), "prompt": last_user_text(payload)}
+        conn = http.client.HTTPSConnection(host, timeout=120, context=CONTEXT)
+        try:
+            conn.request(method, upstream_path, body=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*")})
+            upstream = conn.getresponse()
+            self.send_response(upstream.status)
+            self.send_header("Content-Type", upstream.getheader("Content-Type", "application/json"))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            first = None
+            answered = None
+            buffered = b""
+            while True:
+                chunk = upstream.read1(65536) if hasattr(upstream, "read1") else upstream.read(65536)
+                if not chunk:
+                    break
+                if first is None:
+                    first = round((time.monotonic() - started) * 1000)
+                if answered is None and len(buffered) < 65536:
+                    buffered += chunk
+                    answered = self.answered_model(buffered)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            row.update(status=upstream.status, answered=answered, first_byte_ms=first, total_ms=round((time.monotonic() - started) * 1000))
+        except (OSError, http.client.HTTPException) as e:
+            row.update(status=0, error=type(e).__name__)
+            try:
+                self.send_error(502)
+            except OSError:
+                pass
+        finally:
+            conn.close()
+            if method == "POST":
+                self.log_row(row)
+
+    @staticmethod
+    def answered_model(buffered):
+        """The `model` the provider reports, from a JSON body or the first SSE data line that has one."""
+        text = buffered.decode("utf-8", "ignore")
+        candidates = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")] or [text]
+        for candidate in candidates:
+            try:
+                model = json.loads(candidate).get("model")
+            except (ValueError, AttributeError):
+                continue
+            if model:
+                return model
+        return None
+
+    def do_GET(self):
+        self.forward("GET")
+
+    def read_body(self):
+        """The request body, chunked or with a length; None when missing or over MAX_BODY."""
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            body = bytearray()
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                body += self.rfile.read(size)
+                self.rfile.readline()
+                if len(body) > MAX_BODY:
+                    return None
+            return bytes(body) or None
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        return self.rfile.read(length) if 0 < length <= MAX_BODY else None
+
+    def do_POST(self):
+        body = self.read_body()
+        if body is None:
+            self.send_error(413)
+            return
+        self.forward("POST", body)
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", PORT), RelayHandler).serve_forever()

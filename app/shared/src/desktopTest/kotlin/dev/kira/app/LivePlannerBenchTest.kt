@@ -43,8 +43,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -214,16 +213,27 @@ class LivePlannerBenchTest {
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
 
+    /** Variant parts joined by `+`: think=<level|default>, budget=<tokens>, effort=<level>, tier=<service tier>. */
     private fun withVariant(request: InferenceRequest, variant: String?): InferenceRequest {
         if (variant == null) return request
-        val (k, v) = variant.substringBefore('=') to variant.substringAfter('=', "")
-        val options: JsonObject = when (k) {
-            "think" -> if (v == "default") JsonObject(emptyMap()) else buildJsonObject { put(GeminiAdapter.THINKING_LEVEL, v) }
-            "budget" -> buildJsonObject { put(GeminiAdapter.THINKING_BUDGET, v.toInt()) }
-            "effort" -> buildJsonObject { put("reasoning_effort", v); put("skip_reasoning_summary", true) }
-            else -> fail("unknown variant $variant (think=, budget= or effort=)")
+        val options = request.options.toMutableMap()
+        for (part in variant.split('+')) {
+            val (k, v) = part.substringBefore('=') to part.substringAfter('=', "")
+            when (k) {
+                "think" -> { if (v == "default") options.remove(GeminiAdapter.THINKING_LEVEL) else options[GeminiAdapter.THINKING_LEVEL] = JsonPrimitive(v) }
+                "budget" -> {
+                    options.remove(GeminiAdapter.THINKING_LEVEL)
+                    options[GeminiAdapter.THINKING_BUDGET] = JsonPrimitive(v.toInt())
+                }
+                "effort" -> {
+                    options["reasoning_effort"] = JsonPrimitive(v)
+                    options["skip_reasoning_summary"] = JsonPrimitive(true)
+                }
+                "tier" -> options[OpenAiResponsesAdapter.SERVICE_TIER] = JsonPrimitive(v)
+                else -> fail("unknown variant $part (think=, budget=, effort= or tier=)")
+            }
         }
-        return request.copy(options = options)
+        return request.copy(options = JsonObject(options))
     }
 
     private fun account(name: String, dialect: Dialect, base: String) = ProviderAccount(
@@ -262,7 +272,7 @@ class LivePlannerBenchTest {
             val inTok = usages.map { it.inputTokens }.average().takeIf { usages.isNotEmpty() } ?: 0.0
             val outTok = usages.map { it.outputTokens }.average().takeIf { usages.isNotEmpty() } ?: 0.0
             val price = BundledCatalog.default.models.firstOrNull { it.id == c.model }?.pricing
-            val cost = price?.let { "$%.3f".format((inTok * it.inputMicrosPerMillion + outTok * it.outputMicrosPerMillion) / 1e6) } ?: "not in catalog"
+            val cost = price?.let { "$%.4f".format((inTok * it.inputMicrosPerMillion + outTok * it.outputMicrosPerMillion) / 1e9) } ?: "not in catalog"
             out.append("| `${c.label}` | ${cold[c]?.millis ?: "-"} | ${q(ms, 0.5)} | ${q(ms, 0.95)} | ${ms.maxOrNull() ?: "-"} | ${q(calls.mapNotNull { it.firstTextMillis }, 0.5)} | ${pct(calls.count { it.plan != null }, rows.size)} | ${pct(calls.count { it.inBudget }, rows.size)} | ${"%.0f".format(inTok)} / ${"%.0f".format(outTok)} | $cost |\n")
         }
 
@@ -323,7 +333,7 @@ class LivePlannerBenchTest {
         const val GEMINI_BASE = "https://generativelanguage.googleapis.com"
         const val CALL_CAP_MILLIS = 10_000L
         const val DEFAULT_CANDIDATES =
-            "openai:gpt-4o-mini,openai:gpt-4.1-nano,openai:gpt-4.1-mini,openai:gpt-5-nano," +
-                "gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#think=default,gemini:gemini-3.8-flash"
+            "openai:gpt-4o-mini,openai:gpt-5.4-nano#effort=none,openai:gpt-5.4-mini#effort=none,openai:gpt-4o-mini#tier=priority," +
+                "gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite,gemini:gemini-flash-lite-latest,gemini:gemini-3.8-flash#think=low"
     }
 }

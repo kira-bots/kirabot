@@ -114,7 +114,7 @@ def flow(target):
     open_settings()
     add_relay_provider("OpenAI", "openai", OPENAI_MODEL)
     add_relay_provider("Gemini", "gemini", GEMINI_MODEL)
-    step("Both relay providers are listed: the OpenAI one is still there.", None, present(sel(text_contains=OPENAI_MODEL, visible=True)))
+    # Settings' model row names only the account saved last; the picker below shows both accounts' models.
     shot("Capture Settings with both live providers.")
     tap("Return to Chats.", sel(resource_id="shell.back", visible=True), present(sel(resource_id="chat.root")))
 

@@ -350,19 +350,6 @@
       }
     },
     {
-      "summary": "Both relay providers are listed: the OpenAI one is still there.",
-      "expect": {
-        "element": {
-          "selector": {
-            "text_contains": "gpt-4o-mini",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Capture Settings with both live providers.",
       "action": {
         "command": "screenshot.capture",

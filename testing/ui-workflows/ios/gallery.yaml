@@ -126,7 +126,8 @@
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 5000,
+          "bind_snapshot": false
         }
       }
     },
@@ -164,12 +165,13 @@
       }
     },
     {
-      "summary": "Let the list stop scrolling before tapping.",
+      "summary": "Let the list stop scrolling before tapping. Screenshot only: the indeterminate Progress spinner keeps the iOS accessibility tree changing, and a tree read here timed out (HTTP 504, ui 46813955260); the next step's click reads the tree.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 5000,
+          "bind_snapshot": false
         }
       }
     },
@@ -243,7 +245,8 @@
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 5000,
+          "bind_snapshot": false
         }
       }
     },
@@ -264,7 +267,8 @@
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 5000,
+          "bind_snapshot": false
         }
       }
     },
@@ -348,7 +352,8 @@
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 5000,
+          "bind_snapshot": false
         }
       }
     },

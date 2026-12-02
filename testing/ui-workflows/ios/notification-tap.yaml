@@ -4,23 +4,12 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "The pushed reminder appears as a banner over Kira (the prepare hook relaunched Kira on Chats just before the push).",
+      "summary": "Tap the pushed reminder banner by position: it belongs to SpringBoard, so Kira's AXe tree never lists it (ui 46813955260: in before.png, not found by element.wait). Only the notification's deep link opens the Inbox from Chats.",
       "action": {
-        "command": "element.wait",
+        "command": "pointer.click",
         "params": {
-          "selector": {
-            "label_contains": "Simulated reminder for the notification tap workflow"
-          },
-          "state": "present",
-          "timeout_ms": 15000
-        }
-      }
-    },
-    {
-      "summary": "The observer pushed a reminder notification (testing/ci/ios-reminder-push.apns, deep link kira://reminders/...) with simctl while Kira was open on Chats. Kira's notification delegate shows it as a banner; tap the banner.",
-      "action": {
-        "selector": {
-          "label_contains": "Simulated reminder for the notification tap workflow"
+          "x": 201,
+          "y": 92
         }
       },
       "expect": {

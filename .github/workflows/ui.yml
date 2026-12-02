@@ -135,17 +135,26 @@ jobs:
           adb -s emulator-5554 reverse tcp:8766 tcp:8766
       - name: Make sure the emulator is unlocked
         # wm dismiss-keyguard cannot clear a PIN keyguard, so a keyguard still showing is unlocked with the CI test PIN.
+        # Run 46813955260 typed the PIN before the PIN pad was up and stayed locked: swipe the pad into view, clear it,
+        # and retry a bounded number of times (four wrong entries stay below the lockout threshold).
         run: |
           locked() { adb -s emulator-5554 shell 'dumpsys window; dumpsys activity activities' | grep -qE '(mKeyguardShowing|isKeyguardShowing)=true'; }
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           sleep 1
-          if locked; then
+          for attempt in 1 2 3 4; do
+            locked || break
+            echo "Keyguard showing; unlock attempt $attempt"
+            adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+            adb -s emulator-5554 shell input swipe 540 1900 540 500 300
+            sleep 2
+            for _ in 1 2 3 4 5 6; do adb -s emulator-5554 shell input keyevent KEYCODE_DEL; done
             adb -s emulator-5554 shell input text 1234
             adb -s emulator-5554 shell input keyevent KEYCODE_ENTER
-            sleep 2
-          fi
+            sleep 3
+          done
           if locked; then
+            adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/kira-android-locked.png" 2>/dev/null || true
             echo "::error::the emulator is still locked"
             exit 1
           fi
@@ -216,6 +225,7 @@ jobs:
             ${{ runner.temp }}/kira-provider-fixture.log
             ${{ runner.temp }}/kira-provider-requests.jsonl
             ${{ runner.temp }}/kira-android-build.log
+            ${{ runner.temp }}/kira-android-locked.png
           retention-days: 14
 
   ios:

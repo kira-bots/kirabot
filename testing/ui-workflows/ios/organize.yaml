@@ -203,7 +203,7 @@
       }
     },
     {
-      "summary": "Type a new name.",
+      "summary": "Type a new name; the field holds exactly the new name (ui 46813955260 renamed the chat to 'Plan the organize tesOrganize evidence' after an incomplete clear, and text_contains let it through).",
       "action": {
         "command": "text.insert",
         "params": {
@@ -218,8 +218,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename",
-            "enabled": true
+            "resource_id": "chat.actions.title",
+            "text": "Organize evidence"
           },
           "state": "present"
         },
@@ -380,12 +380,12 @@
       }
     },
     {
-      "summary": "The new name survived the restart.",
+      "summary": "The new name, exactly, survived the restart.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "chat.actions.title",
-            "text_contains": "Organize evidence"
+            "text": "Organize evidence"
           },
           "state": "present"
         },

@@ -100,20 +100,13 @@
       }
     },
     {
-      "summary": "Let iOS ask whether Kira may use Face ID.",
+      "summary": "Let the Face ID prompt come up. The simulator shows it at once, with no separate 'allow Face ID' alert first (ui 46813955260); the next flow's prepare hook answers it with a match.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 1500,
           "timeout_ms": 10000
         }
-      }
-    },
-    {
-      "summary": "Allow Kira to use Face ID (first use only). Face ID then asks for a face.",
-      "action": {
-        "command": "alert.accept",
-        "params": {}
       }
     },
     {

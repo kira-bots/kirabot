@@ -47,6 +47,14 @@ fun KiraDivider(modifier: Modifier = Modifier) {
 }
 
 /**
+ * Whether [KiraVoiceVisualizer] runs its infinite pulse and wave animation: only for an active session, and never
+ * with reduced motion. The idle orb is drawn from constants, yet until 2026-12-02 it still ran the transition, so
+ * the idle Voice screen produced a new frame forever (wasted battery, and on iOS a constantly invalidated
+ * accessibility tree: AXe reads took 9 s or more in ui run 46813955260).
+ */
+internal fun voiceVisualizerAnimates(active: Boolean, reducedMotion: Boolean): Boolean = active && !reducedMotion
+
+/**
  * Refined Cobalt-Blue Voice Visualizer used selectively for Live Voice (never repeated on empty states).
  * - Idle: calm matte sphere with subtle cobalt rim and static balanced bars.
  * - Active (Connecting / Listening / Thinking / Speaking): luminous electric-cobalt radial core,
@@ -60,11 +68,11 @@ fun KiraVoiceVisualizer(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    // With reduced motion (AT-UI-03) the orb is drawn still, at the middle of its pulse.
-    val still = LocalKiraReducedMotion.current
+    // With reduced motion (AT-UI-03) the orb is drawn still, at the middle of its pulse. Idle draws nothing that
+    // moves, so it runs no animation either (see [voiceVisualizerAnimates]).
     var pulse = 0.5f
     var wavePhase = 0f
-    if (!still) {
+    if (voiceVisualizerAnimates(active = active, reducedMotion = LocalKiraReducedMotion.current)) {
         val infinite = rememberInfiniteTransition(label = "kira-voice")
         val animatedPulse by infinite.animateFloat(
             initialValue = 0f,

@@ -118,13 +118,14 @@
       }
     },
     {
-      "summary": "Open the hit; its chat is shown with the matching message.",
+      "summary": "Open the hit; its chat is shown with the matching message. (On iOS the result row and its text node both match the label, ui 46813955260; index 0 is the row.)",
       "action": {
         "selector": {
           "label_contains": "separates NativeCmpKit",
           "within": {
             "resource_id": "search.results"
-          }
+          },
+          "index": 0
         }
       },
       "expect": {

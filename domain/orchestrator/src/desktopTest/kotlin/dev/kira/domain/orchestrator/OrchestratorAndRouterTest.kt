@@ -26,6 +26,7 @@ import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
@@ -193,6 +194,68 @@ class OrchestratorAndRouterTest {
             val awaitingEffects = store.effects.inState("awaiting_approval")
             assertEquals(1, awaitingEffects.size)
             assertTrue(""""taint":true""" in awaitingEffects.single().ceo_json)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    // Live Android run 46799563730: Gemini's OpenAI-compatible stream can send a function call's thought signature
+    // after the call starts. The next step must send the call back with it, or Gemini 3 refuses it with HTTP 400.
+    @Test fun aThoughtSignatureReportedAtTheEndOfAToolCallIsSentWithTheNextStep() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-sig").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Signatures").id)
+            val calc = object : KiraTool {
+                override val name = "calc"
+                override val description = "Add numbers"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.PURE
+                override val scope = ToolScope.BASE
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject) =
+                    ToolOutcome.Result(data = buildJsonObject { put("sum", 4) }, displayText = "4")
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "calc"),
+                        InferenceEvent.ToolCallArgsDelta("c1", "{}"),
+                        InferenceEvent.ToolCallEnd("c1", thoughtSignature = "sig-late"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(InferenceEvent.TextDelta("4"), InferenceEvent.Completed(StopReason.END_TURN)),
+                ),
+            )
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(listOf(calc)),
+                effectBroker = EffectBroker(store, clock, taint),
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+            )
+            val userMsg = Message(
+                id = MessageId("m1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm1"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "What is 2+2?", null)), createdAt = 1L, updatedAt = 1L,
+            )
+            orchestrator.execute(spaceId, chatId, userMsg, MessageId("a1"), resolved, listOf(userMsg), "System").toList()
+
+            assertEquals(2, port.capturedRequests.size)
+            val sentBack = port.capturedRequests[1].messages.flatMap { it.parts }.filterIsInstance<InferencePart.ToolCall>().single()
+            assertEquals("c1", sentBack.callId)
+            assertEquals("sig-late", sentBack.thoughtSignature)
         } finally {
             store.close()
             dir.deleteRecursively()

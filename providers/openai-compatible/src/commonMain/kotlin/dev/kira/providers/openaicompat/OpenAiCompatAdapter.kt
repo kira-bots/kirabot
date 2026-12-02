@@ -143,6 +143,7 @@ class OpenAiCompatAdapter(
         }
         val payload = buildChatCompletionsRequestBody(request).toString()
         val activeCallsByIndex = mutableMapOf<Int, String>()
+        val signatures = mutableMapOf<String, String>()
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
@@ -196,16 +197,18 @@ class OpenAiCompatAdapter(
                             val fn = tc["function"] as? JsonObject
                             val id = tc["id"]?.jsonPrimitive?.contentOrNull
                             val name = fn?.get("name")?.jsonPrimitive?.contentOrNull
+                            val signature = thoughtSignatureOf(tc)
                             if (id != null && !activeCallsByIndex.containsKey(index)) {
                                 activeCallsByIndex[index] = id
                                 sawToolCall = true
-                                send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty(), thoughtSignature = signature))
                             }
                             val callId = activeCallsByIndex[index] ?: id ?: "compat_call_$index".also {
                                 activeCallsByIndex[index] = it
                                 sawToolCall = true
-                                send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty(), thoughtSignature = signature))
                             }
+                            if (signature != null) signatures[callId] = signature
                             val argDelta = fn?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
                             if (argDelta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
                         }
@@ -227,7 +230,7 @@ class OpenAiCompatAdapter(
                 if (!sawTerminalEvent) {
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
-                    activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it)) }
+                    activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it, thoughtSignature = signatures[it])) }
                     lastUsage?.let { send(InferenceEvent.Usage(it)) }
                     send(InferenceEvent.Completed(stopReason))
                 }
@@ -353,6 +356,11 @@ class OpenAiCompatAdapter(
                                                         put("id", tc.callId)
                                                         put("type", "function")
                                                         put("function", buildJsonObject { put("name", tc.name); put("arguments", tc.argsJson) })
+                                                        // Gemini 3 and later reject a follow-up whose function call lacks the
+                                                        // signature it was sent with (HTTP 400; live Android run 46799563730).
+                                                        tc.thoughtSignature?.let { sig ->
+                                                            put("extra_content", buildJsonObject { put("google", buildJsonObject { put("thought_signature", sig) }) })
+                                                        }
                                                     },
                                                 )
                                             }
@@ -413,6 +421,12 @@ class OpenAiCompatAdapter(
                 },
             )
         }
+    }
+
+    /** Gemini's OpenAI-compatible endpoint puts a function call's thought signature in `extra_content.google`. */
+    private fun thoughtSignatureOf(toolCall: JsonObject): String? {
+        val google = (toolCall["extra_content"] as? JsonObject)?.get("google") as? JsonObject ?: return null
+        return (google["thought_signature"] ?: google["thoughtSignature"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

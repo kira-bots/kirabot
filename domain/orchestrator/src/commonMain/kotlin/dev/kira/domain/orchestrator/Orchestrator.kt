@@ -195,7 +195,10 @@ class Orchestrator(
                             pendingCalls[event.callId]?.args?.append(event.argsDelta)
                             emit(event)
                         }
-                        is InferenceEvent.ToolCallEnd -> emit(event)
+                        is InferenceEvent.ToolCallEnd -> {
+                            event.thoughtSignature?.let { sig -> pendingCalls[event.callId]?.thoughtSignature = sig }
+                            emit(event)
+                        }
                         is InferenceEvent.Usage -> {
                             totalUsage = TokenUsage(
                                 inputTokens = totalUsage.inputTokens + event.usage.inputTokens,
@@ -520,7 +523,7 @@ class Orchestrator(
         val callId: String,
         val name: String,
         val args: StringBuilder = StringBuilder(),
-        val thoughtSignature: String? = null,
+        var thoughtSignature: String? = null,
     )
 
     companion object {

@@ -101,12 +101,18 @@ def flow(target):
         tap(f"Choose {model} for this chat.", item, absent(sel(resource_id="picker.sheet")), 10000)
         step("The chat header names the chosen model.", None, present(sel(label_contains=f"Model: {model}")))
 
-    def ask(summary, text, answer, timeout=30000):
+    def no_error():
+        # "Answered by" also shows under a failed reply (live Android run 46799563730), so check the error banner too.
+        step("The turn did not fail: no error banner.", None, absent(sel(resource_id="chat.error")), 5000)
+
+    def ask(summary, text, answer, timeout=30000, match=None):
         type_into(summary, "chat.composer.input", text)
         tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
-        wait(f"The real model answers with {answer!r}, which the question does not contain.", sel(text_contains=answer), timeout)
+        # Selectors match case-sensitively, so a capitalized one-word answer ("Teal.") is matched without its first letter.
+        wait(f"The real model answers with {answer!r}, which the question does not contain.", sel(text_contains=match or answer), timeout)
         step("The reply names the route that answered it.", None, present(sel(text_contains="Answered by")))
         wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
+        no_error()
 
     # 1. Providers, set up through the real form.
     step("Start the live provider workflow from a fresh app shell.",
@@ -143,6 +149,7 @@ def flow(target):
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("The real model answers.", sel(text_contains="Answered by"), 30000)
     wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
+    no_error()
     # 5. Streaming, Stop and Regenerate on a real model, in a chat of its own so the long reply cannot satisfy
     # another step's text check.
     new_chat()
@@ -176,7 +183,7 @@ def flow(target):
     tap("Go back to Chats.", sel(resource_id="nav.chat", visible=True), present(sel(resource_id="chat.root")))
     new_chat()
     ask("Ask about it in a new chat, which has no history: only the saved memory can answer.",
-        "What is my favorite color? Answer in one word.", "teal", 30000)
+        "What is my favorite color? Answer in one word.", "teal", 30000, match="eal")
     shot("Capture the recalled memory.")
 
     # 7. An isolated space does not see the personal memory.
@@ -202,7 +209,9 @@ def flow(target):
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("The real model answers.", sel(text_contains="Answered by"), 30000)
     wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
+    no_error()
     step("The personal memory did not reach the isolated space.", None, absent(sel(text_contains="teal")), 5000)
+    step("Not capitalized either.", None, absent(sel(text_contains="Teal")), 5000)
     shot("Capture the isolated space's answer.")
     personal = sel(label="Personal") if ios else sel(text="Personal")
     tap("Open the space menu again.", sel(resource_id="chat.space", visible=True), present(personal))

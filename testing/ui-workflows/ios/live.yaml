@@ -713,6 +713,18 @@
       }
     },
     {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Capture the OpenAI reply with its route label.",
       "action": {
         "command": "screenshot.capture",
@@ -922,6 +934,18 @@
       }
     },
     {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Ask in Arabic.",
       "action": {
         "command": "text.insert",
@@ -1008,6 +1032,18 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1188,6 +1224,18 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1760,7 +1808,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "teal"
+            "text_contains": "eal"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1769,7 +1817,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "teal"
+            "text_contains": "eal"
           },
           "state": "present"
         },
@@ -1808,6 +1856,18 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -2027,11 +2087,35 @@
       }
     },
     {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "The personal memory did not reach the isolated space.",
       "expect": {
         "element": {
           "selector": {
             "text_contains": "teal"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Not capitalized either.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Teal"
           },
           "state": "absent"
         },

@@ -161,4 +161,70 @@ class OpenAiCompatAdapterTest {
         assertIs<KiraError.Network>(events.filterIsInstance<InferenceEvent.Failed>().single().error)
         broker.close()
     }
+
+    private fun localAdapter(sse: String): Pair<OpenAiCompatAdapter, EgressBroker> {
+        val engine = MockEngine { respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("http", "127.0.0.1", 8080), setOf(EgressPurpose.PROVIDER), allowCleartext = true, label = "Local")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
+        return OpenAiCompatAdapter(broker, CredentialResolver(InMemorySecretStore())) to broker
+    }
+
+    private val localRoute = route.copy(accountId = localAccount.id, modelId = "gemini-3.5-flash-lite")
+
+    // Gemini's OpenAI-compatible endpoint (live Android run 46799563730): a Gemini 3 function call carries a thought
+    // signature in extra_content.google, and the follow-up request is refused with HTTP 400 unless it is sent back.
+    @Test fun aGeminiThoughtSignatureOnAStreamedToolCallIsKept() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"teal\"}"},"extra_content":{"google":{"thought_signature":"sig-A"}}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember teal"))))),
+        ).toList()
+        assertEquals("sig-A", events.filterIsInstance<InferenceEvent.ToolCallStart>().single().thoughtSignature)
+        assertEquals("sig-A", events.filterIsInstance<InferenceEvent.ToolCallEnd>().single().thoughtSignature)
+        broker.close()
+    }
+
+    @Test fun aSignatureThatArrivesAfterTheCallStartedIsReportedAtItsEnd() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"calc","arguments":"{"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"},"extra_content":{"google":{"thought_signature":"sig-late"}}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("2+2?"))))),
+        ).toList()
+        assertNull(events.filterIsInstance<InferenceEvent.ToolCallStart>().single().thoughtSignature)
+        assertEquals("sig-late", events.filterIsInstance<InferenceEvent.ToolCallEnd>().single().thoughtSignature)
+        broker.close()
+    }
+
+    @Test fun aToolCallIsSentBackWithItsThoughtSignatureAndOthersWithout() = runTest {
+        val (adapter, broker) = localAdapter("")
+        val body = adapter.buildChatCompletionsRequestBody(
+            InferenceRequest(
+                localRoute,
+                localAccount,
+                messages = listOf(
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember teal"))),
+                    InferenceMessage(
+                        MessageRole.ASSISTANT,
+                        listOf(
+                            InferencePart.ToolCall("call_1", "memory_save", "{}", thoughtSignature = "sig-A"),
+                            InferencePart.ToolCall("call_2", "calc", "{}"),
+                        ),
+                    ),
+                    InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("call_1", "memory_save", "ok"), InferencePart.ToolResult("call_2", "calc", "4"))),
+                ),
+            ),
+        ).toString()
+        assertTrue(""""id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-A"}}""" in body, body)
+        assertTrue(""""id":"call_2","type":"function","function":{"name":"calc","arguments":"{}"}}""" in body, body)
+        broker.close()
+    }
 }

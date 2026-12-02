@@ -123,6 +123,9 @@ class RelayHandler(BaseHTTPRequestHandler):
                     row["client_closed"] = True
                     break
             row.update(status=upstream.status, answered=answered, first_byte_ms=first, total_ms=round((time.monotonic() - started) * 1000))
+            if upstream.status != 200:
+                # The provider's error message, which names the field it refused. Provider error bodies carry no key.
+                row["error_body"] = buffered.decode("utf-8", "ignore")[:600]
         except (OSError, http.client.HTTPException) as e:
             row.update(status=0, error=type(e).__name__)
             try:

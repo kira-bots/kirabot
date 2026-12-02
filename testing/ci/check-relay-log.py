@@ -55,7 +55,8 @@ def check(rows, expectations, stopped=()):
                           f"{[(r.get('provider'), r.get('requested')) for r in wrong]}")
     failed = [r for r in rows if r.get("status") != 200]
     for r in failed:
-        errors.append(f"call failed: {r.get('provider')} {r.get('path')} {r.get('requested')} status {r.get('status')} {r.get('error', '')}")
+        errors.append(f"call failed: {r.get('provider')} {r.get('path')} {r.get('requested')} status {r.get('status')} "
+                      f"{r.get('error', '')} {(r.get('error_body') or '')[:300]}")
     return errors
 
 

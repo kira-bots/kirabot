@@ -70,7 +70,10 @@ class TurnRouter(
             is T0Decision.ProceedToModel -> when {
                 planner != null && (t0.needsPlanner || (t0.plannerUseful && hasMemories(spaceId))) -> {
                     val started = TimeSource.Monotonic.markNow()
-                    val planned = planner.plan(chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId))
+                    val planned = planner.plan(
+                        chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId),
+                        fallbackMemoryBinding = t0.memoryFromEntities,
+                    )
                     val fallback = planner.lastFallback?.takeIf { it.chatId == chatId }
                     route = TurnRoute(
                         chatId = chatId,

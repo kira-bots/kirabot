@@ -47,6 +47,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -570,7 +573,10 @@ class ConversationEngine(
 
     /**
      * Memories for this turn. With a [retrievalGate], turns it judges need none (small talk, a question with no
-     * personal reference) add only the always-on profile block, and the planner's queries replace the raw text.
+     * personal reference) add only the always-on profile block. A turn that does search uses the planner's queries
+     * and always the user's own words as well: the planner writes short English keywords, which miss memories kept in
+     * the user's language (memory eval 46876784713: "في أي شركة أعمل الآن؟" searched only "current employer" and
+     * "work company", missed the Arabic fact the question itself finds, and the reply said it did not know).
      */
     private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
 
@@ -591,9 +597,11 @@ class ConversationEngine(
         val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, embed(userText, spaceId), matchAnyTerm = true))
         val decision = gate.decide(spaceId, chatId, userText)
         if (!decision.memory) return Retrieval(emptyList())
-        val queries = decision.queries.filter { it.isNotBlank() }.ifEmpty { listOf(userText) }
-        val memories = queries
-            .flatMap { retriever.retrieve(spaceId, it, embed(it, spaceId), matchAnyTerm = true) }
+        val queries = (decision.queries + userText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        // The query embeddings are fetched together, so an extra query adds no sequential wait.
+        val embeddings = coroutineScope { queries.map { async { embed(it, spaceId) } }.awaitAll() }
+        val memories = queries.zip(embeddings)
+            .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)

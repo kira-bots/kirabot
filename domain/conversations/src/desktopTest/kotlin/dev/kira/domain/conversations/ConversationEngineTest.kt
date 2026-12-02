@@ -62,6 +62,7 @@ class ConversationEngineTest {
     private suspend fun withEnv(
         now: Long = BundledCatalog.GENERATED_AT_MILLIS + 10_000L,
         online: () -> Boolean = { true },
+        gate: RetrievalGate? = null,
         onStream: (InferenceRequest) -> Flow<InferenceEvent>,
         block: suspend (KiraStore, SpaceId, ChatId, ConversationEngine, UsageService) -> Unit,
     ) {
@@ -94,6 +95,11 @@ class ConversationEngineTest {
                     clock = clock,
                     checkpointIntervalMillis = 10L,
                     isOnline = online,
+                    retriever = gate?.let {
+                        val memories = dev.kira.domain.memory.MemoryService(store)
+                        dev.kira.domain.memory.HybridRetriever(store, memories, dev.kira.domain.memory.VectorIndex(store))
+                    },
+                    retrievalGate = gate,
                 )
                 block(store, spaceId, chatId, engine, usage)
             }
@@ -160,6 +166,27 @@ class ConversationEngineTest {
                 "You are planning a Lisbon trip [m:$realId] and you follow a vegetarian diet.",
                 store.messages.parts(reply.id).first { it.kind == "text" }.body,
             )
+        }
+    }
+
+    // Memory eval 46876784713: the planner's English keywords alone missed an Arabic fact the question itself finds.
+    @Test fun aPlannedSearchAlsoUsesTheUsersOwnWords() = runTest {
+        var systemPrompt: String? = null
+        withEnv(
+            gate = { _, _, _ -> RetrievalDecision(memory = true, queries = listOf("current employer")) },
+            onStream = { request ->
+                systemPrompt = request.systemPrompt
+                flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            dev.kira.domain.memory.MemoryService(store).saveExplicit(
+                spaceId, dev.kira.domain.memory.MemoryType.CONTEXT, "user", "employer", "اورنج", "انتقلت للعمل في شركة اورنج",
+            )
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "في اي شركة اعمل الان؟"))
+            engine.awaitTurn(chatId)
+            // A context memory is not in the always-on profile block: only the search can bring it in.
+            assertTrue(systemPrompt.orEmpty().contains("شركة اورنج"), "the user's own words find the Arabic fact")
+            assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE !in systemPrompt.orEmpty())
         }
     }
 

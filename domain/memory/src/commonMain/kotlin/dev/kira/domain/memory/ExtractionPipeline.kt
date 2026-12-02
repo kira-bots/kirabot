@@ -614,6 +614,9 @@ class AutomaticMemoryExtractor(
             appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
             appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
             appendLine("4. displayText is one short, self-contained sentence in the user's language that states the fact with its key details (who, what, where, when), e.g. \"Planning a four-day trip to Lisbon in March with their partner\".")
+            // Same (subject, predicate) with a new value is treated as a contradiction and held for confirmation, so a
+            // fact that only adds to an existing one must not reuse its predicate (memory eval 46876784713, eg-k01).
+            appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }

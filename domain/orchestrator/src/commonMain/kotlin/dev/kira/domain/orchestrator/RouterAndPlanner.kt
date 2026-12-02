@@ -47,11 +47,14 @@ sealed interface T0Decision {
     /**
      * [needsPlanner]: T0's plan is likely wrong without T1. [plannerUseful]: T1 may still find context T0 misses
      * (anything but short small talk), so it is worth calling when the space has memories to find.
+     * [memoryFromEntities]: the turn names someone or something the space has memories about, a signal T1 never
+     * overrides. T0's other memory signal, a word such as "my", gives way to T1's decision when T1 answers.
      */
     data class ProceedToModel(
         val needsPlanner: Boolean,
         val heuristicPlan: RetrievalPlan,
         val plannerUseful: Boolean = needsPlanner,
+        val memoryFromEntities: Boolean = false,
     ) : T0Decision
 }
 
@@ -196,7 +199,10 @@ object DeterministicRouter {
         val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
         val isSocialTurn = !isQuestion && !wantsMemory && !wantsHistory && !wantsT3 && isSocial(norm)
-        val isShortChitChat = (wordCount <= 3 && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar) || isSocialTurn
+        // A short question is not small talk: Arabic says "my" with a suffix T0 has no list for ("ما هي وظيفتي؟",
+        // "أين يعيش أخي؟" are three words), so T1 must see it (memory eval 46876784713 sent both straight to the model).
+        val isShortChitChat =
+            (wordCount <= 3 && !isQuestion && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar) || isSocialTurn
         val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar).count { it }
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
@@ -219,7 +225,12 @@ object DeterministicRouter {
         }
         // T0 misses most personal turns it has no keyword for (Arabic and Egyptian Arabic recall 0/7 each on the planner
         // development set), so where the space has memories T1 also sees every turn but short small talk.
-        return T0Decision.ProceedToModel(needsPlanner = needsPlanner, heuristicPlan = plan, plannerUseful = needsPlanner || !isShortChitChat)
+        return T0Decision.ProceedToModel(
+            needsPlanner = needsPlanner,
+            heuristicPlan = plan,
+            plannerUseful = needsPlanner || !isShortChitChat,
+            memoryFromEntities = entityHits.isNotEmpty(),
+        )
     }
 }
 
@@ -304,7 +315,10 @@ data class PlannerFallbackEvent(
  * what retrieval should run.
  * - Bounded by [budgetMillis] (600 ms, AT-ORCH-06). On timeout, failure or bad output the turn uses T0's heuristic
  *   plan. A plan T1 does return is merged with T0's: T1 can add memory queries, the T3 tools or the calendar, but
- *   never drops what T0's deterministic signals asked for, so planning can only widen a turn's context. Neither
+ *   never drops what T0's deterministic signals asked for, with one exception. T0 asks for memory whenever a turn
+ *   says "my" (or an Arabic "my" word), which is right without T1 but made 27% of turns search memory for nothing
+ *   (routing-dev2 run 46876105863: "remind me to renew my passport", "what's on my calendar"). When the caller
+ *   says that was T0's only memory signal (no named entity), T1's answer decides memory. Neither
  *   path grants anything: tool approvals, space isolation and memory visibility are enforced where tools run and
  *   memories are read, not here.
  * - On reasoning Fast routes (`gpt-5*`, `o1*`, `o3*`, `o4*`, etc.), uses minimal/low reasoning effort,
@@ -364,7 +378,16 @@ class ContextPlanner(
         userMessage: String,
         fallback: RetrievalPlan,
         plannerEnabled: Boolean = true,
+        /** False when [fallback]'s memory search rests only on a word such as "my": then T1's answer decides it. */
+        fallbackMemoryBinding: Boolean = true,
     ): RetrievalPlan {
+        // T0's memory signal binds unless the caller says it rests only on a word such as "my"; then T1 decides, and
+        // when T1 does search, T0's raw-text query still joins T1's keywords.
+        fun merge(planned: RetrievalPlan): RetrievalPlan = mergeWithHeuristic(
+            planned,
+            if (fallbackMemoryBinding || planned.retrieveMemory) fallback
+            else fallback.copy(retrieveMemory = false, memoryQueries = emptyList()),
+        )
         if (!plannerEnabled) {
             recordFallback(chatId, null, null, PlannerFallbackReason.DISABLED)
             return fallback
@@ -372,7 +395,7 @@ class ContextPlanner(
         val norm = ArabicNormalizer.normalizeText(userMessage)
         topicCache.lookup(chatId, norm)?.let {
             lastFallback = null
-            return mergeWithHeuristic(it, fallback)
+            return merge(it)
         }
 
         val fastRoute = when (val r = routeSelector.select(ModelRole.FAST)) {
@@ -467,7 +490,7 @@ class ContextPlanner(
         }
         lastFallback = null
         topicCache.put(chatId, norm, parsed)
-        return mergeWithHeuristic(parsed, fallback)
+        return merge(parsed)
     }
 
     /** One planner call's result. */
@@ -644,8 +667,10 @@ class ContextPlanner(
                 "work, car, devices, hobbies, plans or what they told you before. That includes requests, not only " +
                 "questions (\"suggest a lunch that suits me\", \"my dog is sick, where do I take him?\"), and any " +
                 "language, Arabic included. Set it to false for general knowledge, writing, translation, math and " +
-                "small talk. memoryQueries: 1-3 short English keyword phrases naming the fact to look up, e.g. " +
-                "\"diet food\", \"sister birthday\", \"dog vet clinic\". t3Machines: [\"*\"] only for coding " +
+                "small talk, and for requests a tool fully handles (set a reminder, take a note, edit a list, read " +
+                "the calendar, search past chats, dates, arithmetic) even when they say \"my\", unless the answer " +
+                "needs a stored fact about the user. memoryQueries: 1-3 short English keyword phrases naming the fact " +
+                "to look up, e.g. \"diet food\", \"sister birthday\", \"dog vet clinic\". t3Machines: [\"*\"] only for coding " +
                 "agents on the user's machines. enableCalendar: only for the user's schedule, meetings or free time. " +
                 "Return JSON matching the schema only."
 

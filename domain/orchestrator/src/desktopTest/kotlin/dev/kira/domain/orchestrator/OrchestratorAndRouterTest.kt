@@ -340,6 +340,13 @@ class OrchestratorAndRouterTest {
         ).forEach { assertTrue(useful(it), "a request lost T1: $it") }
     }
 
+    /** A question of three words or fewer, with "my" in a suffix T0 has no list for, still goes to T1. */
+    @Test fun shortQuestionsAreNotSmallTalk() {
+        fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful
+        listOf("مين مديرتي؟", "وين ساكن خالي؟", "Who's Omar?").forEach { assertTrue(useful(it), "a short question lost T1: $it") }
+        listOf("ok cool", "مساء الفل").forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
+    }
+
     /** Routing eval findings (AT-ORCH-02): memory words that the turn uses for something else do not search memory. */
     @Test fun memoryWordsUsedForAnotherPurposeDoNotSearchMemory() {
         fun plan(text: String, entities: Set<String> = emptySet()) =

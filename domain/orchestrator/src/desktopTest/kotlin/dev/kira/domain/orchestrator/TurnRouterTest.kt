@@ -257,11 +257,49 @@ class TurnRouterTest {
         val router = TurnRouter(planner = planner, hasT3Machines = { true })
         val text = "Which agent threads did I start on my machines this week?"
 
-        val decision = router.decide(space, chat, text)
-        assertTrue(decision.memory, "T0 saw a personal question; T1 saying otherwise does not drop it")
-        assertEquals(listOf(text), decision.queries)
+        router.decide(space, chat, text)
         val scopes = router.scopesFor(space, chat, text)
         assertTrue(ToolScope.T3 in scopes && ToolScope.CALENDAR in scopes, "T0 asked for T3 and the calendar")
+    }
+
+    // routing-dev2 run 46876105863: "my" alone made 27% of tool requests search memory for nothing.
+    @Test fun t1DecidesMemoryWhenT0sOnlySignalIsAWordSuchAsMy() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Remind me to renew my passport next Monday morning")
+        assertFalse(decision.memory, "T1 judged that the reminder needs no stored fact")
+        assertTrue(decision.queries.isEmpty())
+    }
+
+    @Test fun aNamedEntityStillRetrievesWhenT1SaysNo() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true }, knownEntities = { setOf("lisbon trip") })
+        val text = "Remind me to pack my adapter for the Lisbon trip"
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory, "an entity the space has memories about is a signal T1 never overrides")
+        assertEquals(listOf(text), decision.queries)
+    }
+
+    @Test fun withoutAnAnswerFromT1TheWordMyStillRetrieves() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val text = "Remind me to renew my passport next Monday morning"
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory, "a failed planner falls back to T0's whole plan")
+        assertEquals(listOf(text), decision.queries)
+    }
+
+    @Test fun aTimedOutPlannerKeepsT0sMemorySignal() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Remind me to renew my passport next Monday morning")
+        assertEquals(PlannerFallbackReason.TIMEOUT, router.recentRoutes().last().fallbackReason)
+        assertTrue(decision.memory, "a late answer never removes T0's signal")
     }
 
     @Test fun eachTurnRecordsHowItWasRoutedAndHowLongThePlannerTook() = withPlanner(

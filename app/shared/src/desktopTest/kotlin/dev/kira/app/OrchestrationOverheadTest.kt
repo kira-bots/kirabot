@@ -79,10 +79,11 @@ class OrchestrationOverheadTest {
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(10).all { it.tier == RouteTier.PLANNED })
 
                 fixture.plannerDelayMs = PLANNER_DELAY_MS
-                val missed = (1..2).map { overhead("Remind me, what else did I note about Lisbon, item $it?") }
+                val misses = ContextPlanner.SLOW_ROUTE_TIMEOUTS
+                val missed = (1..misses).map { overhead("Remind me, what else did I note about Lisbon, item $it?") }
                 val paused = (1..5).map { overhead("Remind me, did I note anything about trams, item $it?") }
-                val reasons = rt.turnRouter.recentRoutes().takeLast(7).map { it.fallbackReason }
-                assertEquals(List(2) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
+                val reasons = rt.turnRouter.recentRoutes().takeLast(misses + 5).map { it.fallbackReason }
+                assertEquals(List(misses) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
 
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary =
@@ -90,7 +91,7 @@ class OrchestrationOverheadTest {
                         "no planner p50 ${p(plain, 50)} p95 ${p(plain, 95)} max ${plain.max()}; " +
                         "memory search without planner p50 ${p(searched, 50)} p95 ${p(searched, 95)} max ${searched.max()}; " +
                         "planner answering at once p50 ${p(planned, 50)} p95 ${p(planned, 95)} max ${planned.max()}; " +
-                        "planner past its budget $missed; route paused after two misses $paused"
+                        "planner past its budget $missed; route paused after $misses misses $paused"
                 println(summary)
                 assertTrue(p(plain, 50) <= 150, "no-planner p50 > 150 ms. $summary")
                 assertTrue(p(planned, 50) <= 600, "planner p50 > 600 ms. $summary")

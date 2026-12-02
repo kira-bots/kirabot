@@ -154,30 +154,47 @@ class TurnRouterTest {
         delayMillis = 5_000,
     ) { planner, port ->
         val router = TurnRouter(planner = planner)
-        val questions = (1..11).map { "Do I remember question number $it?" }
-        // Two misses in a row pause T1 on this route.
-        questions.take(2).forEach { router.decide(space, chat, it) }
-        assertEquals(2, port.calls)
+        val misses = ContextPlanner.SLOW_ROUTE_TIMEOUTS
+        val questions = (1..misses + ContextPlanner.SLOW_ROUTE_SKIPS + 1).map { "Do I remember question number $it?" }
+        // Enough misses among the route's recent calls pause T1 on it.
+        questions.take(misses).forEach { router.decide(space, chat, it) }
+        assertEquals(misses, port.calls)
         // The next eight eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
         repeat(ContextPlanner.SLOW_ROUTE_SKIPS) { i ->
             val started = testScheduler.currentTime
-            val decision = router.decide(space, chat, questions[2 + i])
+            val decision = router.decide(space, chat, questions[misses + i])
             assertEquals(0, testScheduler.currentTime - started, "a paused route adds no wait")
             assertTrue(decision.memory)
             assertTrue(decision.contextLimited)
             assertEquals(PlannerFallbackReason.SLOW_ROUTE, router.recentRoutes().last().fallbackReason)
         }
-        assertEquals(2, port.calls)
+        assertEquals(misses, port.calls)
         // Then T1 is tried again; once it answers in time it plans normally.
         port.delayMillis = 100
-        val recovered = router.decide(space, chat, questions[10])
-        assertEquals(3, port.calls)
+        val recovered = router.decide(space, chat, questions.last())
+        assertEquals(misses + 1, port.calls)
         assertEquals(RouteTier.PLANNED, router.recentRoutes().last().tier)
-        assertEquals(listOf("diet", questions[10]), recovered.queries)
+        assertEquals(listOf("diet", questions.last()), recovered.queries)
         assertFalse(recovered.contextLimited)
         // A different topic (the topic cache would answer the same words again without T1).
         router.decide(space, chat, "Did I tell you which tram line I take to work?")
-        assertEquals(4, port.calls, "a success clears the misses")
+        assertEquals(misses + 2, port.calls, "a success clears the misses")
+    }
+
+    // A planner model that misses the budget now and then (two-call gpt-5.4-mini: 75% within 600 ms on the held-out
+    // set) keeps being asked: occasional misses, even two in a row, do not pause it.
+    @Test fun occasionalBudgetMissesDoNotPauseTheRoute() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val slow = listOf(true, true, false, true, false, false, true, true, false, true)
+        slow.forEachIndexed { i, miss ->
+            port.delayMillis = if (miss) 5_000 else 100
+            router.decide(space, chat, "Do I remember occasional question number $i?")
+        }
+        assertEquals(slow.size, port.calls, "every turn asked T1")
+        assertTrue(router.recentRoutes().none { it.fallbackReason == PlannerFallbackReason.SLOW_ROUTE })
     }
 
     @Test fun plainRequestsAndStatementsSkipThePlanner() = withPlanner(plannerAnswer("{}")) { planner, port ->

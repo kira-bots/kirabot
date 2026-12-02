@@ -252,7 +252,8 @@ enum class PlannerFallbackReason {
     TIMEOUT,
 
     /**
-     * T1 was not called: its route missed the budget [ContextPlanner.SLOW_ROUTE_TIMEOUTS] times in a row, so the
+     * T1 was not called: its route missed the budget on [ContextPlanner.SLOW_ROUTE_TIMEOUTS] of its last
+     * [ContextPlanner.SLOW_ROUTE_WINDOW] calls, so the
      * next [ContextPlanner.SLOW_ROUTE_SKIPS] eligible turns keep T0's plan without waiting, then T1 is tried again.
      */
     SLOW_ROUTE,
@@ -297,8 +298,11 @@ class ContextPlanner(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Per Fast route: budget misses in a row and turns left to skip T1 (see [PlannerFallbackReason.SLOW_ROUTE]). */
-    private class RouteSpeed(var timeoutsInARow: Int = 0, var skipsLeft: Int = 0)
+    /**
+     * Per Fast route: whether each of its last [SLOW_ROUTE_WINDOW] calls missed the budget, and turns left to skip T1
+     * (see [PlannerFallbackReason.SLOW_ROUTE]).
+     */
+    private class RouteSpeed(val recentMisses: ArrayDeque<Boolean> = ArrayDeque(), var skipsLeft: Int = 0)
 
     private val speeds = mutableMapOf<String, RouteSpeed>()
 
@@ -402,10 +406,11 @@ class ContextPlanner(
         val finished = outcome != null
         speedLock.withLock {
             val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
-            if (finished) {
-                speed.timeoutsInARow = 0
-            } else if (++speed.timeoutsInARow >= SLOW_ROUTE_TIMEOUTS) {
+            speed.recentMisses.addLast(!finished)
+            if (speed.recentMisses.size > SLOW_ROUTE_WINDOW) speed.recentMisses.removeFirst()
+            if (speed.recentMisses.count { it } >= SLOW_ROUTE_TIMEOUTS) {
                 speed.skipsLeft = SLOW_ROUTE_SKIPS
+                speed.recentMisses.clear()
             }
         }
         if (outcome == null) {
@@ -480,8 +485,16 @@ class ContextPlanner(
         /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
         const val DEFAULT_BUDGET_MILLIS: Long = 600
 
-        /** Budget misses in a row after which a route's T1 calls are paused (the live bench saw 4 of 4 miss). */
-        const val SLOW_ROUTE_TIMEOUTS: Int = 2
+        /**
+         * Budget misses among a route's last [SLOW_ROUTE_WINDOW] calls after which its T1 calls are paused. A route
+         * that always misses (gpt-4o-mini on the Main route: 4 of 4) is paused after four calls. Two misses in a row
+         * used to be enough, but a planner model that misses a quarter of the time does that on about 6% of turns
+         * and then lost 8 turns each time (the live bench on 6ba6f69 paused after two misses of 604 and 632 ms).
+         */
+        const val SLOW_ROUTE_TIMEOUTS: Int = 4
+
+        /** How many of a route's most recent T1 calls [SLOW_ROUTE_TIMEOUTS] counts over. */
+        const val SLOW_ROUTE_WINDOW: Int = 5
 
         /** Eligible turns that keep T0's plan without calling a paused route, before T1 is tried again. */
         const val SLOW_ROUTE_SKIPS: Int = 8

@@ -402,6 +402,16 @@
           },
           "target_state": true
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {

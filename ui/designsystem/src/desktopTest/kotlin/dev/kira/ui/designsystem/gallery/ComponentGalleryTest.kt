@@ -70,6 +70,10 @@ class ComponentGalleryTest {
 
         onNodeWithTag("gallery.rtl").performScrollTo().performClick()
         onNodeWithTag("gallery.layout.state").assertTextEquals("Layout: rtl")
+
+        onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: light")
+        onNodeWithTag("gallery.dark").performScrollTo().performClick()
+        onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: dark")
     }
 
     @Test fun dialogConfirmsAndDismisses() = runComposeUiTest {

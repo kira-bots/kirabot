@@ -193,6 +193,8 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                 }
                 GalleryState("layout", if (rtl) "Layout: rtl" else "Layout: ltr")
+                // AXe trees on iOS carry no switch state, so the theme is stated in text a flow can assert (ui 46884532646).
+                GalleryState("theme", if (dark ?: systemDark) "Theme: dark" else "Theme: light")
                 galleryEntries.forEach { entry ->
                     Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
                         BasicText(entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))

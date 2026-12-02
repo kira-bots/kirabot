@@ -219,13 +219,13 @@ class LivePlannerBenchTest {
                         hits["T0" to row.id] = recalls(heuristic, row)
                         for (c in candidates) {
                             val r = call(c, row.text)
-                            results.getValue(c) += Scored(row, t0?.needsPlanner == true, r)
+                            results.getValue(c) += Scored(row, sendsToT1(t0), r)
                             r.plan?.let { p ->
                                 hits["raw:${c.label}" to row.id] = recalls(p, row)
                                 hits["all:${c.label}" to row.id] = recalls(if (r.inBudget) ContextPlanner.mergeWithHeuristic(p, heuristic) else heuristic, row)
                             }
-                            // As deployed today: T1 only on the turns T0 sends it.
-                            val deployed = r.plan?.takeIf { r.inBudget && t0?.needsPlanner == true }?.let { ContextPlanner.mergeWithHeuristic(it, heuristic) } ?: heuristic
+                            // As deployed: T1 on the turns TurnRouter sends it in a space with memories.
+                            val deployed = r.plan?.takeIf { r.inBudget && sendsToT1(t0) }?.let { ContextPlanner.mergeWithHeuristic(it, heuristic) } ?: heuristic
                             hits["gated:${c.label}" to row.id] = recalls(deployed, row)
                         }
                     }
@@ -243,6 +243,9 @@ class LivePlannerBenchTest {
         if (broken.size == candidates.size) failures += "no candidate returned a plan for most turns"
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
+
+    /** TurnRouter's rule in a space with memories: T0 asks for T1, or the turn is more than short small talk. */
+    private fun sendsToT1(t0: T0Decision.ProceedToModel?): Boolean = t0 != null && (t0.needsPlanner || t0.plannerUseful)
 
     /** Variant parts joined by `+`: think=<level|default>, budget=<tokens>, effort=<level>, tier=<service tier>. */
     private fun withVariant(request: InferenceRequest, variant: String?): InferenceRequest {
@@ -309,7 +312,7 @@ class LivePlannerBenchTest {
         }
 
         out.append("\n### Planning quality\n\n")
-        out.append("Memory decision: does the plan search memories exactly when the label says a memory is needed. Recall@5: the labeled memory is among the top 5 the plan's queries find. \"As used\" means T1 merged with T0 when T1 answered within $budget ms, else T0 alone: on every turn, or only where T0 asks for T1 (as deployed). T0 alone is the floor.\n\n")
+        out.append("Memory decision: does the plan search memories exactly when the label says a memory is needed. Recall@5: the labeled memory is among the top 5 the plan's queries find. \"As used\" means T1 merged with T0 when T1 answered within $budget ms, else T0 alone: on every turn, or as deployed (where T0 asks for T1, or, since the seeded space has memories, on every turn but short small talk). T0 alone is the floor.\n\n")
         out.append("| Plan | Memory decision accuracy | Searched when not needed | Missed a needed search | Recall@5 (${recallRows.size} turns) | Calendar right | T3 right |\n| --- | --- | --- | --- | --- | --- | --- |\n")
         val t0Plans = rows.associate { it.id to ((DeterministicRouter.route(it.text, PlannerEvalSet.KNOWN_ENTITIES) as? T0Decision.ProceedToModel)?.heuristicPlan ?: RetrievalPlan()) }
         fun qualityRow(label: String, planOf: (PlannerEvalSet.Row) -> RetrievalPlan?, hitKey: String) {
@@ -327,7 +330,7 @@ class LivePlannerBenchTest {
                 val t0 = t0Plans.getValue(r.id)
                 if (call?.inBudget == true) ContextPlanner.mergeWithHeuristic(call.plan!!, t0) else t0
             }, "all:${c.label}")
-            qualityRow("`${c.label}`, as used where T0 asks for T1", { r ->
+            qualityRow("`${c.label}`, as deployed", { r ->
                 val s = byId[r.id]
                 val t0 = t0Plans.getValue(r.id)
                 val call = s?.call
@@ -344,11 +347,14 @@ class LivePlannerBenchTest {
         }
         sliceRow("T0 alone", "T0")
         candidates.forEach { sliceRow("`${it.label}`, every turn", "all:${it.label}") }
-        candidates.forEach { sliceRow("`${it.label}`, where T0 asks", "gated:${it.label}") }
+        candidates.forEach { sliceRow("`${it.label}`, as deployed", "gated:${it.label}") }
 
-        out.append("\n### Turns T0 sends to T1 today (needs a planner)\n\n")
-        val gated = rows.filter { r -> (DeterministicRouter.route(r.text, PlannerEvalSet.KNOWN_ENTITIES) as? T0Decision.ProceedToModel)?.needsPlanner == true }
-        out.append("- ${gated.size} of ${rows.size} turns: ${gated.joinToString(", ") { it.id }}\n")
+        out.append("\n### Turns sent to T1\n\n")
+        val t0s = rows.associateWith { r -> DeterministicRouter.route(r.text, PlannerEvalSet.KNOWN_ENTITIES) as? T0Decision.ProceedToModel }
+        val asked = rows.filter { t0s[it]?.needsPlanner == true }
+        val deployedRows = rows.filter { sendsToT1(t0s[it]) }
+        out.append("- T0 asks for T1 on ${asked.size} of ${rows.size} turns: ${asked.joinToString(", ") { it.id }}\n")
+        out.append("- As deployed in a space with memories: ${deployedRows.size} of ${rows.size} turns; skipped: ${(rows - deployedRows.toSet()).joinToString(", ") { it.id }.ifEmpty { "none" }}\n")
 
         out.append("\n### Errors and late answers\n\n")
         for (c in candidates) {
@@ -365,7 +371,6 @@ class LivePlannerBenchTest {
         const val GEMINI_BASE = "https://generativelanguage.googleapis.com"
         const val CALL_CAP_MILLIS = 10_000L
         const val DEFAULT_CANDIDATES =
-            "openai:gpt-4o-mini,openai:gpt-5.4-nano#effort=none,openai:gpt-5.4-nano#effort=none+hedge=2,openai:gpt-5.4-mini#effort=none," +
-                "gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#hedge=2,gemini:gemini-flash-lite-latest,gemini:gemini-flash-lite-latest#hedge=2"
+            "openai:gpt-4o-mini,openai:gpt-5.4-mini,openai:gpt-5.4-mini#hedge=2,gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#hedge=2"
     }
 }

@@ -14,16 +14,20 @@ import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,7 +44,15 @@ sealed interface T0Decision {
     data object CancelActiveTurn : T0Decision
     data class SlashCommand(val command: String, val args: String) : T0Decision
     data class PureMath(val expression: String) : T0Decision
-    data class ProceedToModel(val needsPlanner: Boolean, val heuristicPlan: RetrievalPlan) : T0Decision
+    /**
+     * [needsPlanner]: T0's plan is likely wrong without T1. [plannerUseful]: T1 may still find context T0 misses
+     * (anything but short small talk), so it is worth calling when the space has memories to find.
+     */
+    data class ProceedToModel(
+        val needsPlanner: Boolean,
+        val heuristicPlan: RetrievalPlan,
+        val plannerUseful: Boolean = needsPlanner,
+    ) : T0Decision
 }
 
 @Serializable
@@ -173,7 +185,9 @@ object DeterministicRouter {
             (wantsMemory || wantsHistory) && isQuestion -> true
             else -> false
         }
-        return T0Decision.ProceedToModel(needsPlanner = needsPlanner, heuristicPlan = plan)
+        // T0 misses most personal turns it has no keyword for (Arabic and Egyptian Arabic recall 0/7 each on the planner
+        // development set), so where the space has memories T1 also sees every turn but short small talk.
+        return T0Decision.ProceedToModel(needsPlanner = needsPlanner, heuristicPlan = plan, plannerUseful = needsPlanner || !isShortChitChat)
     }
 }
 
@@ -274,13 +288,22 @@ class ContextPlanner(
     private val usageSink: BackgroundUsageSink? = null,
     /** The most T1 may add to a turn before it falls back to T0's plan (AT-ORCH-06). */
     private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
+    /** Identical planner calls sent at once; the first valid plan wins. */
+    private val hedge: Int = DEFAULT_HEDGE,
 ) {
+    init {
+        require(hedge >= 1) { "hedge must be at least 1" }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Per Fast route: budget misses in a row and turns left to skip T1 (see [PlannerFallbackReason.SLOW_ROUTE]). */
     private class RouteSpeed(var timeoutsInARow: Int = 0, var skipsLeft: Int = 0)
 
     private val speeds = mutableMapOf<String, RouteSpeed>()
+
+    /** (account id, model) pairs whose substituted planner model the provider refused; guarded by [speedLock]. */
+    private val refusedPlannerModels = mutableSetOf<Pair<String, String>>()
     private val speedLock = Mutex()
 
     /** Most recent fallback recorded by [plan], or null if the last call succeeded or hit cache. */
@@ -330,9 +353,11 @@ class ContextPlanner(
             }
             is Outcome.Success -> p.value
         }
-        val modelId = fastRoute.route.modelId
+        val resolved = plannerRoute(fastRoute)
+        val modelId = resolved.route.modelId
+        val speedKey = "${resolved.route.id.value}:$modelId"
         val skipped = speedLock.withLock {
-            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
             if (speed.skipsLeft > 0) {
                 speed.skipsLeft -= 1
                 speed.skipsLeft
@@ -341,78 +366,112 @@ class ContextPlanner(
             }
         }
         if (skipped != null) {
-            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.SLOW_ROUTE, "$skipped more turn(s) before T1 is tried again")
+            recordFallback(chatId, resolved.route.id, modelId, PlannerFallbackReason.SLOW_ROUTE, "$skipped more turn(s) before T1 is tried again")
             return fallback
         }
         val req = buildRequest(
-            route = fastRoute.route,
-            account = fastRoute.account,
+            route = resolved.route,
+            account = resolved.account,
             userMessage = userMessage,
-            capabilitiesReasoning = fastRoute.capabilities.reasoning,
+            capabilitiesReasoning = resolved.capabilities.reasoning,
         )
-        val out = StringBuilder()
-        var failureDetail: String? = null
-        var stopReason: StopReason? = null
-        var usage: TokenUsage? = null
-        // The call runs on the caller's dispatcher but in its own job: the turn waits for it only up to the budget,
-        // and a call past it is cancelled and finishes unwinding, and records its usage, without holding the turn.
-        val call = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
-            try {
-                port.stream(req).collect { ev ->
-                    when (ev) {
-                        is InferenceEvent.TextDelta -> out.append(ev.text)
-                        is InferenceEvent.Failed -> failureDetail = ev.error.detail
-                        is InferenceEvent.Completed -> stopReason = ev.stopReason
-                        is InferenceEvent.Usage -> usage = ev.usage
-                        else -> Unit
-                    }
+        // [hedge] identical calls run at once and the first valid plan wins: one slow response no longer costs the
+        // turn its plan (the live bench's within-budget rate rose from 67% to 92% with two). Each call runs on the
+        // caller's dispatcher in its own job, so the turn waits only up to the budget; a call still running then is
+        // cancelled, finishes unwinding, and records its usage without holding the turn.
+        val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())
+        val calls = List(hedge) { scope.async { attempt(port, req, resolved, chatId) } }
+        val outcome = try {
+            withTimeoutOrNull(budgetMillis) {
+                val pending = calls.toMutableList()
+                var first: Attempt? = null
+                var plan: RetrievalPlan? = null
+                while (plan == null && pending.isNotEmpty()) {
+                    val (done, result) = select<Pair<Deferred<Attempt>, Attempt>> { pending.forEach { d -> d.onAwait { d to it } } }
+                    pending.remove(done)
+                    if (first == null) first = result
+                    plan = result.plan(json)
                 }
-            } finally {
-                // A cancelled call was still sent; without a usage event the ledger marks it estimated.
-                withContext(NonCancellable) { usageSink?.record(BackgroundCall(PLANNER_PURPOSE, fastRoute, usage, chatId = chatId)) }
+                plan to first!!
             }
-        }
-        // The turn waits for the budget and no longer: cancelling does not wait for the HTTP call to unwind.
-        val finished = try {
-            withTimeoutOrNull(budgetMillis) { call.await() } != null
         } catch (cancelled: CancellationException) {
-            call.cancel()
+            calls.forEach { it.cancel() }
             throw cancelled
         }
-        if (!finished) call.cancel()
+        calls.forEach { it.cancel() }
+        val finished = outcome != null
         speedLock.withLock {
-            val speed = speeds.getOrPut(fastRoute.route.id.value) { RouteSpeed() }
+            val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
             if (finished) {
                 speed.timeoutsInARow = 0
             } else if (++speed.timeoutsInARow >= SLOW_ROUTE_TIMEOUTS) {
                 speed.skipsLeft = SLOW_ROUTE_SKIPS
             }
         }
-        if (!finished) {
-            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$budgetMillis ms")
+        if (outcome == null) {
+            recordFallback(chatId, resolved.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$budgetMillis ms")
             return fallback
         }
-        if (failureDetail != null) {
-            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.STREAM_FAILED, failureDetail)
-            return fallback
-        }
-        if (out.isBlank()) {
-            val reason = if (stopReason == StopReason.MAX_TOKENS) {
-                PlannerFallbackReason.TRUNCATED_MAX_TOKENS
-            } else {
-                PlannerFallbackReason.EMPTY_OUTPUT
-            }
-            recordFallback(chatId, fastRoute.route.id, modelId, reason, stopReason?.name)
-            return fallback
-        }
-        val parsed = runCatching { json.decodeFromString<RetrievalPlan>(out.toString().trim()) }.getOrNull()
+        val (parsed, first) = outcome
         if (parsed == null) {
-            recordFallback(chatId, fastRoute.route.id, modelId, PlannerFallbackReason.INVALID_JSON, stopReason?.name)
+            // A planner model Kira chose in place of the route's own that the provider refuses (not offered to this
+            // key, retired) is not tried again: later turns plan with the route's model.
+            if (first.failure != null && modelId != fastRoute.route.modelId) {
+                speedLock.withLock { refusedPlannerModels += fastRoute.account.id.value to modelId }
+            }
+            val (reason, detail) = when {
+                first.failure != null -> PlannerFallbackReason.STREAM_FAILED to first.failure
+                first.text.isBlank() && first.stopReason == StopReason.MAX_TOKENS -> PlannerFallbackReason.TRUNCATED_MAX_TOKENS to first.stopReason.name
+                first.text.isBlank() -> PlannerFallbackReason.EMPTY_OUTPUT to first.stopReason?.name
+                else -> PlannerFallbackReason.INVALID_JSON to first.stopReason?.name
+            }
+            recordFallback(chatId, resolved.route.id, modelId, reason, detail)
             return fallback
         }
         lastFallback = null
         topicCache.put(chatId, norm, parsed)
         return mergeWithHeuristic(parsed, fallback)
+    }
+
+    /** One planner call's result. */
+    private class Attempt(val text: String, val failure: String?, val stopReason: StopReason?) {
+        fun plan(json: Json): RetrievalPlan? =
+            if (failure != null || text.isBlank()) null else runCatching { json.decodeFromString<RetrievalPlan>(text.trim()) }.getOrNull()
+    }
+
+    private suspend fun attempt(port: InferencePort, req: InferenceRequest, route: ResolvedRoute, chatId: ChatId): Attempt {
+        val out = StringBuilder()
+        var failure: String? = null
+        var stopReason: StopReason? = null
+        var usage: TokenUsage? = null
+        try {
+            port.stream(req).collect { ev ->
+                when (ev) {
+                    is InferenceEvent.TextDelta -> out.append(ev.text)
+                    is InferenceEvent.Failed -> failure = ev.error.detail ?: ev.error::class.simpleName ?: "failed"
+                    is InferenceEvent.Completed -> stopReason = ev.stopReason
+                    is InferenceEvent.Usage -> usage = ev.usage
+                    else -> Unit
+                }
+            }
+        } finally {
+            // A cancelled call was still sent; without a usage event the ledger marks it estimated.
+            withContext(NonCancellable) { usageSink?.record(BackgroundCall(PLANNER_PURPOSE, route, usage, chatId = chatId)) }
+        }
+        return Attempt(out.toString(), failure, stopReason)
+    }
+
+    /**
+     * The route T1 calls. A route the user gave the Fast role is used as it is. Otherwise the Fast role fell back to
+     * another chat route, often a large model that cannot plan within the budget, so T1 uses the account's planner
+     * model from [PLANNER_MODELS] instead, unless the provider refused it earlier.
+     */
+    private suspend fun plannerRoute(fast: ResolvedRoute): ResolvedRoute {
+        if (fast.route.role == ModelRole.FAST) return fast
+        val model = PLANNER_MODELS[fast.account.dialect] ?: return fast
+        if (model == fast.route.modelId) return fast
+        val refused = speedLock.withLock { (fast.account.id.value to model) in refusedPlannerModels }
+        return if (refused) fast else routeSelector.withModel(fast, model)
     }
 
     companion object {
@@ -426,6 +485,20 @@ class ContextPlanner(
 
         /** Eligible turns that keep T0's plan without calling a paused route, before T1 is tried again. */
         const val SLOW_ROUTE_SKIPS: Int = 8
+
+        /** Two hedged calls (planner-bench run 46794046103: 92% within budget against 67% for one call). */
+        const val DEFAULT_HEDGE: Int = 2
+
+        /**
+         * The model T1 uses on an account whose Fast role has no route of its own, chosen on the planner development
+         * set (planner-bench run 46794046103, 2026-12-02): within the 600 ms budget on 90% or more of turns with two
+         * hedged calls, and memory decisions right on 92% or more of them. gpt-4o-mini, the earlier default, answered
+         * within the budget on 2% of turns.
+         */
+        val PLANNER_MODELS: Map<Dialect, String> = mapOf(
+            Dialect.GEMINI to "gemini-3.5-flash-lite",
+            Dialect.OPENAI_RESPONSES to "gpt-5.4-mini",
+        )
 
         /** T1's plan, widened by everything T0's deterministic [heuristic] plan asked for. */
         fun mergeWithHeuristic(planned: RetrievalPlan, heuristic: RetrievalPlan): RetrievalPlan = RetrievalPlan(
@@ -459,7 +532,7 @@ class ContextPlanner(
                 // Gemini thinks by default, and its thoughts alone overran the budget; "minimal" is its lowest level.
                 buildJsonObject { put(GEMINI_THINKING_LEVEL_OPTION, GEMINI_PLANNER_THINKING_LEVEL) }
             } else if (isReasoning) {
-                val effort = if (route.modelId.lowercase().startsWith("gpt-5")) "minimal" else "low"
+                val effort = plannerReasoningEffort(route.modelId)
                 buildJsonObject {
                     put("reasoning_effort", effort)
                     put("skip_reasoning_summary", true)
@@ -479,6 +552,21 @@ class ContextPlanner(
                 options = plannerOptions,
             )
         }
+
+        /**
+         * The lowest reasoning effort the model accepts: GPT-5.1 and later take "none" (the bench's gpt-5.4 runs used
+         * it), GPT-5 and its mini and nano "minimal", other reasoning models "low".
+         */
+        internal fun plannerReasoningEffort(modelId: String): String {
+            val id = modelId.lowercase()
+            return when {
+                GPT5_POINT_RELEASE.containsMatchIn(id) -> "none"
+                id.startsWith("gpt-5") -> "minimal"
+                else -> "low"
+            }
+        }
+
+        private val GPT5_POINT_RELEASE = Regex("^gpt-5\\.[1-9]")
 
         internal fun isReasoningModelId(modelId: String): Boolean {
             val id = modelId.lowercase()

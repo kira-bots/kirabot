@@ -561,6 +561,8 @@ class OrchestratorAndRouterTest {
                 dialects = DialectRegistry(listOf(port)),
                 onFallback = { fallbacks += it },
                 usageSink = { billed += it },
+                // The script answers call by call; one call per planning keeps each answer on its turn.
+                hedge = 1,
             )
             val fallbackPlan = RetrievalPlan(retrieveMemory = false)
             val chatId = ChatId("c-plan-1")

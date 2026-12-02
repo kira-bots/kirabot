@@ -455,7 +455,7 @@ class KiraRuntime(
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
             val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService))
-            // T0 then, when needed, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
+            // T0 then, when needed or when the space has memories, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
             // got only the base and memory tools, so paired T3 machines, MCP servers, the calendar and url_read were
             // never offered to the model.
             val turnRouter = TurnRouter(
@@ -468,6 +468,11 @@ class KiraRuntime(
                         .filterTo(mutableSetOf()) { it.length >= 3 && it != "user" }
                 },
                 knownT3Names = { t3Machines.listMachines().mapTo(mutableSetOf()) { it.label } },
+                // Only memories this space may see: an isolated space with none of its own sends its turns to T1
+                // only when T0 asks.
+                hasMemories = { space ->
+                    store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire).isNotEmpty()
+                },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val orchestrator = Orchestrator(

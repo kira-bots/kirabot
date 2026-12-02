@@ -60,6 +60,7 @@ object BundledCatalog {
     const val EVIDENCE_DATE: String = "2026-11-28"
     const val LIVE_MODELS_EVIDENCE_DATE: String = "2026-11-30"
     const val GEMINI_EVIDENCE_DATE: String = "2026-12-01"
+    const val PLANNER_EVIDENCE_DATE: String = "2026-12-02"
 
     val default: ModelCatalog = ModelCatalog(
         schemaVersion = ModelCatalog.CURRENT_SCHEMA_VERSION,
@@ -129,6 +130,24 @@ object BundledCatalog {
                     outputMicrosPerMillion = 400_000,
                 ),
                 evidenceDate = LIVE_MODELS_EVIDENCE_DATE,
+            ),
+            // The T1 planner's model on OpenAI accounts (ContextPlanner.PLANNER_MODELS). Standard-tier prices, limits and
+            // reasoning efforts (none by default) from developers.openai.com/api/docs/pricing and the model page, read
+            // PLANNER_EVIDENCE_DATE. The page lists text and image input; PDF is not listed, so pdf stays false.
+            CatalogModel(
+                id = "gpt-5.4-mini",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-5.4 mini",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, reasoning = true, contextWindow = 400_000, maxOutputTokens = 128_000,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 750_000,
+                    cachedInputMicrosPerMillion = 75_000,
+                    outputMicrosPerMillion = 4_500_000,
+                ),
+                evidenceDate = PLANNER_EVIDENCE_DATE,
             ),
             CatalogModel(
                 id = "gpt-4o-mini-transcribe",

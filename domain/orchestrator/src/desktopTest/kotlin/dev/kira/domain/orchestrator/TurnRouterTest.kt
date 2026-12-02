@@ -73,7 +73,9 @@ class TurnRouterTest {
             routes.addRoute(account.id, "gpt-4.1-mini", "Fast", ModelRole.FAST)
             val port = PlannerPort(reply, delayMillis)
             val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = KiraClock.System))
-            block(ContextPlanner(selector, DialectRegistry(listOf(port))), port)
+            // One call per planning, so call counts read as planner decisions; hedging has its own tests
+            // (PlannerHedgeAndModelTest).
+            block(ContextPlanner(selector, DialectRegistry(listOf(port)), hedge = 1), port)
         } finally {
             store.close()
             dir.deleteRecursively()
@@ -193,6 +195,40 @@ class TurnRouterTest {
         // A recall question is: its words are a poor keyword query for the stored memory.
         router.decide(space, chat, "Do I follow any particular diet?")
         assertEquals(1, port.calls)
+    }
+
+    @Test fun aSpaceWithMemoriesSendsEveryTurnButSmallTalkToThePlanner() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet food"],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, port ->
+        val withMemories = TurnRouter(planner = planner, hasMemories = { true })
+
+        // A request T0 has no keyword for: T1 still sees it, and its query finds the memory T0's words would miss.
+        val text = "اقترح عليا غدا يناسبني النهارده"
+        val decision = withMemories.decide(space, chat, text)
+        assertEquals(1, port.calls)
+        assertTrue(decision.memory)
+        assertEquals("diet food", decision.queries.first(), "T1's keyword query comes first")
+        assertEquals(RouteTier.PLANNED, withMemories.recentRoutes().last().tier)
+        assertFalse(withMemories.recentRoutes().last().plannerRequired)
+
+        withMemories.decide(space, chat, "hi there!")
+        assertEquals(1, port.calls, "short small talk still skips T1")
+
+        // Without memories to find, the same request keeps T0's plan with no call.
+        TurnRouter(planner = planner, hasMemories = { false }).decide(space, chat, "Write a short haiku about autumn leaves falling in the park")
+        assertEquals(1, port.calls)
+    }
+
+    @Test fun aMissedBudgetOnATurnT0DidNotSendToT1IsNotALimitedSearch() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Write a short haiku about autumn leaves falling in the park")
+        assertEquals(1, port.calls)
+        assertEquals(PlannerFallbackReason.TIMEOUT, router.recentRoutes().last().fallbackReason)
+        assertFalse(decision.memory, "T0's plan: no memory search for a plain request")
+        assertFalse(decision.contextLimited, "T0 did not need T1 here, so nothing is missing from its plan")
     }
 
     @Test fun aPlanThatDropsT0sSignalsIsWidenedBackToThem() = withPlanner(

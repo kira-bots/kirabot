@@ -9,8 +9,10 @@
 #   call, prompt-cache hits, background calls and cost, against the R1 token targets.
 # - routing-eval: the model half of the routing eval (AT-ORCH-01/02): about 250 labeled turns through the app
 #   (default gpt-4o-mini), recording the tools called and the model calls per turn.
-# - routing-heldout: the same model half on the 74 held-out turns (routing-heldout.tsv), reported by slice. The
-#   router was never tuned on them.
+# - routing-heldout: the same model half on the 74 held-out turns (routing-heldout.tsv), reported by slice. Their
+#   category results were read on 2026-12-02, so they are reported as seen.
+# - routing-dev2: development slice 2 (routing-dev2.tsv, 44 turns) for tuning the planner's memory decision.
+# - routing-heldout2: the second held-out set (routing-heldout2.tsv, 70 turns), run once after that tuning.
 # - planner-bench / planner-heldout: T1 planner candidates (OpenAI and Gemini Fast-route models) on the planner
 #   development or held-out set: latency against the 600 ms budget, valid plans, tokens, cost and planning quality.
 #   The model input takes a comma-separated candidate list (provider:model[#variant]). Needs OPENAI_API_KEY and
@@ -43,7 +45,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -143,7 +145,7 @@ jobs:
 
   routing:
     name: Routing eval (${{ inputs.suite }}) on a live model (${{ inputs.model || 'gpt-4o-mini' }})
-    if: ${{ inputs.suite == 'routing-eval' || inputs.suite == 'routing-heldout' }}
+    if: ${{ contains(fromJSON('["routing-eval","routing-heldout","routing-dev2","routing-heldout2"]'), inputs.suite) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -169,7 +171,7 @@ jobs:
         env:
           KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
           KIRA_LIVE_ROUTING: "1"
-          KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || 'development' }}
+          KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || inputs.suite == 'routing-heldout2' && 'heldout2' || inputs.suite == 'routing-dev2' && 'dev2' || 'development' }}
           KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-routing-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveRoutingEvalTest' --rerun --no-build-cache

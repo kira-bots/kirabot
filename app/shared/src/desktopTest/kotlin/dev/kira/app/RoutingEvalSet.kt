@@ -70,12 +70,31 @@ internal object RoutingEvalSet {
      */
     val heldOut: List<Row> by lazy { rowsFrom("routing-heldout.tsv") }
 
-    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET=heldout` picks [heldOut], anything else [rows]. */
-    fun selected(): Pair<String, List<Row>> =
-        if (System.getenv("KIRA_LIVE_ROUTING_SET")?.trim() == "heldout") "held-out" to heldOut else "development" to rows
+    /**
+     * Development slice 2 (`routing-dev2.tsv`, 2026-12-02): tool requests that say "my", with stored-fact controls,
+     * for tuning the planner's memory decision without touching either held-out set.
+     */
+    val dev2: List<Row> by lazy { rowsFrom("routing-dev2.tsv") }
 
-    /** The slice a held-out row belongs to, from its id prefix (h-eg, h-en, h-mx, h-in, h-ms); the category otherwise. */
-    fun sliceOf(row: Row): String = if (row.id.startsWith("h-")) SLICES[row.id.substringBeforeLast('-')] ?: row.category else row.category
+    /**
+     * The second held-out set (`routing-heldout2.tsv`, 2026-12-02), written before any dev2 result was read and run
+     * once after the change tuned on [dev2]. [heldOut]'s category results were read on 2026-12-02.
+     */
+    val heldOut2: List<Row> by lazy { rowsFrom("routing-heldout2.tsv") }
+
+    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET` = heldout, heldout2 or dev2; anything else [rows]. */
+    fun selected(): Pair<String, List<Row>> = when (System.getenv("KIRA_LIVE_ROUTING_SET")?.trim()) {
+        "heldout" -> "held-out" to heldOut
+        "heldout2" -> "held-out 2" to heldOut2
+        "dev2" -> "development slice 2" to dev2
+        else -> "development" to rows
+    }
+
+    /** The slice a held-out row belongs to, from its id prefix (h-eg, h2-eg, ...); the category otherwise. */
+    fun sliceOf(row: Row): String =
+        if (isHeldOut(row)) SLICES[row.id.substringBeforeLast('-').replaceFirst("h2-", "h-")] ?: row.category else row.category
+
+    fun isHeldOut(row: Row): Boolean = row.id.startsWith("h-") || row.id.startsWith("h2-")
 
     private val SLICES = mapOf(
         "h-eg" to "Egyptian Arabic",

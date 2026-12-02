@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -91,6 +92,13 @@ class LiveRoutingEvalTest {
                         val chat = controller.ui.value.chat
                         val chatId = chat.activeChatId
                         val tools = chatId?.let { id -> rt.store.runs.forChat(id).flatMap { rt.store.runs.toolCalls(it.id) }.map { it.tool } }.orEmpty()
+                        // Usage is written by the outbox worker after the reply (UsageService.enqueueRecord), stamped
+                        // with the call's time. Reading at once missed a not-yet-written row for good: run 46813959970
+                        // counted 4 answered chit-chat turns as 0 model calls. Run the due jobs here (claiming makes this
+                        // safe beside the background worker) and let any job it already holds finish. Jobs due later,
+                        // such as the trash purge, are not waited for.
+                        rt.outboxWorker.drain()
+                        withTimeoutOrNull(5_000) { while (rt.store.outbox.count("running") > 0) delay(50) }
                         val usage = rt.store.usage.listSince(started).filter { it.created_at <= System.currentTimeMillis() }
                         // By chat: the router keeps only its latest 200 routes, so counting from the end drifts.
                         val route = rt.turnRouter.recentRoutes().lastOrNull { it.chatId.value == chatId }
@@ -144,7 +152,7 @@ class LiveRoutingEvalTest {
             )
         }
 
-        if (results.any { it.row.id.startsWith("h-") }) {
+        if (results.any { RoutingEvalSet.isHeldOut(it.row) }) {
             out.append("\n| Slice | Turns | Selection correct | Tool outside labels | Mean model calls | Asked the planner |\n| --- | --- | --- | --- | --- | --- |\n")
             results.groupBy { RoutingEvalSet.sliceOf(it.row) }.forEach { (slice, rs) ->
                 out.append(

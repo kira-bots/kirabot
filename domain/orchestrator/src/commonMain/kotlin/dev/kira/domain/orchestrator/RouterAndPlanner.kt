@@ -135,6 +135,26 @@ object DeterministicRouter {
         ArabicNormalizer.normalizeText(text).lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() }.joinToString(" ")
 
     /** A turn of at most five words that holds a social phrase (see [SOCIAL_PHRASES]). */
+    /**
+     * Greetings asked as questions ("how are you?", "you there?", "ازيك؟"). A turn that is only one of these, with an
+     * optional name or greeting word, is small talk even though it is a question (routing dev set 46885828512: once
+     * short questions went to T1, four of these took three planner calls each).
+     */
+    private val SOCIAL_QUESTIONS = listOf(
+        "how are you", "how r u", "how are you doing", "how s it going", "how is it going", "what s up", "whats up",
+        "sup", "you there", "are you there", "anyone there", "how have you been",
+        "ازيك", "ازيكم", "عامل ايه", "عامله ايه", "اخبارك ايه", "اخبارك", "كيفك", "كيف حالك", "كيف الحال", "انت فين",
+        "ezayak", "ezayek", "3amel eh", "3amla eh",
+    ).map(::socialWords).toSet()
+    private val SOCIAL_FILLERS = setOf("kira", "كيرا", "hey", "hi", "hello", "يا", "اهلا", "مرحبا", "so", "and", "today")
+
+    private fun isSocialQuestion(norm: String): Boolean {
+        val words = socialWords(norm).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.size > 6) return false
+        val core = words.filter { it !in SOCIAL_FILLERS }.joinToString(" ")
+        return core in SOCIAL_QUESTIONS
+    }
+
     private fun isSocial(norm: String): Boolean {
         val words = socialWords(norm)
         // Six words: "thank you, that helped a lot" (routing-dev2 d2-41) is still only thanks.
@@ -200,7 +220,8 @@ object DeterministicRouter {
         val wordCount = norm.split(' ').count { it.isNotBlank() }
         val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
-        val isSocialTurn = !isQuestion && !wantsMemory && !wantsHistory && !wantsT3 && isSocial(norm)
+        val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 &&
+            ((!isQuestion && isSocial(norm)) || isSocialQuestion(norm))
         // A short question is not small talk: Arabic says "my" with a suffix T0 has no list for ("ما هي وظيفتي؟",
         // "أين يعيش أخي؟" are three words), so T1 must see it (memory eval 46876784713 sent both straight to the model).
         val isShortChitChat =

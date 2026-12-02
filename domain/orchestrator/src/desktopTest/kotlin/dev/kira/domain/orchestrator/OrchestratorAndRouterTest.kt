@@ -347,6 +347,11 @@ class OrchestratorAndRouterTest {
         fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful
         listOf("مين مديرتي؟", "وين ساكن خالي؟", "Who's Omar?").forEach { assertTrue(useful(it), "a short question lost T1: $it") }
         listOf("ok cool", "مساء الفل").forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
+        // Greetings asked as questions stay small talk (routing dev run 46885828512), new phrasings included.
+        listOf("how are you?", "what's up?", "you there?", "ازيك؟", "hey Kira, how's it going?", "عامل ايه يا كيرا؟")
+            .forEach { assertFalse(useful(it), "a greeting sent to T1: $it") }
+        listOf("how are you planning my week?", "what's up with my car?", "ازيك؟ فين مفاتيحي؟")
+            .forEach { assertTrue(useful(it), "a real question lost T1: $it") }
     }
 
     /** Routing eval findings (AT-ORCH-02): memory words that the turn uses for something else do not search memory. */

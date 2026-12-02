@@ -189,9 +189,12 @@ class TurnRouterTest {
     ) { planner, port ->
         val router = TurnRouter(planner = planner)
         val slow = listOf(true, true, false, true, false, false, true, true, false, true)
+        // A topic word per turn: the topic cache keys on words over three letters, so "number $i" alone would let a
+        // later turn reuse an earlier plan without asking T1.
+        val topics = listOf("diet", "coffee", "sister", "garden", "dentist", "books", "music", "travel", "running", "cooking")
         slow.forEachIndexed { i, miss ->
             port.delayMillis = if (miss) 5_000 else 100
-            router.decide(space, chat, "Do I remember occasional question number $i?")
+            router.decide(space, chat, "What did I say about ${topics[i]}?")
         }
         assertEquals(slow.size, port.calls, "every turn asked T1")
         assertTrue(router.recentRoutes().none { it.fallbackReason == PlannerFallbackReason.SLOW_ROUTE })

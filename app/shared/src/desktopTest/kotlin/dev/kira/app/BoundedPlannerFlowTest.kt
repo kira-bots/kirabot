@@ -32,7 +32,7 @@ import kotlin.test.assertTrue
  * The T1 planner's latency budget in the running app (AT-ORCH-06, T-R1-ORCH-02). The fixture planner answers only
  * after [PLANNER_DELAY_MS], far past the 600 ms budget: the turn must go on with T0's plan, search memory within its
  * own space only, tell the model the search was limited, and offer no tools beyond T0's. A turn that needs no
- * planning must not call it at all.
+ * planning (short small talk) must not call it at all.
  */
 class BoundedPlannerFlowTest {
     private val fixture = PlannerFixture()
@@ -60,7 +60,10 @@ class BoundedPlannerFlowTest {
 
                 // 1. A recall question needs T1; T1 does not answer in time.
                 controller.sendMessage("Remind me, what did I book in Alfama?")
-                val planner = fixture.plannerRequests.single()
+                // T1 sends hedged identical calls (ContextPlanner.hedgeFor); the turn waits for none past the budget.
+                val hedge = ContextPlanner.hedgeFor("fixture-chat")
+                assertEquals(hedge, fixture.plannerRequests.size)
+                val planner = fixture.plannerRequests.minBy { it.atNanos }
                 val reply = fixture.replyRequests.single()
                 val waitedMs = (reply.atNanos - planner.atNanos) / 1_000_000
                 assertTrue(waitedMs < PLANNER_DELAY_MS, "the reply went out after $waitedMs ms, before the planner answered")
@@ -80,15 +83,23 @@ class BoundedPlannerFlowTest {
 
                 // 2. A recall question nothing in memory answers: the model is told not to guess.
                 controller.sendMessage("Did I ever mention my sister's name?")
-                assertEquals(2, fixture.plannerRequests.size)
+                assertEquals(2 * hedge, fixture.plannerRequests.size)
                 assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE.lines().last().take(40) in fixture.replyRequests[1].body)
                 assertFalse("Dr Haddad" in fixture.replyRequests[1].body)
 
-                // 3. A plain request needs no planning: no planner call, no memory note, T0's route.
+                // 3. In a space with memories T1 also sees plain requests (planner-bench 46794046103: T0 alone missed
+                // every Arabic and Egyptian Arabic memory need). Past its budget, the turn keeps T0's plan, which
+                // searches nothing here, so no memory note is added either.
                 controller.sendMessage("Write a short haiku about autumn leaves falling in the park")
-                assertEquals(2, fixture.plannerRequests.size, "no planner call for a plain request")
-                assertEquals(RouteTier.DETERMINISTIC, rt.turnRouter.recentRoutes().last().tier)
+                assertEquals(3 * hedge, fixture.plannerRequests.size)
+                assertEquals(PlannerFallbackReason.TIMEOUT, rt.turnRouter.recentRoutes().last().fallbackReason)
                 assertFalse("## Memory Note" in fixture.replyRequests[2].body)
+
+                // 4. Short small talk needs no planning: no planner call, no memory note, T0's route.
+                controller.sendMessage("thanks!")
+                assertEquals(3 * hedge, fixture.plannerRequests.size, "no planner call for small talk")
+                assertEquals(RouteTier.DETERMINISTIC, rt.turnRouter.recentRoutes().last().tier)
+                assertFalse("## Memory Note" in fixture.replyRequests[3].body)
             }
         } finally {
             scope.cancel()

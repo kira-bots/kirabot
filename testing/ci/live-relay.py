@@ -9,7 +9,7 @@ to real models, and the key never enters the app, the workflow files or the uplo
 
 Only `GET .../models` and `POST .../chat/completions` are forwarded. One JSON line per call goes to KIRA_RELAY_LOG:
 provider, path, the model Kira asked for, the model the provider says answered, whether it streamed, status, time to
-first byte and total time, and the first 60 characters of the last user message (workflow prompts are synthetic).
+first byte and total time, whether the app closed the stream early (Stop), and the first 60 characters of the last user message (workflow prompts are synthetic).
 Keys, headers and bodies are never logged.
 """
 
@@ -105,8 +105,13 @@ class RelayHandler(BaseHTTPRequestHandler):
                 if answered is None and len(buffered) < 65536:
                     buffered += chunk
                     answered = self.answered_model(buffered)
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except OSError:
+                    # The app closed the stream (the user pressed Stop): the provider's answer was fine.
+                    row["client_closed"] = True
+                    break
             row.update(status=upstream.status, answered=answered, first_byte_ms=first, total_ms=round((time.monotonic() - started) * 1000))
         except (OSError, http.client.HTTPException) as e:
             row.update(status=0, error=type(e).__name__)

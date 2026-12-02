@@ -583,6 +583,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is 17 times 3? Reply with only the number."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -792,6 +802,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is the capital of Japan? Reply with only the city name."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -882,6 +902,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "ما عاصمة مصر؟ أجب بكلمة واحدة فقط."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1084,6 +1114,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "Please remember two things. My favorite color is teal. I am also allergic to penicillin."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1311,12 +1351,22 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Write a 700-word story about a lighthouse keeper.",
+          "text": "Write a 2,000-word story about a lighthouse keeper.",
           "replace": true,
           "selector": {
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "Write a 2,000-word story about a lighthouse keeper."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1750,6 +1800,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is my favorite color? Answer in one word."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1902,6 +1962,16 @@
             "resource_id": "space.new.name"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.name",
+            "text_contains": "Work"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -1997,6 +2067,16 @@
             "resource_id": "chat.composer.input"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {

@@ -10,6 +10,10 @@ OPENAI_MODEL = "gpt-4o-mini"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
+# The long reply the live flows stop mid-stream; live-openai.yml's relay check names the same prompt.
+STOP_PROMPT = "Write a 2,000-word story about a lighthouse keeper."
+
+
 def flow(target):
     ios = target == "ios"
     steps = []
@@ -42,7 +46,8 @@ def flow(target):
         params = {"text": text, "replace": not ios, "selector": {"resource_id": rid}}
         if ios:
             params["method"] = "native"
-        expect = present(sel(resource_id=rid, text_contains=text)) if (check and ios) else None
+        # Every typed field is read back on both targets: live Android run 46904712004 lost a URL while its step passed.
+        expect = present(sel(resource_id=rid, text_contains=text)) if check else None
         step(summary, {"command": "text.insert", "params": params}, expect, 5000)
 
     def settle(summary="Let the menu finish opening before choosing an item."):
@@ -162,11 +167,12 @@ def flow(target):
     new_chat()
     choose_model(OPENAI_MODEL)
     type_into("Ask for a long answer, so the reply is still streaming when Stop is pressed.", "chat.composer.input",
-              "Write a 700-word story about a lighthouse keeper.")
+              STOP_PROMPT)
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("Stop is offered while the real reply streams in.", sel(resource_id="chat.composer.stop"), 20000)
-    # A plain screenshot (no settling) gives the first tokens about a second to arrive; the story streams for ~12 s
-    # (live run 46808358370), so Stop lands mid-reply. Settling waits for the stream to end, and a 300-number reply
+    # A plain screenshot (no settling) gives the first tokens about a second to arrive. A 700-word story streamed for
+    # ~12 s (live run 46808358370), but on a loaded iOS simulator the steps up to Stop took longer and the reply had
+    # ended (46936143979), so the story is now 2,000 words and Stop lands mid-reply. Settling waits for the stream to end, and a 300-number reply
     # finished in 1.5 s (46802356451); a wait for a word in the reply missed it as the list scrolled (46808358370).
     step("Capture the reply as it streams.", {"command": "screenshot.capture", "params": {"wait_stable_ms": 0, "timeout_ms": 10000}})
     tap("Stop the reply while it streams.", sel(resource_id="chat.composer.stop"))

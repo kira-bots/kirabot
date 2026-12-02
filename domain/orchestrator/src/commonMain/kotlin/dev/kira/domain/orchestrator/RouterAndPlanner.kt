@@ -7,6 +7,7 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -440,6 +441,9 @@ class ContextPlanner(
             enableWeb = planned.enableWeb || heuristic.enableWeb,
             enableCalendar = planned.enableCalendar || heuristic.enableCalendar,
         )
+        /** Request option the Gemini adapter reads as `thinkingConfig.thinkingLevel` (GeminiAdapter.THINKING_LEVEL). */
+        const val GEMINI_THINKING_LEVEL_OPTION: String = "thinking_level"
+        const val GEMINI_PLANNER_THINKING_LEVEL: String = "minimal"
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
 
@@ -451,7 +455,10 @@ class ContextPlanner(
             capabilitiesReasoning: Boolean = false,
         ): InferenceRequest {
             val isReasoning = capabilitiesReasoning || isReasoningModelId(route.modelId)
-            val plannerOptions = if (isReasoning) {
+            val plannerOptions = if (isReasoning && account.dialect == Dialect.GEMINI) {
+                // Gemini thinks by default, and its thoughts alone overran the budget; "minimal" is its lowest level.
+                buildJsonObject { put(GEMINI_THINKING_LEVEL_OPTION, GEMINI_PLANNER_THINKING_LEVEL) }
+            } else if (isReasoning) {
                 val effort = if (route.modelId.lowercase().startsWith("gpt-5")) "minimal" else "low"
                 buildJsonObject {
                     put("reasoning_effort", effort)

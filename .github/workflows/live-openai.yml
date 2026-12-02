@@ -428,6 +428,10 @@ jobs:
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
+      - name: Sample CPU use while the flow runs
+        # Evidence only. Live iOS runs slowed from ~7 s to 20-66 s per typed field once a provider was saved
+        # (46942319944), while the non-live flows stayed at 5-10 s: this shows whether Kira, AXe or the host is busy.
+        run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
       - name: Start the observer
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml
@@ -475,6 +479,7 @@ jobs:
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-ios-console.log
+            ${{ runner.temp }}/kira-cpu.log
             ${{ runner.temp }}/kira-relay.jsonl
             ${{ runner.temp }}/kira-relay.log
           retention-days: 14

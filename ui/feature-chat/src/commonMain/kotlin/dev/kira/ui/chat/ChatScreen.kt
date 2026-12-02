@@ -208,6 +208,16 @@ private data class PromptShortcut(
  * - Full Markdown, code blocks, citations, attachments, and streaming support in active threads.
  * - Sleek single-row pill composer anchored cleanly above the floating navigation bar.
  */
+/**
+ * Whether the chat list jumps to the newest message after [addedCount] messages arrived. The list is laid out in
+ * reverse and keeps its position by key, so each message added below the bottom item raises the visible index by
+ * one: a list that was at the bottom now shows index [addedCount]. Live Android run 46910700613: the user's message
+ * and the reply's placeholder arrived together, the index became 2, and a rule of "index 1 or less" left the whole
+ * new turn below the screen. A turn the user just sent is always brought into view.
+ */
+internal fun followsNewest(firstVisibleIndex: Int, addedCount: Int, addedFromUser: Boolean): Boolean =
+    addedFromUser || firstVisibleIndex <= maxOf(addedCount, 1)
+
 @Composable
 fun ChatScreen(
     state: ChatScreenState,
@@ -478,14 +488,17 @@ fun ChatScreen(
                 val listState = rememberLazyListState()
                 // A search hit opens its chat at the matching message, once that chat's messages have loaded.
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
+                var seenIds by remember(state.activeChatId) { mutableStateOf(emptySet<String>()) }
                 LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                    val added = state.messages.filter { it.id !in seenIds }
+                    seenIds = state.messages.mapTo(HashSet()) { it.id }
                     if (focusMessageId != null && !focused) {
                         val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0) {
                             listState.scrollToItem(index)
                             focused = true
                         }
-                    } else if (listState.firstVisibleItemIndex <= 1) {
+                    } else if (followsNewest(listState.firstVisibleItemIndex, added.size, added.any { it.isUser })) {
                         listState.scrollToItem(0)
                     }
                 }

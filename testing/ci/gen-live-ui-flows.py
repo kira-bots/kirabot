@@ -145,7 +145,9 @@ def flow(target):
     # stop/regenerate chat runs while this one waits.
     new_chat()
     type_into("Tell Kira two things about yourself.", "chat.composer.input",
-              "Please remember two things: my favorite color is teal, and I am allergic to penicillin.")
+              # Two sentences: extraction quotes the user's whole sentence, and a quote that also holds the allergy is
+              # treated as sensitive (the stored quote would reveal it), so a shared sentence keeps teal waiting too.
+              "Please remember two things. My favorite color is teal. I am also allergic to penicillin.")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("The real model answers.", sel(text_contains="Answered by"), 30000)
     wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
@@ -155,15 +157,17 @@ def flow(target):
     new_chat()
     choose_model(OPENAI_MODEL)
     type_into("Ask for a long answer, so the reply is still streaming when Stop is pressed.", "chat.composer.input",
-              "Write the numbers from 1 to 1000 in English words, one per line, with no other text.")
+              "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters.")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
-    wait("Stop is offered while the real reply streams in.", sel(resource_id="chat.composer.stop"), 20000)
-    # Stop at once: a 300-number reply finished in 1.5 s (live run 46802356451), so a screenshot that waited for the
-    # screen to settle let the reply end first and the tap landed on the voice button that replaces Stop.
+    # Selectors are case-sensitive and the prompt has the word in lower case, so only the reply matches "ZEPHYR".
+    # Stop is pressed once text has arrived and long before 700 words have: a 300-number reply finished in 1.5 s
+    # (live run 46802356451), and "1 to 1000 in words" was refused in one line (46803336826).
+    wait("The real reply starts streaming in.", sel(text_contains="ZEPHYR"), 30000)
     tap("Stop the reply while it streams.", sel(resource_id="chat.composer.stop"))
     wait("The turn ends and the composer is ready again.", sel(resource_id="chat.composer.voice"), 15000)
     shot("Capture the stopped reply with its partial text.")
-    step("The stopped reply keeps its partial text and can be regenerated.", None, present(sel(resource_id="chat.message.regenerate")))
+    step("The stopped reply keeps its partial text.", None, present(sel(text_contains="ZEPHYR")))
+    step("The stopped reply can be regenerated.", None, present(sel(resource_id="chat.message.regenerate")))
     if not ios:
         dismiss_keyboard("Dismiss the software keyboard.")
     tap("Regenerate the stopped reply.", sel(resource_id="chat.message.regenerate", visible=True))
@@ -173,10 +177,12 @@ def flow(target):
     shot("Capture the regenerated reply and its version selector.")
 
     # 6. The ordinary fact was saved, the health fact waits for confirmation.
-    tap("Open Memory: the memory chat has been quiet for over 20 seconds.", sel(resource_id="nav.memory", visible=True),
-        present(sel(resource_id="memory.root")))
-    wait("The health fact waits for confirmation instead of being saved.", sel(label_contains="Save: "), 30000)
-    wait("The favorite color was saved automatically.", sel(text_contains="teal", within={"resource_id": "memory.list"}), 30000)
+    tap("Open Memory.", sel(resource_id="nav.memory", visible=True), present(sel(resource_id="memory.root")))
+    # The model's own memory_save copies wait for confirmation; extraction, once the chat has been quiet for 20 seconds,
+    # saves the ordinary fact and settles its waiting copy (live run 46803336826 opened Memory after 14 s).
+    wait("Extraction saved one memory automatically.", sel(text_contains="All (1)"), 30000)
+    wait("The favorite color is the saved memory.", sel(text_contains="teal", within={"resource_id": "memory.list"}), 15000)
+    wait("The health fact waits for confirmation instead of being saved.", sel(label_contains="Save: "), 15000)
     shot("Capture the saved memory and the one waiting for confirmation.")
     tap("Confirm the health fact.", sel(label_contains="Save: "))
     wait("Nothing is left to confirm.", sel(label_contains="Save: "), 15000, state="absent")

@@ -1154,7 +1154,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Please remember two things: my favorite color is teal, and I am allergic to penicillin.",
+          "text": "Please remember two things. My favorite color is teal. I am also allergic to penicillin.",
           "replace": false,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -1166,7 +1166,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "text_contains": "Please remember two things: my favorite color is teal, and I am allergic to penicillin."
+            "text_contains": "Please remember two things. My favorite color is teal. I am also allergic to penicillin."
           },
           "state": "present"
         },
@@ -1390,7 +1390,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Write the numbers from 1 to 1000 in English words, one per line, with no other text.",
+          "text": "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters.",
           "replace": false,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -1402,7 +1402,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "text_contains": "Write the numbers from 1 to 1000 in English words, one per line, with no other text."
+            "text_contains": "Write a 700-word story about a lighthouse keeper. Start the story with the word zephyr in capital letters."
           },
           "state": "present"
         },
@@ -1419,21 +1419,21 @@
       }
     },
     {
-      "summary": "Stop is offered while the real reply streams in.",
+      "summary": "The real reply starts streaming in.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.stop"
+            "text_contains": "ZEPHYR"
           },
           "state": "present",
-          "timeout_ms": 20000
+          "timeout_ms": 30000
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.stop"
+            "text_contains": "ZEPHYR"
           },
           "state": "present"
         },
@@ -1481,7 +1481,19 @@
       }
     },
     {
-      "summary": "The stopped reply keeps its partial text and can be regenerated.",
+      "summary": "The stopped reply keeps its partial text.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "ZEPHYR"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The stopped reply can be regenerated.",
       "expect": {
         "element": {
           "selector": {
@@ -1582,7 +1594,7 @@
       }
     },
     {
-      "summary": "Open Memory: the memory chat has been quiet for over 20 seconds.",
+      "summary": "Open Memory.",
       "action": {
         "selector": {
           "resource_id": "nav.memory",
@@ -1600,6 +1612,56 @@
       }
     },
     {
+      "summary": "Extraction saved one memory automatically.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "All (1)"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "All (1)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The favorite color is the saved memory.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "teal",
+            "within": {
+              "resource_id": "memory.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "teal",
+            "within": {
+              "resource_id": "memory.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "The health fact waits for confirmation instead of being saved.",
       "action": {
         "command": "element.wait",
@@ -1608,41 +1670,13 @@
             "label_contains": "Save: "
           },
           "state": "present",
-          "timeout_ms": 30000
+          "timeout_ms": 15000
         }
       },
       "expect": {
         "element": {
           "selector": {
             "label_contains": "Save: "
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "The favorite color was saved automatically.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "text_contains": "teal",
-            "within": {
-              "resource_id": "memory.list"
-            }
-          },
-          "state": "present",
-          "timeout_ms": 30000
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "text_contains": "teal",
-            "within": {
-              "resource_id": "memory.list"
-            }
           },
           "state": "present"
         },

@@ -311,11 +311,11 @@ jobs:
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: |
           python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
-            "--stopped=Write the numbers from 1 to 1000" \
+            "--stopped=Write a 700-word story about a lighthouse keeper" \
             "openai:gpt-4o-mini:1:What is 17 times 3" \
             "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
             "gemini:gemini-3.5-flash-lite:1:ما عاصمة مصر" \
-            "openai:gpt-4o-mini:2:Write the numbers from 1 to 1000"
+            "openai:gpt-4o-mini:2:Write a 700-word story about a lighthouse keeper"
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |
@@ -457,11 +457,11 @@ jobs:
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         run: |
           python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
-            "--stopped=Write the numbers from 1 to 1000" \
+            "--stopped=Write a 700-word story about a lighthouse keeper" \
             "openai:gpt-4o-mini:1:What is 17 times 3" \
             "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
             "gemini:gemini-3.5-flash-lite:1:ما عاصمة مصر" \
-            "openai:gpt-4o-mini:2:Write the numbers from 1 to 1000"
+            "openai:gpt-4o-mini:2:Write a 700-word story about a lighthouse keeper"
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup

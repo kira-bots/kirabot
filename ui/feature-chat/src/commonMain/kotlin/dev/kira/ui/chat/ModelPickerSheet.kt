@@ -537,6 +537,14 @@ private fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
     }
 }
 
+/**
+ * A row's test tag. A catalog card for a provider that is not set up gets `picker.catalog.<id>`. Without that, a
+ * route serving the same model id through another account carries the same `picker.model.<id>` tag. Live run
+ * 46797517537 showed gpt-4o-mini twice that way: the OpenAI card and the OpenAI-compatible relay route.
+ */
+internal fun modelRowTag(model: ModelOptionUi): String =
+    if (model.status == ModelStatusUi.SET_UP) "picker.catalog.${model.modelId}" else "picker.model.${model.modelId}"
+
 @Composable
 private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
@@ -569,7 +577,7 @@ private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
             .border(1.dp, if (model.selected) Kira.colors.accent else Kira.colors.borderSubtle, shape)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .semantics { contentDescription = description }
-            .testTag("picker.model.${model.modelId}"),
+            .testTag(modelRowTag(model)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

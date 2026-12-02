@@ -94,9 +94,8 @@ def flow(target):
     def choose_model(model):
         tap("Open the model picker from the chat header.", sel(label_contains="Change model"), present(sel(resource_id="picker.sheet")))
         type_into(f"Search the picker for {model}.", "picker.search", model, check=False)
-        # The provider catalog lists the same model id under its own provider ("Set up"), with the same tag, so the
-        # selector also names the relay account's route (Android run 46797517537 matched both rows).
-        item = sel(resource_id=f"picker.model.{model}", label_contains=f"{model} · OpenAI-compatible", within={"resource_id": "picker.list"})
+        # picker.model.<id> tags routes only; the provider catalog's card for the same id is picker.catalog.<id>.
+        item = sel(resource_id=f"picker.model.{model}", within={"resource_id": "picker.list"})
         wait(f"The picker lists {model}.", item, 20000)
         dismiss_keyboard("Dismiss the keyboard before choosing the model.", present(item))
         tap(f"Choose {model} for this chat.", item, absent(sel(resource_id="picker.sheet")), 10000)

@@ -460,7 +460,6 @@
         "params": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -473,7 +472,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -493,7 +491,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -508,7 +505,6 @@
       "action": {
         "selector": {
           "resource_id": "picker.model.gpt-4o-mini",
-          "label_contains": "gpt-4o-mini · OpenAI-compatible",
           "within": {
             "resource_id": "picker.list"
           }
@@ -661,7 +657,6 @@
         "params": {
           "selector": {
             "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "label_contains": "gemini-3.5-flash-lite · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -674,7 +669,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "label_contains": "gemini-3.5-flash-lite · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -694,7 +688,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "label_contains": "gemini-3.5-flash-lite · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -709,7 +702,6 @@
       "action": {
         "selector": {
           "resource_id": "picker.model.gemini-3.5-flash-lite",
-          "label_contains": "gemini-3.5-flash-lite · OpenAI-compatible",
           "within": {
             "resource_id": "picker.list"
           }
@@ -1154,7 +1146,6 @@
         "params": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1167,7 +1158,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1187,7 +1177,6 @@
         "element": {
           "selector": {
             "resource_id": "picker.model.gpt-4o-mini",
-            "label_contains": "gpt-4o-mini · OpenAI-compatible",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1202,7 +1191,6 @@
       "action": {
         "selector": {
           "resource_id": "picker.model.gpt-4o-mini",
-          "label_contains": "gpt-4o-mini · OpenAI-compatible",
           "within": {
             "resource_id": "picker.list"
           }

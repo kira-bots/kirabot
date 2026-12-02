@@ -663,14 +663,17 @@ class ContextPlanner(
         // Only the fields the app acts on, so the reply is short and arrives fast (AT-ORCH-06). Memory search is by
         // keyword over memories that are mostly stored in English, and the turn also searches with the user's own
         // words, so the planner's queries are short English keyword phrases. Tuned on planner-dev.tsv only.
+        // Tool-handled requests (routing-dev2): reminders, notes, lists, chat history, dates and arithmetic need no memory.
+        // The calendar is not on that list: a recurring meeting the user told Kira about is a stored fact the calendar
+        // tool cannot answer (memory eval 46882394250, "متى اجتماع فريقي؟").
         internal const val PLANNER_SYSTEM_PROMPT =
             "You plan context for a personal assistant. Set retrieveMemory to true when a good answer depends on " +
                 "something personal about the user: their preferences, diet, health, family, friends, pets, home, " +
                 "work, car, devices, hobbies, plans or what they told you before. That includes requests, not only " +
                 "questions (\"suggest a lunch that suits me\", \"my dog is sick, where do I take him?\"), and any " +
                 "language, Arabic included. Set it to false for general knowledge, writing, translation, math and " +
-                "small talk, and for requests a tool fully handles (set a reminder, take a note, edit a list, read " +
-                "the calendar, search past chats, dates, arithmetic) even when they say \"my\", unless the answer " +
+                "small talk, and for requests a tool fully handles (set a reminder, take a note, edit a list, " +
+                "search past chats, dates, arithmetic) even when they say \"my\", unless the answer " +
                 "needs a stored fact about the user. memoryQueries: 1-3 short English keyword phrases naming the fact " +
                 "to look up, e.g. \"diet food\", \"sister birthday\", \"dog vet clinic\". t3Machines: [\"*\"] only for coding " +
                 "agents on the user's machines. enableCalendar: only for the user's schedule, meetings or free time. " +

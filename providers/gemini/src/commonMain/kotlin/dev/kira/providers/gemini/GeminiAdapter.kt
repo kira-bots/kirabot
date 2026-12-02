@@ -443,6 +443,14 @@ class GeminiAdapter(
 
     private fun normalizeModelPath(modelId: String): String =
         if (modelId.startsWith("models/")) modelId else "models/$modelId"
+
+    companion object {
+        /** [InferenceRequest.options] key: Gemini 3+ thinking level ("minimal", "low", "medium", "high"). */
+        const val THINKING_LEVEL: String = "thinking_level"
+
+        /** [InferenceRequest.options] key: Gemini 2.5 thinking budget in tokens (0 = off). */
+        const val THINKING_BUDGET: String = "thinking_budget"
+    }
 }
 
 /** Gemini audio transcription via `generateContent` with inline audio (T-R1-PROV-04 / T-R1-VOICE-03). */
@@ -519,13 +527,5 @@ class GeminiAudioTranscription(
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
         }
-    }
-
-    companion object {
-        /** [InferenceRequest.options] key: Gemini 3+ thinking level ("minimal", "low", "medium", "high"). */
-        const val THINKING_LEVEL: String = "thinking_level"
-
-        /** [InferenceRequest.options] key: Gemini 2.5 thinking budget in tokens (0 = off). */
-        const val THINKING_BUDGET: String = "thinking_budget"
     }
 }

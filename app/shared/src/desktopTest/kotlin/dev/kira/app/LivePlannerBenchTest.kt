@@ -194,6 +194,9 @@ class LivePlannerBenchTest {
                                 hits["raw:${c.label}" to row.id] = recalls(p, row)
                                 hits["all:${c.label}" to row.id] = recalls(if (r.inBudget) ContextPlanner.mergeWithHeuristic(p, heuristic) else heuristic, row)
                             }
+                            // As deployed today: T1 only on the turns T0 sends it.
+                            val deployed = r.plan?.takeIf { r.inBudget && t0?.needsPlanner == true }?.let { ContextPlanner.mergeWithHeuristic(it, heuristic) } ?: heuristic
+                            hits["gated:${c.label}" to row.id] = recalls(deployed, row)
                         }
                     }
                 }
@@ -264,7 +267,7 @@ class LivePlannerBenchTest {
         }
 
         out.append("\n### Planning quality\n\n")
-        out.append("Memory decision: does the plan search memories exactly when the label says a memory is needed. Recall@5: the labeled memory is among the top 5 the plan's queries find. \"As used\" means T1 merged with T0 when T1 answered within $budget ms, else T0 alone, on every turn; T0 alone is the floor.\n\n")
+        out.append("Memory decision: does the plan search memories exactly when the label says a memory is needed. Recall@5: the labeled memory is among the top 5 the plan's queries find. \"As used\" means T1 merged with T0 when T1 answered within $budget ms, else T0 alone: on every turn, or only where T0 asks for T1 (as deployed). T0 alone is the floor.\n\n")
         out.append("| Plan | Memory decision accuracy | Searched when not needed | Missed a needed search | Recall@5 (${recallRows.size} turns) | Calendar right | T3 right |\n| --- | --- | --- | --- | --- | --- | --- |\n")
         val t0Plans = rows.associate { it.id to ((DeterministicRouter.route(it.text, PlannerEvalSet.KNOWN_ENTITIES) as? T0Decision.ProceedToModel)?.heuristicPlan ?: RetrievalPlan()) }
         fun qualityRow(label: String, planOf: (PlannerEvalSet.Row) -> RetrievalPlan?, hitKey: String) {
@@ -277,11 +280,17 @@ class LivePlannerBenchTest {
         for (c in candidates) {
             val byId = results.getValue(c).associateBy { it.row.id }
             qualityRow("`${c.label}`, raw T1", { byId[it.id]?.call?.plan }, "raw:${c.label}")
-            qualityRow("`${c.label}`, as used", { r ->
+            qualityRow("`${c.label}`, as used on every turn", { r ->
                 val call = byId[r.id]?.call
                 val t0 = t0Plans.getValue(r.id)
                 if (call?.inBudget == true) ContextPlanner.mergeWithHeuristic(call.plan!!, t0) else t0
             }, "all:${c.label}")
+            qualityRow("`${c.label}`, as used where T0 asks for T1", { r ->
+                val s = byId[r.id]
+                val t0 = t0Plans.getValue(r.id)
+                val call = s?.call
+                if (s != null && call != null && call.inBudget && s.t0Planner) ContextPlanner.mergeWithHeuristic(call.plan!!, t0) else t0
+            }, "gated:${c.label}")
         }
 
         out.append("\n### Recall@5 by slice, as used\n\n| Plan | " + rows.map { it.slice }.distinct().joinToString(" | ") + " |\n| --- |" + rows.map { it.slice }.distinct().joinToString("") { " --- |" } + "\n")
@@ -292,7 +301,8 @@ class LivePlannerBenchTest {
             } + " |\n")
         }
         sliceRow("T0 alone", "T0")
-        candidates.forEach { sliceRow("`${it.label}`", "all:${it.label}") }
+        candidates.forEach { sliceRow("`${it.label}`, every turn", "all:${it.label}") }
+        candidates.forEach { sliceRow("`${it.label}`, where T0 asks", "gated:${it.label}") }
 
         out.append("\n### Turns T0 sends to T1 today (needs a planner)\n\n")
         val gated = rows.filter { r -> (DeterministicRouter.route(r.text, PlannerEvalSet.KNOWN_ENTITIES) as? T0Decision.ProceedToModel)?.needsPlanner == true }

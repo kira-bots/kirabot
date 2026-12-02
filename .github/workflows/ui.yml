@@ -232,7 +232,9 @@ jobs:
     name: iOS app (simulator, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_ios }}
     runs-on: macos-15
-    timeout-minutes: 60
+    # The session may run 45 minutes; the build, boot and fixtures took up to 21 (ui 46954038808 was cut off at 60
+    # minutes mid-session, before any evidence was uploaded).
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

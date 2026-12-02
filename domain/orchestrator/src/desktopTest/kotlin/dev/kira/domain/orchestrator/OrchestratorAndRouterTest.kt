@@ -323,6 +323,23 @@ class OrchestratorAndRouterTest {
         assertTrue(!chitchat.needsPlanner)
     }
 
+    /**
+     * AT-ORCH-01: social turns stay one plain model call even where the space has memories, whatever their length;
+     * a question or request that only opens with thanks still goes to T1. Examples from the routing development set
+     * (routing.tsv) and new phrasings, not the held-out set.
+     */
+    @Test fun socialTurnsDoNotAskThePlannerButQuestionsWithThanksDo() {
+        fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful
+        listOf(
+            "thank you so much", "great, thanks a lot", "that helps, thanks", "haha that's funny", "good night",
+            "شكرا جزيلا", "تصبح على خير", "ok cool, see you tomorrow", "تمام يا كيرا ميرسي", "merci ya Kira, tamam",
+        ).forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
+        listOf(
+            "thanks! what's my wife's name?", "شكرا، فين بيشتغل اخويا؟", "great, so what do I usually eat for lunch",
+            "Suggest a dinner recipe for me.", "اقترح عليا أكلة للغدا",
+        ).forEach { assertTrue(useful(it), "a request lost T1: $it") }
+    }
+
     /** Routing eval findings (AT-ORCH-02): memory words that the turn uses for something else do not search memory. */
     @Test fun memoryWordsUsedForAnotherPurposeDoNotSearchMemory() {
         fun plan(text: String, entities: Set<String> = emptySet()) =

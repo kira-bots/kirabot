@@ -107,6 +107,36 @@ object DeterministicRouter {
     /** An explicit request to save something is handled by `memory_save`; the words alone do not need a search. */
     private val SAVE_REQUEST = Regex("""^(please |can you |could you )?(remember|keep in mind|save (this|that) to memory|note to memory|افتكر|احفظ في الذاكره)""")
 
+    /**
+     * Social turns: thanks, praise, greetings, goodbyes, acknowledgements and how the user feels, in English, Arabic,
+     * Egyptian Arabic and Franco-Arabic. A turn made of these, with no question and no other signal, is small talk
+     * however many words it has (AT-ORCH-01: one plain model call). Matched as whole words or phrases. The routing
+     * development set showed the need ("thank you so much", "great, thanks a lot" were sent to T1 once T1 saw every
+     * turn in a space with memories); the held-out set had the same finding.
+     */
+    private val SOCIAL_PHRASES = listOf(
+        "thanks", "thank you", "thx", "ty", "appreciate it", "appreciated", "cheers", "great", "awesome", "perfect",
+        "cool", "nice", "lovely", "amazing", "you re the best", "you are the best", "you rock", "good job", "well done",
+        "love it", "hi", "hello", "hey", "good morning", "good afternoon", "good evening", "good night", "morning",
+        "bye", "goodbye", "see you", "see ya", "take care", "ok", "okay", "sure", "got it", "sounds good",
+        "no worries", "all good", "lol", "haha", "long day", "rough day", "tired", "exhausted",
+        "شكرا", "متشكر", "متشكره", "تسلم", "تسلمي", "مرسي", "ميرسي", "الف شكر", "جزاك الله خير", "مرحبا", "اهلا",
+        "اهلين", "السلام عليكم", "صباح الخير", "صباح النور", "مساء الخير", "مساء النور", "تصبح على خير",
+        "تصبحي على خير", "مع السلامه", "باي", "سلام", "تمام", "ماشي", "اوك", "حلو", "جميل", "رائع", "ممتاز", "برافو",
+        "تعبان", "تعبانه", "مرهق", "زهقان", "يوم طويل",
+        "shokran", "merci", "tamam", "7elw", "gamed", "salam", "mashy",
+    ).map(::socialWords)
+
+    private fun socialWords(text: String): String =
+        ArabicNormalizer.normalizeText(text).lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** A turn of at most five words that holds a social phrase (see [SOCIAL_PHRASES]). */
+    private fun isSocial(norm: String): Boolean {
+        val words = socialWords(norm)
+        if (words.isEmpty() || words.split(' ').size > 5) return false
+        return SOCIAL_PHRASES.any { " $words ".contains(" $it ") }
+    }
+
     /** First-person questions that a calendar answers when the turn is about the calendar ("do I have a meeting"). */
     private val SELF_QUESTION_WORDS = setOf("do i ", " am i ", "انا ")
     private val QUESTION_STARTS = listOf(
@@ -163,8 +193,10 @@ object DeterministicRouter {
         val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && wordSignals.any { it !in ignored }) || entityHits.isNotEmpty()
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
-        val isShortChitChat = wordCount <= 3 && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar
         val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+        // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
+        val isSocialTurn = !isQuestion && !wantsMemory && !wantsHistory && !wantsT3 && isSocial(norm)
+        val isShortChitChat = (wordCount <= 3 && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar) || isSocialTurn
         val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar).count { it }
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,

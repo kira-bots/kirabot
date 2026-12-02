@@ -9,7 +9,8 @@ to real models, and the key never enters the app, the workflow files or the uplo
 
 Only `GET .../models` and `POST .../chat/completions` are forwarded. One JSON line per call goes to KIRA_RELAY_LOG:
 provider, path, the model Kira asked for, the model the provider says answered, whether it streamed, status, time to
-first byte and total time, whether the app closed the stream early (Stop), and the first 60 characters of the last user message (workflow prompts are synthetic).
+first byte and total time, whether the app closed the stream early (Stop), the structured-output schema name (planner and
+memory extraction calls; none for a chat turn), and the first 60 characters of the last user message (workflow prompts are synthetic).
 Keys, headers and bodies are never logged.
 """
 
@@ -40,6 +41,14 @@ def last_user_text(payload):
         if isinstance(content, list):
             return " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")[:60]
     return ""
+
+
+def schema_name(payload):
+    """The structured-output schema's name (the planner's retrieval_plan, memory extraction), or None for a chat turn."""
+    fmt = payload.get("response_format")
+    if not isinstance(fmt, dict):
+        return None
+    return (fmt.get("json_schema") or {}).get("name") or fmt.get("type")
 
 
 class RelayHandler(BaseHTTPRequestHandler):
@@ -84,7 +93,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
         started = time.monotonic()
-        row = {"provider": provider, "path": upstream_path, "requested": payload.get("model"), "stream": bool(payload.get("stream")), "prompt": last_user_text(payload)}
+        row = {"provider": provider, "path": upstream_path, "requested": payload.get("model"), "stream": bool(payload.get("stream")),
+               "schema": schema_name(payload), "prompt": last_user_text(payload)}
         conn = http.client.HTTPSConnection(host, timeout=120, context=CONTEXT)
         try:
             conn.request(method, upstream_path, body=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*")})

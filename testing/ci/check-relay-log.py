@@ -6,7 +6,8 @@ provider and model the workflow chose, as a streamed chat call that the provider
 provider's own `model` field names that model. Arguments are the log and one or more
 `provider:model:min_calls:prompt text` expectations; the prompt text is matched as a substring of the logged prefix.
 `--stopped=<prompt text>` also requires a streamed call with that prompt that the app closed early (Stop).
-Planner and memory calls for the same turn are allowed alongside, so only streamed calls count toward min_calls.
+Planner and memory-extraction calls carry a structured-output schema and the same user text; only plain streamed
+chat calls count toward min_calls and the wrong-model check.
 
 Writes a table of every call to $GITHUB_STEP_SUMMARY when set. Run with --self-test to check the checker.
 """
@@ -36,12 +37,12 @@ def answered_matches(model, answered):
 def check(rows, expectations, stopped=()):
     errors = []
     for prompt in stopped:
-        if not any(prompt in (r.get("prompt") or "") and r.get("stream") and r.get("client_closed") for r in rows):
+        if not any(prompt in (r.get("prompt") or "") and r.get("stream") and not r.get("schema") and r.get("client_closed") for r in rows):
             errors.append(f"{prompt!r}: no streamed call was closed early by the app, so Stop did not cut a live reply")
     for exp in expectations:
         provider, model, min_calls, prompt = exp.split(":", 3)
         matching = [r for r in rows if prompt in (r.get("prompt") or "")]
-        streamed = [r for r in matching if r.get("stream")]
+        streamed = [r for r in matching if r.get("stream") and not r.get("schema")]
         good = [r for r in streamed if r.get("provider") == provider and r.get("requested") == model
                 and r.get("status") == 200 and answered_matches(model, r.get("answered"))]
         if len(good) < int(min_calls):
@@ -59,11 +60,11 @@ def check(rows, expectations, stopped=()):
 
 
 def summary(rows):
-    out = ["| provider | requested | answered | stream | status | stopped by app | first byte ms | total ms | prompt |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    out = ["| provider | requested | answered | schema | stream | status | stopped by app | first byte ms | total ms | prompt |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in rows:
         prompt = (r.get("prompt") or "").replace("|", "/").replace("\n", " ")
-        out.append(f"| {r.get('provider')} | {r.get('requested')} | {r.get('answered')} | {r.get('stream')} | {r.get('status')} "
+        out.append(f"| {r.get('provider')} | {r.get('requested')} | {r.get('answered')} | {r.get('schema') or '-'} | {r.get('stream')} | {r.get('status')} "
                    f"| {bool(r.get('client_closed'))} | {r.get('first_byte_ms')} | {r.get('total_ms')} | {prompt} |")
     return "\n".join(out)
 
@@ -72,6 +73,8 @@ def self_test():
     ok = {"provider": "openai", "requested": "gpt-4o-mini", "answered": "gpt-4o-mini-2024-07-18", "stream": True, "status": 200, "prompt": "What is 17 times 3? Reply"}
     planner = {**ok, "stream": False, "requested": "gemini-3.5-flash-lite", "provider": "gemini", "answered": "gemini-3.5-flash-lite"}
     gem = {"provider": "gemini", "requested": "gemini-3.5-flash-lite", "answered": "models/gemini-3.5-flash-lite", "stream": True, "status": 200, "prompt": "capital of Japan"}
+    planner_streamed = {**planner, "stream": True, "provider": "openai", "requested": "gpt-4o-mini", "schema": "retrieval_plan", "prompt": "capital of Japan"}
+    assert check([ok, planner_streamed, gem], ["gemini:gemini-3.5-flash-lite:1:Japan"]) == [], "planner calls are not chat turns"
     assert check([ok, planner, gem], ["openai:gpt-4o-mini:1:17 times 3", "gemini:gemini-3.5-flash-lite:1:Japan"]) == []
     assert check([ok], ["openai:gpt-4o-mini:2:17 times 3"]), "too few calls"
     assert check([{**ok, "answered": "gpt-4o"}], ["openai:gpt-4o-mini:1:17 times 3"]), "answered by another model"

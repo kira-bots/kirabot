@@ -75,6 +75,7 @@ class LiveMemoryEvalTest {
         // Per question: how the turn was routed, the planner's queries, the stored memory's status and the answer.
         val retrievalDetail = mutableListOf<String>()
         val confirmedQuestions = mutableSetOf<String>()
+        val deployedHits = mutableSetOf<String>()
         val isolationLeaks = mutableListOf<String>()
         val failures = mutableListOf<String>()
         val finalState = mutableMapOf<String, List<MemoryItem>>()
@@ -166,6 +167,14 @@ class LiveMemoryEvalTest {
                         val answer = controller.ui.value.chat.messages.lastOrNull { !it.isUser }?.text.orEmpty()
                         retrieval += Triple(q, retrieved, expect.any { normalize(answer).contains(normalize(it)) })
                         val route = rt.turnRouter.recentRoutes().drop(routesBefore).lastOrNull()
+                        // As deployed: the turn's own plan, searched as ConversationEngine does (its queries plus the
+                        // user's words, merged by RRF score). Reported beside the gate, which stays on the raw question.
+                        val deployed = route?.plan?.takeIf { it.retrieveMemory }?.let { plan ->
+                            (plan.memoryQueries + query).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                .flatMap { rt.hybridRetriever.retrieve(space, it, rt.memoryEmbeddings.query(it, space), matchAnyTerm = true) }
+                                .sortedByDescending { it.rrfScore }.distinctBy { it.item.id }.take(5)
+                        }.orEmpty()
+                        if (deployed.any { matches(it.item, expect) }) deployedHits += query
                         val stored = memories(space).filter { matches(it, expect) }.joinToString { it.status.wire }.ifEmpty { "none" }
                         retrievalDetail += "\"$query\": route ${route?.tier ?: "-"}${route?.fallbackReason?.let { " ($it, planner ${route.plannerMillis} ms)" } ?: ""}, memory ${route?.plan?.retrieveMemory ?: "-"}, " +
                             "queries ${route?.plan?.memoryQueries ?: "-"}; expected memory stored as: $stored; " +
@@ -189,7 +198,7 @@ class LiveMemoryEvalTest {
             }
         }
 
-        val report = report(model, cases.size, results, retrieval, retrievalDetail, confirmedQuestions, isolationLeaks, finalState, why, failures)
+        val report = report(model, cases.size, results, retrieval, retrievalDetail, confirmedQuestions, deployedHits, isolationLeaks, finalState, why, failures)
             .replaceFirst("\n\n|", "\n- Memory search by meaning: ${searchModel?.let { "on ($it)" } ?: "off (keywords only)"}.\n\n|")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
@@ -203,6 +212,7 @@ class LiveMemoryEvalTest {
         retrieval: List<Triple<JsonObject, Boolean, Boolean>>,
         retrievalDetail: List<String>,
         confirmedQuestions: Set<String>,
+        deployedHits: Set<String>,
         isolationLeaks: List<String>,
         finalState: Map<String, List<MemoryItem>>,
         why: Map<String, String>,
@@ -280,14 +290,17 @@ class LiveMemoryEvalTest {
         out.append(
             "\n### Retrieval\n\nRecall@5 is gated on the questions whose fact Kira holds as an active memory. A fact held for " +
                 "confirmation (sensitive, or doubted) is by design never retrieved or used until the user confirms it, so it " +
-                "cannot count against retrieval; all questions are reported as well.\n\n" +
-                "| Language | Questions | Recall@5, confirmed facts (AT-AMEM-04) | Recall@5, all questions | Answer used the stored fact |\n| --- | --- | --- | --- | --- |\n",
+                "cannot count against retrieval; all questions are reported as well. The gate measures the raw question " +
+                "through the hybrid retriever. \"As deployed\" searches what the turn itself searched: the planner's queries " +
+                "plus the user's words, or nothing when the turn did not search memory. It is reported, not gated.\n\n" +
+                "| Language | Questions | Recall@5, confirmed facts (AT-AMEM-04) | Recall@5, all questions | Recall@5 as deployed, confirmed facts | Answer used the stored fact |\n| --- | --- | --- | --- | --- | --- |\n",
         )
         byLang.forEach { (lang, rs) ->
             val c = confirmed(rs)
             out.append(
                 "| $lang | ${rs.size} | ${c.count { it.second }}/${c.size} (${pct(c.count { it.second }, c.size)}) | " +
-                    "${rs.count { it.second }}/${rs.size} (${pct(rs.count { it.second }, rs.size)}) | ${rs.count { it.third }}/${rs.size} |\n",
+                    "${rs.count { it.second }}/${rs.size} (${pct(rs.count { it.second }, rs.size)}) | " +
+                    "${c.count { it.first["query"]!!.jsonPrimitive.content in deployedHits }}/${c.size} | ${rs.count { it.third }}/${rs.size} |\n",
             )
         }
         retrieval.filter { !it.second || !it.third }.forEach { (q, r, a) ->

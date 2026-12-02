@@ -134,6 +134,16 @@
             "resource_id": "model.endpoint"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8767/openai/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -147,6 +157,16 @@
             "resource_id": "model.id"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "gpt-4o-mini"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -274,6 +294,16 @@
             "resource_id": "model.endpoint"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8767/gemini/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
@@ -287,6 +317,16 @@
             "resource_id": "model.id"
           }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "gemini-3.5-flash-lite"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {

@@ -459,6 +459,14 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Count simulator log lines per process
+        # Evidence only: counts, never message text. Shows who keeps the simulator's diagnosticd busy.
+        if: ${{ !cancelled() && env.UI_DEVICE != '' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
+            | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
       - name: Check which real model answered each prompt
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         run: |
@@ -480,6 +488,7 @@ jobs:
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-ios-console.log
             ${{ runner.temp }}/kira-cpu.log
+            ${{ runner.temp }}/kira-log-volume.txt
             ${{ runner.temp }}/kira-relay.jsonl
             ${{ runner.temp }}/kira-relay.log
           retention-days: 14

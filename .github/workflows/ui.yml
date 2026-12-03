@@ -320,6 +320,9 @@ jobs:
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+      - name: Sample CPU use while the flows run
+        # Evidence only, to compare with the live iOS flow (live-openai.yml).
+        run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
       - name: Start the observer
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
@@ -346,6 +349,14 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
+      - name: Count simulator log lines per process
+        # Evidence only: counts, never message text. Shows who keeps the simulator's diagnosticd busy.
+        if: ${{ !cancelled() && env.UI_DEVICE != '' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
+            | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
       - name: Check which model served the picker workflow
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
@@ -373,6 +384,8 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-cpu.log
+            ${{ runner.temp }}/kira-log-volume.txt
             ${{ runner.temp }}/ios-keychain.log
             ${{ runner.temp }}/kira-ios-console.log
             ${{ runner.temp }}/kira-ios-crashes/

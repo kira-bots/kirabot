@@ -95,7 +95,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "OpenAI Realtime · Gemini Live"
+            "label": "OpenAI Realtime · Gemini Live"
           },
           "state": "present"
         },
@@ -161,7 +161,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Set up live voice"
+            "label": "Set up live voice"
           },
           "state": "present"
         },
@@ -341,7 +341,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "الصوت"
+            "label": "الصوت"
           },
           "state": "present"
         },
@@ -422,7 +422,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "إعداد الصوت المباشر"
+            "label": "إعداد الصوت المباشر"
           },
           "state": "present"
         },

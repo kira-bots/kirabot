@@ -284,11 +284,11 @@
       }
     },
     {
-      "summary": "The seeded Memory title is shown.",
+      "summary": "The seeded Memory screen describes what is stored.",
       "expect": {
         "element": {
           "selector": {
-            "text": "Memory"
+            "label_contains": "What Kira remembers for you"
           },
           "state": "present"
         },
@@ -343,14 +343,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "text_contains": "concise technical"
+            "label_contains": "concise technical"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "concise technical"
+            "label_contains": "concise technical"
           },
           "state": "present"
         },

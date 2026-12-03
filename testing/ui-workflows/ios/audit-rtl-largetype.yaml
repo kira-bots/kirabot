@@ -299,11 +299,11 @@
       }
     },
     {
-      "summary": "The Arabic Memory title is shown.",
+      "summary": "The Arabic Memory screen describes what is stored.",
       "expect": {
         "element": {
           "selector": {
-            "text": "الذاكرة"
+            "label_contains": "ما يتذكره كيرا عنك"
           },
           "state": "present"
         },
@@ -368,14 +368,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "text_contains": "concise technical"
+            "label_contains": "concise technical"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "concise technical"
+            "label_contains": "concise technical"
           },
           "state": "present"
         },

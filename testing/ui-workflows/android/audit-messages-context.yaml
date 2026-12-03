@@ -148,7 +148,7 @@
       }
     },
     {
-      "summary": "Long-press the older prompt to expose its native message menu.",
+      "summary": "Long-press the older prompt to show its actions in a row under it.",
       "action": {
         "command": "element.perform_action",
         "params": {
@@ -168,7 +168,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Edit message",
+            "resource_id": "chat.message.edit",
             "visible": true
           },
           "state": "present"
@@ -177,11 +177,11 @@
       }
     },
     {
-      "summary": "Copy is available beside Edit for the selected user message.",
+      "summary": "Copy is offered with Edit for the selected user message.",
       "expect": {
         "element": {
           "selector": {
-            "text": "Copy message",
+            "resource_id": "chat.message.prompt.copy",
             "visible": true
           },
           "state": "present"
@@ -193,7 +193,7 @@
       "summary": "Copy this message and confirm the acknowledgement in the app.",
       "action": {
         "selector": {
-          "text": "Copy message",
+          "resource_id": "chat.message.prompt.copy",
           "visible": true
         }
       },
@@ -208,7 +208,7 @@
       }
     },
     {
-      "summary": "The action menu closes and the original prompt stays visible.",
+      "summary": "The action row closes and the original prompt stays visible.",
       "expect": {
         "element": {
           "selector": {
@@ -224,7 +224,7 @@
       }
     },
     {
-      "summary": "Reopen the menu on the same older prompt.",
+      "summary": "Show the actions again on the same older prompt.",
       "action": {
         "command": "element.perform_action",
         "params": {
@@ -244,7 +244,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Edit message",
+            "resource_id": "chat.message.edit",
             "visible": true
           },
           "state": "present"
@@ -256,7 +256,7 @@
       "summary": "Edit opens a draft containing the selected older message.",
       "action": {
         "selector": {
-          "text": "Edit message",
+          "resource_id": "chat.message.edit",
           "visible": true
         }
       },

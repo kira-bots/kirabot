@@ -531,7 +531,7 @@ fun KiraApp(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     ) {
-                                                        KiraLogoMark(size = 24.dp)
+                                                        KiraLogoMark(size = 40.dp, modifier = Modifier.testTag("sidebar.brand"))
                                                         Text(
                                                             text = strings.appName,
                                                             style = Kira.typography.title,

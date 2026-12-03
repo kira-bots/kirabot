@@ -15,6 +15,8 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -33,10 +35,15 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatPresentationTest {
+    /**
+     * An older message has no permanent toolbar. A long press shows its actions in a row under the message (never a
+     * menu beside it), using the action buttons themselves, and acting or long-pressing again hides the row.
+     */
     @Suppress("DEPRECATION")
-    @Test fun olderMessagesKeepTheirActionsWithoutAPermanentToolbar() = runDesktopComposeUiTest(width = 320, height = 568) {
+    @Test fun olderMessagesShowTheirActionsInARowUnderTheMessageOnLongPress() = runDesktopComposeUiTest(width = 320, height = 568) {
         val latest = mutableStateOf(false)
         val busy = mutableStateOf(false)
+        val expanded = mutableStateOf(false)
         var edited = 0
         var clipboardText: String? = null
         val prompt = ChatMessageUi("m1", isUser = true, text = "Revise this.", canModify = true)
@@ -48,15 +55,35 @@ class ChatPresentationTest {
                         override fun setText(annotatedString: AnnotatedString) { clipboardText = annotatedString.text }
                     }
                     CompositionLocalProvider(LocalClipboardManager provides clipboard) {
-                        MessageActionHost(prompt, latest.value, !busy.value, { edited++ }, {}) { Text(prompt.text) }
+                        MessageActionHost(
+                            message = prompt,
+                            showActions = latest.value || expanded.value,
+                            expanded = expanded.value,
+                            onExpandedChange = { expanded.value = it },
+                            enabled = !busy.value,
+                            onAction = { edited++ },
+                            onSelectVersion = {},
+                        ) { Text(prompt.text, modifier = Modifier.testTag("body")) }
                     }
                 }
             }
         }
         onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        onNodeWithText("Edit message").assertDoesNotExist()
         onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
-        onNodeWithText("Edit message").performClick()
+        // The row sits below the message, not beside it.
+        val body = onNodeWithTag("body").getBoundsInRoot()
+        val row = onNodeWithTag("chat.message.m1.toolbar").getBoundsInRoot()
+        assertTrue(row.top >= body.bottom, "actions start at ${row.top}, message ends at ${body.bottom}")
+        onNodeWithTag("chat.message.edit").performClick()
         assertEquals(1, edited)
+        assertEquals(false, expanded.value, "acting closes the row")
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        // A second long press toggles the row closed again.
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        onNodeWithTag("chat.message.edit").assertExists()
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
         runOnIdle { latest.value = true }
         val edit = onNodeWithTag("chat.message.edit")
         val bounds = edit.getBoundsInRoot()
@@ -69,6 +96,34 @@ class ChatPresentationTest {
         assertEquals(prompt.text, clipboardText)
     }
 
+    /** A new chat shows the Kira mark large and centred directly above the welcome prompt, on phones and tablets. */
+    @Test fun aNewChatShowsALargeCentredLogoAboveTheWelcomePrompt() {
+        for ((width, height) in listOf(390 to 844, 820 to 1180)) {
+            runDesktopComposeUiTest(width = width, height = height) {
+                setContent {
+                    ProvideKiraLocale(KiraLanguage.EN) {
+                        KiraTheme(dark = false) {
+                            ChatScreen(
+                                state = ChatScreenState(),
+                                onSelectSpace = {}, onSelectChat = {}, onNewChat = {},
+                                onSend = {}, onStop = {}, onRetry = {},
+                                chatActions = object : ChatActions by ChatActions.None {},
+                            )
+                        }
+                    }
+                }
+                val logo = onNodeWithTag("chat.welcome.logo", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+                val prompt = onNodeWithText("What can I help with?").assertIsDisplayed().getBoundsInRoot()
+                assertTrue(logo.right - logo.left >= 48.dp, "logo is ${logo.right - logo.left} wide at ${width}x$height")
+                assertTrue(logo.bottom <= prompt.top, "logo overlaps the prompt at ${width}x$height")
+                assertTrue(prompt.top - logo.bottom <= 24.dp, "logo is detached from the prompt at ${width}x$height")
+                val logoCentre = (logo.left + logo.right) / 2
+                val promptCentre = (prompt.left + prompt.right) / 2
+                assertTrue((logoCentre - promptCentre).value in -2f..2f, "logo is off centre at ${width}x$height")
+            }
+        }
+    }
+
     @Test fun interruptedReplyOffersRetryAndSelectsThePriorVersion() = runDesktopComposeUiTest(width = 320, height = 568) {
         var retried = false
         var selected: String? = null
@@ -76,7 +131,10 @@ class ChatPresentationTest {
         setContent {
             ProvideKiraLocale(KiraLanguage.EN) {
                 KiraTheme(dark = true) {
-                    MessageActionHost(reply, latest = true, enabled = true, onAction = { retried = true }, onSelectVersion = { selected = it }) {
+                    MessageActionHost(
+                        reply, showActions = true, expanded = false, onExpandedChange = {}, enabled = true,
+                        onAction = { retried = true }, onSelectVersion = { selected = it },
+                    ) {
                         Text(reply.text)
                     }
                 }

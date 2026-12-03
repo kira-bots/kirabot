@@ -421,9 +421,12 @@ fun ChatScreen(
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            KiraLogoMark(size = 30.dp)
+                            KiraLogoMark(
+                                size = (viewportHeight * .17f).coerceIn(48.dp, 92.dp),
+                                modifier = Modifier.testTag("chat.welcome.logo"),
+                            )
                             Text(
                                 text = stringResource(Res.string.what_can_i_help_with),
                                 style = Kira.typography.display,
@@ -527,6 +530,7 @@ fun ChatScreen(
                 }
                 val latestPrompt = state.messages.lastOrNull { it.isUser }?.id
                 val latestReply = state.messages.lastOrNull { !it.isUser }?.id
+                var expandedActions by remember(state.activeChatId, latestPrompt, latestReply) { mutableStateOf<String?>(null) }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -541,7 +545,9 @@ fun ChatScreen(
                     items(state.messages.asReversed(), key = { it.id }) { msg ->
                         MessageActionHost(
                             message = msg,
-                            latest = msg.id == latestPrompt || msg.id == latestReply,
+                            showActions = if (expandedActions == null) msg.id == latestPrompt || msg.id == latestReply else expandedActions == msg.id,
+                            expanded = expandedActions == msg.id,
+                            onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
                             enabled = !state.streaming,
                             onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
                             onSelectVersion = onSelectVersion,

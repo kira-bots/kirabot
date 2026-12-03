@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,8 +53,6 @@ import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
-import dev.kira.ui.designsystem.components.KiraMenu
-import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -77,15 +77,14 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 internal fun MessageActionHost(
     message: ChatMessageUi,
-    latest: Boolean,
+    showActions: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     enabled: Boolean,
     onAction: () -> Unit,
     onSelectVersion: (String) -> Unit,
     content: @Composable () -> Unit,
 ) {
-    var open by remember(message.id) { mutableStateOf(false) }
-    var anchored by remember(message.id) { mutableStateOf(false) }
-    val showMenu = { anchored = true; open = true }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val copy = stringResource(Res.string.chat_copy_message)
@@ -99,74 +98,71 @@ internal fun MessageActionHost(
     val actionIcon = if (message.isUser) KiraIconKind.EDIT else KiraIconKind.REFRESH
     var copied by remember(message.id) { mutableStateOf(false) }
     val copyText = {
+        onExpandedChange(false)
         clipboard.setText(AnnotatedString(message.text))
         copied = true
     }
     LaunchedEffect(copied) { if (copied) { delay(2500); copied = false } }
+    val modifyMessage = { onExpandedChange(false); onAction() }
+    val selectVersion = { id: String -> onExpandedChange(false); onSelectVersion(id) }
     val index = message.versions.indexOf(message.id)
     val hasVersions = index >= 0 && message.versions.size > 1
     val previous = message.versions.getOrNull(index - 1)
     val next = if (hasVersions) message.versions.getOrNull(index + 1) else null
     val previousLabel = stringResource(Res.string.chat_previous_version)
     val nextLabel = stringResource(Res.string.chat_next_version)
-    val items = buildList {
-        if (message.text.isNotBlank()) add(KiraMenuItem(copy, icon = KiraIconKind.COPY, onClick = copyText))
-        if (enabled && message.canModify) add(KiraMenuItem(action, icon = actionIcon, onClick = onAction))
-        if (enabled && previous != null) add(KiraMenuItem(previousLabel, icon = KiraIconKind.BACK) { onSelectVersion(previous) })
-        if (enabled && next != null) add(KiraMenuItem(nextLabel, icon = KiraIconKind.CHEVRON_RIGHT) { onSelectVersion(next) })
+    val canCopy = message.text.isNotBlank() && message.stateLabel != "streaming"
+    val canModify = enabled && message.canModify
+    val accessibleActions = buildList {
+        if (canCopy) add(CustomAccessibilityAction(copy) { copyText(); true })
+        if (canModify) add(CustomAccessibilityAction(action) { modifyMessage(); true })
+        if (enabled && previous != null) add(CustomAccessibilityAction(previousLabel) { selectVersion(previous); true })
+        if (enabled && next != null) add(CustomAccessibilityAction(nextLabel) { selectVersion(next); true })
     }
+    val actionPosition = remember(message.id) { BringIntoViewRequester() }
     val haptics = LocalHapticFeedback.current
-    val menuLabel = stringResource(Res.string.chat_message_commands)
+    val commandsLabel = stringResource(Res.string.chat_message_commands)
     Column(horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start) {
         Box(
             modifier = Modifier.fillMaxWidth().testTag("chat.message.${message.id}.actions").then(
-                if (items.isEmpty()) Modifier else Modifier
-                    .pointerInput(message.id) {
+                if (accessibleActions.isEmpty()) Modifier else Modifier
+                    .pointerInput(message.id, expanded) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            // Leaving touch slop, starting a scroll or lifting early cancels the menu gesture.
+                            // Leaving touch slop, starting a scroll or lifting early cancels the long press.
                             val held = awaitLongPressOrCancellation(down.id)
                             if (held != null) {
                                 held.consume()
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showMenu()
+                                onExpandedChange(!expanded)
                             }
                         }
                     }
                     .semantics {
-                        onLongClick(label = menuLabel) { showMenu(); true }
-                        customActions = items.map { item -> CustomAccessibilityAction(item.title) { item.onClick(); true } }
+                        onLongClick(label = commandsLabel) { onExpandedChange(!expanded); true }
+                        customActions = accessibleActions
                     },
             ),
         ) {
             content()
-            // UIKit retains its menu presentation on the native anchor after consuming the open request.
-            if (anchored) KiraMenu(expanded = open, onDismiss = { open = false }, items = items)
         }
-        if (copied) {
-            Text(
-                text = stringResource(Res.string.chat_message_copied),
-                style = Kira.typography.caption,
-                color = Kira.colors.onSurfaceVariant,
-                modifier = Modifier.testTag("chat.message.copied").semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
-        if (latest && items.isNotEmpty()) {
+        if (showActions && accessibleActions.isNotEmpty()) {
+            LaunchedEffect(expanded) { if (expanded) actionPosition.bringIntoView() }
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(actionPosition).testTag("chat.message.${message.id}.toolbar"),
                 horizontalArrangement = Arrangement.spacedBy(0.dp, if (message.isUser) Alignment.End else Alignment.Start),
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (message.text.isNotBlank() && message.stateLabel != "streaming") {
+                if (canCopy) {
                     ActionIcon(copy, KiraIconKind.COPY, "chat.message.$kind.copy", copyText)
                 }
-                if (enabled && message.canModify) ActionIcon(action, actionIcon, actionTag, onAction)
+                if (canModify) ActionIcon(action, actionIcon, actionTag, modifyMessage)
                 if (hasVersions) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         KiraCircleIconButton(
                             icon = KiraIconKind.BACK,
                             contentDescriptionText = previousLabel,
-                            onClick = { previous?.let(onSelectVersion) },
+                            onClick = { previous?.let(selectVersion) },
                             enabled = enabled && previous != null,
                             sizeDp = 48,
                             modifier = Modifier.testTag("chat.message.$kind.previous"),
@@ -180,7 +176,7 @@ internal fun MessageActionHost(
                         KiraCircleIconButton(
                             icon = KiraIconKind.CHEVRON_RIGHT,
                             contentDescriptionText = nextLabel,
-                            onClick = { next?.let(onSelectVersion) },
+                            onClick = { next?.let(selectVersion) },
                             enabled = enabled && next != null,
                             sizeDp = 48,
                             modifier = Modifier.testTag("chat.message.$kind.next"),
@@ -188,6 +184,14 @@ internal fun MessageActionHost(
                     }
                 }
             }
+        }
+        if (copied) {
+            Text(
+                text = stringResource(Res.string.chat_message_copied),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+                modifier = Modifier.testTag("chat.message.copied").semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
     }
 }

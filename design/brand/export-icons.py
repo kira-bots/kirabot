@@ -24,11 +24,11 @@ def render(svg):
     return Image.open(BytesIO(cairosvg.svg2png(bytestring=svg))).convert("RGBA")
 
 
-def tile(size, proportion, background, glyph):
+def tile(size, proportion, background, glyph, offset=(0, 0)):
     canvas = Image.new("RGBA", (size, size), background)
     limit = round(size * proportion)
     mark = ImageOps.contain(glyph, (limit, limit), Image.Resampling.LANCZOS)
-    canvas.alpha_composite(mark, ((size - mark.width) // 2, (size - mark.height) // 2))
+    canvas.alpha_composite(mark, ((size - mark.width) // 2 + offset[0], (size - mark.height) // 2 + offset[1]))
     return canvas
 
 
@@ -41,10 +41,10 @@ def rounded(image):
     return image
 
 
-def native_vector(size, extent, color):
+def native_vector(size, extent, color, offset=(0, 0)):
     scale = extent / max(glyph.size)
-    x = size / 2 - (box[0] + box[2]) * scale / 2
-    y = size / 2 - (box[1] + box[3]) * scale / 2
+    x = size / 2 - (box[0] + box[2]) * scale / 2 + offset[0]
+    y = size / 2 - (box[1] + box[3]) * scale / 2 + offset[1]
     return f'''<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="{size}dp" android:height="{size}dp" android:viewportWidth="{size}" android:viewportHeight="{size}">
     <group android:scaleX="{scale:.7f}" android:scaleY="{scale:.7f}" android:translateX="{x:.4f}" android:translateY="{y:.4f}">
@@ -71,26 +71,36 @@ silhouette = " ".join(element(key).get("d") for key in ("body", "star", "monochr
 gray = ImageOps.colorize(ImageOps.grayscale(glyph), "#787878", "#fcfcfc").convert("RGBA")
 gray.putalpha(glyph.getchannel("A"))
 for name, fill, mark in (("default", paper, glyph), ("dark", "#18243a", glyph), ("tinted", "#111111", gray)):
-    tile(1024, .73, fill, mark).convert("RGB").save(IOS / f"Kira-{name}.png", optimize=True)
+    tile(1024, .835, fill, mark).convert("RGB").save(IOS / f"Kira-{name}.png", optimize=True)
 
 for density, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
-    legacy = rounded(tile(size * 4, .74, paper, glyph)).resize((size, size), Image.Resampling.LANCZOS)
+    legacy = rounded(tile(size * 4, .835, paper, glyph)).resize((size, size), Image.Resampling.LANCZOS)
     legacy.save(ANDROID / f"mipmap-{density}/ic_launcher.png", optimize=True)
 
-tile(432, .5, (0, 0, 0, 0), glyph).save(ANDROID / "drawable-xxxhdpi/kira_launcher_foreground.webp", lossless=True, method=6)
+# The silhouette leans toward its star. Centre its enclosing circle just above the tile midpoint.
+# On the 432px export, all antialiased pixels stay inside Android's 132px guaranteed radius.
+adaptive_extent = 222
+adaptive_offset = (1, -1)
+tile(432, adaptive_extent / 432, (0, 0, 0, 0), glyph, adaptive_offset).save(
+    ANDROID / "drawable-xxxhdpi/kira_launcher_foreground.webp", lossless=True, method=6
+)
 (ANDROID / "values/launcher_colors.xml").write_text(
     f'<resources>\n    <color name="kira_launcher_ink">{paper}</color>\n</resources>\n'
 )
-(ANDROID / "drawable/kira_launcher_monochrome.xml").write_text(native_vector(108, 54, "#FFFFFF"))
+(ANDROID / "drawable/kira_launcher_monochrome.xml").write_text(
+    native_vector(108, adaptive_extent / 4, "#FFFFFF", (adaptive_offset[0] / 4, adaptive_offset[1] / 4))
+)
 notification = ROOT / "platform/notifications/src/androidMain/res/drawable/ic_kira_notification.xml"
 notification.write_text(native_vector(24, 21, "#FFFFFFFF"))
 
 avatar = ROOT / "ui/designsystem/src/commonMain/composeResources/drawable/kira_character.png"
 tile(192, .94, (0, 0, 0, 0), glyph).save(avatar, optimize=True)
-desktop = rounded(tile(1024, .73, paper, glyph))
+desktop = rounded(tile(1024, .835, paper, glyph))
 desktop.resize((512, 512), Image.Resampling.LANCZOS).save(
     DESKTOP / "src/main/resources/dev/kira/desktop/kira.png", optimize=True
 )
 desktop.save(DESKTOP / "icons/Kira.ico", sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)],
              bitmap_format="bmp")
-tile(1024, .84, (0, 0, 0, 0), desktop).save(DESKTOP / "icons/Kira.icns")
+# Keep a transparent margin around the macOS icon plate while matching the optical size of the other launchers.
+mac_plate = rounded(tile(1024, .90, paper, glyph))
+tile(1024, .925, (0, 0, 0, 0), mac_plate).save(DESKTOP / "icons/Kira.icns")

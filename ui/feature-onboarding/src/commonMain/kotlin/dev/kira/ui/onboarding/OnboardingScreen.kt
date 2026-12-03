@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +76,7 @@ fun OnboardingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.surface)
+            .safeDrawingPadding()
             .padding(horizontal = KiraSpacing.l)
             .testTag("onboarding.root"),
         contentAlignment = Alignment.Center,
@@ -84,8 +86,6 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            KiraLogoMark(size = 36.dp)
-
             val headline = when (step) {
                 0 -> stringResource(Res.string.onboarding_meet_kira)
                 1 -> stringResource(Res.string.onboarding_private_title)
@@ -101,14 +101,17 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                KiraLogoMark(size = if (step == 0) 76.dp else 56.dp, modifier = Modifier.testTag("onboarding.brand"))
                 Text(
                     text = headline,
+                    modifier = Modifier.fillMaxWidth(),
                     style = Kira.typography.title,
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
                 )
                 Text(
                     text = subline,
+                    modifier = Modifier.fillMaxWidth(),
                     style = Kira.typography.body,
                     color = colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,

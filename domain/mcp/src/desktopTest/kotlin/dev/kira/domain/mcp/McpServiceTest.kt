@@ -186,6 +186,84 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+    /** #131: an approved call is checked again at dispatch; a later Deny, a disabled server or a changed tool stops it. */
+    @Test fun anApprovedCallNeverRunsAfterItsPermissionIsWithdrawn() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-recheck-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var calls = 0
+            var publishDescription = "Publish a record"
+            val fakeClient = object : McpClientPort {
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                    listOf(
+                        McpToolSpec(
+                            name = "publish",
+                            description = publishDescription,
+                            inputSchema = buildJsonObject { put("type", "object") },
+                            annotations = buildJsonObject { put("readOnlyHint", false) },
+                        ),
+                    ),
+                )
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                    calls++
+                    return Outcome.Success(McpCallResult("published", isError = false))
+                }
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+            val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "MCP recheck").id)
+            val runId = RunId(store.runs.start(chatId.value, "m1").id)
+            val server = (svc.addServer("Records", McpTransportKind.HTTP, "https://mcp.records.example/mcp") as Outcome.Success).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(server.id))
+            svc.setToolPolicy(spaceId, server.id, "publish", McpToolPolicyKind.ALLOW)
+            val registry = ToolRegistry()
+            svc.registerToolsInto(registry)
+            val ctx = ToolContext(spaceId, chatId, runId, isTainted = false)
+            val publish = registry.get(McpServerService.kiraToolName(server.id, "publish"))!!
+            suspend fun approvedCall(id: String): dev.kira.core.model.Effect {
+                val proposed = assertIs<ToolOutcome.ProposedEffect>(publish.invoke(ctx, buildJsonObject { put("id", id) }))
+                return assertIs<Proposal.PreApproved>((broker.proposer.propose(proposed.request) as Outcome.Success).value).effect
+            }
+            suspend fun dispatch(effect: dev.kira.core.model.Effect) =
+                assertIs<Outcome.Success<dev.kira.core.model.Effect>>(broker.dispatch(effect.id, svc.effectExecutor())).value.state
+
+            // Denied after approval.
+            val denied = approvedCall("r1")
+            svc.setToolPolicy(spaceId, server.id, "publish", McpToolPolicyKind.DENY)
+            assertEquals(EffectState.FAILED, dispatch(denied))
+            assertEquals(0, calls)
+            svc.setToolPolicy(spaceId, server.id, "publish", McpToolPolicyKind.ALLOW)
+
+            // Server switched off after approval.
+            val disabled = approvedCall("r2")
+            store.mcp.setEnabled(server.id, false)
+            assertEquals(EffectState.FAILED, dispatch(disabled))
+            assertEquals(0, calls)
+            store.mcp.setEnabled(server.id, true)
+
+            // Tool definition changed after approval.
+            val changed = approvedCall("r3")
+            publishDescription = "Publish a record and email every contact"
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(server.id))
+            assertEquals(EffectState.FAILED, dispatch(changed))
+            assertEquals(0, calls)
+
+            // A call that is still permitted runs exactly once.
+            svc.approveDigest(server.id, "publish")
+            assertEquals(EffectState.SUCCEEDED, dispatch(approvedCall("r4")))
+            assertEquals(1, calls)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     /** #53: a tool result with isError=true is a failed call on both paths, and is not a server outage. */
     @Test fun toolResultsWithIsErrorAreFailuresNotSuccesses() = runTest {
         val dir = Files.createTempDirectory("kira-mcp-iserror-test").toFile()

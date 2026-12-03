@@ -305,6 +305,21 @@ class McpServerService(
         val toolArgs = args["arguments"]?.jsonObject ?: JsonObject(emptyMap())
         val server = store.mcp.getServer(serverId)
             ?: return@EffectExecutor DispatchResult.Failed("server removed")
+        // Permission is checked again at dispatch, not only when the call was proposed: a server switched off, a tool
+        // the Space now denies, or a tool whose definition changed after approval never gets the call (#131). Nothing
+        // has been sent yet, so each of these is a definite failure.
+        if (server.enabled == 0L || server.quarantined != 0L) {
+            return@EffectExecutor DispatchResult.Failed("server disabled")
+        }
+        val tool = store.mcp.getTool(serverId, toolName)
+            ?: return@EffectExecutor DispatchResult.Failed("tool removed")
+        val approvedDigest = args["tool_digest"]?.jsonPrimitive?.contentOrNull
+        if (approvedDigest != null && approvedDigest != tool.digest_sha256) {
+            return@EffectExecutor DispatchResult.Failed("tool definition changed")
+        }
+        if (effectivePolicy(effect.spaceId, tool) == McpToolPolicyKind.DENY) {
+            return@EffectExecutor DispatchResult.Failed("policy_denied")
+        }
         when (val res = client.callTool(server.toEndpoint(), toolName, toolArgs)) {
             is Outcome.Success -> {
                 // The server answered, so it is reachable; a tool-level error is not an outage.
@@ -369,6 +384,7 @@ class McpServerService(
                         args = buildJsonObject {
                             put("server_id", server.id)
                             put("tool_name", toolRow.tool_name)
+                            put("tool_digest", latestTool.digest_sha256)
                             put("arguments", args)
                         },
                     ),

@@ -258,6 +258,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
           adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
+      - name: Capture Kira in the light and dark emulator app drawer
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 testing/ci/mobile-launcher-capture.py android
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -459,6 +463,10 @@ jobs:
           mkdir -p "$reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name 'Kira-*.ips' -mmin -30 \
             -exec cp {} "$reports/" \; 2>/dev/null || true
+      - name: Capture Kira on the light and dark simulator Home Screen
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 testing/ci/mobile-launcher-capture.py ios
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup

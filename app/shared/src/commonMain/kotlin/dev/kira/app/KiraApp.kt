@@ -337,6 +337,7 @@ fun KiraApp(
                     ) {
                         val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
                         val expanded = maxWidth >= 720.dp
+                        val viewportHeight = maxHeight
                         val canShowInspector = maxWidth >= (900 + 300 * (fontScale - 1)).dp
                         val isSecondaryFullScreen = route is KiraRoute.Voice || route is KiraRoute.Search || route is KiraRoute.Settings
 
@@ -763,7 +764,7 @@ fun KiraApp(
                                                 color = Kira.colors.onSurface,
                                             )
                                             // In a short landscape conversation, the Space chooser already names this Space.
-                                            if (route !is KiraRoute.Chat || maxHeight >= 480.dp) {
+                                            if (route !is KiraRoute.Chat || viewportHeight >= 480.dp) {
                                                 Text(
                                                     text = localizedSpaceName(ui.chat.activeSpace),
                                                     style = Kira.typography.caption,

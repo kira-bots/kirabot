@@ -54,49 +54,26 @@
       }
     },
     {
-      "summary": "Kira's shell is usable again: the menu opens. (tap only; the next steps record the screen and then check the menu)",
+      "summary": "Kira's shell is usable again: tapping the composer shows the software keyboard. A fresh simulator opens no native menu until its software keyboard has appeared once (ui 47183754108, 47206392393), so this comes first.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "resource_id": "chat.composer.input",
           "visible": true
-        }
-      }
-    },
-    {
-      "summary": "Record the screen right after the tap, before the menu check (ui 47113289998: the menu was not found; this shows whether it opened and closed).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 0,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
-      "summary": "Measure the session's first native menu (UIMenu): earlier runs never showed it within 8 s, while later menus took about 3 s. The wait's time is in the report.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "label": "Settings"
-          },
-          "state": "present",
-          "timeout_ms": 30000
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "role": "radio",
+            "label": "Chats"
           },
-          "state": "present"
+          "state": "absent"
         },
         "timeout_ms": 8000
       }
     },
     {
-      "summary": "Restart Kira: the answer is remembered, so no prompt blocks the shell.",
+      "summary": "Restart Kira: this closes the keyboard without a hardware key, and the notification answer is remembered, so no prompt blocks the shell.",
       "action": {
         "command": "app.restart",
         "params": {

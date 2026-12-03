@@ -74,7 +74,7 @@
       }
     },
     {
-      "summary": "The app menu shows Settings.",
+      "summary": "Measure the session's first native menu: the app menu shows Settings. It is the first UIMenu this simulator presents; in ui 47100780953, 47113289998 and 47139757965 it had not appeared after 8 s (screenshot at once: no menu) while later menus took about 3 s. The report's assertion time records how long it takes.",
       "expect": {
         "element": {
           "selector": {
@@ -82,7 +82,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 60000
       }
     },
     {

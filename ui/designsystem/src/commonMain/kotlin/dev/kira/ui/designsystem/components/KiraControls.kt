@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -360,13 +361,30 @@ data class KiraMenuItem(
     val onClick: () -> Unit,
 )
 
-internal fun KiraMenuItem.nativeItem() = AdaptiveDropDownItem(
-    title = title,
-    iosIcon = icon?.let { UIKitImage.SystemName(it.iosSymbol) },
-    isDestructive = destructive,
-    isDisabled = !enabled,
-    onClick = onClick,
-)
+/** What a native menu entry shows, without its callback: two menus that look the same compare equal. */
+private data class NativeMenuShape(val title: String, val destructive: Boolean, val enabled: Boolean, val icon: KiraIconKind?)
+
+/**
+ * NativeCmpKit replaces a UIKit menu whenever its item list changes, and a replaced menu closes
+ * while it is open. Click lambdas are new on every recomposition, so the native items are
+ * remembered by what they show and call the latest [KiraMenuItem.onClick].
+ */
+@Composable
+internal fun rememberNativeMenuItems(items: List<KiraMenuItem>): List<AdaptiveDropDownItem> {
+    val latest by rememberUpdatedState(items)
+    val shape = items.map { NativeMenuShape(it.title, it.destructive, it.enabled, it.icon) }
+    return remember(shape) {
+        shape.mapIndexed { index, item ->
+            AdaptiveDropDownItem(
+                title = item.title,
+                iosIcon = item.icon?.let { UIKitImage.SystemName(it.iosSymbol) },
+                isDestructive = item.destructive,
+                isDisabled = !item.enabled,
+                onClick = { latest.getOrNull(index)?.onClick?.invoke() },
+            )
+        }
+    }
+}
 
 /** A drop-down menu anchored in a [BoxScope], powered by NativeCmpKit [AdaptiveDropDown]. */
 @Composable
@@ -375,7 +393,7 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        iosItems = items.map { it.nativeItem() },
+        iosItems = rememberNativeMenuItems(items),
         modifier = modifier.kiraWindowSemantics(),
         shape = RoundedCornerShape(KiraRadius.l),
         containerColor = Kira.colors.surfaceElevated,

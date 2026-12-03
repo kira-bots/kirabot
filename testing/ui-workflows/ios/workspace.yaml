@@ -1186,7 +1186,7 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Inbox, which opened Settings (secondary screens return to the route that opened them).",
       "action": {
         "selector": {
           "role": "button",
@@ -1197,7 +1197,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "inbox.root"
           },
           "state": "present"
         },
@@ -1430,7 +1430,7 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Memory, which opened Settings.",
       "action": {
         "selector": {
           "role": "button",
@@ -1441,7 +1441,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "memory.root"
           },
           "state": "present"
         },

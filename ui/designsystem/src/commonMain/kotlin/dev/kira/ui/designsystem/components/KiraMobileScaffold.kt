@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,21 +118,7 @@ fun KiraMobileScaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
-                val leadingItems = if (onBack == null) emptyList() else listOf(
-                    UIKitUIBarButtonItem(image = UIKitImage.SystemName("chevron.backward"), accessibilityLabel = backLabel, onClick = onBack),
-                )
-                val trailingItems = buildList {
-                    add(
-                        UIKitUIBarButtonItem(
-                            image = UIKitImage.SystemName("ellipsis"),
-                            accessibilityLabel = moreLabel,
-                            menuItems = menu.map { it.nativeItem() },
-                        ),
-                    )
-                    if (onSearch != null) {
-                        add(UIKitUIBarButtonItem(image = UIKitImage.SystemName("magnifyingglass"), accessibilityLabel = searchLabel, onClick = onSearch))
-                    }
-                }
+                val (leadingItems, trailingItems) = rememberNativeBarItems(backLabel, onBack, searchLabel, onSearch, moreLabel, menu)
                 AdaptiveTopBar(
                     title = {
                         if (!materialCollapsed) {
@@ -237,4 +224,55 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
             }
         }
     }
+}
+
+/**
+ * NativeCmpKit rebuilds the UIKit bar items whenever the item lists change, and a rebuilt item
+ * closes the menu it has open. Click lambdas are new on every recomposition, so the items are
+ * remembered by what they show and call the latest callbacks.
+ */
+@Composable
+internal fun rememberNativeBarItems(
+    backLabel: String,
+    onBack: (() -> Unit)?,
+    searchLabel: String,
+    onSearch: (() -> Unit)?,
+    moreLabel: String,
+    menu: List<KiraMenuItem>,
+): Pair<List<UIKitUIBarButtonItem>, List<UIKitUIBarButtonItem>> {
+    val latestBack by rememberUpdatedState(onBack)
+    val latestSearch by rememberUpdatedState(onSearch)
+    val hasBack = onBack != null
+    val hasSearch = onSearch != null
+    val menuItems = rememberNativeMenuItems(menu)
+    val leading = remember(hasBack, backLabel) {
+        if (!hasBack) emptyList() else listOf(
+            UIKitUIBarButtonItem(
+                image = UIKitImage.SystemName("chevron.backward"),
+                accessibilityLabel = backLabel,
+                onClick = { latestBack?.invoke() },
+            ),
+        )
+    }
+    val trailing = remember(menuItems, moreLabel, hasSearch, searchLabel) {
+        buildList {
+            add(
+                UIKitUIBarButtonItem(
+                    image = UIKitImage.SystemName("ellipsis"),
+                    accessibilityLabel = moreLabel,
+                    menuItems = menuItems,
+                ),
+            )
+            if (hasSearch) {
+                add(
+                    UIKitUIBarButtonItem(
+                        image = UIKitImage.SystemName("magnifyingglass"),
+                        accessibilityLabel = searchLabel,
+                        onClick = { latestSearch?.invoke() },
+                    ),
+                )
+            }
+        }
+    }
+    return leading to trailing
 }

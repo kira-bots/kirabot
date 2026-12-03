@@ -342,7 +342,8 @@ jobs:
     name: iOS app with real OpenAI and Gemini models (simulator, ui-test-actions)
     if: ${{ inputs.suite == 'ui-live-ios' }}
     runs-on: macos-15
-    timeout-minutes: 60
+    # Build ~15, boot ~4, settle up to 12, session up to 25.
+    timeout-minutes: 75
     steps:
       - name: Require the API key secrets
         env:
@@ -432,6 +433,18 @@ jobs:
         # Evidence only. Live iOS runs slowed from ~7 s to 20-66 s per typed field once a provider was saved
         # (46942319944), while the non-live flows stayed at 5-10 s: this shows whether Kira, AXe or the host is busy.
         run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
+      - name: Let the simulator settle before typing
+        # The simulator's push daemon (apsd) logged ~1,700-3,400 lines a second (47006205642, 47006210068), which kept
+        # diagnosticd at ~70% of a core; this flow sends no push. Typing started at a host load average of 541 and AXe
+        # repeated a key at step 7. Wait for the load to fall (at most 12 minutes) and record what it was.
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" launchctl bootout system/com.apple.apsd 2>&1 || echo "apsd: not stopped"
+          for _ in $(seq 1 72); do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            [ "$load" -lt 120 ] && break
+            sleep 10
+          done
+          echo "Host load average before the session: $(sysctl -n vm.loadavg)"
       - name: Start the observer
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml

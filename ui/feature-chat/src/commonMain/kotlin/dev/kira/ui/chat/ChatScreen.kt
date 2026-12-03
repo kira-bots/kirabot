@@ -163,6 +163,8 @@ data class ChatScreenState(
     /** True while a picked file is being read and stored. */
     val attachmentBusy: Boolean = false,
     val voice: VoiceComposerUi = VoiceComposerUi(),
+    /** Text another app shared into Kira, for the composer to take once so the user can review and send it (#93). */
+    val sharedText: String? = null,
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -246,6 +248,8 @@ fun ChatScreen(
     onEditMessage: (String, String) -> Unit = { _, _ -> },
     onRegenerate: (String) -> Unit = {},
     onSelectVersion: (String) -> Unit = {},
+    /** Called once the composer has taken [ChatScreenState.sharedText]. */
+    onSharedTextUsed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
@@ -256,6 +260,13 @@ fun ChatScreen(
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    // Shared text goes into the composer after anything already typed; nothing is sent until the user sends it.
+    LaunchedEffect(state.sharedText) {
+        val shared = state.sharedText ?: return@LaunchedEffect
+        val text = if (draft.text.isBlank()) shared else draft.text.trimEnd() + "\n" + shared
+        draft = TextFieldValue(text, TextRange(text.length))
+        onSharedTextUsed()
+    }
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 

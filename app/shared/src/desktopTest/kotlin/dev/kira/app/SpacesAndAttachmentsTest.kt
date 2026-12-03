@@ -2,7 +2,10 @@ package dev.kira.app
 
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.platform.sharein.ShareIntakeBridge
+import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ChatIssue
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
 import kotlin.test.Test
@@ -66,5 +69,33 @@ class SpacesAndAttachmentsTest {
         controller.addAttachment(PickedFile("a.txt", "text/plain", "a".encodeToByteArray())).join()
         controller.createSpace("Travel", isolated = false).join()
         assertTrue(controller.ui.value.chat.pendingAttachments.isEmpty())
+    }
+    /** #93: what another app shares reaches the open chat once: files as attachments, text in the composer. */
+    @Test fun sharedFilesAndTextReachTheOpenChatOnce() = runTest {
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore()))
+        val bridge = kira.koin.get<ShareIntakeBridge>()
+        // Shared before the app finished starting, as a share sheet launch does.
+        bridge.submitAll(
+            listOf(
+                SharedPayload.Text("Milk, eggs and bread", subject = "Groceries"),
+                SharedPayload.Binary("text/plain", "list.txt", "milk\neggs".encodeToByteArray()),
+            ),
+        )
+        val controller = KiraAppController(kira.koin, backgroundScope)
+        assertNotNull(controller.start())
+
+        val ui = controller.ui.first { it.chat.pendingAttachments.isNotEmpty() && it.chat.sharedText != null }
+        assertEquals("list.txt", ui.chat.pendingAttachments.single().name)
+        assertEquals("Groceries\nMilk, eggs and bread", ui.chat.sharedText)
+        assertTrue(bridge.pending.value.isEmpty(), "the share is taken, not kept in memory")
+
+        controller.consumeSharedText()
+        assertNull(controller.ui.value.chat.sharedText, "the composer takes the text once")
+
+        // Files that would exceed the queue's limit while nothing takes them are dropped, not kept.
+        val dropped = ShareIntakeBridge().submitAll(
+            List(2) { SharedPayload.Binary("application/pdf", "big$it.pdf", ByteArray((ShareIntakeBridge.MAX_PENDING_BYTES / 2 + 1).toInt())) },
+        )
+        assertEquals(1, dropped)
     }
 }

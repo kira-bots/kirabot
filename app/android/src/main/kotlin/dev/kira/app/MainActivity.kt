@@ -85,7 +85,8 @@ class MainActivity : FragmentActivity() {
                 oauthBrowser = AndroidOAuthBrowser(appCtx),
             ),
         )
-        handleShareIntent(intent, koin.get())
+        // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).
+        if (savedInstanceState == null) handleShareIntent(intent, koin.get())
         deepLinks.value = deepLinkOf(intent)
 
         setContent {
@@ -234,9 +235,11 @@ class MainActivity : FragmentActivity() {
     private fun deepLinkOf(intent: Intent?): String? =
         intent?.getStringExtra(KiraReminderReceiver.EXTRA_DEEP_LINK)?.takeIf { it.startsWith("kira://") }
 
+    /** Reads a share off the main thread (a file can be up to 50 MB) and hands it to the open chat. */
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
-        val payloads = AndroidShareIntake.parseIntent(applicationContext, intent)
-        bridge.submitAll(payloads)
+        if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
+        val context = applicationContext
+        Thread({ bridge.submitAll(AndroidShareIntake.parseIntent(context, intent)) }, "kira-share-in").start()
     }
 
     private fun InputStream.readAtMost(limit: Int): ByteArray {

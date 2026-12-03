@@ -41,6 +41,8 @@ import dev.kira.domain.voice.TranscriptionRouting
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.WavCodec
 import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.platform.sharein.ShareIntakeBridge
+import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
@@ -360,6 +362,11 @@ class KiraAppController(
 
         scope.launch {
             rt.store.changes.collect { refreshAll() }
+        }
+        // What other apps share into Kira reaches the open chat once one is selected: files as attachments, text in the
+        // composer (#93).
+        koin.getOrNull<ShareIntakeBridge>()?.let { bridge ->
+            scope.launch { bridge.pending.collect { if (it.isNotEmpty()) receiveShared(bridge.consumeAll()) } }
         }
         // Streamed text reaches the store only at its durability checkpoints; the chat shows it as it arrives.
         scope.launch {
@@ -772,6 +779,23 @@ class KiraAppController(
                 else -> prev.copy(chat = chat.copy(issue = ChatIssue.ATTACHMENT_UNREADABLE))
             }
         }
+    }
+
+    /** Files shared from another app are stored like picked ones; shared text waits for the composer to take it. */
+    private suspend fun receiveShared(payloads: List<SharedPayload>) {
+        val texts = payloads.filterIsInstance<SharedPayload.Text>()
+            .map { p -> listOfNotNull(p.subject?.takeIf { it !in p.text }, p.text).joinToString("\n") }
+        if (texts.isNotEmpty()) {
+            _ui.update { it.copy(chat = it.chat.copy(sharedText = (listOfNotNull(it.chat.sharedText) + texts).joinToString("\n\n"))) }
+        }
+        payloads.filterIsInstance<SharedPayload.Binary>().forEach { file ->
+            addAttachment(PickedFile(file.fileName, file.mimeType, file.bytes)).join()
+        }
+    }
+
+    /** The composer took the shared text. */
+    fun consumeSharedText() {
+        _ui.update { it.copy(chat = it.chat.copy(sharedText = null)) }
     }
 
     fun removePendingAttachment(id: String) {

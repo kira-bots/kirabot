@@ -17,12 +17,29 @@ class ShareIntakeBridge {
     val pending: StateFlow<List<SharedPayload>> = _pending.asStateFlow()
 
     fun submit(payload: SharedPayload) {
-        _pending.update { it + payload }
+        submitAll(listOf(payload))
     }
 
-    fun submitAll(payloads: List<SharedPayload>) {
-        if (payloads.isEmpty()) return
-        _pending.update { it + payloads }
+    /**
+     * Queues [payloads] until the app takes them. Files beyond [MAX_PENDING_BYTES] in total are dropped, so repeated
+     * large shares while nothing takes them cannot fill the heap (#93). Returns how many were dropped.
+     */
+    fun submitAll(payloads: List<SharedPayload>): Int {
+        if (payloads.isEmpty()) return 0
+        var dropped = 0
+        _pending.update { current ->
+            var bytes = current.sumOf { (it as? SharedPayload.Binary)?.bytes?.size?.toLong() ?: 0L }
+            val accepted = payloads.filter { p ->
+                val size = (p as? SharedPayload.Binary)?.bytes?.size?.toLong() ?: 0L
+                (bytes + size <= MAX_PENDING_BYTES).also { ok -> if (ok) bytes += size else dropped++ }
+            }
+            current + accepted
+        }
+        return dropped
+    }
+
+    companion object {
+        const val MAX_PENDING_BYTES: Long = 64L * 1024 * 1024
     }
 
     fun consumeAll(): List<SharedPayload> {

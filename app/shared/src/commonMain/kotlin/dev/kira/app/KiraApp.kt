@@ -303,6 +303,7 @@ fun KiraApp(
                                             attach
                                         },
                                         onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        onSharedTextUsed = { controller?.consumeSharedText() },
                                         voiceActions = voiceActions,
                                         onCreateSpace = controller?.let { c ->
                                             val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }

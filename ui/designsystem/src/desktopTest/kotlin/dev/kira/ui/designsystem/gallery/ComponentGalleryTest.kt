@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -68,11 +69,11 @@ class ComponentGalleryTest {
         onNodeWithTag("gallery.switch.toggle").assertIsOff().performScrollTo().performClick().assertIsOn()
         onNodeWithTag("gallery.switch.state").assertTextEquals("Switch: on")
 
-        onNodeWithTag("gallery.rtl").performScrollTo().performClick()
+        onNodeWithTag("gallery.rtl").assertIsDisplayed().performClick() // pinned above the list, never scrolled away
         onNodeWithTag("gallery.layout.state").assertTextEquals("Layout: rtl")
 
         onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: light")
-        onNodeWithTag("gallery.dark").performScrollTo().performClick()
+        onNodeWithTag("gallery.dark").assertIsDisplayed().performClick()
         onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: dark")
     }
 

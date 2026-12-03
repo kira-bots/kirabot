@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -24,13 +25,27 @@
       }
     },
     {
-      "summary": "Open the app menu: it offers Light mode, so the app is dark.",
+      "summary": "Open the app menu: it offers Light mode, so the app is dark. (tap only; the next steps record the screen and then check the menu)",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
-      },
+      }
+    },
+    {
+      "summary": "Record the screen right after the tap, before the menu check (ui 47113289998: the menu was not found; this shows whether it opened and closed).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 0,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "The app menu shows Light mode.",
       "expect": {
         "element": {
           "selector": {
@@ -80,7 +95,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -92,7 +108,8 @@
       "summary": "Open the app menu: it offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -145,7 +162,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -157,7 +175,8 @@
       "summary": "Open the app menu: it offers Light mode, so the dark theme survived the restart too.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -192,7 +211,8 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },

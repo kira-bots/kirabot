@@ -9,8 +9,21 @@
 #   call, prompt-cache hits, background calls and cost, against the R1 token targets.
 # - routing-eval: the model half of the routing eval (AT-ORCH-01/02): about 250 labeled turns through the app
 #   (default gpt-4o-mini), recording the tools called and the model calls per turn.
-# - routing-heldout: the same model half on the 74 held-out turns (routing-heldout.tsv), reported by slice. The
-#   router was never tuned on them.
+# - routing-heldout: the same model half on the 74 held-out turns (routing-heldout.tsv), reported by slice. Their
+#   category results were read on 2026-12-02, so they are reported as seen.
+# - routing-dev2: development slice 2 (routing-dev2.tsv, 44 turns) for tuning the planner's memory decision.
+# - routing-heldout2: the second held-out set (routing-heldout2.tsv, 70 turns), run once after that tuning.
+# - planner-bench / planner-heldout: T1 planner candidates (OpenAI and Gemini Fast-route models) on the planner
+#   development or held-out set: latency against the 600 ms budget, valid plans, tokens, cost and planning quality.
+#   The model input takes a comma-separated candidate list (provider:model[#variant]). Needs OPENAI_API_KEY and
+#   GEMINI_API_KEY.
+# - ui-live-android / ui-live-ios: Kira's real app on an emulator or simulator, driven through its UI by
+#   ui-test-actions (testing/ui-workflows/<target>/live.yaml) against real OpenAI and Gemini models: providers set up
+#   in the form, a model picked per chat, streaming, Stop and Regenerate, a restart, automatic memory with a health
+#   fact held for confirmation, recall in a new chat and an isolated space. The app's OpenAI-compatible provider
+#   points at a loopback relay (testing/ci/live-relay.py) that adds the key, so no key is typed into the app or
+#   captured in the uploaded screenshots. The relay log is then checked for the model that answered each prompt.
+#   Needs OPENAI_API_KEY and GEMINI_API_KEY.
 # - memory-eval: automatic memory extraction quality (AT-AMEM-01/03/04/06) on a labeled English, Arabic and
 #   Egyptian Arabic set through the app (default gpt-4o-mini): precision, recall, unconfirmed and sensitive facts,
 #   updates, retrieval and space isolation.
@@ -32,7 +45,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, memory-eval, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -49,6 +62,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
+  UI_HARNESS_REF: 218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # ui-test-actions v4.5.6
 
 jobs:
   smoke:
@@ -131,7 +145,7 @@ jobs:
 
   routing:
     name: Routing eval (${{ inputs.suite }}) on a live model (${{ inputs.model || 'gpt-4o-mini' }})
-    if: ${{ inputs.suite == 'routing-eval' || inputs.suite == 'routing-heldout' }}
+    if: ${{ contains(fromJSON('["routing-eval","routing-heldout","routing-dev2","routing-heldout2"]'), inputs.suite) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -157,7 +171,7 @@ jobs:
         env:
           KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
           KIRA_LIVE_ROUTING: "1"
-          KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || 'development' }}
+          KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || inputs.suite == 'routing-heldout2' && 'heldout2' || inputs.suite == 'routing-dev2' && 'dev2' || 'development' }}
           KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-routing-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveRoutingEvalTest' --rerun --no-build-cache
@@ -169,6 +183,329 @@ jobs:
           # Turn texts, tool names, call counts and cost only; never the key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
+
+  planner:
+    name: T1 planner models (${{ inputs.suite }})
+    if: ${{ inputs.suite == 'planner-bench' || inputs.suite == 'planner-heldout' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - name: Require the API key secrets
+        env:
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ]; then
+            echo "::error::The planner bench needs both OPENAI_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run each candidate on the labeled planner turns
+        env:
+          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_PLANNER: "1"
+          KIRA_LIVE_PLANNER_SET: ${{ inputs.suite == 'planner-heldout' && 'heldout' || 'development' }}
+          KIRA_LIVE_PLANNER_MODELS: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-planner-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LivePlannerBenchTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-planner-report.md
+        run: |
+          # Model ids, timings, token counts, cost and turn ids only; never a key.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  ui-live-android:
+    name: Android app with real OpenAI and Gemini models (emulator, ui-test-actions)
+    if: ${{ inputs.suite == 'ui-live-android' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Require the API key secrets
+        env:
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ]; then
+            echo "::error::The live UI suite needs both OPENAI_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build the uiTest APK
+        run: |
+          ./gradlew :app:android:assembleUiTest
+          apk=$(find app/android/build/outputs/apk/uiTest -name '*.apk' | head -1)
+          test -n "$apk"
+          echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
+      - name: Boot the emulator
+        timeout-minutes: 12
+        run: testing/ci/android-emulator.sh 36 5554
+      - name: Configure a compact display and software keyboard
+        run: |
+          adb -s emulator-5554 shell wm size 864x1920
+          adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+          adb -s emulator-5554 shell svc power stayon true
+          adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647
+      - name: Start the key-injecting relay to OpenAI and Gemini
+        # Only this step's process gets the keys; the app, the session and the evidence never do.
+        env:
+          KIRA_RELAY_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_RELAY_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          KIRA_RELAY_LOG="$RUNNER_TEMP/kira-relay.jsonl" nohup python3 testing/ci/live-relay.py > "$RUNNER_TEMP/kira-relay.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused -o /dev/null http://127.0.0.1:8767/health
+          adb -s emulator-5554 reverse tcp:8767 tcp:8767
+      - name: Prepare the session bearer
+        id: session
+        run: testing/ci/ui-session.sh prepare
+      - name: Start the observer
+        id: android_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/live.yaml
+      - name: ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        with:
+          target: android
+          device: emulator-5554
+          transport: local
+          android-a11y-daemon: "1"
+          token-sha256: ${{ steps.session.outputs.digest }}
+          duration-minutes: "25"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          launch: |
+            adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
+          ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
+      - name: Check the observer result
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        run: testing/ci/ui-session.sh verify
+      - name: Check which real model answered each prompt
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        run: |
+          python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
+            "--stopped=Write a 1,200-word story about a lighthouse keeper" \
+            "openai:gpt-4o-mini:1:What is 17 times 3" \
+            "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
+            "gemini:gemini-3.5-flash-lite:1:ما عاصمة مصر" \
+            "openai:gpt-4o-mini:2:Write a 1,200-word story about a lighthouse keeper"
+      - name: Capture Android crash diagnostics
+        if: ${{ failure() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
+          adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
+      - name: Remove the bearer
+        if: always()
+        run: testing/ci/ui-session.sh cleanup
+      - name: Upload evidence
+        if: always() # a job timeout cancels the run, and the evidence is needed most then
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-live-android
+          path: |
+            ${{ runner.temp }}/kira-ui/evidence/
+            ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-relay.jsonl
+            ${{ runner.temp }}/kira-relay.log
+          retention-days: 14
+
+  ui-live-ios:
+    name: iOS app with real OpenAI and Gemini models (simulator, ui-test-actions)
+    if: ${{ inputs.suite == 'ui-live-ios' }}
+    runs-on: macos-15
+    # Build ~15, boot ~4, settle up to 12, session up to 25.
+    timeout-minutes: 75
+    steps:
+      - name: Require the API key secrets
+        env:
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ]; then
+            echo "::error::The live UI suite needs both OPENAI_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+      - name: Select Xcode
+        run: testing/ci/select-xcode.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Restore the sqlite3mc source archive (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/kira-sqlite3mc
+          key: sqlite3mc-src-2.7.1-3.54.1
+      - name: Generate the Xcode project
+        run: testing/ci/xcodegen.sh
+      - name: Build the simulator app (UITest configuration)
+        run: |
+          xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/testing/ci/ios-uitest.entitlements" build \
+            > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
+          codesign --verify --strict --deep "$app"
+          echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
+      - name: Boot an iPhone simulator
+        run: |
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          udid=$(python3 - "$RUNNER_TEMP/simulators.json" <<'PY'
+          import json, sys
+          runtimes = json.load(open(sys.argv[1]))["devices"]
+          print(next(d["udid"] for key in reversed(sorted(runtimes)) if ".iOS-" in key
+                     for d in runtimes[key] if d["name"].startswith("iPhone") and d["isAvailable"]))
+          PY
+          )
+          xcrun simctl bootstatus "$udid" -b
+          testing/ci/quiet-simulator.sh "$udid"
+          xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+          xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
+          open -a Simulator --args -CurrentDeviceUDID "$udid"
+          echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
+      - name: Install the pinned AXe driver
+        run: |
+          work="$RUNNER_TEMP/axe"
+          mkdir -p "$work/bin"
+          asset=AXe-macOS-v2.1.1-universal.tar.gz
+          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$work/$asset"
+          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$work/$asset" | shasum -a 256 -c -
+          tar -xzf "$work/$asset" -C "$work/bin"
+          axe=$(find "$work/bin" -name axe -type f -print -quit)
+          test -x "$axe"
+          echo "UI_AXE=$axe" >> "$GITHUB_ENV"
+      - name: Start the key-injecting relay to OpenAI and Gemini
+        # Only this step's process gets the keys; the app, the session and the evidence never do.
+        env:
+          KIRA_RELAY_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_RELAY_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          KIRA_RELAY_LOG="$RUNNER_TEMP/kira-relay.jsonl" nohup python3 testing/ci/live-relay.py > "$RUNNER_TEMP/kira-relay.log" 2>&1 < /dev/null &
+          curl -fsS --retry 5 --retry-connrefused -o /dev/null http://127.0.0.1:8767/health
+      - name: Prepare the session bearer
+        id: session
+        run: testing/ci/ui-session.sh prepare
+      - name: Sample CPU use while the flow runs
+        # Evidence only. Live iOS runs slowed from ~7 s to 20-66 s per typed field once a provider was saved
+        # (46942319944), while the non-live flows stayed at 5-10 s: this shows whether Kira, AXe or the host is busy.
+        run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
+      - name: Let the simulator settle before typing
+        # The simulator's push daemon (apsd) logged ~1,700-3,400 lines a second (47006205642, 47006210068), which kept
+        # diagnosticd at ~70% of a core; this flow sends no push. Typing started at a host load average of 541 and AXe
+        # repeated a key at step 7. Wait for the load to fall (at most 12 minutes) and record what it was.
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" launchctl bootout system/com.apple.apsd 2>&1 || echo "apsd: not stopped"
+          for _ in $(seq 1 72); do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            [ "$load" -lt 120 ] && break
+            sleep 10
+          done
+          echo "Host load average before the session: $(sysctl -n vm.loadavg)"
+      - name: Start the observer
+        id: ios_observer
+        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml
+      - name: ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        with:
+          target: ios
+          device: ${{ env.UI_DEVICE }}
+          ios-axe-path: ${{ env.UI_AXE }}
+          transport: local
+          token-sha256: ${{ steps.session.outputs.digest }}
+          duration-minutes: "25"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
+          # No seeded workspace: the workflow starts from an empty store, so every memory it checks is one it made.
+          launch: |
+            xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
+            nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
+              > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
+            sleep 3
+            open -a Simulator || true
+          ready: >-
+            xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest' &&
+            "$UI_AXE" describe-ui --udid "$UI_DEVICE" | python3 -c 'import json, sys; assert json.load(sys.stdin)[0]["children"]'
+      - name: Check the observer result
+        if: ${{ !cancelled() }}
+        run: testing/ci/ui-session.sh verify
+      - name: Count simulator log lines per process
+        # Evidence only: counts, never message text. Shows who keeps the simulator's diagnosticd busy.
+        if: ${{ !cancelled() && env.UI_DEVICE != '' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
+            | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
+      - name: Check which real model answered each prompt
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        run: |
+          python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
+            "--stopped=Write a 1,200-word story about a lighthouse keeper" \
+            "openai:gpt-4o-mini:1:What is 17 times 3" \
+            "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
+            "openai:gpt-4o-mini:2:Write a 1,200-word story about a lighthouse keeper"
+      - name: Remove the bearer
+        if: always()
+        run: testing/ci/ui-session.sh cleanup
+      - name: Upload evidence
+        if: always() # a job timeout cancels the run, and the evidence is needed most then
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-live-ios
+          path: |
+            ${{ runner.temp }}/kira-ui/evidence/
+            ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-ios-console.log
+            ${{ runner.temp }}/kira-cpu.log
+            ${{ runner.temp }}/kira-log-volume.txt
+            ${{ runner.temp }}/kira-relay.jsonl
+            ${{ runner.temp }}/kira-relay.log
+          retention-days: 14
 
   memory-eval:
     name: Memory extraction eval on a live model (${{ inputs.model || 'gpt-4o-mini' }})

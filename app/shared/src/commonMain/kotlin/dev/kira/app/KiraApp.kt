@@ -42,7 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.kira.app.di.currentKiraKoinOrNull
+import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ModelPickerActions
@@ -106,6 +106,7 @@ import dev.kira.ui.mcp.McpServersScreen
 import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
 import dev.kira.ui.search.SearchScreen
+import dev.kira.ui.settings.StoreRecoverySheet
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
@@ -126,7 +127,7 @@ import org.jetbrains.compose.resources.stringResource
  */
 @Composable
 fun KiraApp(
-    controller: KiraAppController? = remember { currentKiraKoinOrNull()?.let(::KiraAppController) },
+    controller: KiraAppController? = remember { processKiraControllerOrNull() },
     /** `kira://` links from the host (a tapped reminder notification); each new value opens its destination. */
     deepLinks: StateFlow<String?>? = null,
     showGallery: Boolean = false,
@@ -234,6 +235,17 @@ fun KiraApp(
                     onDismiss = { controller?.dismissMachinePairing() },
                 )
             }
+            val storeRecovery = ui.storeRecovery
+            if (storeRecovery != null) {
+                StoreRecoverySheet(
+                    status = storeRecovery.status,
+                    backupAvailable = storeRecovery.backupAvailable,
+                    busy = storeRecovery.busy,
+                    onRestore = { passphrase -> controller?.recoverFromBackup(passphrase) },
+                    onDismiss = { controller?.dismissStoreRecovery() },
+                    onRestoreFromFile = openBackupFile?.let { open -> { passphrase -> controller?.recoverFromBackup(passphrase, open) } },
+                )
+            }
             val mcpConnect = ui.mcpConnect
             if (mcpConnect != null && !ui.locked) {
                 val donePage = stringResource(Res.string.mcp_add_done_page)
@@ -288,6 +300,7 @@ fun KiraApp(
                                             if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn()
                                         },
                                         onOpenVoice = { route = KiraRoute.Voice },
+                                        onRecoverStore = controller?.let { c -> { c.openStoreRecovery() } },
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenSearch = { route = KiraRoute.Search() },
                                         onAttach = pickFile?.takeIf { controller != null }?.let { pick ->
@@ -303,6 +316,7 @@ fun KiraApp(
                                             attach
                                         },
                                         onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        onSharedTextUsed = { controller?.consumeSharedText() },
                                         voiceActions = voiceActions,
                                         onCreateSpace = controller?.let { c ->
                                             val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }
@@ -489,7 +503,7 @@ fun KiraApp(
                                         placeholder = strings.tabSearch,
                                         leadingIcon = KiraIconKind.SEARCH,
                                         singleLine = true,
-                                        modifier = Modifier.testTag("nav.search"),
+                                        inputModifier = Modifier.testTag("nav.search"),
                                     )
 
                                     if (ui.chat.spaceNames.size > 1) {

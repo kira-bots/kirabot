@@ -170,6 +170,7 @@ class Orchestrator(
                 val opaqueReasoning = mutableListOf<InferencePart.OpaqueReasoning>()
                 val pendingCalls = linkedMapOf<String, MutableToolCall>()
                 var stepFailed: KiraError? = null
+                var stepStop: StopReason? = null
 
                 port.stream(request).failWhenIdle(limits.streamIdleMillis).collect { event ->
                     when (event) {
@@ -195,7 +196,10 @@ class Orchestrator(
                             pendingCalls[event.callId]?.args?.append(event.argsDelta)
                             emit(event)
                         }
-                        is InferenceEvent.ToolCallEnd -> emit(event)
+                        is InferenceEvent.ToolCallEnd -> {
+                            event.thoughtSignature?.let { sig -> pendingCalls[event.callId]?.thoughtSignature = sig }
+                            emit(event)
+                        }
                         is InferenceEvent.Usage -> {
                             totalUsage = TokenUsage(
                                 inputTokens = totalUsage.inputTokens + event.usage.inputTokens,
@@ -206,7 +210,10 @@ class Orchestrator(
                                 audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
                             )
                         }
-                        is InferenceEvent.Completed -> finalStop = event.stopReason
+                        is InferenceEvent.Completed -> {
+                            finalStop = event.stopReason
+                            stepStop = event.stopReason
+                        }
                         is InferenceEvent.Failed -> stepFailed = event.error
                     }
                 }
@@ -218,6 +225,13 @@ class Orchestrator(
                 }
 
                 if (pendingCalls.isEmpty()) {
+                    break
+                }
+
+                // A step the provider cut off (output limit) or blocked (content filter) never finished its tool calls,
+                // so none of them may run, and no further step is started: the reply keeps its text and stop reason (#116).
+                if (stepStop == StopReason.MAX_TOKENS || stepStop == StopReason.CONTENT_FILTER) {
+                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: the model was cut off before it finished a tool request]"))
                     break
                 }
 
@@ -520,7 +534,7 @@ class Orchestrator(
         val callId: String,
         val name: String,
         val args: StringBuilder = StringBuilder(),
-        val thoughtSignature: String? = null,
+        var thoughtSignature: String? = null,
     )
 
     companion object {

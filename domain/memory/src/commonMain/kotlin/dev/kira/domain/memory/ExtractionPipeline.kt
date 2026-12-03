@@ -363,7 +363,15 @@ class MemoryExtractionProcessor(
 
             val existing = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), c.predicate.trim(), canonSubject, canonPred)
 
+            // The model's own memory_save copy of the statement may already be waiting (live Android run 46803336826:
+            // "allergic to penicillin" waited once from the tool; extraction would have queued it a second time).
+            val waiting = if (needsConfirmation) findWaitingCopy(spaceId, canonSubject, c.value, display) else null
+
             when {
+                needsConfirmation && waiting != null &&
+                    (waiting.sensitivity == MemorySensitivity.SENSITIVE.wire || sensitivity == MemorySensitivity.NORMAL) -> {
+                    results += ExtractionOutcome.Applied(ExtractionOp.ASK, waiting.toDomain())
+                }
                 needsConfirmation -> {
                     val pending = store.memories.create(
                         spaceId = spaceId.value,
@@ -382,7 +390,13 @@ class MemoryExtractionProcessor(
                         quoteText = c.quote,
                         extractedByRoute = extractedByRoute,
                         reason = if (uncertain) "uncertain_statement" else c.reason,
+                        // A different value for a fact Kira already holds replaces it once confirmed (#96).
+                        replacesId = existing?.takeIf {
+                            ArabicNormalizer.normalizeText(it.value_text) != ArabicNormalizer.normalizeText(c.value)
+                        }?.id,
                     ).toDomain()
+                    // A waiting copy that is not marked sensitive gives way to this one, so the flag is never lost.
+                    waiting?.let { store.memories.retirePending(it.id, pending.id, reason = "settled_by_newer_memory") }
                     results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                 }
                 op == ExtractionOp.SUPERSEDE && existing != null -> {
@@ -428,6 +442,7 @@ class MemoryExtractionProcessor(
                             quoteText = c.quote,
                             extractedByRoute = extractedByRoute,
                             reason = "conflict_with_high_confidence_memory",
+                            replacesId = existing.id,
                         ).toDomain()
                         results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                     } else {
@@ -489,6 +504,21 @@ class MemoryExtractionProcessor(
             .forEach { store.memories.retirePending(it.id, kept.id, reason = "settled_by_newer_memory") }
     }
 
+    /** A pending memory of this space that already says the same thing: same subject and value, or same sentence. */
+    private fun findWaitingCopy(spaceId: SpaceId, canonSubject: String, value: String, display: String): Memory_item? {
+        fun subjectOf(s: String) = PredicateCanonicalizer.canonicalSubject(s.lowercase())
+        val subject = subjectOf(canonSubject)
+        val comparableValue = comparableMemoryText(value)
+        val comparableDisplay = comparableMemoryText(display)
+        return store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.PENDING_CONFIRMATION.wire)
+            .firstOrNull { row ->
+                row.origin == MemoryOrigin.AUTO.wire && (
+                    (comparableDisplay.isNotEmpty() && comparableMemoryText(row.display_text) == comparableDisplay) ||
+                        (comparableValue.isNotEmpty() && subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) == comparableValue)
+                    )
+            }
+    }
+
     private fun findMatchingActive(
         spaceId: SpaceId,
         targetMemoryId: String?,
@@ -496,14 +526,19 @@ class MemoryExtractionProcessor(
         rawPredicate: String,
         canonSubject: String,
         canonPredicate: String,
-    ) = targetMemoryId?.let { store.memories.get(it) }
-        ?: store.memories.findActive(spaceId.value, rawSubject, rawPredicate).firstOrNull()
-        ?: store.memories.findActive(spaceId.value, canonSubject, rawPredicate).firstOrNull()
-        ?: store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
-            .firstOrNull { row ->
+    ): Memory_item? {
+        // Only memories this Space can see may be updated or replaced. In an isolated Space that excludes personal
+        // memories: a match found outside it, or a target id the model named, must never be changed from here (#94).
+        val visible = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+        val newestFirst = visible.sortedByDescending { it.updated_at }
+        return targetMemoryId?.let { id -> visible.firstOrNull { it.id == id } }
+            ?: newestFirst.firstOrNull { it.subject == rawSubject && it.predicate == rawPredicate }
+            ?: newestFirst.firstOrNull { it.subject == canonSubject && it.predicate == rawPredicate }
+            ?: visible.firstOrNull { row ->
                 PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject &&
                     PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate
             }
+    }
 
     private fun meaningfulTokens(text: String): List<String> {
         val norm = ArabicNormalizer.normalizeText(text)
@@ -589,6 +624,9 @@ class AutomaticMemoryExtractor(
             appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
             appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
             appendLine("4. displayText is one short, self-contained sentence in the user's language that states the fact with its key details (who, what, where, when), e.g. \"Planning a four-day trip to Lisbon in March with their partner\".")
+            // Same (subject, predicate) with a new value is treated as a contradiction and held for confirmation, so a
+            // fact that only adds to an existing one must not reuse its predicate (memory eval 46876784713, eg-k01).
+            appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }

@@ -51,32 +51,36 @@ class PostTurnMemoryExtraction(
     var lastSkipped: String? = null
         private set
 
-    /** Starts or restarts [chatId]'s window. */
-    fun schedule(spaceId: SpaceId, chatId: ChatId) {
+    /**
+     * Starts or restarts [chatId]'s window. The Space is read when the window runs, not here: the chat can be moved
+     * to another Space meanwhile, and its messages are then read under that Space's memory policy (#129).
+     */
+    fun schedule(chatId: ChatId) {
         scope.launch {
             lock.withLock {
                 windows.remove(chatId.value)?.cancel()
                 windows[chatId.value] = scope.launch {
                     delay(debounceMillis)
-                    extractWithRetry(spaceId, chatId)
+                    extractWithRetry(chatId)
                 }
             }
         }
     }
 
-    private suspend fun extractWithRetry(spaceId: SpaceId, chatId: ChatId) {
-        if (extractOnce(spaceId, chatId)) return
+    private suspend fun extractWithRetry(chatId: ChatId) {
+        if (extractOnce(chatId)) return
         delay(retryMillis)
-        if (!extractOnce(spaceId, chatId)) {
+        if (!extractOnce(chatId)) {
             lastSkipped = chatId.value
             skipTo(chatId, lastUserMessage(chatId))
         }
     }
 
     /** One extraction call. False only when the model call failed and may be retried. */
-    internal suspend fun extractOnce(spaceId: SpaceId, chatId: ChatId): Boolean {
+    internal suspend fun extractOnce(chatId: ChatId): Boolean {
         val store = runtime.store
         val chat = store.chats.get(chatId.value) ?: return true
+        val spaceId = SpaceId(chat.space_id)
         val turns = unreadUserTurns(chatId)
         if (turns.isEmpty()) return true
         // Without a usable route the position stays put, so these messages are read once one is configured.

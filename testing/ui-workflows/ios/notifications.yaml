@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Wait, without restarting, for the notification prompt Kira shows at the session's launch: the sample workspace holds reminders. ui 46904627487 restarted Kira while the prompt showed, and iOS did not show it again.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Would Like to Send You Notifications"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Would Like to Send You Notifications"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the system notification prompt over Kira.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 1500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Allow notifications in the system prompt. This fails if no prompt is shown.",
+      "action": {
+        "command": "alert.accept",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Kira's shell is usable again: the menu opens.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart Kira: the answer is remembered, so no prompt blocks the shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The menu opens straight away after the restart.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart Kira so the next workflow starts with no menu open.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

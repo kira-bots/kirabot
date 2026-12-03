@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The Face ID match released the store key and the existing store opened.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The lock screen is gone.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "kira.lockscreen"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the app lock switch into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.applock"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "The lock is still on after the restart: the backup warning shows.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.applock.warning"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Turn app lock off.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.applock"
+        }
+      }
+    },
+    {
+      "summary": "Capture any Face ID prompt; the next flow's prepare hook answers it with a match.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 1500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

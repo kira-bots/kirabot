@@ -3,7 +3,11 @@
 
 With KIRA_FIXTURE_LOG set, every chat request is appended there as one JSON line (model, planner or answer, and
 the last user message), so a workflow can check which model answered and that a prompt was sent exactly once.
-Prompts named in fixture_faults.py get a provider fault on their first attempt (recovery workflows)."""
+Prompts named in fixture_faults.py get a provider fault on their first attempt (recovery workflows).
+
+KIRA_FIXTURE_STREAM_TAIL_SECONDS (default 5) is how long the reply keeps streaming after its second paragraph. The iOS
+job sets it longer: on a loaded simulator host, reading the first chunk alone took about 9 s of a 7 s stream (ui run
+47016068713), so Stop had gone before the check that it is offered while the reply streams."""
 
 import json
 import os
@@ -60,7 +64,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.write_chunk("## Release notes\n\nThe response is arriving in chunks. ")
             time.sleep(2)
             self.write_chunk("This paragraph came from the local provider.\n\n")
-            time.sleep(5)
+            time.sleep(STREAM_TAIL_SECONDS)
             self.write_chunk("Streaming complete.\n\n```kotlin\nval releaseReady = true\n```")
         self.write_chunk("", finish_reason="stop")
         self.wfile.write(b"data: [DONE]\n\n")
@@ -73,6 +77,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
 
 LOG_LOCK = threading.Lock()
+STREAM_TAIL_SECONDS = float(os.environ.get("KIRA_FIXTURE_STREAM_TAIL_SECONDS", "5"))
 
 
 def log_request(request, fault=None, attempt=0, extra=None):

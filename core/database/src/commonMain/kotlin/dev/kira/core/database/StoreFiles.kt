@@ -11,6 +11,12 @@ internal expect object StoreFiles {
 
     /** File names (not paths) in [directory]; empty when it does not exist. */
     fun list(directory: String): List<String>
+
+    /** Writes [text] to [path] atomically: a reader sees the old file or the whole new one, never part of it. */
+    fun writeText(path: String, text: String)
+
+    /** The text in [path], or null when it does not exist. */
+    fun readText(path: String): String?
 }
 
 /**
@@ -33,14 +39,46 @@ internal class SnapshotManager(private val storePath: String) {
         return label
     }
 
+    /**
+     * Names the snapshot a restore is about to put back. It is written before the live store is touched, so a
+     * process that dies mid-restore leaves a record that the next start uses to finish it (#98).
+     */
+    private val pendingRestore = "$storePath.restore-pending"
+
     /** Replaces the store (which must be closed) with snapshot [label]. */
     fun restore(label: String) {
-        val source = "$directory$separator$prefix$label"
-        check(StoreFiles.exists(source)) { "snapshot $label is missing" }
+        beginRestore(label)
+        completeRestore(label)
+    }
+
+    /** Records that the store is about to be replaced with snapshot [label]. */
+    internal fun beginRestore(label: String) {
+        check(StoreFiles.exists(snapshotPath(label))) { "snapshot $label is missing" }
+        StoreFiles.writeText(pendingRestore, label)
+    }
+
+    /**
+     * Finishes a restore an earlier process began but did not complete, before anything opens the store. Without
+     * it, a store deleted mid-restore would be opened as a new, empty one and the snapshot then deleted (#98).
+     * Returns the snapshot's label, or null when no restore was pending.
+     */
+    fun finishInterruptedRestore(): String? {
+        val label = StoreFiles.readText(pendingRestore)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        completeRestore(label)
+        return label
+    }
+
+    private fun completeRestore(label: String) {
+        val source = snapshotPath(label)
+        // Never continue without the snapshot: opening would create an empty store in place of the user's data.
+        check(StoreFiles.exists(source)) { "an interrupted restore's snapshot $label is missing" }
         listOf("", "-wal", "-shm", "-journal").forEach { StoreFiles.delete(storePath + it) }
         StoreFiles.copy(source, storePath)
         if (StoreFiles.exists("$source-wal")) StoreFiles.copy("$source-wal", "$storePath-wal")
+        StoreFiles.delete(pendingRestore)
     }
+
+    private fun snapshotPath(label: String) = "$directory$separator$prefix$label"
 
     fun labels(): List<String> = StoreFiles.list(directory)
         .filter { it.startsWith(prefix) && !it.endsWith("-wal") }

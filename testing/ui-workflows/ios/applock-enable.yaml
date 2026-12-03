@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The observer enrolled Face ID on the simulator before this flow. The app lock runs as a chain of flows: iOS shows its Face ID prompt over Kira, and the observer answers it with a simulated Face ID match (notifyutil) in the next flow's prepare hook. Start from a fresh app shell with app lock off.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the app lock switch into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.applock"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "With Face ID enrolled the switch is offered; no backup warning while the lock is off.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.applock.warning"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Turn app lock on.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.applock"
+        }
+      }
+    },
+    {
+      "summary": "Let the Face ID prompt come up. The simulator shows it at once, with no separate 'allow Face ID' alert first (ui 46813955260); the next flow's prepare hook answers it with a match.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 1500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Capture the Face ID prompt; the next flow's prepare hook answers it with a match.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 1500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

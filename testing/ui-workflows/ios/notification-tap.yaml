@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Tap the pushed reminder banner by position: it belongs to SpringBoard, so Kira's AXe tree never lists it (ui 46813955260: in before.png, not found by element.wait). Only the notification's deep link opens the Inbox from Chats.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 201,
+          "y": 92
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the Inbox the tap opened.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "The banner is gone and Kira's shell is usable.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    }
+  ]
+}

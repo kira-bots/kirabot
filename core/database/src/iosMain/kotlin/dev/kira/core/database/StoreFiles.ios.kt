@@ -1,7 +1,14 @@
 package dev.kira.core.database
 
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.usePinned
+import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
+import platform.Foundation.create
+import platform.Foundation.dataWithContentsOfFile
+import platform.Foundation.writeToFile
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual object StoreFiles {
@@ -20,4 +27,21 @@ internal actual object StoreFiles {
 
     actual fun list(directory: String): List<String> =
         fm.contentsOfDirectoryAtPath(directory, null)?.map { it as String }.orEmpty()
+
+    actual fun writeText(path: String, text: String) {
+        val bytes = text.encodeToByteArray()
+        val data = if (bytes.isEmpty()) {
+            NSData()
+        } else {
+            bytes.usePinned { pinned -> NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong()) }
+        }
+        check(data.writeToFile(path, atomically = true)) { "could not write store file" }
+    }
+
+    actual fun readText(path: String): String? {
+        val data = NSData.dataWithContentsOfFile(path) ?: return null
+        val len = data.length.toInt()
+        if (len == 0) return ""
+        return data.bytes?.readBytes(len)?.decodeToString()
+    }
 }

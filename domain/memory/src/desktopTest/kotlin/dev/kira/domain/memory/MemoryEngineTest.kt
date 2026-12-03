@@ -94,6 +94,84 @@ class MemoryEngineTest {
         }
     }
 
+    /** #94: extraction in an isolated Space replaced a personal fact and made the new value visible everywhere. */
+    @Test fun extractionInAnIsolatedSpaceNeverChangesAPersonalMemory() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-iso-extract").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val sharedSpace = SpaceId(store.spaces.list().first().id)
+            val isolatedSpace = SpaceId(store.spaces.create("Clinic", MemoryScope.ISOLATED.wire).id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val paris = (service.saveExplicit(sharedSpace, MemoryType.FACT, "user", "home city", "Paris") as Outcome.Success).value
+            val turn = listOf(UserTurnSample("i1", "I moved to Lyon last month"))
+
+            // Same subject and predicate, no target: the personal fact is not this Space's to replace.
+            processor.processCandidates(isolatedSpace, turn,
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93)))
+            // A target id the model names outside the Space is not honoured either.
+            processor.processCandidates(isolatedSpace, turn,
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93,
+                    targetMemoryId = paris.id)))
+
+            assertEquals(MemoryStatus.ACTIVE.wire, store.memories.get(paris.id)!!.status)
+            assertEquals("Paris", store.memories.get(paris.id)!!.value_text)
+            assertEquals(listOf("Paris"), service.listActive(sharedSpace).map { it.valueText }, "nothing from the Clinic reaches shared Spaces")
+            assertTrue(service.listActive(isolatedSpace).all { it.valueText == "Lyon" })
+
+            // In the shared Space the same update still replaces the fact.
+            processor.processCandidates(sharedSpace, listOf(UserTurnSample("s1", "I moved to Lyon last month")),
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93)))
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(paris.id)!!.status)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun confirmingAConflictingValueRetiresTheOneItReplaces() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-confirm-conflict").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val space = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val paris = (service.saveExplicit(space, MemoryType.FACT, "user", "home city", "Paris") as Outcome.Success).value
+
+            // A different value for a fact the user stated themselves waits for confirmation.
+            processor.processCandidates(space, listOf(UserTurnSample("c1", "I live in Lyon")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "home city", "Lyon", quote = "live in Lyon", confidence = 0.93)))
+            val lyon = service.listPendingConfirmation(space).single { it.valueText == "Lyon" }
+            assertEquals(listOf("Paris"), service.listActive(space).map { it.valueText })
+
+            assertIs<Outcome.Success<MemoryItem>>(service.confirm(lyon.id))
+            assertEquals(listOf("Lyon"), service.listActive(space).map { it.valueText }, "exactly one active value")
+            val retired = store.memories.get(paris.id)!!
+            assertEquals(MemoryStatus.SUPERSEDED.wire, retired.status)
+            assertEquals(lyon.id, retired.superseded_by, "the old value stays as linked history")
+
+            // Confirming again changes nothing; a superseded memory is never brought back.
+            assertIs<Outcome.Success<MemoryItem>>(service.confirm(lyon.id))
+            assertIs<Outcome.Failure>(service.confirm(paris.id))
+            assertEquals(listOf("Lyon"), service.listActive(space).map { it.valueText })
+
+            // A stale card: the value it would replace was changed meanwhile, so confirming it is refused and the
+            // newer value stays the only active one.
+            processor.processCandidates(space, listOf(UserTurnSample("c2", "I live in Cairo")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "home city", "Cairo", quote = "live in Cairo", confidence = 0.93)))
+            val cairo = service.listPendingConfirmation(space).single { it.valueText == "Cairo" }
+            store.memories.supersede(lyon.id, "Tunis", "Tunis", confidence = 1.0, byActor = "user")
+            assertIs<Outcome.Failure>(service.confirm(cairo.id))
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(cairo.id)!!.status)
+            assertEquals(listOf("Tunis"), service.listActive(space).map { it.valueText })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun spaceIsolationHybridSearchInt8VectorsAndTransactionalForgetWork() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-test").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
@@ -439,6 +517,51 @@ class MemoryEngineTest {
      * the confirmation queue (memory eval run 46682512319: "User lives in Giza" pending after the move). A newer active
      * memory now settles pending copies of itself and of what it replaced, and nothing else.
      */
+    // Live Android run 46803336826: "Please remember ... I am allergic to penicillin" made Gemini call memory_save, which
+    // queued the fact for confirmation; extraction then queued the same sensitive fact again, so the user would be asked twice.
+    @Test fun extractionDoesNotQueueAStatementThatIsAlreadyWaiting() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-waiting").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val text = "I am allergic to penicillin."
+            fun extract(id: String, sensitivity: String) = processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample(id, text)),
+                listOf(
+                    ExtractionCandidate(
+                        "ADD", "fact", "user", "allergy", "penicillin", displayText = "Allergic to penicillin.",
+                        quote = "I am allergic to penicillin", confidence = 0.9, sensitivity = sensitivity,
+                    ),
+                ),
+            )
+
+            val fromTool = (
+                service.saveFromTool(spaceId, MemoryType.FACT, "user", "allergy", "penicillin", "Allergic to penicillin", sensitivity = MemorySensitivity.SENSITIVE) as Outcome.Success
+                ).value
+            extract("t1", "sensitive")
+            assertEquals(listOf(fromTool.id), service.listPendingConfirmation(spaceId).map { it.id }, "asked once, not twice")
+
+            // A waiting copy the model did not mark sensitive gives way to extraction's sensitive one: the flag is kept.
+            val plain = (service.saveFromTool(spaceId, MemoryType.FACT, "user", "allergy", "pollen", "Allergic to pollen") as Outcome.Success).value
+            processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample("t2", "I am allergic to pollen.")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "allergy", "pollen", displayText = "Allergic to pollen.", quote = "I am allergic to pollen", confidence = 0.9, sensitivity = "sensitive")),
+            )
+            val pollen = service.listPendingConfirmation(spaceId).single { it.valueText == "pollen" }
+            assertEquals(MemorySensitivity.SENSITIVE, pollen.sensitivity)
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(plain.id)!!.status)
+            assertEquals(2, service.listPendingConfirmation(spaceId).size)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun aNewerActiveMemorySettlesPendingCopiesOfItselfAndOfWhatItReplaced() = runTest {
         val dir = Files.createTempDirectory("kira-mem-settle").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

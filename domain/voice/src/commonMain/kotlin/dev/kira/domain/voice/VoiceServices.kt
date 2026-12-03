@@ -14,6 +14,7 @@ import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.orchestrator.UntrustedDataWrapper
+import dev.kira.domain.providers.ToolDefinition
 import dev.kira.domain.providers.ModelPricing
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
@@ -182,6 +183,9 @@ sealed interface VoiceEvent {
     data class ProviderUsage(val usage: TokenUsage) : VoiceEvent
     data class UsageTick(val audioInSeconds: Double, val audioOutSeconds: Double, val costMicros: Long) : VoiceEvent
     data class Reconnecting(val attempt: Int) : VoiceEvent
+
+    /** The assistant finished its reply (OpenAI `response.done`, Gemini `turnComplete`): the turn can be saved (L-01). */
+    data object TurnComplete : VoiceEvent
     data class Ended(val reason: String) : VoiceEvent
     data class Failed(val error: KiraError) : VoiceEvent
 }
@@ -197,6 +201,11 @@ data class VoiceSessionConfig(
     val maxDurationSeconds: Long = 900L,
     val softCostCapMicros: Long = 1_000_000L, // $1.00
     val hardCostCapMicros: Long = 3_000_000L, // $3.00
+    /**
+     * Kira tools the model may call in this session (L-06, AT-LIVE-04, #103): only the Space's allowed voice scopes.
+     * Each call is still checked and routed through [VoiceToolBridge]; a declaration grants nothing by itself.
+     */
+    val tools: List<ToolDefinition> = emptyList(),
 )
 
 /** Live voice WebSocket transport contract (OpenAI Realtime 2.1 / Gemini Live). */
@@ -277,6 +286,9 @@ class VoiceToolBridge(
     private val allowedScopesProvider: (SpaceId) -> Set<ToolScope> = { setOf(ToolScope.BASE, ToolScope.MEMORY) },
     private val untrustedWrapper: UntrustedDataWrapper = UntrustedDataWrapper(),
 ) {
+    /** The tools a live session in [spaceId] may be told about: the same scopes [handleToolCall] enforces (#103). */
+    fun declarations(spaceId: SpaceId): List<ToolDefinition> = registry.definitionsFor(allowedScopesProvider(spaceId))
+
     suspend fun handleToolCall(
         spaceId: SpaceId,
         chatId: ChatId,
@@ -371,6 +383,9 @@ class VoiceSessionManager(
     private val clock: KiraClock = KiraClock.System,
     private val usageService: UsageService? = null,
 ) {
+    /** Tool declarations for a session in [spaceId] (#103). */
+    fun toolDeclarations(spaceId: SpaceId): List<ToolDefinition> = toolBridge.declarations(spaceId)
+
     private val _state = MutableStateFlow(LiveVoiceState.IDLE)
     val state: StateFlow<LiveVoiceState> = _state.asStateFlow()
 

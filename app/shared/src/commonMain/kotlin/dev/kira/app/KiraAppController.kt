@@ -41,6 +41,8 @@ import dev.kira.domain.voice.TranscriptionRouting
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.WavCodec
 import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.platform.sharein.ShareIntakeBridge
+import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
@@ -56,6 +58,7 @@ import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.chat.VoiceDraftUi
 import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.domain.backup.RestoreReport
+import dev.kira.domain.backup.BackupService
 import dev.kira.ui.designsystem.files.FileSaveOutcome
 import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -73,6 +76,8 @@ import dev.kira.ui.machines.T3ThreadUi
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.mcp.McpConnectProblem
 import dev.kira.ui.mcp.McpConnectUi
+import dev.kira.domain.mcp.McpStdioSpec
+import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
@@ -120,6 +125,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.koin.core.Koin
+import kotlin.concurrent.Volatile
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -150,6 +156,15 @@ data class KiraUiSnapshot(
     val machinePairing: MachinePairingUi? = null,
     /** The add-MCP-server sheet while it is open (#55). */
     val mcpConnect: McpConnectUi? = null,
+    /** The restore-after-key-loss sheet while it is open (#128). */
+    val storeRecovery: StoreRecoveryUi? = null,
+)
+
+/** The restore sheet shown when the store's key is lost (#128). */
+data class StoreRecoveryUi(
+    val backupAvailable: Boolean = false,
+    val busy: Boolean = false,
+    val status: SettingsStatus? = null,
 )
 
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
@@ -219,9 +234,12 @@ class KiraAppController(
     )
 
     private val conversationSelection = MutableStateFlow(ConversationSelection())
-    private val liveVoice = KiraLiveVoice(koin, scope) { update ->
-        _ui.update { it.copy(voice = update(it.voice)) }
-    }
+    private val liveVoice = KiraLiveVoice(
+        koin,
+        scope,
+        update = { update -> _ui.update { it.copy(voice = update(it.voice)) } },
+        onTranscriptSaved = { scope.launch { refreshAll() } },
+    )
 
     val currentRuntime: KiraRuntime? get() = runtime
 
@@ -249,6 +267,80 @@ class KiraAppController(
     /** Shows the user-presence prompt and, once the user is verified, opens the locked store (AT-SEC-18). */
     private suspend fun startUnlocking(reason: String): KiraRuntime? =
         startMutex.withLock { startLocked(seedRequested, unlockReason = reason) }
+
+    /** Opens the restore sheet for a store whose key is lost (#128). */
+    fun openStoreRecovery() {
+        if (runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return
+        val available = runCatching { koin.get<PlatformServices>().blobs.exists(LocalBackupVault.PATH) }.getOrDefault(false)
+        _ui.update { it.copy(storeRecovery = it.storeRecovery ?: StoreRecoveryUi(backupAvailable = available)) }
+    }
+
+    fun dismissStoreRecovery() {
+        _ui.update { s -> if (s.storeRecovery?.busy == true) s else s.copy(storeRecovery = null) }
+    }
+
+    /**
+     * Restores a backup when the store's key is lost (#128): this device's archive, or a file from [open]. The archive
+     * is checked with [passphrase] first, without any store, so a wrong passphrase, a damaged file or a cancelled
+     * picker changes nothing. Only then is the unreadable store set aside (kept beside the new one, never deleted),
+     * a new encrypted store created, and the backup restored into it.
+     */
+    fun recoverFromBackup(
+        passphrase: String,
+        open: (suspend () -> FilePickResult)? = null,
+        maxBytes: Int = MAX_BACKUP_FILE_BYTES,
+    ): Job? {
+        val sheet = _ui.value.storeRecovery ?: return null
+        if (sheet.busy || runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return null
+        _ui.update { it.copy(storeRecovery = sheet.copy(busy = true, status = null)) }
+        return scope.launch {
+            var status: SettingsStatus? = null
+            try {
+                status = startMutex.withLock { recoverFromBackupLocked(passphrase, open, maxBytes) }
+            } finally {
+                _ui.update { s ->
+                    if (runtime != null && status is SettingsStatus.BackupRestored) {
+                        s.copy(storeRecovery = null, settings = s.settings.copy(status = status))
+                    } else {
+                        s.copy(storeRecovery = s.storeRecovery?.copy(busy = false, status = status))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverFromBackupLocked(
+        passphrase: String,
+        open: (suspend () -> FilePickResult)?,
+        maxBytes: Int,
+    ): SettingsStatus? {
+        if (runtime != null) return null
+        val platform = koin.get<PlatformServices>()
+        val bytes = if (open == null) {
+            withContext(Dispatchers.Default) { platform.blobs.read(LocalBackupVault.PATH) }
+                ?: return SettingsStatus.BackupFailed(BackupFailure.NO_BACKUP)
+        } else {
+            when (val picked = open()) {
+                FilePickResult.Cancelled -> return null
+                FilePickResult.Unreadable -> return SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
+                is FilePickResult.Picked -> {
+                    if (picked.file.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
+                    picked.file.bytes
+                }
+            }
+        }
+        val verified = withContext(Dispatchers.Default) { BackupService(platform.clock).verifyEncrypted(bytes, passphrase) }
+        if (verified is Outcome.Failure) return SettingsStatus.BackupFailed(backupFailure(verified.error, passphrase))
+        val logs = koin.getOrNull<LogRingBuffer>()
+        // The archive opens. From here the store is set aside and replaced, so leaving midway is not allowed.
+        return withContext(NonCancellable) {
+            val next = koin.get<StoreSession>().startOverAfterKeyLoss()
+            logs?.log(LogLevel.WARN, "store", "key loss recovery: ${StoreIssue.diagnostic(next)}")
+            val rt = startLocked(seedPopulated = false)
+                ?: return@withContext SettingsStatus.BackupFailed(BackupFailure.FAILED)
+            restoredStatus(rt, rt.backupVault.restoreFrom(bytes, passphrase), passphrase)
+        }
+    }
 
     /** Retries opening the store, for the Retry action on the store banner. */
     fun retryStart(): Job = scope.launch { start(seedRequested) }
@@ -359,6 +451,11 @@ class KiraAppController(
 
         scope.launch {
             rt.store.changes.collect { refreshAll() }
+        }
+        // What other apps share into Kira reaches the open chat once one is selected: files as attachments, text in the
+        // composer (#93).
+        koin.getOrNull<ShareIntakeBridge>()?.let { bridge ->
+            scope.launch { bridge.pending.collect { if (it.isNotEmpty()) receiveShared(bridge.consumeAll()) } }
         }
         // Streamed text reaches the store only at its durability checkpoints; the chat shows it as it arrives.
         scope.launch {
@@ -773,6 +870,23 @@ class KiraAppController(
         }
     }
 
+    /** Files shared from another app are stored like picked ones; shared text waits for the composer to take it. */
+    private suspend fun receiveShared(payloads: List<SharedPayload>) {
+        val texts = payloads.filterIsInstance<SharedPayload.Text>()
+            .map { p -> listOfNotNull(p.subject?.takeIf { it !in p.text }, p.text).joinToString("\n") }
+        if (texts.isNotEmpty()) {
+            _ui.update { it.copy(chat = it.chat.copy(sharedText = (listOfNotNull(it.chat.sharedText) + texts).joinToString("\n\n"))) }
+        }
+        payloads.filterIsInstance<SharedPayload.Binary>().forEach { file ->
+            addAttachment(PickedFile(file.fileName, file.mimeType, file.bytes)).join()
+        }
+    }
+
+    /** The composer took the shared text. */
+    fun consumeSharedText() {
+        _ui.update { it.copy(chat = it.chat.copy(sharedText = null)) }
+    }
+
     fun removePendingAttachment(id: String) {
         _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id != id })) }
     }
@@ -810,6 +924,13 @@ class KiraAppController(
 
     private var voiceRecording: VoiceRecording? = null
     private var pendingVoice: PendingVoice? = null
+
+    /**
+     * Bumped each time the voice composer is discarded (also on a Space switch). A transcription that finishes after
+     * that belongs to a draft the user dropped: it is neither shown nor held again (#97).
+     */
+    @Volatile
+    private var voiceGeneration = 0L
     private var voicePlayback: Job? = null
 
     private fun updateVoice(change: (VoiceComposerUi) -> VoiceComposerUi) {
@@ -881,6 +1002,7 @@ class KiraAppController(
         val rt = runtime ?: return@launch
         val recording = voiceRecording ?: return@launch
         voiceRecording = null
+        val generation = voiceGeneration
         rt.audio.stopCapture()
         recording.job.cancelAndJoin()
         val pcm = recording.pcm()
@@ -896,12 +1018,13 @@ class KiraAppController(
             mimeType = WavCodec.MIME_TYPE,
             durationMillis = duration,
             transcriber = rt.transcriber,
-            onStored = { sha256 -> holdVoiceDraft(recording.spaceId, sha256, duration, transcript = null) },
+            onStored = { sha256 -> if (voiceGeneration == generation) holdVoiceDraft(recording.spaceId, sha256, duration, transcript = null) },
         )
-        showVoiceDraft(recording.spaceId, result)
+        showVoiceDraft(recording.spaceId, result, generation)
     }
 
-    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>) {
+    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>, generation: Long) {
+        if (voiceGeneration != generation) return
         when (result) {
             is Outcome.Failure -> {
                 pendingVoice = null
@@ -929,11 +1052,12 @@ class KiraAppController(
     fun retryVoiceTranscription(): Job = scope.launch {
         val rt = runtime ?: return@launch
         val pending = pendingVoice ?: return@launch
+        val generation = voiceGeneration
         updateVoice { VoiceComposerUi(transcribing = true) }
         val result = rt.voiceMessageService.retryTranscription(
             pending.sha256, WavCodec.MIME_TYPE, pending.durationMillis, rt.transcriber,
         )
-        showVoiceDraft(pending.spaceId, result)
+        showVoiceDraft(pending.spaceId, result, generation)
     }
 
     /** Sends the reviewed transcript as the message text, with the recording kept on the message. */
@@ -1011,6 +1135,7 @@ class KiraAppController(
 
     /** Stops a recording or drops a draft. The encrypted audio is no longer referenced and is collected later. */
     fun discardVoice() {
+        voiceGeneration++
         voiceRecording?.let { recording ->
             voiceRecording = null
             runtime?.audio?.stopCapture()
@@ -1190,7 +1315,7 @@ class KiraAppController(
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
                 reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(sid, cid)
+                memoryExtraction?.schedule(cid)
             }
             is Outcome.Failure -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
@@ -1284,7 +1409,7 @@ class KiraAppController(
             if (result is Outcome.Success) {
                 rt.conversationEngine.awaitTurn(cid)
                 reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(sid, cid)
+                memoryExtraction?.schedule(cid)
             }
             refreshAll()
         }
@@ -1472,14 +1597,19 @@ class KiraAppController(
 
     fun openMcpConnect() {
         if (runtime == null) return
-        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi()) }
+        val stdio = runtime?.mcpService?.stdioSupported == true
+        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi(stdioSupported = stdio)) }
     }
 
     /** Adds a remote MCP server, signing in through the browser when it asks (#55). */
     fun connectMcpServer(input: McpConnectInput, donePage: String) {
         val rt = runtime ?: return
         if (mcpConnectJob?.isActive == true) return
-        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true)) }
+        input.local?.let { local ->
+            connectLocalMcpServer(rt, input.name, local)
+            return
+        }
+        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = rt.mcpService.stdioSupported)) }
         mcpConnectJob = scope.launch {
             val result = try {
                 rt.mcpConnect.connect(input.name, input.address, input.token.ifEmpty { null }, oauthBrowser(), donePage)
@@ -1495,7 +1625,48 @@ class KiraAppController(
                 is McpConnectFlow.Result.Failed -> {
                     rt.logs.log(LogLevel.INFO, "mcp", "connect stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
                     val problem = result.reason.toMcpProblem()
-                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem) }) }
+                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = it.stdioSupported) }) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Adds a local server started on this computer (X-02, AT-MCP-03, #99). It is kept only when it starts and lists
+     * its tools; otherwise it is removed again with its stored variables.
+     */
+    private fun connectLocalMcpServer(rt: KiraRuntime, name: String, local: McpLocalInput) {
+        fun stopWith(problem: McpConnectProblem) =
+            _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = true) }) }
+        val env = local.parseVariables()?.takeIf { vars -> vars.keys.all(McpStdioSpec::isValidEnvName) }
+            ?: return stopWith(McpConnectProblem.LOCAL_BAD_VARIABLE)
+        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = true)) }
+        mcpConnectJob = scope.launch {
+            val label = name.ifBlank { local.command.substringAfterLast('/').substringAfterLast('\\') }
+            val spec = McpStdioSpec(local.command, local.args, local.folder)
+            val added = when (val res = rt.mcpService.addStdioServer(label, spec, env)) {
+                is Outcome.Success -> res.value
+                is Outcome.Failure -> {
+                    rt.logs.log(LogLevel.INFO, "mcp", "local server refused: ${res.error.messageKey}")
+                    return@launch stopWith(McpConnectProblem.LOCAL_START_FAILED)
+                }
+            }
+            val synced = try {
+                rt.mcpService.syncTools(added.id)
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { rt.mcpService.removeServer(added.id) }
+                stopWith(McpConnectProblem.CANCELLED)
+                throw e
+            }
+            when (synced) {
+                is Outcome.Success -> {
+                    _ui.update { it.copy(mcpConnect = null) }
+                    refreshAll()
+                }
+                is Outcome.Failure -> {
+                    rt.logs.log(LogLevel.INFO, "mcp", "local server did not start: ${synced.error.messageKey}")
+                    rt.mcpService.removeServer(added.id)
+                    stopWith(McpConnectProblem.LOCAL_START_FAILED)
                 }
             }
         }
@@ -2006,7 +2177,7 @@ class KiraAppController(
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),
-                mcp = McpScreenState(servers = mcpServers, stdioSupported = false),
+                mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
                     reminders = reminders,

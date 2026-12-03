@@ -59,6 +59,17 @@
       }
     },
     {
+      "summary": "Let the new screen finish its entry transition: a click while it slides in hits a target whose bounds have moved (stale_snapshot in ui 46884532646).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the provider setup form.",
       "action": {
         "selector": {

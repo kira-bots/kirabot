@@ -110,15 +110,29 @@ say "exactly one Kira notification after the reboot"
 sh input keyevent KEYCODE_WAKEUP
 sh wm dismiss-keyguard || true
 sleep 1
-if sh 'dumpsys window' | grep -qE 'mKeyguardShowing=true|isKeyguardShowing=true'; then
+if grep -qE 'mKeyguardShowing=true|isKeyguardShowing=true' <<<"$(sh 'dumpsys window')"; then
   sh input text 1234
   sh input keyevent KEYCODE_ENTER
   sleep 2
 fi
 sh cmd statusbar expand-notifications
 sleep 2
-sh uiautomator dump /sdcard/kira-shade.xml >/dev/null 2>&1
-adb -s "$DEV" pull /sdcard/kira-shade.xml "$out/android-shade.xml" >/dev/null 2>&1
+# uiautomator cannot dump while the shade is still animating ("could not get idle state") and then writes no
+# file. Capture until one dump parses; whether the reminder is in it is still checked once, below.
+dumped=""
+for attempt in 1 2 3 4 5; do
+  rm -f "$out/android-shade.xml"
+  sh rm -f /sdcard/kira-shade.xml
+  why=$(sh uiautomator dump /sdcard/kira-shade.xml 2>&1 || true)
+  if adb -s "$DEV" pull /sdcard/kira-shade.xml "$out/android-shade.xml" >/dev/null 2>&1 &&
+    python3 -c 'import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])' "$out/android-shade.xml" 2>/dev/null; then
+    dumped=1
+    break
+  fi
+  say "shade capture $attempt produced no hierarchy: ${why//$'\n'/ }"
+  sleep 2
+done
+[[ -n "$dumped" ]] || fail "could not capture the notification shade's UI hierarchy"
 bounds=$(python3 - "$out/android-shade.xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
@@ -137,7 +151,7 @@ opened=""
 for _ in $(seq 1 15); do
   sleep 2
   sh uiautomator dump /sdcard/kira-after-tap.xml >/dev/null 2>&1
-  if sh cat /sdcard/kira-after-tap.xml 2>/dev/null | grep -q 'resource-id="inbox.root"'; then opened=1; break; fi
+  if grep -q 'resource-id="inbox.root"' <<<"$(sh cat /sdcard/kira-after-tap.xml 2>/dev/null)"; then opened=1; break; fi
 done
 adb -s "$DEV" pull /sdcard/kira-after-tap.xml "$out/android-after-tap.xml" >/dev/null 2>&1
 [[ -n "$opened" ]] || fail "tapping the reminder notification did not open Kira's Inbox"

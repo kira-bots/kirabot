@@ -70,3 +70,6 @@ actual fun systemHostResolver(): HostResolver = HostResolver { host ->
         throw HostResolutionException("cannot resolve $host")
     }
 }
+
+/** OkHttp connects only to the addresses [GuardedDns] approved, so no separate pinned transport is needed. */
+actual fun platformPinnedTransport(): PinnedTransport? = null

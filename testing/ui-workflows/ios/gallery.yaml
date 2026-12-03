@@ -1,0 +1,565 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart Kira so the gallery starts from the app shell independently of the tour.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the header overflow menu (a native iOS menu).",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Component gallery"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the component gallery from the menu (T-R1-UI-01 spike surface).",
+      "action": {
+        "selector": {
+          "label": "Component gallery"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Tap the primary button; the tap counter shows one tap.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.button.primary",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.button.state",
+            "text_contains": "Taps: 1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The disabled button is exposed as disabled.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.button.disabled",
+            "enabled": false
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The icon button is named for VoiceOver and counts a tap.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.iconbutton.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.iconbutton.state",
+            "text_contains": "Icon taps: 1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Bring the switch into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.switch.toggle"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Turn the switch on through its checked state, not a coordinate tap.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.switch.toggle"
+          },
+          "target_state": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.switch.state",
+            "text_contains": "Switch: on"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Bring the progress toggle into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.progress.toggle"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Show the indeterminate progress indicator; the gallery records it.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: shown"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Hide it again, so no indicator keeps redrawing while the later steps read the screen (ui 47006210068).",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: hidden"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The indicator is gone.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.indicator"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Bring the dialog trigger into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.dialog.open"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping. Screenshot only: a tree read here timed out (HTTP 504, ui 46813955260) while the Progress indicator was always running; the next step's click reads the tree.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the destructive confirmation dialog: on iOS a native UIAlertController.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.dialog.open",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Delete chat?"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the native alert over the gallery.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Confirm with the alert's destructive button; the gallery records the confirmation.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "role": "button",
+            "label": "Delete",
+            "visible": true,
+            "enabled": true
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.dialog.state",
+            "text_contains": "Dialog: confirmed"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Scroll past the bottom sheet section so its trigger is not clipped at the screen edge (ui 46799230999).",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.menu.open"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Bring the sheet trigger into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.sheet.open"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the bottom sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.sheet.open",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Approve this action?",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the sheet.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close the sheet from its own button.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.sheet.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.sheet.state",
+            "text_contains": "Sheet: closed"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The RTL switch is in the pinned top row, whatever the list scroll.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.rtl",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Switch the gallery to right-to-left.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.rtl"
+          },
+          "target_state": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.layout.state",
+            "text_contains": "Layout: rtl"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the RTL layout as evidence.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "The dark switch is still in view after the RTL switch.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.dark",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The gallery opens in the app's theme, dark by default (ui 47051637287 asked to switch to dark while it already was, so the step tested nothing).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch the gallery to the light theme.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.dark"
+          },
+          "target_state": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: light"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch back to the dark theme.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.dark"
+          },
+          "target_state": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture RTL plus dark as evidence.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Close is in view.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Close the gallery; the app shell is back.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The shell's menu button is reachable again.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    }
+  ]
+}

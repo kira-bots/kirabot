@@ -41,6 +41,7 @@ import java.nio.file.Files
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -194,6 +195,9 @@ class VoiceServicesTest {
             val restrictedBridge = VoiceToolBridge(registry, broker.proposer, taintTracker)
             val denied = restrictedBridge.handleToolCall(spaceId, ChatId("c1"), RunId("run-2"), "t3_send", buildJsonObject { put("message", "hi") })
             assertTrue("scope_denied" in denied)
+            // The session is told about exactly the tools its scopes allow (#103).
+            assertEquals(listOf("t3_send"), bridge.declarations(spaceId).map { it.name })
+            assertTrue(restrictedBridge.declarations(spaceId).isEmpty())
 
             // OpenAI GA Realtime transport URL encoding & GA event parsing (Issue #11)
             val rt = OpenAiRealtimeTransport(dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.EgressLogSink { }))
@@ -202,6 +206,9 @@ class VoiceServicesTest {
             assertEquals(VoiceEvent.UserSpeechStarted, rt.parseServerEvent("""{"type":"input_audio_buffer.speech_started"}"""))
             assertIs<VoiceEvent.AssistantTextDelta>(rt.parseServerEvent("""{"type":"response.output_audio_transcript.delta","delta":"Hi","item_id":"i1"}"""))
             assertIs<VoiceEvent.ProviderUsage>(rt.parseServerEvent("""{"type":"response.done","response":{"usage":{"input_tokens":50,"output_tokens":20}}}"""))
+            // response.done also ends the turn, with or without usage (#105); other events do not.
+            assertTrue(rt.isResponseDone("""{"type":"response.done","response":{}}"""))
+            assertFalse(rt.isResponseDone("""{"type":"response.output_audio_transcript.delta","delta":"response.done"}"""))
         } finally {
             store.close()
             dir.deleteRecursively()

@@ -16,4 +16,13 @@ internal actual object StoreFiles {
     }
 
     actual fun list(directory: String): List<String> = File(directory).list()?.toList().orEmpty()
+
+    actual fun writeText(path: String, text: String) {
+        val target = File(path)
+        val temp = File(target.parentFile, target.name + ".tmp")
+        temp.writeText(text)
+        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    actual fun readText(path: String): String? = File(path).takeIf { it.exists() }?.readText()
 }

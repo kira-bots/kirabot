@@ -73,7 +73,9 @@ class TurnRouterTest {
             routes.addRoute(account.id, "gpt-4.1-mini", "Fast", ModelRole.FAST)
             val port = PlannerPort(reply, delayMillis)
             val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = KiraClock.System))
-            block(ContextPlanner(selector, DialectRegistry(listOf(port))), port)
+            // One call per planning, so call counts read as planner decisions; hedging has its own tests
+            // (PlannerHedgeAndModelTest).
+            block(ContextPlanner(selector, DialectRegistry(listOf(port)), hedge = 1), port)
         } finally {
             store.close()
             dir.deleteRecursively()
@@ -152,30 +154,50 @@ class TurnRouterTest {
         delayMillis = 5_000,
     ) { planner, port ->
         val router = TurnRouter(planner = planner)
-        val questions = (1..11).map { "Do I remember question number $it?" }
-        // Two misses in a row pause T1 on this route.
-        questions.take(2).forEach { router.decide(space, chat, it) }
-        assertEquals(2, port.calls)
+        val misses = ContextPlanner.SLOW_ROUTE_TIMEOUTS
+        val questions = (1..misses + ContextPlanner.SLOW_ROUTE_SKIPS + 1).map { "Do I remember question number $it?" }
+        // Enough misses among the route's recent calls pause T1 on it.
+        questions.take(misses).forEach { router.decide(space, chat, it) }
+        assertEquals(misses, port.calls)
         // The next eight eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
         repeat(ContextPlanner.SLOW_ROUTE_SKIPS) { i ->
             val started = testScheduler.currentTime
-            val decision = router.decide(space, chat, questions[2 + i])
+            val decision = router.decide(space, chat, questions[misses + i])
             assertEquals(0, testScheduler.currentTime - started, "a paused route adds no wait")
             assertTrue(decision.memory)
             assertTrue(decision.contextLimited)
             assertEquals(PlannerFallbackReason.SLOW_ROUTE, router.recentRoutes().last().fallbackReason)
         }
-        assertEquals(2, port.calls)
+        assertEquals(misses, port.calls)
         // Then T1 is tried again; once it answers in time it plans normally.
         port.delayMillis = 100
-        val recovered = router.decide(space, chat, questions[10])
-        assertEquals(3, port.calls)
+        val recovered = router.decide(space, chat, questions.last())
+        assertEquals(misses + 1, port.calls)
         assertEquals(RouteTier.PLANNED, router.recentRoutes().last().tier)
-        assertEquals(listOf("diet", questions[10]), recovered.queries)
+        assertEquals(listOf("diet", questions.last()), recovered.queries)
         assertFalse(recovered.contextLimited)
         // A different topic (the topic cache would answer the same words again without T1).
         router.decide(space, chat, "Did I tell you which tram line I take to work?")
-        assertEquals(4, port.calls, "a success clears the misses")
+        assertEquals(misses + 2, port.calls, "a success clears the misses")
+    }
+
+    // A planner model that misses the budget now and then (two-call gpt-5.4-mini: 75% within 600 ms on the held-out
+    // set) keeps being asked: occasional misses, even two in a row, do not pause it.
+    @Test fun occasionalBudgetMissesDoNotPauseTheRoute() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner)
+        val slow = listOf(true, true, false, true, false, false, true, true, false, true)
+        // A topic word per turn: the topic cache keys on words over three letters, so "number $i" alone would let a
+        // later turn reuse an earlier plan without asking T1.
+        val topics = listOf("diet", "coffee", "sister", "garden", "dentist", "books", "music", "travel", "running", "cooking")
+        slow.forEachIndexed { i, miss ->
+            port.delayMillis = if (miss) 5_000 else 100
+            router.decide(space, chat, "What did I say about ${topics[i]}?")
+        }
+        assertEquals(slow.size, port.calls, "every turn asked T1")
+        assertTrue(router.recentRoutes().none { it.fallbackReason == PlannerFallbackReason.SLOW_ROUTE })
     }
 
     @Test fun plainRequestsAndStatementsSkipThePlanner() = withPlanner(plannerAnswer("{}")) { planner, port ->
@@ -195,17 +217,89 @@ class TurnRouterTest {
         assertEquals(1, port.calls)
     }
 
+    @Test fun aSpaceWithMemoriesSendsEveryTurnButSmallTalkToThePlanner() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet food"],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, port ->
+        val withMemories = TurnRouter(planner = planner, hasMemories = { true })
+
+        // A request T0 has no keyword for: T1 still sees it, and its query finds the memory T0's words would miss.
+        val text = "اقترح عليا غدا يناسبني النهارده"
+        val decision = withMemories.decide(space, chat, text)
+        assertEquals(1, port.calls)
+        assertTrue(decision.memory)
+        assertEquals("diet food", decision.queries.first(), "T1's keyword query comes first")
+        assertEquals(RouteTier.PLANNED, withMemories.recentRoutes().last().tier)
+        assertFalse(withMemories.recentRoutes().last().plannerRequired)
+
+        withMemories.decide(space, chat, "hi there!")
+        assertEquals(1, port.calls, "short small talk still skips T1")
+
+        // Without memories to find, the same request keeps T0's plan with no call.
+        TurnRouter(planner = planner, hasMemories = { false }).decide(space, chat, "Write a short haiku about autumn leaves falling in the park")
+        assertEquals(1, port.calls)
+    }
+
+    @Test fun aMissedBudgetOnATurnT0DidNotSendToT1IsNotALimitedSearch() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, port ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Write a short haiku about autumn leaves falling in the park")
+        assertEquals(1, port.calls)
+        assertEquals(PlannerFallbackReason.TIMEOUT, router.recentRoutes().last().fallbackReason)
+        assertFalse(decision.memory, "T0's plan: no memory search for a plain request")
+        assertFalse(decision.contextLimited, "T0 did not need T1 here, so nothing is missing from its plan")
+    }
+
     @Test fun aPlanThatDropsT0sSignalsIsWidenedBackToThem() = withPlanner(
         plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
     ) { planner, _ ->
         val router = TurnRouter(planner = planner, hasT3Machines = { true })
         val text = "Which agent threads did I start on my machines this week?"
 
-        val decision = router.decide(space, chat, text)
-        assertTrue(decision.memory, "T0 saw a personal question; T1 saying otherwise does not drop it")
-        assertEquals(listOf(text), decision.queries)
+        router.decide(space, chat, text)
         val scopes = router.scopesFor(space, chat, text)
         assertTrue(ToolScope.T3 in scopes && ToolScope.CALENDAR in scopes, "T0 asked for T3 and the calendar")
+    }
+
+    // routing-dev2 run 46876105863: "my" alone made 27% of tool requests search memory for nothing.
+    @Test fun t1DecidesMemoryWhenT0sOnlySignalIsAWordSuchAsMy() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Remind me to renew my passport next Monday morning")
+        assertFalse(decision.memory, "T1 judged that the reminder needs no stored fact")
+        assertTrue(decision.queries.isEmpty())
+    }
+
+    @Test fun aNamedEntityStillRetrievesWhenT1SaysNo() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true }, knownEntities = { setOf("lisbon trip") })
+        val text = "Remind me to pack my adapter for the Lisbon trip"
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory, "an entity the space has memories about is a signal T1 never overrides")
+        assertEquals(listOf(text), decision.queries)
+    }
+
+    @Test fun withoutAnAnswerFromT1TheWordMyStillRetrieves() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val text = "Remind me to renew my passport next Monday morning"
+        val decision = router.decide(space, chat, text)
+        assertTrue(decision.memory, "a failed planner falls back to T0's whole plan")
+        assertEquals(listOf(text), decision.queries)
+    }
+
+    @Test fun aTimedOutPlannerKeepsT0sMemorySignal() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
+        delayMillis = 5_000,
+    ) { planner, _ ->
+        val router = TurnRouter(planner = planner, hasMemories = { true })
+        val decision = router.decide(space, chat, "Remind me to renew my passport next Monday morning")
+        assertEquals(PlannerFallbackReason.TIMEOUT, router.recentRoutes().last().fallbackReason)
+        assertTrue(decision.memory, "a late answer never removes T0's signal")
     }
 
     @Test fun eachTurnRecordsHowItWasRoutedAndHowLongThePlannerTook() = withPlanner(

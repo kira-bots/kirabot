@@ -28,8 +28,8 @@ sealed interface GuardResult {
  *
  * Blocks local-only host names, then resolves the host and requires every address to be public. The
  * returned address list is what the connection must use ("resolve, check, pin"): on the JVM and Android the
- * guarded OkHttp DNS returns exactly these addresses, which defeats DNS rebinding. Apple platforms cannot pin
- * through `NSURLSession`, so there the check runs before connecting (a documented residual risk).
+ * guarded OkHttp DNS returns exactly these addresses, which defeats DNS rebinding. `NSURLSession` cannot pin, so
+ * Apple platforms read untrusted URLs over a Network.framework connection to one of these addresses (#122).
  *
  * [allowedLocalHosts] are hosts the user explicitly allowed (for example a NAS on the LAN).
  */

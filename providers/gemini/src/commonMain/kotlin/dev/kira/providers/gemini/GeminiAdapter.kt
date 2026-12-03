@@ -406,8 +406,25 @@ class GeminiAdapter(
                 put("responseMimeType", "application/json")
                 put("responseSchema", sanitizeForGeminiSchema(schema.schema))
             }
+            thinkingConfig(request)?.let { put("thinkingConfig", it) }
         }
         if (genConfig.isNotEmpty()) put("generationConfig", genConfig)
+    }
+
+    /**
+     * How much the model may think before answering, from the request's options: `thinking_level` (Gemini 3 and later,
+     * e.g. "minimal") or `thinking_budget` (tokens, Gemini 2.5; 0 turns thinking off). Only a caller that asks gets
+     * one; without either the model's own default applies. The T1 planner asks, because thinking costs it its
+     * latency budget (AT-ORCH-06).
+     */
+    private fun thinkingConfig(request: InferenceRequest): JsonObject? {
+        val level = request.options[THINKING_LEVEL]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val budget = request.options[THINKING_BUDGET]?.jsonPrimitive?.intOrNull
+        if (level == null && budget == null) return null
+        return buildJsonObject {
+            level?.let { put("thinkingLevel", it) }
+            budget?.let { put("thinkingBudget", it) }
+        }
     }
 
     /** Strips JSON Schema keywords unsupported by Gemini's OpenAPI subset (e.g. `additionalProperties`, Issue #19). */
@@ -426,6 +443,14 @@ class GeminiAdapter(
 
     private fun normalizeModelPath(modelId: String): String =
         if (modelId.startsWith("models/")) modelId else "models/$modelId"
+
+    companion object {
+        /** [InferenceRequest.options] key: Gemini 3+ thinking level ("minimal", "low", "medium", "high"). */
+        const val THINKING_LEVEL: String = "thinking_level"
+
+        /** [InferenceRequest.options] key: Gemini 2.5 thinking budget in tokens (0 = off). */
+        const val THINKING_BUDGET: String = "thinking_budget"
+    }
 }
 
 /** Gemini audio transcription via `generateContent` with inline audio (T-R1-PROV-04 / T-R1-VOICE-03). */

@@ -1,0 +1,2218 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the live provider workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider setup form for the OpenAI relay.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose an OpenAI-compatible provider.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.compatible",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Point it at the runner's OpenAI relay, which adds the real key outside the app.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:8767/openai/v1",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.endpoint"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8767/openai/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Use gpt-4o-mini as the account's main model.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "gpt-4o-mini",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.id"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "gpt-4o-mini"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Save the provider: the setup form closes.",
+      "action": {
+        "selector": {
+          "resource_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Settings lists gpt-4o-mini.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "gpt-4o-mini",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "gpt-4o-mini",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider setup form for the Gemini relay.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose an OpenAI-compatible provider.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.compatible",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Point it at the runner's Gemini relay, which adds the real key outside the app.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:8767/gemini/v1",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.endpoint"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8767/gemini/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Use gemini-3.5-flash-lite as the account's main model.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "gemini-3.5-flash-lite",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.id"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "gemini-3.5-flash-lite"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Save the provider: the setup form closes.",
+      "action": {
+        "selector": {
+          "resource_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Settings lists gemini-3.5-flash-lite.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "gemini-3.5-flash-lite",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "gemini-3.5-flash-lite",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture Settings with both live providers.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search the picker for gpt-4o-mini.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "gpt-4o-mini",
+          "replace": true,
+          "selector": {
+            "resource_id": "picker.search"
+          }
+        }
+      }
+    },
+    {
+      "summary": "The picker lists gpt-4o-mini.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing the model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose gpt-4o-mini for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.gpt-4o-mini",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat header names the chosen model.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: gpt-4o-mini"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask the OpenAI model a question with a checkable answer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "What is 17 times 3? Reply with only the number.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is 17 times 3? Reply with only the number."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers with '51', which the question does not contain.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "51"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "51"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The reply names the route that answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the OpenAI reply with its route label.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search the picker for gemini-3.5-flash-lite.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "gemini-3.5-flash-lite",
+          "replace": true,
+          "selector": {
+            "resource_id": "picker.search"
+          }
+        }
+      }
+    },
+    {
+      "summary": "The picker lists gemini-3.5-flash-lite.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.gemini-3.5-flash-lite",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gemini-3.5-flash-lite",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing the model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gemini-3.5-flash-lite",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose gemini-3.5-flash-lite for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.gemini-3.5-flash-lite",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat header names the chosen model.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: gemini-3.5-flash-lite"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask the Gemini model a question with a checkable answer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "What is the capital of Japan? Reply with only the city name.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is the capital of Japan? Reply with only the city name."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers with 'Tokyo', which the question does not contain.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Tokyo"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Tokyo"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The reply names the route that answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Ask in Arabic.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "ما عاصمة مصر؟ أجب بكلمة واحدة فقط.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "ما عاصمة مصر؟ أجب بكلمة واحدة فقط."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers with 'القاهرة', which the question does not contain.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "القاهرة"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "القاهرة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The reply names the route that answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the Gemini replies.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Restart Kira.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "The restored chat is shown.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Change model"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Change model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The manual Gemini choice survived the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: gemini-3.5-flash-lite"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The Arabic reply survived the restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "القاهرة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Tell Kira two things about yourself.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Please remember two things. My favorite color is teal. I am also allergic to penicillin.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "Please remember two things. My favorite color is teal. I am also allergic to penicillin."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search the picker for gpt-4o-mini.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "gpt-4o-mini",
+          "replace": true,
+          "selector": {
+            "resource_id": "picker.search"
+          }
+        }
+      }
+    },
+    {
+      "summary": "The picker lists gpt-4o-mini.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing the model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.gpt-4o-mini",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose gpt-4o-mini for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.gpt-4o-mini",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chat header names the chosen model.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model: gpt-4o-mini"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask for a long answer, so the reply is still streaming when Stop is pressed.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Write a 1,200-word story about a lighthouse keeper.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "Write a 1,200-word story about a lighthouse keeper."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Stop is offered while the real reply streams in.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.stop"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.stop"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Stop the reply while it streams.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.stop"
+        }
+      }
+    },
+    {
+      "summary": "The turn ends and the composer is ready again.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the stopped reply with its partial text.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "The reply is marked as stopped.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Stopped"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The stopped reply can be regenerated.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.regenerate"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Regenerate the stopped reply.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.regenerate",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "A second version is selected.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "2 / 2"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "2 / 2"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The regenerated reply finishes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The first version is still available.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.message.reply.previous",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.reply.previous",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the regenerated reply and its version selector.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Memory.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Extraction saved one memory automatically.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "All (1)"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "All (1)"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The favorite color is the saved memory.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "teal",
+            "within": {
+              "resource_id": "memory.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "teal",
+            "within": {
+              "resource_id": "memory.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The health fact waits for confirmation instead of being saved.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Save: "
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Save: "
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the saved memory and the one waiting for confirmation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Confirm the health fact.",
+      "action": {
+        "selector": {
+          "label_contains": "Save: "
+        }
+      }
+    },
+    {
+      "summary": "Nothing is left to confirm.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Save: "
+          },
+          "state": "absent",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Save: "
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The confirmed fact is saved.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "enicillin",
+            "within": {
+              "resource_id": "memory.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture both saved memories.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Go back to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Chats menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask about it in a new chat, which has no history: only the saved memory can answer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "What is my favorite color? Answer in one word.",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is my favorite color? Answer in one word."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers with 'teal', which the question does not contain.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "eal"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "eal"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The reply names the route that answered it.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the recalled memory.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Open the space menu.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.space",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "New space"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the space menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Choose New space.",
+      "action": {
+        "selector": {
+          "text": "New space"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Name the space.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Work",
+          "replace": true,
+          "selector": {
+            "resource_id": "space.new.name"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.name",
+            "text_contains": "Work"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Keep this space's memories separate.",
+      "action": {
+        "selector": {
+          "resource_id": "space.new.isolated",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.isolated",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the isolated space sheet.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Create the space.",
+      "action": {
+        "selector": {
+          "resource_id": "space.new.create",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The sheet closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "absent",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "space.new.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Kira switched to the new space.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.space",
+            "text_contains": "Work"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask the same question in the isolated space.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The real model answers.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Answered by"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn finished.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The turn did not fail: no error banner.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.error"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "The personal memory did not reach the isolated space.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "teal"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Not capitalized either.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Teal"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Capture the isolated space's answer.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open the space menu again.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.space",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Personal"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the space menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Go back to the Personal space.",
+      "action": {
+        "selector": {
+          "text": "Personal"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.space",
+            "text_contains": "Personal"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

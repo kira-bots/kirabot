@@ -7,7 +7,11 @@ import dev.kira.core.database.db.Embedding
 import dev.kira.core.database.db.Memory_history
 import dev.kira.core.database.db.Memory_item
 import dev.kira.core.database.db.Memory_source
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 data class MemoryFtsHit(
@@ -44,6 +48,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         sourceRole: String = "user",
         extractedByRoute: String? = null,
         reason: String? = null,
+        replacesId: String? = null,
     ): Memory_item = store.write {
         val id = newId()
         db.memoryQueries.insertMemoryItem(
@@ -82,6 +87,9 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         }
         val afterJson = buildJsonObject {
             put("subject", subject); put("predicate", predicate); put("value", valueText); put("status", status)
+            // A memory waiting for confirmation records the active memory it would replace, so confirming it can retire
+            // that one (#96).
+            if (replacesId != null) put("replaces", replacesId)
         }.toString()
         db.memoryQueries.insertMemoryHistory(
             id = newId(),
@@ -214,14 +222,49 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         true
     }
 
+    /**
+     * Confirms a memory waiting for confirmation and, in the same transaction, supersedes the active memory it was
+     * recorded to replace (#96). Confirming an active memory changes nothing. A memory that is no longer waiting
+     * (superseded, retracted) is never reactivated. If the memory it would replace has meanwhile been replaced by
+     * another, the confirmation is stale: the waiting memory is retired in favor of that newer one and returned
+     * unconfirmed, so the caller can tell the user it changed.
+     */
     fun confirm(id: String): Memory_item = store.write {
         val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
+        if (old.status == "active") return@write old
+        require(old.status == "pending_confirmation") { "memory $id is ${old.status} and cannot be confirmed" }
+        val target = replacedBy(id)?.let { db.memoryQueries.getMemoryItem(it).executeAsOneOrNull() }
+        if (target != null && target.status == "superseded" && target.superseded_by != null) {
+            retirePending(id, target.superseded_by, reason = "replaced_memory_changed")
+            return@write db.memoryQueries.getMemoryItem(id).executeAsOne()
+        }
         db.memoryQueries.updateMemoryStatus("active", old.valid_to, old.superseded_by, now, id)
         db.memoryQueries.insertMemoryHistory(newId(), id, "confirmed", null, """{"status":"active"}""", null, now, "user")
         indexSearch(this, id, old.space_id, old.scope, "active", old.subject, old.predicate, old.value_text, old.display_text)
         event(old.space_id, "memory_item", id, "confirm")
+        if (target != null && target.status == "active") {
+            db.memoryQueries.updateMemoryStatus("superseded", valid_to = now, superseded_by = id, now = now, id = target.id)
+            db.memoryQueries.insertMemoryHistory(
+                id = newId(),
+                memory_id = target.id,
+                change = "superseded",
+                before_json = buildJsonObject { put("value", target.value_text) }.toString(),
+                after_json = buildJsonObject { put("superseded_by", id) }.toString(),
+                reason = "user_confirmed_replacement",
+                now = now,
+                by_actor = "user",
+            )
+            indexSearch(this, target.id, target.space_id, target.scope, "superseded", target.subject, target.predicate, target.value_text, target.display_text)
+            event(target.space_id, "memory_item", target.id, "supersede", buildJsonObject { put("superseded_by", id) })
+        }
         db.memoryQueries.getMemoryItem(id).executeAsOne()
     }
+
+    /** The memory [id] was recorded to replace when it was created, if any. */
+    private fun replacedBy(id: String): String? =
+        store.db.memoryQueries.historyForMemory(id).executeAsList()
+            .firstOrNull { it.change == "created" }?.after_json
+            ?.let { runCatching { Json.parseToJsonElement(it).jsonObject["replaces"]?.jsonPrimitive?.contentOrNull }.getOrNull() }
 
     fun setPinned(id: String, pinned: Boolean) = store.write {
         val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }

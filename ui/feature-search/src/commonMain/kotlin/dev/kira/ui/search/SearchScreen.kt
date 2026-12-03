@@ -95,7 +95,8 @@ fun SearchScreen(
                 } else {
                     null
                 },
-                modifier = Modifier.fillMaxWidth().testTag("search.input"),
+                modifier = Modifier.fillMaxWidth(),
+                inputModifier = Modifier.testTag("search.input"),
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

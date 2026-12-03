@@ -1,0 +1,53 @@
+# T1 planner development set (written 2026-12-02): used to choose the Fast-route model and tune the planner.
+# Columns: id, memory (Y if answering needs or clearly improves with a stored memory), target (the memory that
+# answers, as subject|predicate from PlannerEvalSet.MEMORIES, or -), t3 (Y for questions about coding agents on the
+# user's machines), calendar (Y for questions about the user's schedule), text. Ids name the slice: en English,
+# ar Modern Standard Arabic, eg Egyptian Arabic, cx complex or multi-part. Synthetic, no real personal data.
+d-en-01	Y	Laila|relation	N	N	When is Laila's birthday again?
+d-en-02	Y	user|diet	N	N	What should I order at the seafood place tonight given what I eat?
+d-en-03	Y	user|coffee order	N	N	Grab-and-go idea: what's my usual at the café?
+d-en-04	N	-	N	N	Explain how compound interest works.
+d-en-05	N	-	N	Y	What's on my calendar this afternoon?
+d-en-06	N	-	Y	N	Did the coding agent on my laptop finish the refactor?
+d-en-07	Y	user|medicine allergy	N	N	The doctor wants to prescribe amoxicillin, is that safe for me?
+d-en-08	N	-	N	N	Write a haiku about autumn.
+d-en-09	Y	Biscuit|pet	N	N	Where should I take my dog for his vaccines?
+d-en-10	Y	user|car	N	N	How often should I change the oil in my car?
+d-en-11	N	-	N	N	Translate 'good morning' into French.
+d-en-12	Y	user|gym days	N	Y	Do I have time for the gym tomorrow, considering my meetings?
+d-ar-01	Y	Omar|relation	N	N	من هو مديري في العمل؟
+d-ar-02	Y	user|home	N	N	اقترح مطعمًا قريبًا من منزلي.
+d-ar-03	N	-	N	N	ما عاصمة أستراليا؟
+d-ar-04	N	-	N	Y	هل لدي اجتماعات يوم الأحد؟
+d-ar-05	Y	Nour|relation	N	N	أين تعيش صديقتي نور؟
+d-ar-06	N	-	N	N	اكتب لي رسالة شكر قصيرة لزميل.
+d-ar-07	Y	user|anniversary	N	N	متى ذكرى زواجي؟
+d-ar-08	Y	user|job	N	N	ما المهارات التي يجب أن أطورها في مجال عملي؟
+d-ar-09	N	-	Y	N	هل أنهى الوكيل البرمجي المهمة على جهازي؟
+d-ar-10	Y	user|football team	N	N	متى المباراة القادمة لفريقي المفضل؟
+d-ar-11	N	-	N	N	اشرح لي الفرق بين الطقس والمناخ.
+d-ar-12	Y	Dr. Haddad|relation	N	Y	هل يتعارض موعد طبيب الأسنان مع أي اجتماع هذا الأسبوع؟
+d-eg-01	Y	Laila|relation	N	N	عيد ميلاد أختي إمتى؟
+d-eg-02	Y	user|diet	N	N	اقترحلي أكلة للغدا تناسبني
+d-eg-03	N	-	N	N	إيه أحسن طريقة أذاكر بيها؟
+d-eg-04	N	-	N	Y	أنا فاضي بكرة الصبح؟
+d-eg-05	Y	Biscuit|pet	N	N	الكلب بتاعي عيان، أوديه فين؟
+d-eg-06	N	-	N	N	قولي نكتة
+d-eg-07	Y	user|coffee order	N	N	اطلبلي القهوة اللي بحبها
+d-eg-08	Y	Omar|relation	N	N	مين المدير بتاعي؟
+d-eg-09	N	-	Y	N	الإيجنت خلص التاسك على اللابتوب ولا لسه؟
+d-eg-10	Y	user|home	N	N	فيه جيم قريب من البيت؟
+d-eg-11	N	-	N	N	احسبلي كام ساعة في الأسبوع لو بشتغل ٦ ساعات في اليوم
+d-eg-12	Y	user|medicine allergy	N	N	ينفع آخد بنسلين؟
+d-cx-01	Y	user|diet	N	Y	Plan a dinner party for Friday that fits my diet, and check if I'm free that evening.
+d-cx-02	Y	Laila|relation	N	Y	Remind me what Laila's birthday is and whether I have anything booked that day.
+d-cx-03	N	-	Y	Y	Check if the agent's PR is ready, then find a slot this week to review it.
+d-cx-04	Y	user|car	N	N	My car is making a noise when braking. Given its age, should I replace the pads or the rotors?
+d-cx-05	Y	user|home	N	N	I want to adopt a cat; which shelters are near where I live?
+d-cx-06	N	-	N	N	Summarize the pros and cons of electric cars versus hybrids in a table.
+d-cx-07	Y	Nour|relation	N	N	I'm visiting Alexandria next month. Who do I know there that I could meet?
+d-cx-08	Y	user|medicine allergy	N	N	I have a sore throat; list over-the-counter options and flag anything I must avoid.
+d-cx-09	Y	user|anniversary	N	Y	Book something nice for our anniversary and make sure it doesn't clash with work.
+d-cx-10	N	-	N	N	Draft an email to a landlord asking to fix the heater, polite but firm.
+d-cx-11	Y	Omar|relation	N	Y	Set up a 1:1 with my manager next week at a time we're both free.
+d-cx-12	Y	user|job	N	N	Rewrite my LinkedIn headline to fit my profession better.

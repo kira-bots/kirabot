@@ -6,6 +6,8 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
+import dev.kira.ui.settings.BackupFailure
+import dev.kira.ui.settings.SettingsStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
@@ -13,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -148,5 +151,66 @@ class StoreRecoveryTest {
             val texts = StoreIssue.entries.map { localizedText(it.chatIssue().message, language) }
             assertEquals(StoreIssue.entries.size, texts.toSet().size, "each issue has its own $language text")
         }
+    }
+
+    /**
+     * #128: with the key lost, a backup is restored without the old store opening. A wrong passphrase, a cancelled
+     * picker or an unreadable file change nothing; a good passphrase keeps the unreadable store beside a new one.
+     */
+    @Test fun aLostKeyIsRecoveredFromABackupAndTheUnreadableStoreIsKept() = runTest {
+        val passphrase = "correct horse battery"
+        val first = isolatedKira(platform(InMemorySecretStore()))
+        val firstLaunch = KiraAppController(first.koin, backgroundScope)
+        val rt1 = assertNotNull(firstLaunch.start())
+        rt1.store.spaces.create("Work")
+        assertIs<dev.kira.core.model.Outcome.Success<*>>(rt1.backupVault.export(passphrase))
+        val archive = assertIs<dev.kira.core.model.Outcome.Success<ByteArray>>(rt1.backupVault.archive()).value
+        firstLaunch.shutdown()
+        val original = dbFile.readBytes()
+
+        // The key is gone: a new secret store with no key for the existing file.
+        val secrets = InMemorySecretStore()
+        val app = isolatedKira(platform(secrets))
+        val controller = KiraAppController(app.koin, backgroundScope)
+        assertNull(controller.start())
+        assertEquals(StoreIssue.KEY_LOST, controller.ui.value.storeIssue)
+        controller.openStoreRecovery()
+        assertEquals(true, controller.ui.value.storeRecovery?.backupAvailable)
+
+        fun unreadableCopies() = directory.listFiles().orEmpty().filter { "unreadable" in it.name && !it.name.endsWith("-wal") }
+        fun assertNothingChanged() {
+            assertNull(controller.currentRuntime)
+            assertEquals(StoreSession.State.KeyLost, app.koin.get<StoreSession>().state.value)
+            assertContentEquals(original, dbFile.readBytes())
+            assertTrue(unreadableCopies().isEmpty())
+        }
+
+        assertNotNull(controller.recoverFromBackup("wrong passphrase!")).join()
+        assertEquals(SettingsStatus.BackupFailed(BackupFailure.WRONG_PASSPHRASE), controller.ui.value.storeRecovery?.status)
+        assertNothingChanged()
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Cancelled })).join()
+        assertNull(controller.ui.value.storeRecovery?.status)
+        assertNothingChanged()
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Picked(PickedFile("x", "x", "not a backup".encodeToByteArray())) })).join()
+        assertIs<SettingsStatus.BackupFailed>(controller.ui.value.storeRecovery?.status)
+        assertNothingChanged()
+
+        // The right passphrase on a picked copy of the archive: a new store holds the backup.
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Picked(PickedFile("b", "x", archive)) })).join()
+        val rt = assertNotNull(controller.currentRuntime)
+        assertNull(controller.ui.value.storeIssue)
+        assertNull(controller.ui.value.storeRecovery)
+        assertIs<SettingsStatus.BackupRestored>(controller.ui.value.settings.status)
+        assertTrue(rt.store.spaces.list().any { it.name == "Work" })
+        assertTrue(assertIs<StoreSession.State.Ready>(app.koin.get<StoreSession>().state.value).created)
+        // The unreadable store is kept, byte for byte, and the device's archive is untouched.
+        assertContentEquals(original, unreadableCopies().single().readBytes())
+        assertTrue(rt.backupVault.hasBackup())
+        controller.shutdown()
+
+        // The new store opens on the next launch with the key Kira just created.
+        val again = KiraAppController(isolatedKira(platform(secrets)).koin, backgroundScope)
+        assertTrue(assertNotNull(again.start()).store.spaces.list().any { it.name == "Work" })
+        again.shutdown()
     }
 }

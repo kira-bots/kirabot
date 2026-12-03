@@ -10,6 +10,8 @@ dependencies {
     implementation(projects.app.shared)
     implementation(projects.core.database)
     implementation(projects.core.secrets)
+    implementation(projects.domain.mcp)
+    implementation(projects.integrations.mcpClient)
     implementation(projects.platform.audio)
     implementation(projects.platform.background)
     implementation(projects.platform.calendar)

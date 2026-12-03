@@ -26,6 +26,8 @@ import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
+import dev.kira.core.database.ProfileLock
+import dev.kira.integrations.mcp.StdioMcpClient
 import dev.kira.platform.audio.DesktopAudioIO
 import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
@@ -34,7 +36,10 @@ import dev.kira.platform.notifications.DesktopLocalNotifier
 import dev.kira.platform.oauth.DesktopOAuthBrowser
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.awt.GraphicsEnvironment
 import java.io.File
+import javax.swing.JOptionPane
+import kotlin.system.exitProcess
 
 /**
  * Crisp Cobalt-Blue Kira geometric spark icon for desktop window titlebar, taskbar, and system tray
@@ -72,14 +77,26 @@ private class KiraBrandIconPainter : Painter() {
 fun main() {
     val dataDir = DesktopSecretStores.defaultAppDataDir()
     val dataDirFile = dataDir.toFile().apply { mkdirs() }
+    // One process per data directory (#126): a second one would treat the first one's live replies as left over from
+    // a crash. It says Kira is already open and exits without touching the store.
+    val profileLock = ProfileLock.tryAcquire(dataDirFile)
+    if (profileLock == null) {
+        if (!GraphicsEnvironment.isHeadless()) {
+            JOptionPane.showMessageDialog(null, "Kira is already open. Use the window or the tray icon that is already running.", "Kira", JOptionPane.INFORMATION_MESSAGE)
+        }
+        System.err.println("Kira is already running for ${dataDirFile.path}")
+        exitProcess(0)
+    }
+    Runtime.getRuntime().addShutdownHook(Thread { profileLock.close() })
     val showGallery = System.getProperty("kira.debug")?.toBooleanStrictOrNull() == true
     val seedPopulated = System.getProperty("kira.seedPopulated")?.toBooleanStrictOrNull() == true ||
         System.getenv("KIRA_UITEST_SEED") == "1"
 
+    val secrets = DesktopSecretStores.forCurrentOs(dataDir)
     startKiraOnce(
         PlatformServices(
             driverFactory = JvmEncryptedDriverFactory(dataDirFile),
-            secrets = DesktopSecretStores.forCurrentOs(dataDir),
+            secrets = secrets,
             blobs = FileBlobStorage(File(dataDirFile, "blobs")),
             notifier = DesktopLocalNotifier(),
             backgroundScheduler = DesktopBackgroundScheduler(),
@@ -87,6 +104,7 @@ fun main() {
             audio = DesktopAudioIO(),
             appVersion = "0.1.0",
             oauthBrowser = DesktopOAuthBrowser(),
+            mcpStdio = StdioMcpClient(secrets),
         ),
     )
 

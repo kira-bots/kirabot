@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "After the Face ID match the store key is sealed behind it: the backup warning shows while the lock is on.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "settings.applock.warning"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.applock.warning"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture Settings with app lock on.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Restart Kira.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "The sealed store cannot open without Face ID, so the lock screen shows instead of Chats.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "kira.lockscreen"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "kira.lockscreen"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "No app content is reachable behind the lock screen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the lock screen.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Ask to unlock.",
+      "action": {
+        "selector": {
+          "resource_id": "kira.unlock"
+        }
+      }
+    },
+    {
+      "summary": "Capture the Face ID prompt over the lock screen; the next flow's prepare hook answers it with a match.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 1500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

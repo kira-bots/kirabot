@@ -210,6 +210,23 @@ class GeminiAdapterTest {
         assertEquals("fc-9", frPart["functionResponse"]!!.jsonObject["id"]!!.jsonPrimitive.content)
         val respSchema = replayBody["generationConfig"]!!.jsonObject["responseSchema"]!!.jsonObject
         assertFalse(respSchema.containsKey("additionalProperties"))
+        // No thinking options: the model's default thinking, with no thinkingConfig sent.
+        assertFalse(replayBody["generationConfig"]!!.jsonObject.containsKey("thinkingConfig"))
+
+        // The planner asks for minimal thinking (AT-ORCH-06); Gemini 2.5 takes a token budget instead.
+        fun thinking(level: String?, budget: Int?) = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("plan")))),
+                options = buildJsonObject {
+                    level?.let { put(GeminiAdapter.THINKING_LEVEL, it) }
+                    budget?.let { put(GeminiAdapter.THINKING_BUDGET, it) }
+                },
+            ),
+        )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertEquals("minimal", thinking("minimal", null)["thinkingLevel"]!!.jsonPrimitive.content)
+        assertEquals("0", thinking(null, 0)["thinkingBudget"]!!.jsonPrimitive.content)
 
         // Tool parameters too: the live API refused Kira's strict tool schemas while they carried additionalProperties.
         val toolBody = adapter.buildGenerateRequestBody(

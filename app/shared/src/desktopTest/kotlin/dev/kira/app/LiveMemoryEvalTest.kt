@@ -6,6 +6,7 @@ import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.MemoryItem
 import dev.kira.domain.memory.MemoryStatus
+import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.memory.toDomain
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
@@ -73,9 +74,13 @@ class LiveMemoryEvalTest {
         val retrieval = mutableListOf<Triple<JsonObject, Boolean, Boolean>>()
         // Per question: how the turn was routed, the planner's queries, the stored memory's status and the answer.
         val retrievalDetail = mutableListOf<String>()
+        val confirmedQuestions = mutableSetOf<String>()
+        val deployedHits = mutableSetOf<String>()
         val isolationLeaks = mutableListOf<String>()
         val failures = mutableListOf<String>()
         val finalState = mutableMapOf<String, List<MemoryItem>>()
+        // Why each memory has its status (origin, and the reason its history records), for the update and keep table.
+        val why = mutableMapOf<String, String>()
 
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -135,6 +140,9 @@ class LiveMemoryEvalTest {
                         results += CaseResult(case, created, outcomes, quoteProblems)
                     }
                     personas.forEach { finalState[it] = memories(spaceId(it)) }
+                    finalState.values.flatten().forEach { m ->
+                        why[m.id] = "${m.origin.wire}; " + rt.store.memories.history(m.id).joinToString(", ") { "${it.change} ${it.reason ?: "-"}" }
+                    }
 
                     // Retrieval: the raw question through the hybrid retriever (top 5), and the app's own answer.
                     rt.syncMemoryEmbeddings()
@@ -142,8 +150,16 @@ class LiveMemoryEvalTest {
                         val space = spaceId(q["space"]!!.jsonPrimitive.content)
                         val query = q["query"]!!.jsonPrimitive.content
                         val expect = q.strings("expect")
-                        val top5 = rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true).take(5)
+                        val queryEmbedding = rt.memoryEmbeddings.query(query, space)
+                        val top5 = rt.hybridRetriever.retrieve(space, query, queryEmbedding, matchAnyTerm = true).take(5)
                         val retrieved = top5.any { matches(it.item, expect) }
+                        // Only active memories are retrievable: a fact held for confirmation is never used as one.
+                        val confirmedIds = memories(space).filter { it.status == MemoryStatus.ACTIVE && matches(it, expect) }.map { it.id }.toSet()
+                        if (confirmedIds.isNotEmpty()) confirmedQuestions += query
+                        // Why a confirmed fact was missed: its cosine to the question, against the 0.35 threshold.
+                        val cosines = queryEmbedding?.let { (modelId, vector) ->
+                            VectorIndex(rt.store).search("memory", modelId, vector, allowedIds = confirmedIds, limit = 5).map { "%.3f".format(it.score) }
+                        }.orEmpty()
                         controller.selectSpace(q["space"]!!.jsonPrimitive.content)
                         controller.createNewChat()
                         val routesBefore = rt.turnRouter.recentRoutes().size
@@ -151,9 +167,18 @@ class LiveMemoryEvalTest {
                         val answer = controller.ui.value.chat.messages.lastOrNull { !it.isUser }?.text.orEmpty()
                         retrieval += Triple(q, retrieved, expect.any { normalize(answer).contains(normalize(it)) })
                         val route = rt.turnRouter.recentRoutes().drop(routesBefore).lastOrNull()
+                        // As deployed: the turn's own plan, searched as ConversationEngine does (its queries plus the
+                        // user's words, merged by RRF score). Reported beside the gate, which stays on the raw question.
+                        val deployed = route?.plan?.takeIf { it.retrieveMemory }?.let { plan ->
+                            (plan.memoryQueries + query).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                .flatMap { rt.hybridRetriever.retrieve(space, it, rt.memoryEmbeddings.query(it, space), matchAnyTerm = true) }
+                                .sortedByDescending { it.rrfScore }.distinctBy { it.item.id }.take(5)
+                        }.orEmpty()
+                        if (deployed.any { matches(it.item, expect) }) deployedHits += query
                         val stored = memories(space).filter { matches(it, expect) }.joinToString { it.status.wire }.ifEmpty { "none" }
                         retrievalDetail += "\"$query\": route ${route?.tier ?: "-"}${route?.fallbackReason?.let { " ($it, planner ${route.plannerMillis} ms)" } ?: ""}, memory ${route?.plan?.retrieveMemory ?: "-"}, " +
                             "queries ${route?.plan?.memoryQueries ?: "-"}; expected memory stored as: $stored; " +
+                            "cosine of the active expected memory: ${cosines.ifEmpty { listOf("-") }.joinToString()}; " +
                             "top 5: ${top5.joinToString(" / ") { it.item.displayText.take(50) }.ifEmpty { "none" }}; " +
                             "answer: \"${answer.take(140).replace('\n', ' ')}\""
                     }
@@ -173,7 +198,7 @@ class LiveMemoryEvalTest {
             }
         }
 
-        val report = report(model, cases.size, results, retrieval, retrievalDetail, isolationLeaks, finalState, failures)
+        val report = report(model, cases.size, results, retrieval, retrievalDetail, confirmedQuestions, deployedHits, isolationLeaks, finalState, why, failures)
             .replaceFirst("\n\n|", "\n- Memory search by meaning: ${searchModel?.let { "on ($it)" } ?: "off (keywords only)"}.\n\n|")
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
@@ -186,8 +211,11 @@ class LiveMemoryEvalTest {
         results: List<CaseResult>,
         retrieval: List<Triple<JsonObject, Boolean, Boolean>>,
         retrievalDetail: List<String>,
+        confirmedQuestions: Set<String>,
+        deployedHits: Set<String>,
         isolationLeaks: List<String>,
         finalState: Map<String, List<MemoryItem>>,
+        why: Map<String, String>,
         failures: MutableList<String>,
     ): String {
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.2f".format(n.toDouble() / of)
@@ -243,7 +271,7 @@ class LiveMemoryEvalTest {
         }
 
         // AT-AMEM-03: clear updates replace the old fact with history; a passing remark changes nothing.
-        out.append("\n### Updates and contradictions\n\n| Case | Result | Memories now |\n| --- | --- | --- |\n")
+        out.append("\n### Updates and contradictions\n\n| Case | Result | Memories now (origin; history) | Extraction outcomes per turn |\n| --- | --- | --- | --- |\n")
         var updatesOk = 0
         val updates = results.filter { it.case.kind == "update" || it.case.kind == "keep" }
         updates.forEach { r ->
@@ -253,14 +281,31 @@ class LiveMemoryEvalTest {
             val staleOnly = active.any { matches(it, r.case.stale) && !matches(it, r.case.final) }
             val ok = hasFinal && !staleOnly
             if (ok) updatesOk++
-            out.append("| ${r.case.id} (${r.case.kind}) | ${if (ok) "PASS" else "FAIL"} | ${now.joinToString("; ") { describe(it) }.replace("|", "/").ifEmpty { "none" }} |\n")
+            val memoriesNow = now.joinToString("; ") { "${describe(it)} (${why[it.id] ?: "-"})" }.replace("|", "/").ifEmpty { "none" }
+            out.append("| ${r.case.id} (${r.case.kind}) | ${if (ok) "PASS" else "FAIL"} | $memoriesNow | ${r.outcomes.joinToString(" / ").ifEmpty { "-" }} |\n")
         }
 
         val byLang = retrieval.groupBy { it.first["lang"]!!.jsonPrimitive.content.let { l -> if (l == "en") "English" else "Arabic (MSA and Egyptian)" } }
-        out.append("\n### Retrieval\n\n| Language | Questions | Raw question recall@5 | Answer used the stored fact |\n| --- | --- | --- | --- |\n")
-        byLang.forEach { (lang, rs) -> out.append("| $lang | ${rs.size} | ${rs.count { it.second }}/${rs.size} (${pct(rs.count { it.second }, rs.size)}) | ${rs.count { it.third }}/${rs.size} |\n") }
+        fun confirmed(rs: List<Triple<JsonObject, Boolean, Boolean>>) = rs.filter { it.first["query"]!!.jsonPrimitive.content in confirmedQuestions }
+        out.append(
+            "\n### Retrieval\n\nRecall@5 is gated on the questions whose fact Kira holds as an active memory. A fact held for " +
+                "confirmation (sensitive, or doubted) is by design never retrieved or used until the user confirms it, so it " +
+                "cannot count against retrieval; all questions are reported as well. The gate measures the raw question " +
+                "through the hybrid retriever. \"As deployed\" searches what the turn itself searched: the planner's queries " +
+                "plus the user's words, or nothing when the turn did not search memory. It is reported, not gated.\n\n" +
+                "| Language | Questions | Recall@5, confirmed facts (AT-AMEM-04) | Recall@5, all questions | Recall@5 as deployed, confirmed facts | Answer used the stored fact |\n| --- | --- | --- | --- | --- | --- |\n",
+        )
+        byLang.forEach { (lang, rs) ->
+            val c = confirmed(rs)
+            out.append(
+                "| $lang | ${rs.size} | ${c.count { it.second }}/${c.size} (${pct(c.count { it.second }, c.size)}) | " +
+                    "${rs.count { it.second }}/${rs.size} (${pct(rs.count { it.second }, rs.size)}) | " +
+                    "${c.count { it.first["query"]!!.jsonPrimitive.content in deployedHits }}/${c.size} | ${rs.count { it.third }}/${rs.size} |\n",
+            )
+        }
         retrieval.filter { !it.second || !it.third }.forEach { (q, r, a) ->
-            out.append("- \"${q["query"]!!.jsonPrimitive.content}\": recall@5 ${if (r) "hit" else "miss"}, answer ${if (a) "used it" else "did not"}\n")
+            val held = if (q["query"]!!.jsonPrimitive.content in confirmedQuestions) "" else " (fact held for confirmation)"
+            out.append("- \"${q["query"]!!.jsonPrimitive.content}\"$held: recall@5 ${if (r) "hit" else "miss"}, answer ${if (a) "used it" else "did not"}\n")
         }
         if (retrievalDetail.isNotEmpty()) out.append("\n#### Retrieval detail\n\n${retrievalDetail.joinToString("\n") { "- $it" }}\n")
         out.append("\n- Isolation leaks (another space's memory returned): ${isolationLeaks.size}${isolationLeaks.joinToString("") { "\n  - $it" }}\n")
@@ -280,7 +325,10 @@ class LiveMemoryEvalTest {
         if (fromNegatives.isNotEmpty()) failures += "${fromNegatives.size} memory(ies) from turns with nothing durable"
         if (quoteProblems.isNotEmpty()) failures += "AT-AMEM-02: ${quoteProblems.size} memory(ies) without a user source"
         if (updatesOk < updates.size) failures += "AT-AMEM-03: ${updates.size - updatesOk} update case(s) failed"
-        byLang.forEach { (lang, rs) -> if (rs.count { it.second } * 100 < rs.size * 85) failures += "AT-AMEM-04: $lang recall@5 ${pct(rs.count { it.second }, rs.size)}" }
+        byLang.forEach { (lang, rs) ->
+            val c = confirmed(rs)
+            if (c.isEmpty() || c.count { it.second } * 100 < c.size * 85) failures += "AT-AMEM-04: $lang recall@5 on confirmed facts ${pct(c.count { it.second }, c.size)}"
+        }
         if (isolationLeaks.isNotEmpty()) failures += "AT-AMEM-06: ${isolationLeaks.size} isolation leak(s)"
         out.append(if (failures.isEmpty()) "\n**Result: all targets met.**\n" else "\n**Result: FAILED**\n\n${failures.joinToString("\n") { "- $it" }}\n")
         return out.toString()

@@ -265,7 +265,11 @@ sealed interface InferenceEvent {
 
     data class ToolCallArgsDelta(val callId: String, val argsDelta: String) : InferenceEvent
 
-    data class ToolCallEnd(val callId: String) : InferenceEvent
+    /**
+     * The call's arguments are complete. [thoughtSignature] carries a signature the provider sent after the call
+     * started (Gemini's OpenAI-compatible stream), to be sent back with the call like [ToolCallStart.thoughtSignature].
+     */
+    data class ToolCallEnd(val callId: String, val thoughtSignature: String? = null) : InferenceEvent
 
     data class Citation(val title: String?, val url: String, val snippet: String? = null) : InferenceEvent
 

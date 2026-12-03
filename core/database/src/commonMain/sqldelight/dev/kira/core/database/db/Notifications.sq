@@ -56,6 +56,10 @@ SELECT * FROM reminder WHERE space_id = :space_id ORDER BY due_at ASC;
 listScheduledReminders:
 SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') ORDER BY due_at ASC LIMIT :limit;
 
+-- Rows still to arm: past rows must not take the slots the OS schedule is built from (#100).
+listUpcomingReminders:
+SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') AND due_at > :after ORDER BY due_at ASC LIMIT :limit;
+
 updateReminderState:
 UPDATE reminder SET state = :state, updated_at = :now WHERE id = :id;
 

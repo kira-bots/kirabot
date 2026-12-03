@@ -117,9 +117,9 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
     private val existingBudgetIds by lazy {
         db.usageQueries.listBudgets().executeAsList().mapTo(mutableSetOf()) { it.id }
     }
-    private val existingStandingRuleIds by lazy {
-        db.effectQueries.listAllStandingRules().executeAsList().mapTo(mutableSetOf()) { it.id }
-    }
+
+    /** Existing Personal Spaces an incoming Space has already been merged into during this restore (#92). */
+    private val mergedPersonalSpaces = mutableSetOf<String>()
 
     fun restoreSpace(
         id: String,
@@ -131,13 +131,20 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
     ): String {
         val existing = db.spaceQueries.getSpace(id).executeAsOneOrNull()
         if (existing != null) return existing.id
-        // Reuse default Personal space when restoring into a freshly opened store so we don't duplicate Personal
+        // Reuse the default Personal space when restoring into a freshly opened store so we don't duplicate Personal.
+        // Only one incoming Space can merge into it, and only one with the same memory policy: an isolated Space that
+        // happens to be named Personal keeps its own identity and isolation (#92).
         val personal = if (name == SpaceRepository.PERSONAL_NAME) {
-            db.spaceQueries.listAllSpaces().executeAsList().firstOrNull { it.name == SpaceRepository.PERSONAL_NAME }
+            db.spaceQueries.listAllSpaces().executeAsList().firstOrNull {
+                it.name == SpaceRepository.PERSONAL_NAME && it.memory_scope == memoryScope && it.id !in mergedPersonalSpaces
+            }
         } else {
             null
         }
-        if (personal != null) return personal.id
+        if (personal != null) {
+            mergedPersonalSpaces += personal.id
+            return personal.id
+        }
         db.spaceQueries.insertSpace(
             id = id,
             name = name,
@@ -541,26 +548,6 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             limit_micros = limitMicros,
             warn_percent = warnPercent,
             block_on_exceed = if (blockOnExceed) 1L else 0L,
-            now = now,
-            lineage_id = identity.lineageId,
-            epoch = identity.epoch,
-        )
-    }
-
-    fun restoreStandingRule(
-        id: String,
-        spaceId: String,
-        tool: String,
-        targetSelector: String,
-        expiresAt: Long?,
-    ) {
-        if (!existingStandingRuleIds.add(id)) return
-        db.effectQueries.insertStandingRule(
-            id = id,
-            space_id = spaceId,
-            tool = tool,
-            target_selector = targetSelector,
-            expires_at = expiresAt,
             now = now,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,

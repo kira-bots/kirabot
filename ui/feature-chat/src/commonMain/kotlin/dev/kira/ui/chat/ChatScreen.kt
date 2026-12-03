@@ -63,6 +63,7 @@ import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.store_recovery_action
 import dev.kira.ui.designsystem.resources.chat_state_queued
 import dev.kira.ui.designsystem.resources.chat_state_sending
 import dev.kira.ui.designsystem.resources.chat_state_streaming
@@ -163,6 +164,8 @@ data class ChatScreenState(
     /** True while a picked file is being read and stored. */
     val attachmentBusy: Boolean = false,
     val voice: VoiceComposerUi = VoiceComposerUi(),
+    /** Text another app shared into Kira, for the composer to take once so the user can review and send it (#93). */
+    val sharedText: String? = null,
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -208,6 +211,16 @@ private data class PromptShortcut(
  * - Full Markdown, code blocks, citations, attachments, and streaming support in active threads.
  * - Sleek single-row pill composer anchored cleanly above the floating navigation bar.
  */
+/**
+ * Whether the chat list jumps to the newest message after [addedCount] messages arrived. The list is laid out in
+ * reverse and keeps its position by key, so each message added below the bottom item raises the visible index by
+ * one: a list that was at the bottom now shows index [addedCount]. Live Android run 46910700613: the user's message
+ * and the reply's placeholder arrived together, the index became 2, and a rule of "index 1 or less" left the whole
+ * new turn below the screen. A turn the user just sent is always brought into view.
+ */
+internal fun followsNewest(firstVisibleIndex: Int, addedCount: Int, addedFromUser: Boolean): Boolean =
+    addedFromUser || firstVisibleIndex <= maxOf(addedCount, 1)
+
 @Composable
 fun ChatScreen(
     state: ChatScreenState,
@@ -218,6 +231,8 @@ fun ChatScreen(
     onStop: () -> Unit,
     onRetry: () -> Unit,
     onOpenVoice: () -> Unit = {},
+    /** Opens the restore sheet when the store's key is lost (#128); null hides the action. */
+    onRecoverStore: (() -> Unit)? = null,
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
@@ -236,6 +251,8 @@ fun ChatScreen(
     onEditMessage: (String, String) -> Unit = { _, _ -> },
     onRegenerate: (String) -> Unit = {},
     onSelectVersion: (String) -> Unit = {},
+    /** Called once the composer has taken [ChatScreenState.sharedText]. */
+    onSharedTextUsed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
@@ -246,6 +263,13 @@ fun ChatScreen(
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    // Shared text goes into the composer after anything already typed; nothing is sent until the user sends it.
+    LaunchedEffect(state.sharedText) {
+        val shared = state.sharedText ?: return@LaunchedEffect
+        val text = if (draft.text.isBlank()) shared else draft.text.trimEnd() + "\n" + shared
+        draft = TextFieldValue(text, TextRange(text.length))
+        onSharedTextUsed()
+    }
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -345,6 +369,8 @@ fun ChatScreen(
                 Spacer(Modifier.height(8.dp))
                 val action = when (issue) {
                     ChatIssue.STORE_UPDATE_REQUIRED -> null
+                    ChatIssue.STORE_KEY_MISSING ->
+                        onRecoverStore?.let { stringResource(Res.string.store_recovery_action) to it } ?: (strings.retry to onRetry)
                     ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
                     ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
                         stringResource(Res.string.chat_choose_model) to modelActions::open
@@ -478,14 +504,17 @@ fun ChatScreen(
                 val listState = rememberLazyListState()
                 // A search hit opens its chat at the matching message, once that chat's messages have loaded.
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
+                var seenIds by remember(state.activeChatId) { mutableStateOf(emptySet<String>()) }
                 LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                    val added = state.messages.filter { it.id !in seenIds }
+                    seenIds = state.messages.mapTo(HashSet()) { it.id }
                     if (focusMessageId != null && !focused) {
                         val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0) {
                             listState.scrollToItem(index)
                             focused = true
                         }
-                    } else if (listState.firstVisibleItemIndex <= 1) {
+                    } else if (followsNewest(listState.firstVisibleItemIndex, added.size, added.any { it.isUser })) {
                         listState.scrollToItem(0)
                     }
                 }

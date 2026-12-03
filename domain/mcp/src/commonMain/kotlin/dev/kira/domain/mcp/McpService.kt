@@ -25,12 +25,14 @@ import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -74,6 +76,12 @@ data class McpServerEndpoint(
  * Supports Streamable HTTP (`2025-06-18`), raw JSON-RPC extensions (for T3 `events/poll`), and desktop stdio.
  */
 interface McpClientPort {
+    /** True only where Kira can start local `stdio` servers: desktop (X-02, AT-MCP-03). */
+    val supportsStdio: Boolean get() = false
+
+    /** Stops whatever this client keeps running for [serverId] (a local server's process). */
+    fun release(serverId: String) {}
+
     suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject>
     suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>>
     suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult>
@@ -92,6 +100,48 @@ interface McpClientPort {
         name: String? = null,
         extensions: Set<String> = emptySet(),
     ): Outcome<JsonElement> = Outcome.Failure(KiraError.Policy("this MCP client does not send stateless requests"))
+}
+
+/**
+ * A local MCP server Kira starts as a child process, on desktop only (X-02, AT-MCP-03). It is stored as the server's
+ * endpoint; the values of [envNames] are secrets and live in the secret store under the server's secret reference.
+ */
+data class McpStdioSpec(
+    val command: String,
+    val args: List<String> = emptyList(),
+    val workingDirectory: String,
+    val envNames: List<String> = emptyList(),
+) {
+    fun toJson(): String = buildJsonObject {
+        put("command", command)
+        put("args", JsonArray(args.map(::JsonPrimitive)))
+        put("cwd", workingDirectory)
+        put("env", JsonArray(envNames.map(::JsonPrimitive)))
+    }.toString()
+
+    companion object {
+        private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
+        fun isValidEnvName(name: String): Boolean = ENV_NAME.matches(name)
+
+        fun parse(endpoint: String): McpStdioSpec? = runCatching {
+            val obj = Json.parseToJsonElement(endpoint).jsonObject
+            McpStdioSpec(
+                command = obj["command"]!!.jsonPrimitive.content,
+                args = obj["args"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                workingDirectory = obj["cwd"]!!.jsonPrimitive.content,
+                envNames = obj["env"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+            )
+        }.getOrNull()
+
+        /** Explicit environment values, as stored in the secret store. */
+        fun encodeEnv(env: Map<String, String>): ByteArray =
+            JsonObject(env.mapValues { JsonPrimitive(it.value) }).toString().encodeToByteArray()
+
+        fun decodeEnv(bytes: ByteArray): Map<String, String> = runCatching {
+            Json.parseToJsonElement(bytes.decodeToString()).jsonObject.mapValues { it.value.jsonPrimitive.content }
+        }.getOrDefault(emptyMap())
+    }
 }
 
 /** Deterministic SHA-256 tool digest over canonical JSON of name, description, inputSchema, and annotations (AT-MCP-04). */
@@ -133,6 +183,8 @@ class McpServerService(
         authKind: McpAuthKind = McpAuthKind.NONE,
         secretToken: String? = null,
     ): Outcome<Mcp_server> {
+        // A local server is added with its command and environment through addStdioServer, which checks them.
+        if (transport == McpTransportKind.STDIO) return addStdioServerFromEndpoint(label, endpoint)
         val id = store.newId()
         if (transport == McpTransportKind.HTTP) {
             val origin = Origin.parse(endpoint)
@@ -167,7 +219,50 @@ class McpServerService(
             revokeStandingRulesForTool(serverId, tool.tool_name)
         }
         store.mcp.removeServer(serverId)
+        client.release(serverId)
         syncDestinations()
+    }
+
+    /** True where local `stdio` servers can be added and run: desktop. */
+    val stdioSupported: Boolean get() = client.supportsStdio
+
+    /**
+     * Adds a local server Kira starts on this computer (X-02). Its environment holds only the variables the user
+     * entered (and a few harmless system ones), never Kira's or the shell's secrets (AT-MCP-03). The values are
+     * kept in the secret store. Refused where local servers cannot run (Android, iOS).
+     */
+    suspend fun addStdioServer(label: String, spec: McpStdioSpec, env: Map<String, String> = emptyMap()): Outcome<Mcp_server> {
+        if (!client.supportsStdio) {
+            return Outcome.Failure(KiraError.Policy("local MCP servers run only on desktop"))
+        }
+        if (spec.command.isBlank()) return Outcome.Failure(KiraError.InvalidRequest("a local MCP server needs a command"))
+        if (spec.workingDirectory.isBlank()) {
+            return Outcome.Failure(KiraError.InvalidRequest("a local MCP server needs a working directory"))
+        }
+        env.keys.firstOrNull { !McpStdioSpec.isValidEnvName(it) }?.let {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid environment variable name"))
+        }
+        val id = store.newId()
+        val secretRef = if (env.isNotEmpty()) {
+            SecretRef("mcp/$id").also { secrets.put(it, McpStdioSpec.encodeEnv(env)) }.value
+        } else {
+            null
+        }
+        val row = store.mcp.addServer(
+            id = id,
+            label = label,
+            transport = McpTransportKind.STDIO.wire,
+            endpoint = spec.copy(envNames = env.keys.sorted()).toJson(),
+            authKind = McpAuthKind.NONE.wire,
+            secretRef = secretRef,
+        )
+        return Outcome.Success(row)
+    }
+
+    private suspend fun addStdioServerFromEndpoint(label: String, endpoint: String): Outcome<Mcp_server> {
+        val spec = McpStdioSpec.parse(endpoint)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("a local MCP server needs a command and a working directory"))
+        return addStdioServer(label, spec.copy(envNames = emptyList()))
     }
 
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
@@ -305,6 +400,21 @@ class McpServerService(
         val toolArgs = args["arguments"]?.jsonObject ?: JsonObject(emptyMap())
         val server = store.mcp.getServer(serverId)
             ?: return@EffectExecutor DispatchResult.Failed("server removed")
+        // Permission is checked again at dispatch, not only when the call was proposed: a server switched off, a tool
+        // the Space now denies, or a tool whose definition changed after approval never gets the call (#131). Nothing
+        // has been sent yet, so each of these is a definite failure.
+        if (server.enabled == 0L || server.quarantined != 0L) {
+            return@EffectExecutor DispatchResult.Failed("server disabled")
+        }
+        val tool = store.mcp.getTool(serverId, toolName)
+            ?: return@EffectExecutor DispatchResult.Failed("tool removed")
+        val approvedDigest = args["tool_digest"]?.jsonPrimitive?.contentOrNull
+        if (approvedDigest != null && approvedDigest != tool.digest_sha256) {
+            return@EffectExecutor DispatchResult.Failed("tool definition changed")
+        }
+        if (effectivePolicy(effect.spaceId, tool) == McpToolPolicyKind.DENY) {
+            return@EffectExecutor DispatchResult.Failed("policy_denied")
+        }
         when (val res = client.callTool(server.toEndpoint(), toolName, toolArgs)) {
             is Outcome.Success -> {
                 // The server answered, so it is reachable; a tool-level error is not an outage.
@@ -369,6 +479,7 @@ class McpServerService(
                         args = buildJsonObject {
                             put("server_id", server.id)
                             put("tool_name", toolRow.tool_name)
+                            put("tool_digest", latestTool.digest_sha256)
                             put("arguments", args)
                         },
                     ),

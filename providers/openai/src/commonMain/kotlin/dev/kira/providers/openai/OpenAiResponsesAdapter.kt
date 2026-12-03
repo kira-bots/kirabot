@@ -294,6 +294,8 @@ class OpenAiResponsesAdapter(
         request.systemPrompt?.takeIf { it.isNotBlank() }?.let { put("instructions", it) }
         request.promptCacheKey?.takeIf { it.isNotBlank() }?.let { put("prompt_cache_key", it) }
         request.maxOutputTokens?.let { put("max_output_tokens", it) }
+        // A caller may ask for a processing tier ("priority" trades price for latency); none leaves the account default.
+        request.options[SERVICE_TIER]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { put("service_tier", it) }
         if (!isReasoningModel) {
             request.temperature?.let { put("temperature", it) }
         } else {
@@ -438,6 +440,11 @@ class OpenAiResponsesAdapter(
             cachedInputTokens = inputDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
             outputTokens = obj["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
         )
+    }
+
+    companion object {
+        /** [InferenceRequest.options] key for the Responses API `service_tier` ("auto", "default", "flex", "priority"). */
+        const val SERVICE_TIER: String = "service_tier"
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

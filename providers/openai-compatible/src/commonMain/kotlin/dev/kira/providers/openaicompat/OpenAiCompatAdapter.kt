@@ -142,7 +142,11 @@ class OpenAiCompatAdapter(
             is Outcome.Success -> c.value
         }
         val payload = buildChatCompletionsRequestBody(request).toString()
+        // The call each `index` is currently streaming. Gemini's OpenAI-compatible endpoint can stream parallel calls
+        // without distinct indexes, so a delta with a new `id` always starts a new call (live Android run 46801334517).
         val activeCallsByIndex = mutableMapOf<Int, String>()
+        val startedCalls = linkedSetOf<String>()
+        val signatures = mutableMapOf<String, String>()
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
@@ -163,6 +167,7 @@ class OpenAiCompatAdapter(
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
+                    if (failed) return@collect
                     val data = sse.data.trim()
                     if (data.isEmpty()) return@collect
                     if (data == "[DONE]") {
@@ -170,6 +175,16 @@ class OpenAiCompatAdapter(
                         return@collect
                     }
                     val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
+
+                    // A provider can report an error inside a stream that already started (OpenRouter sends an `error`
+                    // object, sometimes with finish_reason "error"). The reply failed: a later [DONE] must not turn it
+                    // into a completed answer, and nothing it started may run (#112).
+                    (chunk["error"] as? JsonObject)?.let { err ->
+                        val status = err["code"]?.jsonPrimitive?.intOrNull?.takeIf { it in 400..599 } ?: 502
+                        failed = true
+                        send(InferenceEvent.Failed(ProviderHttp.mapHttpError(status, data, response.headers)))
+                        return@collect
+                    }
 
                     (chunk["usage"] as? JsonObject)?.let { u ->
                         val promptDetails = u["prompt_tokens_details"] as? JsonObject
@@ -196,22 +211,31 @@ class OpenAiCompatAdapter(
                             val fn = tc["function"] as? JsonObject
                             val id = tc["id"]?.jsonPrimitive?.contentOrNull
                             val name = fn?.get("name")?.jsonPrimitive?.contentOrNull
-                            if (id != null && !activeCallsByIndex.containsKey(index)) {
+                            val signature = thoughtSignatureOf(tc)
+                            if (id != null && id !in startedCalls) {
                                 activeCallsByIndex[index] = id
+                                startedCalls += id
                                 sawToolCall = true
-                                send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = id, name = name.orEmpty(), thoughtSignature = signature))
                             }
-                            val callId = activeCallsByIndex[index] ?: id ?: "compat_call_$index".also {
+                            val callId = id ?: activeCallsByIndex[index] ?: "compat_call_$index".also {
                                 activeCallsByIndex[index] = it
+                                startedCalls += it
                                 sawToolCall = true
-                                send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty()))
+                                send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty(), thoughtSignature = signature))
                             }
+                            if (signature != null) signatures[callId] = signature
                             val argDelta = fn?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
                             if (argDelta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
                         }
                     }
 
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        if (reason == "error") {
+                            failed = true
+                            send(InferenceEvent.Failed(KiraError.ProviderUnavailable("stream finished with an error")))
+                            return@collect
+                        }
                         sawTerminalEvent = true
                         stopReason = when (reason) {
                             "stop" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
@@ -227,7 +251,7 @@ class OpenAiCompatAdapter(
                 if (!sawTerminalEvent) {
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
-                    activeCallsByIndex.values.forEach { send(InferenceEvent.ToolCallEnd(it)) }
+                    startedCalls.forEach { send(InferenceEvent.ToolCallEnd(it, thoughtSignature = signatures[it])) }
                     lastUsage?.let { send(InferenceEvent.Usage(it)) }
                     send(InferenceEvent.Completed(stopReason))
                 }
@@ -284,6 +308,14 @@ class OpenAiCompatAdapter(
         }
     }
 
+    /** The Chat Completions `input_audio.format` for an audio MIME type, e.g. audio/x-wav is "wav", audio/mpeg is "mp3". */
+    private fun audioFormat(mime: String): String = when (val subtype = mime.substringAfter('/').substringBefore(';').trim()) {
+        "wav", "x-wav", "wave", "vnd.wave" -> "wav"
+        "mpeg", "mp3", "mpeg3", "x-mpeg-3" -> "mp3"
+        "mp4", "x-m4a", "m4a" -> "m4a"
+        else -> subtype.removePrefix("x-")
+    }
+
     internal fun buildChatCompletionsRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
         put("model", request.route.modelId)
         put("stream", true)
@@ -314,19 +346,47 @@ class OpenAiCompatAdapter(
                                 },
                             )
                         }
-                    } else if (attachments.any { it.base64Data != null && it.mime.startsWith("image/") }) {
+                    } else if (attachments.any { it.base64Data != null }) {
+                        // Every attachment the mapper sends as bytes goes out as bytes: images as image_url, PDFs as a
+                        // file part and audio as input_audio (Chat Completions content parts). Dropping them left the
+                        // model answering about a file it never received (#110).
                         val contentArray = buildJsonArray {
                             textParts.forEach { add(buildJsonObject { put("type", "text"); put("text", it.text) }) }
                             attachments.forEach { att ->
-                                if (att.base64Data != null && att.mime.startsWith("image/")) {
-                                    add(
+                                val data = att.base64Data
+                                val mime = att.mime.lowercase()
+                                when {
+                                    data != null && mime.startsWith("image/") -> add(
                                         buildJsonObject {
                                             put("type", "image_url")
-                                            put("image_url", buildJsonObject { put("url", "data:${att.mime};base64,${att.base64Data}") })
+                                            put("image_url", buildJsonObject { put("url", "data:${att.mime};base64,$data") })
                                         },
                                     )
-                                } else if (att.extractedText != null) {
-                                    add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
+                                    data != null && mime == "application/pdf" -> add(
+                                        buildJsonObject {
+                                            put("type", "file")
+                                            put(
+                                                "file",
+                                                buildJsonObject {
+                                                    put("filename", att.filename ?: "document.pdf")
+                                                    put("file_data", "data:application/pdf;base64,$data")
+                                                },
+                                            )
+                                        },
+                                    )
+                                    data != null && mime.startsWith("audio/") -> add(
+                                        buildJsonObject {
+                                            put("type", "input_audio")
+                                            put(
+                                                "input_audio",
+                                                buildJsonObject {
+                                                    put("data", data)
+                                                    put("format", audioFormat(mime))
+                                                },
+                                            )
+                                        },
+                                    )
+                                    att.extractedText != null -> add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
                                 }
                             }
                         }
@@ -353,6 +413,11 @@ class OpenAiCompatAdapter(
                                                         put("id", tc.callId)
                                                         put("type", "function")
                                                         put("function", buildJsonObject { put("name", tc.name); put("arguments", tc.argsJson) })
+                                                        // Gemini 3 and later reject a follow-up whose function call lacks the
+                                                        // signature it was sent with (HTTP 400; live Android run 46799563730).
+                                                        tc.thoughtSignature?.let { sig ->
+                                                            put("extra_content", buildJsonObject { put("google", buildJsonObject { put("thought_signature", sig) }) })
+                                                        }
                                                     },
                                                 )
                                             }
@@ -413,6 +478,12 @@ class OpenAiCompatAdapter(
                 },
             )
         }
+    }
+
+    /** Gemini's OpenAI-compatible endpoint puts a function call's thought signature in `extra_content.google`. */
+    private fun thoughtSignatureOf(toolCall: JsonObject): String? {
+        val google = (toolCall["extra_content"] as? JsonObject)?.get("google") as? JsonObject ?: return null
+        return (google["thought_signature"] ?: google["thoughtSignature"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

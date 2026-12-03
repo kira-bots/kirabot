@@ -51,9 +51,6 @@ class OrchestrationOverheadTest {
                 val rt = assertNotNull(controller.start())
                 assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
                 val shared = SpaceId(rt.store.spaces.list().first().id)
-                repeat(40) { i ->
-                    rt.memoryService.saveExplicit(shared, MemoryType.CONTEXT, "user", "note $i", "Lisbon note $i", "Lisbon trip note number $i about Alfama")
-                }
 
                 suspend fun overhead(text: String): Long {
                     val before = fixture.replyRequests.size
@@ -65,24 +62,28 @@ class OrchestrationOverheadTest {
                 // Warm-up: first connections, class loading, the first database pages and the JIT are not what is
                 // measured. Both paths are warmed: memory search measured first and cold took 162 ms at p50 on CI while
                 // the same search after it took 91 ms.
+                // Plain requests in a space with no memories need no planner. In a space with memories T1 sees every turn
+                // but short small talk, so these are measured before any memory is saved.
                 repeat(10) { overhead("Write a short line about the sea, number $it") }
-                repeat(10) { overhead("My Lisbon trip notes about Alfama, warm-up $it, are useful to me.") }
                 val plain = (1..20).map { overhead("Write a short line about autumn leaves, number $it") }
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(20).all { it.tier == RouteTier.DETERMINISTIC })
-                // Statements about the user search memory with T0's query and need no planner.
-                val searched = (1..10).map { overhead("My Lisbon trip notes about Alfama, entry $it, are useful to me.") }
-                assertTrue(rt.turnRouter.recentRoutes().takeLast(10).all { it.tier == RouteTier.DETERMINISTIC })
 
+                repeat(40) { i ->
+                    rt.memoryService.saveExplicit(shared, MemoryType.CONTEXT, "user", "note $i", "Lisbon note $i", "Lisbon trip note number $i about Alfama")
+                }
                 fixture.plannerDelayMs = 0
                 fixture.plan = FAST_PLAN
+                repeat(10) { overhead("My Lisbon trip notes about Alfama, warm-up $it, are useful to me.") }
                 val planned = (1..10).map { overhead("Remind me, what did I note about Alfama, item $it?") }
                 assertTrue(rt.turnRouter.recentRoutes().takeLast(10).all { it.tier == RouteTier.PLANNED })
 
                 fixture.plannerDelayMs = PLANNER_DELAY_MS
-                val missed = (1..2).map { overhead("Remind me, what else did I note about Lisbon, item $it?") }
-                val paused = (1..5).map { overhead("Remind me, did I note anything about trams, item $it?") }
-                val reasons = rt.turnRouter.recentRoutes().takeLast(7).map { it.fallbackReason }
-                assertEquals(List(2) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
+                val misses = ContextPlanner.SLOW_ROUTE_TIMEOUTS
+                val missed = (1..misses).map { overhead("Remind me, what else did I note about Lisbon, item $it?") }
+                // A paused route searches memory with T0's query and calls no planner: Kira's memory search alone.
+                val searched = (1..5).map { overhead("Remind me, did I note anything about trams, item $it?") }
+                val reasons = rt.turnRouter.recentRoutes().takeLast(misses + 5).map { it.fallbackReason }
+                assertEquals(List(misses) { PlannerFallbackReason.TIMEOUT } + List(5) { PlannerFallbackReason.SLOW_ROUTE }, reasons)
 
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary =
@@ -90,15 +91,14 @@ class OrchestrationOverheadTest {
                         "no planner p50 ${p(plain, 50)} p95 ${p(plain, 95)} max ${plain.max()}; " +
                         "memory search without planner p50 ${p(searched, 50)} p95 ${p(searched, 95)} max ${searched.max()}; " +
                         "planner answering at once p50 ${p(planned, 50)} p95 ${p(planned, 95)} max ${planned.max()}; " +
-                        "planner past its budget $missed; route paused after two misses $paused"
+                        "planner past its budget $missed; route paused after $misses misses (the memory-search turns above)"
                 println(summary)
                 assertTrue(p(plain, 50) <= 150, "no-planner p50 > 150 ms. $summary")
                 assertTrue(p(planned, 50) <= 600, "planner p50 > 600 ms. $summary")
                 // A planner past its budget adds the budget and no more to a turn that searches memory anyway;
-                // a paused route adds nothing.
+                // a paused route adds nothing beyond its memory search.
                 missed.forEach { assertTrue(it < ContextPlanner.DEFAULT_BUDGET_MILLIS + p(searched, 95) + 100, "missed-budget turn took $it ms. $summary") }
                 assertTrue(p(searched, 50) <= 150, "memory-search p50 > 150 ms. $summary")
-                assertTrue(p(paused, 50) <= 150, "paused-route p50 > 150 ms. $summary")
             }
         } finally {
             scope.cancel()

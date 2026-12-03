@@ -90,7 +90,17 @@ val galleryEntries: List<GalleryEntry> = listOf(
         GalleryState("slider", "Slider: ${(value * 100).toInt()}%")
     },
     GalleryEntry("progress", "Progress") {
-        KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
+        // Shown on request: an indeterminate indicator redraws every frame for as long as it is on screen. Left
+        // running, it kept the CPU-rendered iOS simulator busy while every later gallery step was read (ui 47006210068).
+        var shown by remember { mutableStateOf(false) }
+        KiraButton(
+            if (shown) "Hide progress" else "Show progress",
+            onClick = { shown = !shown },
+            style = KiraButtonStyle.Secondary,
+            modifier = Modifier.testTag("gallery.progress.toggle"),
+        )
+        if (shown) KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
+        GalleryState("progress", if (shown) "Progress: shown" else "Progress: hidden")
     },
     GalleryEntry("dialog", "Dialog") {
         var open by remember { mutableStateOf(false) }
@@ -171,32 +181,47 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val systemDark = Kira.colors.isDark
     KiraTheme(dark = dark ?: systemDark) {
         CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+            // The close, RTL and dark controls stay pinned above the scrolling list. In the list they were clipped at
+            // the top edge after the list moved, and UI runs missed or could not find them (ui 46936044279, 47016068713).
             Column(
                 modifier
                     .fillMaxSize()
                     .background(Kira.colors.surface)
-                    .safeDrawingPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.m, bottom = 80.dp)
-                    .testTag("gallery.root"),
-                verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
+                    .safeDrawingPadding(),
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+                Column(
+                    Modifier.fillMaxWidth().padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.m, bottom = KiraSpacing.s),
                     verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
-                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    KiraButton("Close gallery", onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
-                    BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
-                    KiraSwitch(rtl, { rtl = it }, modifier = Modifier.testTag("gallery.rtl"))
-                    BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
-                    KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+                        verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        KiraButton("Close gallery", onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
+                        BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        KiraSwitch(rtl, { rtl = it }, modifier = Modifier.testTag("gallery.rtl"))
+                        BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
+                    }
+                    GalleryState("layout", if (rtl) "Layout: rtl" else "Layout: ltr")
+                    // AXe trees on iOS carry no switch state, so the theme is stated in text a flow can assert (ui 46884532646).
+                    GalleryState("theme", if (dark ?: systemDark) "Theme: dark" else "Theme: light")
                 }
-                GalleryState("layout", if (rtl) "Layout: rtl" else "Layout: ltr")
-                galleryEntries.forEach { entry ->
-                    Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                        BasicText(entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
-                        entry.content()
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.s, bottom = 80.dp)
+                        .testTag("gallery.root"),
+                    verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
+                ) {
+                    galleryEntries.forEach { entry ->
+                        Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                            BasicText(entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
+                            entry.content()
+                        }
                     }
                 }
             }

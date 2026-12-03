@@ -33,6 +33,10 @@ import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
+import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationOptionBadge
+import platform.UserNotifications.UNAuthorizationOptionSound
+import platform.UserNotifications.UNUserNotificationCenter
 
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
@@ -53,6 +57,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
         ),
     )
     registerResumeObservers()
+    installNotificationHandling()
     return ComposeUIViewController {
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
@@ -84,6 +89,8 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
                 host.view.window?.overrideUserInterfaceStyle = style
             },
             requestMicrophone = ::requestMicrophonePermission,
+            requestNotifications = ::requestNotificationPermission,
+            deepLinks = notificationDeepLinks,
             voiceForeground = foreground,
             pickFile = filePicker::pick,
             saveFile = { name, _, bytes -> filePicker.save(name, bytes) },
@@ -103,6 +110,17 @@ private suspend fun requestMicrophonePermission(): Boolean = withContext(Dispatc
             if (continuation.isActive) continuation.resume(granted)
         }
     }
+}
+
+/**
+ * Asks once for permission to post reminders, the first time Kira holds one (the Android app does the same). Until
+ * this was wired, the iOS app never asked, so its scheduled reminders were never shown. iOS shows the prompt only
+ * while the status is undetermined; later calls return at once.
+ */
+private fun requestNotificationPermission() {
+    UNUserNotificationCenter.currentNotificationCenter().requestAuthorizationWithOptions(
+        UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge,
+    ) { _, _ -> }
 }
 
 private var resumeObserversRegistered = false

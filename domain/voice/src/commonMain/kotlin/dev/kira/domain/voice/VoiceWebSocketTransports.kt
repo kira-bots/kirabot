@@ -6,6 +6,7 @@ import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -70,6 +72,11 @@ class OpenAiRealtimeTransport(
         }
         return "$wsScheme://${origin.host}:${origin.port}$realtimePath?model=${modelId.encodeURLParameter()}"
     }
+
+    /** True for `response.done`: the reply is finished, whether or not it carried usage. */
+    internal fun isResponseDone(rawText: String): Boolean =
+        "response.done" in rawText &&
+            runCatching { json.parseToJsonElement(rawText).jsonObject["type"]?.jsonPrimitive?.contentOrNull }.getOrNull() == "response.done"
 
     internal fun parseServerEvent(rawText: String): VoiceEvent? {
         val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return null
@@ -146,6 +153,10 @@ class OpenAiRealtimeTransport(
                             put("session", buildJsonObject {
                                 put("type", "realtime")
                                 put("instructions", config.instructions)
+                                if (config.tools.isNotEmpty()) {
+                                    put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
+                                    put("tool_choice", "auto")
+                                }
                                 put("audio", buildJsonObject {
                                     put("input", buildJsonObject {
                                         put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
@@ -163,7 +174,9 @@ class OpenAiRealtimeTransport(
                 emit(VoiceEvent.Connected(sessionId = "oai-rt", dialect = dialectName))
                 for (frame in ws.incoming) {
                     if (frame !is Frame.Text) continue
-                    parseServerEvent(frame.readText())?.let { emit(it) }
+                    val text = frame.readText()
+                    parseServerEvent(text)?.let { emit(it) }
+                    if (isResponseDone(text)) emit(VoiceEvent.TurnComplete)
                 }
                 val wasClosed = sessionMutex.withLock {
                     session = null
@@ -279,6 +292,9 @@ class GeminiLiveTransport(
     /** The user's words so far this turn: Gemini sends input transcription in pieces. */
     private val userTranscript = StringBuilder()
 
+    // Gemini's function response names the function it answers; the call's name is kept until then (#103).
+    private val pendingCallNames = mutableMapOf<String, String>()
+
     /** Gemini Live sends its JSON messages in binary frames; text frames are read the same way. */
     internal fun serverText(frame: Frame): String? = when (frame) {
         is Frame.Text -> frame.readText()
@@ -302,8 +318,9 @@ class GeminiLiveTransport(
         val sc = obj["serverContent"] as? JsonObject
         (sc?.get("inputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.let { userTranscript.append(it) }
         if (sc?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true) {
-            flushUserTranscript()
+            // The barge-in comes first: what the user says now belongs after the reply they interrupted.
             events += VoiceEvent.UserSpeechStarted
+            flushUserTranscript()
         }
         val modelTurn = sc?.get("modelTurn") as? JsonObject
         val outputText = (sc?.get("outputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
@@ -320,7 +337,8 @@ class GeminiLiveTransport(
             }
         }
         outputText?.takeIf { it.isNotEmpty() }?.let { events += VoiceEvent.AssistantTextDelta(it) }
-        if (sc?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true) flushUserTranscript()
+        val turnComplete = sc?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true
+        if (turnComplete) flushUserTranscript()
         (obj["usageMetadata"] as? JsonObject)?.let { u ->
             events += VoiceEvent.ProviderUsage(
                 TokenUsage(
@@ -330,11 +348,13 @@ class GeminiLiveTransport(
                 ),
             )
         }
+        if (turnComplete) events += VoiceEvent.TurnComplete
         (obj["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray.orEmpty().forEach { fcEl ->
             val fc = fcEl as? JsonObject ?: return@forEach
             val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"
             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
+            pendingCallNames[id] = name
             events += VoiceEvent.ToolCallRequested(id, name, args)
         }
         return events
@@ -370,6 +390,7 @@ class GeminiLiveTransport(
                                 // Captions for both sides: the user's speech and the model's spoken answer.
                                 put("inputAudioTranscription", JsonObject(emptyMap()))
                                 put("outputAudioTranscription", JsonObject(emptyMap()))
+                                if (config.tools.isNotEmpty()) put("tools", VoiceToolDeclarations.geminiLive(config.tools))
                             })
                         }.toString(),
                     ),
@@ -450,6 +471,7 @@ class GeminiLiveTransport(
                     put("toolResponse", buildJsonObject {
                         put("functionResponses", JsonArray(listOf(buildJsonObject {
                             put("id", callId)
+                            pendingCallNames.remove(callId)?.let { put("name", it) }
                             put("response", buildJsonObject { put("output", outputJson) })
                         })))
                     })
@@ -485,5 +507,49 @@ class GeminiLiveTransport(
             session.also { session = null }
         }
         ws?.close()
+    }
+}
+
+/** Kira tools in each live provider's own declaration format (L-06, AT-LIVE-04, #103). */
+internal object VoiceToolDeclarations {
+    /** OpenAI Realtime `session.tools`: flat function entries with a JSON Schema. */
+    fun openAiRealtime(tools: List<ToolDefinition>): JsonArray = JsonArray(
+        tools.map { tool ->
+            buildJsonObject {
+                put("type", "function")
+                put("name", tool.name)
+                put("description", tool.description)
+                put("parameters", tool.inputSchema)
+            }
+        },
+    )
+
+    /** Gemini Live `setup.tools`: one entry of function declarations, in the OpenAPI subset Gemini accepts. */
+    fun geminiLive(tools: List<ToolDefinition>): JsonArray = JsonArray(
+        listOf(
+            buildJsonObject {
+                put(
+                    "functionDeclarations",
+                    JsonArray(
+                        tools.map { tool ->
+                            buildJsonObject {
+                                put("name", tool.name)
+                                put("description", tool.description)
+                                put("parameters", geminiSchema(tool.inputSchema))
+                            }
+                        },
+                    ),
+                )
+            },
+        ),
+    )
+
+    // Gemini refuses additionalProperties and \$schema in function parameters, as in GeminiAdapter.
+    private fun geminiSchema(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(
+            element.filterKeys { it != "additionalProperties" && it != "\$schema" }.mapValues { (_, v) -> geminiSchema(v) },
+        )
+        is JsonArray -> JsonArray(element.map(::geminiSchema))
+        else -> element
     }
 }

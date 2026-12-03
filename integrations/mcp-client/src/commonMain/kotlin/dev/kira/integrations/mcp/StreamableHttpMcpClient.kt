@@ -32,10 +32,8 @@ import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -63,6 +61,12 @@ class StreamableHttpMcpClient(
     private val initMutex = Mutex()
 
     private fun clientFor(origin: Origin): HttpClient = broker.client(purpose, origin)
+
+    override val supportsStdio: Boolean get() = stdioFallback?.supportsStdio == true
+
+    override fun release(serverId: String) {
+        stdioFallback?.release(serverId)
+    }
 
     override suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject> {
         if (server.transport == McpTransportKind.STDIO) {
@@ -109,17 +113,8 @@ class StreamableHttpMcpClient(
                 is Outcome.Failure -> return res
                 is Outcome.Success -> {
                     val obj = res.value as? JsonObject ?: break
-                    obj["tools"]?.jsonArray.orEmpty().forEach { el ->
-                        val t = el as? JsonObject ?: return@forEach
-                        val name = t["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                        allTools += McpToolSpec(
-                            name = name,
-                            description = t["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            inputSchema = (t["inputSchema"] as? JsonObject) ?: JsonObject(emptyMap()),
-                            annotations = (t["annotations"] as? JsonObject) ?: JsonObject(emptyMap()),
-                        )
-                    }
-                    val next = obj["nextCursor"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    allTools += McpResults.tools(obj)
+                    val next = McpResults.nextCursor(obj)
                     if (next == null || !seenCursors.add(next)) break
                     cursor = next
                 }
@@ -141,40 +136,7 @@ class StreamableHttpMcpClient(
         return when (val res = rpc(server, "tools/call", params, allowReinit = true)) {
             is Outcome.Failure -> res
             is Outcome.Success -> {
-                val obj = res.value as? JsonObject ?: return Outcome.Success(McpCallResult(""))
-                val isError = obj["isError"]?.jsonPrimitive?.booleanOrNull == true
-                val structured = (obj["structuredContent"] as? JsonObject) ?: JsonObject(emptyMap())
-                val parts = obj["content"]?.jsonArray.orEmpty().mapNotNull { el ->
-                    val item = el as? JsonObject ?: return@mapNotNull null
-                    when (item["type"]?.jsonPrimitive?.contentOrNull) {
-                        "text", null -> item["text"]?.jsonPrimitive?.contentOrNull
-                        "image" -> {
-                            val mime = item["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/*"
-                            val bytes = item["data"]?.jsonPrimitive?.contentOrNull?.length ?: 0
-                            "[image content: $mime, $bytes base64 chars]"
-                        }
-                        "audio" -> {
-                            val mime = item["mimeType"]?.jsonPrimitive?.contentOrNull ?: "audio/*"
-                            "[audio content: $mime]"
-                        }
-                        "resource" -> {
-                            val r = item["resource"] as? JsonObject
-                            val uri = r?.get("uri")?.jsonPrimitive?.contentOrNull ?: "resource"
-                            val txt = r?.get("text")?.jsonPrimitive?.contentOrNull
-                            if (!txt.isNullOrBlank()) "[$uri]\n$txt" else "[resource: $uri]"
-                        }
-                        "resource_link" -> {
-                            val uri = item["uri"]?.jsonPrimitive?.contentOrNull ?: ""
-                            val name = item["name"]?.jsonPrimitive?.contentOrNull ?: uri
-                            "[resource_link: $name ($uri)]"
-                        }
-                        else -> item["text"]?.jsonPrimitive?.contentOrNull ?: item.toString()
-                    }
-                }
-                val contentText = parts.joinToString("\n").ifBlank {
-                    if (structured.isNotEmpty()) structured.toString() else ""
-                }
-                Outcome.Success(McpCallResult(text = contentText, structured = structured, isError = isError))
+                Outcome.Success(McpResults.callResult(res.value as? JsonObject))
             }
         }
     }
@@ -400,8 +362,8 @@ class StreamableHttpMcpClient(
         /** The per-request protocol version, used only by [callStateless] (#59). */
         const val STATELESS_PROTOCOL_VERSION: String = "2026-07-28"
         const val EVENTS_EXTENSION: String = "io.modelcontextprotocol/events"
-        private const val CLIENT_NAME = "kira-bot"
-        private const val CLIENT_VERSION = "1.0.0"
+        internal const val CLIENT_NAME = "kira-bot"
+        internal const val CLIENT_VERSION = "1.0.0"
         val SUPPORTED_PROTOCOL_VERSIONS: Set<String> = setOf("2025-06-18", "2025-03-26", "2024-11-05")
         const val MAX_RESPONSE_BYTES: Long = 512L * 1024L
         const val MAX_LIST_PAGES: Int = 20

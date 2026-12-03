@@ -1,0 +1,468 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the remote connections workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "The app shell is ready.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Agents in the navigation bar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.machines",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Add a machine: the pairing sheet opens (#55).",
+      "action": {
+        "selector": {
+          "resource_id": "machines.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Name the machine.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Studio",
+          "replace": false,
+          "selector": {
+            "resource_id": "machines.pair.name"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.name",
+            "text_contains": "Studio"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Enter a plain-http address for a remote machine.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://studio.example.com:3773",
+          "replace": false,
+          "selector": {
+            "resource_id": "machines.pair.address"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.start",
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Choose Full access: Kira asks for confirmation first.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.pair.mode.full_access",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.confirm"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Pairing with full access waits for the confirmation.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.start",
+            "enabled": false
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Go back to Supervised.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.pair.mode.supervised",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.start",
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The confirmation is gone with Supervised.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.confirm"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the pairing sheet.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Pair: a remote machine over plain http is refused before anything is sent.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.pair.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.problem"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Kira explains that remote machines need https.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Remote machines need an https address"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the https explanation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Cancel pairing.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.pair.cancel",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The pairing sheet closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "machines.pair.sheet"
+          },
+          "state": "absent",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.pair.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Switch to MCP tools.",
+      "action": {
+        "selector": {
+          "resource_id": "agents.tab.1",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Add an MCP server: the sheet opens (#55).",
+      "action": {
+        "selector": {
+          "resource_id": "mcp.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Connecting waits for an address.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.start",
+            "enabled": false
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Name the server.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Notes",
+          "replace": false,
+          "selector": {
+            "resource_id": "mcp.add.name"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.name",
+            "text_contains": "Notes"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Enter something that is not a web address.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "notes server",
+          "replace": false,
+          "selector": {
+            "resource_id": "mcp.add.address"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.start",
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the software keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Connect: the address is refused before anything is sent.",
+      "action": {
+        "selector": {
+          "resource_id": "mcp.add.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.problem"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Kira explains that it is not a web address.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "isn't a web address Kira can use"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the address explanation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Cancel adding the server.",
+      "action": {
+        "selector": {
+          "resource_id": "mcp.add.cancel",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "The sheet closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "mcp.add.sheet"
+          },
+          "state": "absent",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to Chats for the next workflows.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

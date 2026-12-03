@@ -26,6 +26,7 @@ import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
@@ -199,6 +200,134 @@ class OrchestratorAndRouterTest {
         }
     }
 
+    // Live Android run 46799563730: Gemini's OpenAI-compatible stream can send a function call's thought signature
+    // after the call starts. The next step must send the call back with it, or Gemini 3 refuses it with HTTP 400.
+    @Test fun aThoughtSignatureReportedAtTheEndOfAToolCallIsSentWithTheNextStep() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-sig").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Signatures").id)
+            val calc = object : KiraTool {
+                override val name = "calc"
+                override val description = "Add numbers"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.PURE
+                override val scope = ToolScope.BASE
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject) =
+                    ToolOutcome.Result(data = buildJsonObject { put("sum", 4) }, displayText = "4")
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "calc"),
+                        InferenceEvent.ToolCallArgsDelta("c1", "{}"),
+                        InferenceEvent.ToolCallEnd("c1", thoughtSignature = "sig-late"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(InferenceEvent.TextDelta("4"), InferenceEvent.Completed(StopReason.END_TURN)),
+                ),
+            )
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(listOf(calc)),
+                effectBroker = EffectBroker(store, clock, taint),
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+            )
+            val userMsg = Message(
+                id = MessageId("m1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm1"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "What is 2+2?", null)), createdAt = 1L, updatedAt = 1L,
+            )
+            orchestrator.execute(spaceId, chatId, userMsg, MessageId("a1"), resolved, listOf(userMsg), "System").toList()
+
+            assertEquals(2, port.capturedRequests.size)
+            val sentBack = port.capturedRequests[1].messages.flatMap { it.parts }.filterIsInstance<InferencePart.ToolCall>().single()
+            assertEquals("c1", sentBack.callId)
+            assertEquals("sig-late", sentBack.thoughtSignature)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aToolCallInAStepCutOffByTheProviderNeverRuns() = runTest {
+        for (stop in listOf(StopReason.MAX_TOKENS, StopReason.CONTENT_FILTER)) {
+            val dir = Files.createTempDirectory("kira-orch-cut").toFile()
+            val secrets = InMemorySecretStore()
+            val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+            try {
+                val clock = KiraClock.System
+                val accounts = AccountRepository(store, secrets)
+                val routes = RouteRepository(store)
+                val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+                routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+                val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+                val taint = TaintTracker(store)
+                val spaceId = SpaceId(store.spaces.list().first().id)
+                val chatId = ChatId(store.chats.create(spaceId.value, "Cut off").id)
+                var invocations = 0
+                val calc = object : KiraTool {
+                    override val name = "calc"
+                    override val description = "Add numbers"
+                    override val inputSchema = buildJsonObject { put("type", "object") }
+                    override val effectClass = EffectClass.PURE
+                    override val scope = ToolScope.BASE
+                    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                        invocations++
+                        return ToolOutcome.Result(data = buildJsonObject { put("sum", 4) }, displayText = "4")
+                    }
+                }
+                val port = StepScriptedPort(
+                    listOf(
+                        listOf(
+                            InferenceEvent.TextDelta("Let me add that."),
+                            InferenceEvent.ToolCallStart("c1", "calc"),
+                            InferenceEvent.ToolCallArgsDelta("c1", "{\"a\": 2, \"b"),
+                            InferenceEvent.Completed(stop),
+                        ),
+                        listOf(InferenceEvent.TextDelta("4"), InferenceEvent.Completed(StopReason.END_TURN)),
+                    ),
+                )
+                val orchestrator = Orchestrator(
+                    store = store,
+                    dialects = DialectRegistry(listOf(port)),
+                    registry = ToolRegistry(listOf(calc)),
+                    effectBroker = EffectBroker(store, clock, taint),
+                    taintTracker = taint,
+                    clock = clock,
+                    allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+                )
+                val userMsg = Message(
+                    id = MessageId("m1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                    role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm1"),
+                    errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "What is 2+2?", null)), createdAt = 1L, updatedAt = 1L,
+                )
+                val events = orchestrator.execute(spaceId, chatId, userMsg, MessageId("a1"), resolved, listOf(userMsg), "System").toList()
+
+                assertEquals(0, invocations, "a $stop step must not run its unfinished tool call")
+                assertEquals(1, port.capturedRequests.size, "a $stop step must not start another provider step")
+                assertEquals(stop, (events.last() as InferenceEvent.Completed).stopReason)
+                val text = events.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text }
+                assertTrue(text.startsWith("Let me add that."), "the partial reply is kept: $text")
+            } finally {
+                store.close()
+                dir.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun aModelStepThatGoesSilentEndsTheTurnAsANetworkFailure() = runTest {
         val dir = Files.createTempDirectory("kira-orch-idle").toFile()
         val secrets = InMemorySecretStore()
@@ -258,6 +387,37 @@ class OrchestratorAndRouterTest {
         val chitchat = DeterministicRouter.route("Hello!")
         assertIs<T0Decision.ProceedToModel>(chitchat)
         assertTrue(!chitchat.needsPlanner)
+    }
+
+    /**
+     * AT-ORCH-01: social turns stay one plain model call even where the space has memories, whatever their length;
+     * a question or request that only opens with thanks still goes to T1. Examples from the routing development set
+     * (routing.tsv) and new phrasings, not the held-out set.
+     */
+    @Test fun socialTurnsDoNotAskThePlannerButQuestionsWithThanksDo() {
+        fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful
+        listOf(
+            "thank you so much", "great, thanks a lot", "that helps, thanks", "haha that's funny", "good night",
+            "شكرا جزيلا", "تصبح على خير", "ok cool, see you tomorrow", "تمام يا كيرا ميرسي", "merci ya Kira, tamam",
+            "thank you, that helped a lot", "ok that was very helpful, thanks",
+        ).forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
+        listOf(
+            "thanks! what's my wife's name?", "شكرا، فين بيشتغل اخويا؟", "great, so what do I usually eat for lunch",
+            "Suggest a dinner recipe for me.", "اقترح عليا أكلة للغدا",
+            "thanks, that helps. Now plan my week around my gym schedule",
+        ).forEach { assertTrue(useful(it), "a request lost T1: $it") }
+    }
+
+    /** A question of three words or fewer, with "my" in a suffix T0 has no list for, still goes to T1. */
+    @Test fun shortQuestionsAreNotSmallTalk() {
+        fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful
+        listOf("مين مديرتي؟", "وين ساكن خالي؟", "Who's Omar?").forEach { assertTrue(useful(it), "a short question lost T1: $it") }
+        listOf("ok cool", "مساء الفل").forEach { assertFalse(useful(it), "small talk sent to T1: $it") }
+        // Greetings asked as questions stay small talk (routing dev run 46885828512), new phrasings included.
+        listOf("how are you?", "what's up?", "you there?", "ازيك؟", "hey Kira, how's it going?", "عامل ايه يا كيرا؟")
+            .forEach { assertFalse(useful(it), "a greeting sent to T1: $it") }
+        listOf("how are you planning my week?", "what's up with my car?", "ازيك؟ فين مفاتيحي؟")
+            .forEach { assertTrue(useful(it), "a real question lost T1: $it") }
     }
 
     /** Routing eval findings (AT-ORCH-02): memory words that the turn uses for something else do not search memory. */
@@ -561,6 +721,8 @@ class OrchestratorAndRouterTest {
                 dialects = DialectRegistry(listOf(port)),
                 onFallback = { fallbacks += it },
                 usageSink = { billed += it },
+                // The script answers call by call; one call per planning keeps each answer on its turn.
+                hedge = 1,
             )
             val fallbackPlan = RetrievalPlan(retrieveMemory = false)
             val chatId = ChatId("c-plan-1")

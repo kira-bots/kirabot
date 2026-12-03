@@ -243,6 +243,10 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
     fun listReminders(spaceId: String): List<Reminder> = store.db.notificationsQueries.listRemindersInSpace(spaceId).executeAsList()
     fun listScheduled(limit: Long = 200): List<Reminder> = store.db.notificationsQueries.listScheduledReminders(limit).executeAsList()
 
+    /** Scheduled or snoozed reminders stored as due after [afterMillis], earliest first. */
+    fun listUpcoming(afterMillis: Long, limit: Long): List<Reminder> =
+        store.db.notificationsQueries.listUpcomingReminders(afterMillis, limit).executeAsList()
+
     fun setReminderState(id: String, state: String) = store.write {
         db.notificationsQueries.updateReminderState(state, now, id)
     }

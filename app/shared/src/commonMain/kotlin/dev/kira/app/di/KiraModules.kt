@@ -1,5 +1,6 @@
 package dev.kira.app.di
 
+import dev.kira.app.KiraAppController
 import dev.kira.app.LocalBackupVault
 import dev.kira.app.LoopbackOAuthSignIn
 import dev.kira.app.McpConnectFlow
@@ -39,6 +40,7 @@ import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
+import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.EmbeddingService
@@ -154,6 +156,8 @@ class PlatformServices(
     val catalogPublicKey: ByteArray? = null,
     /** System browser plus loopback redirect for pairing T3 machines (#55); hosts without one can't pair. */
     val oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
+    /** Starts local `stdio` MCP servers (X-02, AT-MCP-03, #99): desktop only; mobile hosts leave it null. */
+    val mcpStdio: McpClientPort? = null,
 )
 
 /**
@@ -346,7 +350,7 @@ class KiraRuntime(
             )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
 
-            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP)
+            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
             val mcpService = McpServerService(store, secrets, mcpClient, policy)
             val mcpSignIn = LoopbackOAuthSignIn(McpOAuthClient(broker, purpose = EgressPurpose.MCP), policy, EgressPurpose.MCP)
             val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)
@@ -455,7 +459,7 @@ class KiraRuntime(
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
             val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService))
-            // T0 then, when needed, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
+            // T0 then, when needed or when the space has memories, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
             // got only the base and memory tools, so paired T3 machines, MCP servers, the calendar and url_read were
             // never offered to the model.
             val turnRouter = TurnRouter(
@@ -468,6 +472,11 @@ class KiraRuntime(
                         .filterTo(mutableSetOf()) { it.length >= 3 && it != "user" }
                 },
                 knownT3Names = { t3Machines.listMachines().mapTo(mutableSetOf()) { it.label } },
+                // Only memories this space may see: an isolated space with none of its own sends its turns to T1
+                // only when T0 asks.
+                hasMemories = { space ->
+                    store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire).isNotEmpty()
+                },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             val orchestrator = Orchestrator(
@@ -655,6 +664,21 @@ private var activeKiraKoin: Koin? = null
 
 /** Returns the active process-wide [Koin] instance if [startKira] / [startKiraOnce] has run. */
 fun currentKiraKoinOrNull(): Koin? = kiraKoinLock.withLock { activeKiraKoin }
+
+private var processController: Pair<Koin, KiraAppController>? = null
+
+/**
+ * The one [KiraAppController] for [koin] in this process (#91). Android recreates its activity on rotation and other
+ * configuration changes; a controller per composition started a second runtime, engine and set of workers, and the
+ * new one could not stop a reply the old one was still streaming.
+ */
+fun processKiraController(koin: Koin): KiraAppController = kiraKoinLock.withLock {
+    processController?.takeIf { it.first === koin }?.second
+        ?: KiraAppController(koin).also { processController = koin to it }
+}
+
+/** The process's controller for the active graph, or null before [startKira] / [startKiraOnce] has run. */
+fun processKiraControllerOrNull(): KiraAppController? = currentKiraKoinOrNull()?.let(::processKiraController)
 
 /** Starts the process-wide graph. Called once by each shell at launch. */
 fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =

@@ -1,5 +1,6 @@
 package dev.kira.providers.openaicompat
 
+import dev.kira.core.model.AttachmentId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -33,6 +34,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -159,6 +163,175 @@ class OpenAiCompatAdapterTest {
         ).toList()
         assertTrue(events.filterIsInstance<InferenceEvent.Completed>().isEmpty())
         assertIs<KiraError.Network>(events.filterIsInstance<InferenceEvent.Failed>().single().error)
+        broker.close()
+    }
+
+    // #112: an error reported inside a stream that already started is a failure, even when [DONE] follows.
+    @Test fun anErrorInsideAStartedStreamFailsTheReply() = runTest {
+        val streams = listOf(
+            buildString {
+                append("""data: {"choices":[{"delta":{"content":"Partial"}}]}""" + "\n\n")
+                append("""data: {"error":{"code":502,"message":"upstream provider error"},"choices":[{"delta":{},"finish_reason":"error"}]}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+            buildString {
+                append("""data: {"choices":[{"delta":{"content":"Partial"}}]}""" + "\n\n")
+                append("""data: {"choices":[{"delta":{},"finish_reason":"error"}]}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+            buildString {
+                append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"calc","arguments":"{"}}]}}]}""" + "\n\n")
+                append("""data: {"error":{"code":429,"message":"rate limited"}}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+        )
+        for (sse in streams) {
+            val (adapter, broker) = localAdapter(sse)
+            val events = adapter.stream(
+                InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+            ).toList()
+            assertTrue(events.none { it is InferenceEvent.Completed }, "no completion after a stream error: $events")
+            assertTrue(events.none { it is InferenceEvent.ToolCallEnd }, "no started call is finished: $events")
+            assertEquals(1, events.count { it is InferenceEvent.Failed })
+            broker.close()
+        }
+    }
+
+    // #110: a PDF and a recording the mapper sends as bytes reach the server as bytes, not only as their text.
+    @Test fun pdfAndAudioAttachmentsAreSentAsContentParts() = runTest {
+        val (adapter, broker) = localAdapter("data: [DONE]\n\n")
+        val body = adapter.buildChatCompletionsRequestBody(
+            InferenceRequest(
+                localRoute,
+                localAccount,
+                messages = listOf(
+                    InferenceMessage(
+                        MessageRole.USER,
+                        listOf(
+                            InferencePart.Text("What do these say?"),
+                            InferencePart.Attachment(AttachmentId("p1"), "application/pdf", "brief.pdf", base64Data = "UERG"),
+                            InferencePart.Attachment(AttachmentId("a1"), "audio/x-wav", "memo.wav", base64Data = "UklGRg=="),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val content = body["messages"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("text", "file", "input_audio"), content.map { it["type"]!!.jsonPrimitive.content })
+        val file = content[1]["file"]!!.jsonObject
+        assertEquals("brief.pdf", file["filename"]!!.jsonPrimitive.content)
+        assertEquals("data:application/pdf;base64,UERG", file["file_data"]!!.jsonPrimitive.content)
+        val audio = content[2]["input_audio"]!!.jsonObject
+        assertEquals("UklGRg==", audio["data"]!!.jsonPrimitive.content)
+        assertEquals("wav", audio["format"]!!.jsonPrimitive.content)
+        broker.close()
+    }
+
+    private fun localAdapter(sse: String): Pair<OpenAiCompatAdapter, EgressBroker> {
+        val engine = MockEngine { respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("http", "127.0.0.1", 8080), setOf(EgressPurpose.PROVIDER), allowCleartext = true, label = "Local")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { engine })
+        return OpenAiCompatAdapter(broker, CredentialResolver(InMemorySecretStore())) to broker
+    }
+
+    private val localRoute = route.copy(accountId = localAccount.id, modelId = "gemini-3.5-flash-lite")
+
+    // Gemini's OpenAI-compatible endpoint (live Android run 46799563730): a Gemini 3 function call carries a thought
+    // signature in extra_content.google, and the follow-up request is refused with HTTP 400 unless it is sent back.
+    @Test fun aGeminiThoughtSignatureOnAStreamedToolCallIsKept() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"teal\"}"},"extra_content":{"google":{"thought_signature":"sig-A"}}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember teal"))))),
+        ).toList()
+        assertEquals("sig-A", events.filterIsInstance<InferenceEvent.ToolCallStart>().single().thoughtSignature)
+        assertEquals("sig-A", events.filterIsInstance<InferenceEvent.ToolCallEnd>().single().thoughtSignature)
+        broker.close()
+    }
+
+    @Test fun aSignatureThatArrivesAfterTheCallStartedIsReportedAtItsEnd() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"calc","arguments":"{"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"},"extra_content":{"google":{"thought_signature":"sig-late"}}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("2+2?"))))),
+        ).toList()
+        assertNull(events.filterIsInstance<InferenceEvent.ToolCallStart>().single().thoughtSignature)
+        assertEquals("sig-late", events.filterIsInstance<InferenceEvent.ToolCallEnd>().single().thoughtSignature)
+        broker.close()
+    }
+
+    // Live Android run 46801334517: "remember two things" made Gemini call memory_save twice in one step. Its
+    // OpenAI-compatible stream gave both calls the same index, so the second call's arguments were appended to the first
+    // and the follow-up request was refused with HTTP 400. A new id is a new call, whatever its index.
+    @Test fun parallelCallsStreamedWithTheSameIndexStayApart() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"teal\"}"},"extra_content":{"google":{"thought_signature":"sig-A"}}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"id":"call_2","type":"function","function":{"name":"memory_save","arguments":"{\"text\":\"Cairo\"}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember two things"))))),
+        ).toList()
+        assertEquals(listOf("call_1", "call_2"), events.filterIsInstance<InferenceEvent.ToolCallStart>().map { it.callId })
+        val args = events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().groupBy({ it.callId }, { it.argsDelta })
+        assertEquals(listOf("{\"text\":\"teal\"}"), args["call_1"])
+        assertEquals(listOf("{\"text\":\"Cairo\"}"), args["call_2"])
+        val ends = events.filterIsInstance<InferenceEvent.ToolCallEnd>()
+        assertEquals(listOf("call_1", "call_2"), ends.map { it.callId })
+        assertEquals(listOf("sig-A", null), ends.map { it.thoughtSignature })
+        assertEquals(StopReason.TOOL_USE, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+        broker.close()
+    }
+
+    // The usual OpenAI shape: the id only on a call's first delta, later deltas carry just the index.
+    @Test fun argumentDeltasWithoutAnIdContinueTheCallAtTheirIndex() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"calc","arguments":"{\"x\":"}},{"index":1,"id":"call_b","type":"function","function":{"name":"calc","arguments":"{\"x\":"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("1 and 2"))))),
+        ).toList()
+        val args = events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>().groupBy({ it.callId }, { it.argsDelta })
+        assertEquals("{\"x\":1}", args["call_a"]!!.joinToString(""))
+        assertEquals("{\"x\":2}", args["call_b"]!!.joinToString(""))
+        assertEquals(listOf("call_a", "call_b"), events.filterIsInstance<InferenceEvent.ToolCallEnd>().map { it.callId })
+        broker.close()
+    }
+
+    @Test fun aToolCallIsSentBackWithItsThoughtSignatureAndOthersWithout() = runTest {
+        val (adapter, broker) = localAdapter("")
+        val body = adapter.buildChatCompletionsRequestBody(
+            InferenceRequest(
+                localRoute,
+                localAccount,
+                messages = listOf(
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Remember teal"))),
+                    InferenceMessage(
+                        MessageRole.ASSISTANT,
+                        listOf(
+                            InferencePart.ToolCall("call_1", "memory_save", "{}", thoughtSignature = "sig-A"),
+                            InferencePart.ToolCall("call_2", "calc", "{}"),
+                        ),
+                    ),
+                    InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("call_1", "memory_save", "ok"), InferencePart.ToolResult("call_2", "calc", "4"))),
+                ),
+            ),
+        ).toString()
+        assertTrue(""""id":"call_1","type":"function","function":{"name":"memory_save","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-A"}}""" in body, body)
+        assertTrue(""""id":"call_2","type":"function","function":{"name":"calc","arguments":"{}"}}""" in body, body)
         broker.close()
     }
 }

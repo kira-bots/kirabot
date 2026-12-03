@@ -91,6 +91,13 @@ class StoreKeyProvider(
         }
     }
 
+    override suspend fun discardLostKey() {
+        // A sealed key whose device credential was reset can never be unsealed again; a plain key that no longer
+        // opens the store is equally useless. Both go, so a new key is created for the new store.
+        vault.delete(SecretRef.STORE_KEY_LOCKED)
+        secrets.delete(SecretRef.STORE_KEY)
+    }
+
     private fun checkSize(key: ByteArray) {
         if (key.size != StoreKey.SIZE) {
             throw SecretStoreException(SecretStoreException.Kind.CORRUPTED, "store key has the wrong length")

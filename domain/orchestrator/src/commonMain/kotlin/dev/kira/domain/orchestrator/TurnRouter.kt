@@ -11,8 +11,10 @@ import kotlin.time.TimeSource
 /**
  * One routing decision per turn (T-R1-ORCH-02, architecture §6.2, memory plan §5–6).
  *
- * T0 ([DeterministicRouter]) runs first and makes no model call. T1 ([ContextPlanner]) runs only when T0 says the
- * turn needs it and the space has not turned it off; when it fails, T0's heuristic plan is used. The resulting
+ * T0 ([DeterministicRouter]) runs first and makes no model call. T1 ([ContextPlanner]) runs when T0 says the turn
+ * needs it, or when the space has memories and the turn is more than short small talk (T0 alone found the labeled
+ * memory on 27% of the planner development set's turns, T0 with T1 on such turns on 80%), unless the space turned T1
+ * off; when it fails, T0's heuristic plan is used. The resulting
  * [RetrievalPlan] decides both the turn's retrieval ([decide], asked by the conversation engine before it builds
  * the prompt) and the turn's tools ([scopesFor], asked by the orchestrator), so the planner runs at most once for a
  * turn.
@@ -28,6 +30,8 @@ class TurnRouter(
     private val knownEntities: (SpaceId) -> Set<String> = { emptySet() },
     /** Paired T3 machine names: naming one brings in the T3 tools. */
     private val knownT3Names: () -> Set<String> = { emptySet() },
+    /** Whether the space has any memory T1's queries could find. */
+    private val hasMemories: (SpaceId) -> Boolean = { false },
 ) : RetrievalGate {
     private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
@@ -42,7 +46,7 @@ class TurnRouter(
         val planned = route(spaceId, chatId, userText)
         // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)
         // the engine tells the model that memory was searched with the user's words only.
-        val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK &&
+        val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK && planned.route.plannerRequired &&
             planned.route.fallbackReason != PlannerFallbackReason.DISABLED
         return RetrievalDecision(memory = planned.plan.retrieveMemory, queries = planned.plan.memoryQueries, contextLimited = limited)
     }
@@ -64,15 +68,19 @@ class TurnRouter(
             val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
         ) {
             is T0Decision.ProceedToModel -> when {
-                t0.needsPlanner && planner != null -> {
+                planner != null && (t0.needsPlanner || (t0.plannerUseful && hasMemories(spaceId))) -> {
                     val started = TimeSource.Monotonic.markNow()
-                    val planned = planner.plan(chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId))
+                    val planned = planner.plan(
+                        chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId),
+                        fallbackMemoryBinding = t0.memoryFromEntities,
+                    )
                     val fallback = planner.lastFallback?.takeIf { it.chatId == chatId }
                     route = TurnRoute(
                         chatId = chatId,
                         tier = if (fallback == null) RouteTier.PLANNED else RouteTier.PLANNER_FALLBACK,
                         plannerMillis = started.elapsedNow().inWholeMilliseconds,
                         fallbackReason = fallback?.reason,
+                        plannerRequired = t0.needsPlanner,
                     )
                     planned
                 }
@@ -125,4 +133,6 @@ data class TurnRoute(
     val fallbackReason: PlannerFallbackReason? = null,
     /** The plan the turn used: its retrieval and, through [ToolSubsetter], its tools (routing eval, AT-ORCH-01/02). */
     val plan: RetrievalPlan = RetrievalPlan(),
+    /** T0 asked for T1 (its own plan is likely incomplete), rather than T1 running because the space has memories. */
+    val plannerRequired: Boolean = false,
 )

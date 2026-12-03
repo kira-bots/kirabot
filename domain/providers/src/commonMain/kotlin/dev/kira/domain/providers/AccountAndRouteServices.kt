@@ -372,6 +372,20 @@ class RouteSelector(
         return Outcome.Success(candidates.minBy { it.route.priority })
     }
 
+    /**
+     * [resolved] with its model replaced by [modelId] on the same account, with that model's catalog capabilities and
+     * price (none when the catalog does not list it). Used for a background call that needs a faster model than the
+     * route's own, such as the T1 planner, so its usage is still priced correctly.
+     */
+    fun withModel(resolved: ResolvedRoute, modelId: String): ResolvedRoute {
+        val entry = catalog.lookup(resolved.account.dialect, modelId)
+        return resolved.copy(
+            route = resolved.route.copy(modelId = modelId, displayName = entry?.displayName ?: modelId, capabilityOverrides = CapabilityOverrides()),
+            capabilities = entry?.capabilities ?: CapabilitySet(),
+            pricing = entry?.pricing,
+        )
+    }
+
     private fun unusableReason(id: RouteId): String {
         val route = routes.getCached(id) ?: return "route removed"
         val account = accounts.getCached(route.accountId) ?: return "account removed"

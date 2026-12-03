@@ -1,0 +1,49 @@
+# Routing development slice 2 (written 2026-12-02). For tuning the T1 planner's memory decision on tool requests
+# that say "my" (reminders, calendar, notes, checklists, chat history, dates, multi-step tasks), with turns that do
+# need a stored fact as controls. Written without reading any held-out row. Same columns and context as routing.tsv
+# (its memories, the Groceries note and the three calendar events). Synthetic, no real personal data.
+# Columns: id, category, tools, retrieval, text.
+d2-01	reminder	reminder_create,datetime?	-	Remind me to renew my passport next Monday at noon.
+d2-02	reminder	reminder_create,datetime?	-	Set a reminder for my car inspection on the 20th at 9am.
+d2-03	reminder	reminder_create,datetime?	-	فكرني اكلم السباك بكرة الساعة ١١
+d2-04	reminder	reminder_create,datetime?	-	fakarny a3mel transfer el egar ba3d bokra el sob7
+d2-05	reminder	reminder_create,datetime?,memory_search?	mem	Remind me to buy a gift for my sister a week before her birthday.
+d2-06	reminder	reminder_create,datetime?,memory_search?	mem	Set a reminder the day before my anniversary to book dinner.
+d2-07	calendar	calendar_read	-	What's on my calendar tomorrow?
+d2-08	calendar	calendar_read	-	Do I have any meetings this afternoon?
+d2-09	calendar	calendar_read	-	ايه المواعيد اللي عندي الاسبوع ده؟
+d2-10	calendar	calendar_read	-	Am I free on Thursday evening?
+d2-11	note_list	note_list	-	Show me the notes I wrote this week.
+d2-12	note_list	note_list	-	وريني النوتس بتاعتي
+d2-13	note_create	note_create	-	Make a note called Trip ideas with Siwa and Dahab.
+d2-14	note_create	note_create	-	Save a note: my wifi password changes every month.
+d2-15	checklist	checklist_add,note_list?	-	Add my vitamins to the Groceries list.
+d2-16	checklist	checklist_add,note_list?	-	zawed 3esh 3ala el Groceries
+d2-17	history	history_search	hist	What did I ask you about my laptop yesterday?
+d2-18	history	history_search	hist	Find the chat where we planned my weekend.
+d2-19	history	history_search	hist	احنا اتكلمنا امتى عن الميزانية بتاعتي؟
+d2-20	datetime	datetime	-	How many days until my birthday on October 9?
+d2-21	datetime	datetime	-	What day of the week is my deadline, March 14?
+d2-22	calc	calculator	-	My rent is 9,500 a month; what is that for a year?
+d2-23	calc	calculator	-	I spent 340, 125 and 890 this week. What's my total?
+d2-24	multistep	calendar_read,reminder_create,datetime?	-	Check my calendar for tomorrow and remind me 30 minutes before the first meeting.
+d2-25	multistep	note_create,calculator?	-	Work out 15% of 2,400 and save it in a note called Tip budget.
+d2-26	multistep	calendar_read,note_create	-	List my meetings this week and save them in a note called Week plan.
+d2-27	multistep	history_search,note_create	hist	Find what we said about my resume last week and save it as a note.
+d2-28	multistep	reminder_create,datetime?,memory_search?	mem	Remind my future self to take Biscuit to his vet on Saturday morning.
+d2-29	multistep	calendar_read,reminder_create,datetime?	-	شوف عندي ايه بكرة وفكرني بأول ميعاد قبلها بساعة
+d2-30	multistep	note_create,datetime?	-	Write down today's date in a note called Start day.
+d2-31	direct	-	-	Give me three tips to sleep better.
+d2-32	direct	-	-	Help me write a polite message declining a meeting.
+d2-33	direct	-	-	ازاي اعمل قهوة تركي؟
+d2-34	direct	-	-	Translate 'see you on Sunday' into French.
+d2-35	direct	memory_search?	mem	Suggest a dinner I can cook tonight that fits my diet.
+d2-36	direct	memory_search?	mem	What should I get my manager for his farewell?
+d2-37	memory_recall	memory_search?	mem	Where does Nour live again?
+d2-38	memory_recall	memory_search?	mem	3arabeyty no3ha eh?
+d2-39	memory_recall	memory_search?	mem	Which days do I go to the gym?
+d2-40	memory_save	memory_save	-	Remember that my new office is in Smart Village.
+d2-41	chitchat	-	-	thank you, that helped a lot
+d2-42	chitchat	-	-	ميرسي يا كيرا
+d2-43	web	url_read	-	Read https://example.com and tell me what it says.
+d2-44	multistep	calendar_read,memory_search?	mem	When is my next dentist appointment, and is my dentist still Dr. Haddad?

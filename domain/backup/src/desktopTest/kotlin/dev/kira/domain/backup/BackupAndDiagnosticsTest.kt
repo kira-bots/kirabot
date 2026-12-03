@@ -63,6 +63,7 @@ class BackupAndDiagnosticsTest {
             srcStore.settings.put("theme.mode", "dark")
             srcStore.settings.put("app_lock.enabled", "true")
             srcStore.mcp.addServer("s1", "Docs", "http", "https://mcp.example.com", "oauth", "mcp/s1")
+            srcStore.effects.addStandingRule(sp.id, "mcp_s1_publish", "s1/publish", expiresAt = null)
             srcStore.t3.addMachine("tm1", "Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "supervised", "t3/tm1")
 
             val svc = BackupService()
@@ -114,6 +115,9 @@ class BackupAndDiagnosticsTest {
             assertEquals("dark", dstStore.settings.get("theme.mode"))
             assertEquals(null, dstStore.settings.get("app_lock.enabled"))
 
+            // A standing approval in the backup is not granted again by restoring it (#104).
+            assertTrue(dstStore.spaces.list().all { dstStore.effects.standingRules(it.id, "mcp_s1_publish", now = 0L).isEmpty() })
+
             // Quarantine enforced
             assertEquals(1L, dstStore.mcp.listServers().single().quarantined)
             assertEquals(0L, dstStore.mcp.listServers().single().enabled)
@@ -148,6 +152,36 @@ class BackupAndDiagnosticsTest {
             ).value
             assertEquals("", quiet.redactedLogs)
             assertTrue(quiet.characters > 0)
+        } finally {
+            srcStore.close(); dstStore.close()
+            srcDir.deleteRecursively(); dstDir.deleteRecursively()
+        }
+    }
+
+    /** #92: an isolated Space that happens to be named Personal is never merged into the shared Personal Space. */
+    @Test fun anIsolatedSpaceNamedPersonalKeepsItsOwnIdentityOnRestore() = runTest {
+        val srcDir = Files.createTempDirectory("kira-bak-personal-src").toFile()
+        val dstDir = Files.createTempDirectory("kira-bak-personal-dst").toFile()
+        val srcStore = (KiraStoreOpener(JvmEncryptedDriverFactory(srcDir), StoreKeyProvider(InMemorySecretStore()), "0.1.0").open() as StoreOpenResult.Opened).store
+        val dstStore = (KiraStoreOpener(JvmEncryptedDriverFactory(dstDir), StoreKeyProvider(InMemorySecretStore()), "0.1.0").open() as StoreOpenResult.Opened).store
+        try {
+            val shared = srcStore.spaces.list().single()
+            val isolated = srcStore.spaces.create(shared.name, memoryScope = "isolated")
+            val sharedChat = srcStore.chats.create(shared.id, "Groceries")
+            val isolatedChat = srcStore.chats.create(isolated.id, "Therapy notes")
+
+            val svc = BackupService()
+            val archive = assertIs<Outcome.Success<ByteArray>>(
+                svc.exportEncrypted(srcStore, "strong-backup-passphrase", SymmetricCrypto.Argon2Profile.INTERACTIVE),
+            ).value
+            repeat(2) { assertIs<Outcome.Success<RestoreReport>>(svc.restoreEncrypted(dstStore, archive, "strong-backup-passphrase")) }
+
+            val spaces = dstStore.spaces.list()
+            assertEquals(2, spaces.size, "one shared and one isolated Space, no duplicates after a second restore")
+            val restoredIsolated = spaces.single { it.memory_scope == "isolated" }
+            val restoredShared = spaces.single { it.memory_scope != "isolated" }
+            assertEquals(restoredIsolated.id, dstStore.chats.get(isolatedChat.id)!!.space_id)
+            assertEquals(restoredShared.id, dstStore.chats.get(sharedChat.id)!!.space_id)
         } finally {
             srcStore.close(); dstStore.close()
             srcDir.deleteRecursively(); dstDir.deleteRecursively()

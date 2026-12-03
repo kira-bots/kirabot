@@ -1,0 +1,336 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart Kira. The streaming workflow added the loopback fixture's provider; the fixture answers each \"Reminder test\" prompt with a reminder_create due minutes ahead.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Chats overflow menu.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "New chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Start a fresh conversation.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "New chat",
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the new screen finish its entry transition: a click while it slides in hits a target whose bounds have moved (stale_snapshot in ui 46884532646).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search the picker for the streaming fixture's model.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-ui-fixture",
+          "replace": false,
+          "selector": {
+            "resource_id": "picker.search"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "The picker lists it.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.kira-ui-fixture",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing the model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.kira-ui-fixture",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose the streaming fixture's model for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.kira-ui-fixture",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Ask for the first reminder in the real composer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Reminder test: stretch in a few minutes.",
+          "replace": false,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "stretch in a few minutes"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it: the model calls reminder_create and the reply confirms the reminder.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reminder set."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Ask for the second reminder.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Reminder test: water later today.",
+          "replace": false,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "text_contains": "water later today"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Send it and wait for the second confirmation.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Reminder set.",
+            "index": 1
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Inbox.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The first reminder is listed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Stretch break"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The second one too.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Drink water"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the Inbox with both reminders.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Restart Kira: both reminders are kept in the encrypted store.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Inbox after the restart.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "Drink water"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

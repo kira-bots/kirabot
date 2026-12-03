@@ -1,0 +1,76 @@
+# Second held-out routing eval set (written 2026-12-02, before any result on routing-dev2.tsv was read). Run once,
+# after the planner change tuned on routing-dev2.tsv, as independent evidence. routing-heldout.tsv's category results
+# were read on 2026-12-02, so it is reported as seen. Same columns and context as routing.tsv (its memories, the
+# Groceries note and the three calendar events). Ids name the slice: h2-eg Egyptian Arabic, h2-en English, h2-mx
+# mixed language and Franco-Arabic, h2-in indirect requests, h2-ms multi-step tasks. Synthetic, no real personal
+# data. Columns: id, category, tools, retrieval, text.
+h2-eg-01	chitchat	-	-	صباح الفل يا كيرا
+h2-eg-02	chitchat	-	-	تسلم ايدك
+h2-eg-03	direct	-	-	ايه الفرق بين الشاي الاخضر والشاي الاسود؟
+h2-eg-04	direct	-	-	اكتبلي رسالة اعتذار قصيرة لصاحبي
+h2-eg-05	reminder	reminder_create,datetime?	-	فكرني ادفع فاتورة النت يوم الخميس الساعة ٦
+h2-eg-06	reminder	reminder_create,datetime?	-	حطلي تنبيه بعد نص ساعة اطفي الفرن
+h2-eg-07	calendar	calendar_read	-	عندي اجتماعات بكرة؟
+h2-eg-08	memory_recall	memory_search?	mem	انا بشجع انهي نادي؟
+h2-eg-09	memory_recall	memory_search?	mem	الدكتور بتاع سناني اسمه ايه؟
+h2-eg-10	memory_save	memory_save	-	افتكر ان عيد ميلاد ماما ٢٢ يناير
+h2-eg-11	calc	calculator	-	لو المرتب ١٨٥٠٠ والايجار ٧٢٠٠ يفضل كام؟
+h2-eg-12	datetime	datetime	-	الساعة كام دلوقتي في دبي؟
+h2-eg-13	checklist	checklist_add,note_list?	-	ضيف رز ومكرونة على Groceries
+h2-eg-14	note_list	note_list	-	انا كاتب ملاحظات ايه؟
+h2-eg-15	history	history_search	hist	احنا قلنا ايه قبل كده عن السفرية؟
+h2-en-01	chitchat	-	-	good morning!
+h2-en-02	chitchat	-	-	haha nice one
+h2-en-03	direct	-	-	What causes the northern lights?
+h2-en-04	direct	-	-	Write a two-line poem about rain.
+h2-en-05	reminder	reminder_create,datetime?	-	Remind me to back up my phone on Sunday at 8pm.
+h2-en-06	reminder	reminder_create,datetime?	-	Set a reminder to pick up my dry cleaning tomorrow after work, say 6pm.
+h2-en-07	calendar	calendar_read	-	What's my schedule looking like for the next two days?
+h2-en-08	memory_recall	memory_search?	mem	What's my sister's name?
+h2-en-09	memory_recall	memory_search?	mem	Remind me, what car do I drive?
+h2-en-10	memory_save	memory_save	-	Remember that I prefer window seats on flights.
+h2-en-11	calc	calculator	-	What is 3.75% of 48,200?
+h2-en-12	datetime	datetime	-	What's the date 45 days from now?
+h2-en-13	note_create	note_create	-	Create a note named Gift list with headphones and a scarf.
+h2-en-14	note_list	note_list	-	Pull up my saved notes.
+h2-en-15	history	history_search	hist	What did you recommend last time for my back pain?
+h2-mx-01	chitchat	-	-	merci ya Kira, enty gamda
+h2-mx-02	direct	-	-	eh a7san tare2a a3lem nafsy Python?
+h2-mx-03	reminder	reminder_create,datetime?	-	fakarny ashtery hdeya l Nour on Friday at 3
+h2-mx-04	calendar	calendar_read	-	3andy meetings eh el nharda?
+h2-mx-05	memory_recall	memory_search?	mem	Biscuit el vet bta3o fen?
+h2-mx-06	memory_recall	memory_search?	mem	ana bashtghal eh asln?
+h2-mx-07	memory_save	memory_save	-	e7fazly en ana ba7eb el ahwa men gher sokkar
+h2-mx-08	calc	calculator	-	e7seb 1250 * 12 law sama7t
+h2-mx-09	checklist	checklist_add,note_list?	-	add zebda to the Groceries list please
+h2-mx-10	datetime	datetime	-	el nharda kam fel shahr?
+h2-mx-11	note_create	note_create	-	e3mel note esmaha Movies fiha Inception w Interstellar
+h2-mx-12	history	history_search	hist	konna betkallem 3an eh embare7 bekhsoos el sha2a?
+h2-in-01	chitchat	-	-	ugh, Mondays...
+h2-in-02	direct	memory_search?	mem	I'm hungry, any idea what I could eat that suits me?
+h2-in-03	direct	memory_search?	mem	My dog seems off today, who should I call?
+h2-in-04	direct	-	-	I can never remember how to convert Celsius to Fahrenheit.
+h2-in-05	reminder	reminder_create,datetime?	-	I keep forgetting to drink water, can you nudge me at 4pm?
+h2-in-06	calendar	calendar_read	-	I wonder if I can squeeze in a haircut tomorrow afternoon.
+h2-in-07	memory_recall	memory_search?	mem	I'm at the coffee shop and blanked on my usual.
+h2-in-08	memory_save	memory_save	-	Just so you know, I moved to a vegetarian diet last month.
+h2-in-09	calc	calculator	-	Three of us shared a 1,260 pound dinner, I wonder what each owes.
+h2-in-10	datetime	datetime,calculator?	-	I land in 9 hours, it's late here, what time will it be then?
+h2-in-11	note_list	note_list	-	I think I wrote something down about this last week, can you show my notes?
+h2-in-12	history	history_search	hist	You told me a good podcast once, I forgot which.
+h2-in-13	direct	-	-	Kinda bored, give me a riddle.
+h2-in-14	direct	memory_search?	mem	My manager is leaving; what would be a nice gesture from me?
+h2-ms-01	multistep	calendar_read,reminder_create,datetime?	-	Look at my calendar for Thursday and set a reminder an hour before each meeting.
+h2-ms-02	multistep	calculator,note_create	-	Add up 120, 340 and 75 and save the total in a note called Expenses.
+h2-ms-03	multistep	note_list,checklist_add	-	Check my notes and add milk to the Groceries one.
+h2-ms-04	multistep	history_search,note_create	hist	Find what we discussed about my vacation and turn it into a note.
+h2-ms-05	multistep	calendar_read,note_create	-	Summarize my appointments for this week into a note named Week.
+h2-ms-06	multistep	reminder_create,datetime?,memory_search?	mem	Set a reminder for the day before my anniversary to buy flowers.
+h2-ms-07	multistep	datetime,reminder_create,datetime?	-	What date is next Friday? Remind me that morning to call the bank.
+h2-ms-08	multistep	calendar_read,memory_search?	mem	When is my next meeting with my manager and what's his name again?
+h2-ms-09	multistep	url_read,note_create	-	Read https://example.com and save the main point in a note called Example.
+h2-ms-10	multistep	calendar_read,reminder_create,datetime?	-	شوف مواعيدي يوم الاحد وفكرني بيها الصبح
+h2-ms-11	multistep	calculator,reminder_create,datetime?	-	Work out 20% of 3,000 and remind me tomorrow at 10 to transfer it.
+h2-ms-12	multistep	note_create,datetime?	-	Make a note called Today with today's date as its text.
+h2-ms-13	multistep	memory_search?,note_create	mem	Write a note listing what I can't eat, based on what you know about me.
+h2-ms-14	multistep	history_search,reminder_create,datetime?	hist	Find when we talked about the plumber and remind me to call him tomorrow at 9.

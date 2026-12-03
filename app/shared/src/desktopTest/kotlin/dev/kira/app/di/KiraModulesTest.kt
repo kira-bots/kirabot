@@ -91,6 +91,15 @@ class KiraModulesTest {
         appVersion = "test",
     )
 
+    /** #91: a recreated Android activity gets the same controller, so it can stop a reply the old one started. */
+    @Test fun aRecreatedHostGetsTheSameControllerForTheSameGraph() {
+        val koin = isolatedKira(platform()).koin
+        val first = processKiraController(koin)
+        assertSame(first, processKiraController(koin), "one runtime, engine and set of workers per graph")
+        val other = isolatedKira(platform()).koin
+        assertTrue(processKiraController(other) !== first, "a new graph (a new process) gets its own controller")
+    }
+
     @Test fun graphOpensTheStoreOnce() = runTest {
         val koin = isolatedKira(platform()).koin
         val session = koin.get<StoreSession>()

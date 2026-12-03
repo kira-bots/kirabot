@@ -164,6 +164,90 @@
       }
     },
     {
+      "summary": "Bring the progress toggle into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.progress.toggle"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Show the indeterminate progress indicator; the gallery records it.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: shown"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The indicator itself is on screen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.indicator"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Hide it again, so no indicator keeps redrawing while the later steps read the screen (ui 47006210068).",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: hidden"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The indicator is gone.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.indicator"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Bring the dialog trigger into view.",
       "action": {
         "command": "element.scroll_into_view",
@@ -313,32 +397,20 @@
       }
     },
     {
-      "summary": "Return to the top of the gallery.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
+      "summary": "The RTL switch is in the pinned top row, whatever the list scroll.",
+      "expect": {
+        "element": {
           "selector": {
-            "resource_id": "gallery.rtl"
+            "resource_id": "gallery.rtl",
+            "visible": true
           },
-          "container_selector": {
-            "resource_id": "gallery.root"
-          },
-          "direction": "up",
-          "max_scrolls": 20
-        }
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
-      "summary": "Scroll one more page up: the top row (Close, RTL, Dark) wraps, and scroll_into_view stops while the RTL switch is still clipped under the status bar (run 46413936084).",
-      "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_backward",
-          "selector": {
-            "resource_id": "gallery.root"
-          }
-        }
-      },
+      "summary": "Close and Dark are in the same pinned row.",
       "expect": {
         "element": {
           "selector": {
@@ -348,16 +420,6 @@
           "state": "present"
         },
         "timeout_ms": 5000
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
       }
     },
     {
@@ -393,7 +455,42 @@
       }
     },
     {
-      "summary": "Switch to the dark theme.",
+      "summary": "The gallery opens in the app's theme, dark by default (ui 47051637287 asked to switch to dark while it already was, so the step tested nothing).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch the gallery to the light theme.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.dark"
+          },
+          "target_state": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: light"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch back to the dark theme.",
       "action": {
         "command": "element.toggle",
         "params": {
@@ -402,6 +499,16 @@
           },
           "target_state": true
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {

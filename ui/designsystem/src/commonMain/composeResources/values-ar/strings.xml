@@ -421,6 +421,15 @@
     <string name="mcp_add_name">الاسم (اختياري)</string>
     <string name="mcp_add_address">العنوان، مثل https://mcp.example.com/mcp</string>
     <string name="mcp_add_token">رمز الوصول (اختياري)</string>
+    <string name="mcp_add_kind_remote">خادم بعيد</string>
+    <string name="mcp_add_kind_local">على هذا الكمبيوتر</string>
+    <string name="mcp_add_local_warning">يعمل الخادم المحلي كبرنامج على هذا الكمبيوتر، ويصل إلى الملفات التي يصل إليها حسابك. أضف فقط الخوادم التي تثق بها. لا يحصل إلا على المتغيرات التي تدخلها هنا، وليس متغيرات Kira أو الطرفية.</string>
+    <string name="mcp_add_command">الأمر، مثل npx</string>
+    <string name="mcp_add_args">الوسائط، مفصولة بمسافات</string>
+    <string name="mcp_add_folder">المجلد الذي يعمل فيه</string>
+    <string name="mcp_add_env">المتغيرات، سطر NAME=value لكل متغير (اختياري)</string>
+    <string name="mcp_add_failed_local">تعذّر على Kira تشغيل هذا الخادم أو لم يستجب كخادم MCP. تحقّق من الأمر والمجلد.</string>
+    <string name="mcp_add_failed_local_variable">يجب أن يكون كل سطر متغير بالشكل NAME=value، والاسم من حروف وأرقام وشرطات سفلية.</string>
     <string name="mcp_add_start">اتصال</string>
     <string name="mcp_add_waiting">أكمل تسجيل الدخول في متصفحك.</string>
     <string name="mcp_add_done_page">تم اتصال Kira. يمكنك إغلاق هذه الصفحة والعودة إلى Kira.</string>

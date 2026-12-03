@@ -421,6 +421,15 @@
     <string name="mcp_add_name">Name (optional)</string>
     <string name="mcp_add_address">Address, such as https://mcp.example.com/mcp</string>
     <string name="mcp_add_token">Access token (optional)</string>
+    <string name="mcp_add_kind_remote">Remote server</string>
+    <string name="mcp_add_kind_local">On this computer</string>
+    <string name="mcp_add_local_warning">A local server runs as a program on this computer, with your account's access to its files. Add only servers you trust. It gets only the variables you enter here, never Kira's or your shell's.</string>
+    <string name="mcp_add_command">Command, for example npx</string>
+    <string name="mcp_add_args">Arguments, separated by spaces</string>
+    <string name="mcp_add_folder">Folder to run in</string>
+    <string name="mcp_add_env">Variables, one NAME=value per line (optional)</string>
+    <string name="mcp_add_failed_local">Kira couldn't start this server or it didn't answer as an MCP server. Check the command and the folder.</string>
+    <string name="mcp_add_failed_local_variable">Each variable line must look like NAME=value, with a name of letters, digits and underscores.</string>
     <string name="mcp_add_start">Connect</string>
     <string name="mcp_add_waiting">Finish signing in in your browser.</string>
     <string name="mcp_add_done_page">Kira is connected. You can close this page and go back to Kira.</string>

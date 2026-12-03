@@ -75,6 +75,8 @@ import dev.kira.ui.machines.T3ThreadUi
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.mcp.McpConnectProblem
 import dev.kira.ui.mcp.McpConnectUi
+import dev.kira.domain.mcp.McpStdioSpec
+import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
@@ -1508,14 +1510,19 @@ class KiraAppController(
 
     fun openMcpConnect() {
         if (runtime == null) return
-        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi()) }
+        val stdio = runtime?.mcpService?.stdioSupported == true
+        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi(stdioSupported = stdio)) }
     }
 
     /** Adds a remote MCP server, signing in through the browser when it asks (#55). */
     fun connectMcpServer(input: McpConnectInput, donePage: String) {
         val rt = runtime ?: return
         if (mcpConnectJob?.isActive == true) return
-        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true)) }
+        input.local?.let { local ->
+            connectLocalMcpServer(rt, input.name, local)
+            return
+        }
+        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = rt.mcpService.stdioSupported)) }
         mcpConnectJob = scope.launch {
             val result = try {
                 rt.mcpConnect.connect(input.name, input.address, input.token.ifEmpty { null }, oauthBrowser(), donePage)
@@ -1531,7 +1538,48 @@ class KiraAppController(
                 is McpConnectFlow.Result.Failed -> {
                     rt.logs.log(LogLevel.INFO, "mcp", "connect stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
                     val problem = result.reason.toMcpProblem()
-                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem) }) }
+                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = it.stdioSupported) }) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Adds a local server started on this computer (X-02, AT-MCP-03, #99). It is kept only when it starts and lists
+     * its tools; otherwise it is removed again with its stored variables.
+     */
+    private fun connectLocalMcpServer(rt: KiraRuntime, name: String, local: McpLocalInput) {
+        fun stopWith(problem: McpConnectProblem) =
+            _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = true) }) }
+        val env = local.parseVariables()?.takeIf { vars -> vars.keys.all(McpStdioSpec::isValidEnvName) }
+            ?: return stopWith(McpConnectProblem.LOCAL_BAD_VARIABLE)
+        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = true)) }
+        mcpConnectJob = scope.launch {
+            val label = name.ifBlank { local.command.substringAfterLast('/').substringAfterLast('\\') }
+            val spec = McpStdioSpec(local.command, local.args, local.folder)
+            val added = when (val res = rt.mcpService.addStdioServer(label, spec, env)) {
+                is Outcome.Success -> res.value
+                is Outcome.Failure -> {
+                    rt.logs.log(LogLevel.INFO, "mcp", "local server refused: ${res.error.messageKey}")
+                    return@launch stopWith(McpConnectProblem.LOCAL_START_FAILED)
+                }
+            }
+            val synced = try {
+                rt.mcpService.syncTools(added.id)
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { rt.mcpService.removeServer(added.id) }
+                stopWith(McpConnectProblem.CANCELLED)
+                throw e
+            }
+            when (synced) {
+                is Outcome.Success -> {
+                    _ui.update { it.copy(mcpConnect = null) }
+                    refreshAll()
+                }
+                is Outcome.Failure -> {
+                    rt.logs.log(LogLevel.INFO, "mcp", "local server did not start: ${synced.error.messageKey}")
+                    rt.mcpService.removeServer(added.id)
+                    stopWith(McpConnectProblem.LOCAL_START_FAILED)
                 }
             }
         }
@@ -2042,7 +2090,7 @@ class KiraAppController(
                 ),
                 memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
                 machines = MachinesScreenState(machineUis, threadUis),
-                mcp = McpScreenState(servers = mcpServers, stdioSupported = false),
+                mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
                     reminders = reminders,

@@ -27,6 +27,7 @@ import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.ProfileLock
+import dev.kira.integrations.mcp.StdioMcpClient
 import dev.kira.platform.audio.DesktopAudioIO
 import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
@@ -91,10 +92,11 @@ fun main() {
     val seedPopulated = System.getProperty("kira.seedPopulated")?.toBooleanStrictOrNull() == true ||
         System.getenv("KIRA_UITEST_SEED") == "1"
 
+    val secrets = DesktopSecretStores.forCurrentOs(dataDir)
     startKiraOnce(
         PlatformServices(
             driverFactory = JvmEncryptedDriverFactory(dataDirFile),
-            secrets = DesktopSecretStores.forCurrentOs(dataDir),
+            secrets = secrets,
             blobs = FileBlobStorage(File(dataDirFile, "blobs")),
             notifier = DesktopLocalNotifier(),
             backgroundScheduler = DesktopBackgroundScheduler(),
@@ -102,6 +104,7 @@ fun main() {
             audio = DesktopAudioIO(),
             appVersion = "0.1.0",
             oauthBrowser = DesktopOAuthBrowser(),
+            mcpStdio = StdioMcpClient(secrets),
         ),
     )
 

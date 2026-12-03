@@ -331,4 +331,58 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+
+    /** Local servers are desktop-only and keep their variables in the secret store (X-02, AT-MCP-03, #99). */
+    @Test fun aLocalServerIsRefusedWithoutStdioAndKeepsItsVariablesSecret() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-stdio-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val released = mutableListOf<String>()
+            fun client(stdio: Boolean) = object : McpClientPort {
+                override val supportsStdio: Boolean get() = stdio
+                override fun release(serverId: String) { released += serverId }
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> = Outcome.Success(emptyList())
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
+                    Outcome.Success(McpCallResult(""))
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+            val spec = McpStdioSpec("npx", listOf("-y", "server"), dir.absolutePath)
+
+            // Phones cannot start programs: refused, nothing stored.
+            val mobile = McpServerService(store, secrets, client(stdio = false), DestinationPolicy())
+            assertFalse(mobile.stdioSupported)
+            assertIs<KiraError.Policy>(assertIs<Outcome.Failure>(mobile.addStdioServer("Files", spec)).error)
+            assertIs<Outcome.Failure>(mobile.addServer("Files", McpTransportKind.STDIO, spec.toJson()))
+            assertTrue(store.mcp.listServers().isEmpty())
+
+            val desktop = McpServerService(store, secrets, client(stdio = true), DestinationPolicy())
+            assertTrue(desktop.stdioSupported)
+            assertIs<KiraError.InvalidRequest>(
+                assertIs<Outcome.Failure>(desktop.addStdioServer("Files", spec, mapOf("BAD-NAME" to "x"))).error,
+            )
+            assertIs<Outcome.Failure>(desktop.addStdioServer("Files", spec.copy(command = " ")))
+            assertTrue(store.mcp.listServers().isEmpty())
+
+            val row = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                desktop.addStdioServer("Files", spec, mapOf("API_TOKEN" to "s3cret")),
+            ).value
+            // The stored endpoint names the variable but never holds its value.
+            assertFalse(row.endpoint.contains("s3cret"))
+            assertEquals(listOf("API_TOKEN"), McpStdioSpec.parse(row.endpoint)!!.envNames)
+            val ref = dev.kira.core.secrets.SecretRef(row.secret_ref!!)
+            assertEquals(mapOf("API_TOKEN" to "s3cret"), McpStdioSpec.decodeEnv(secrets.get(ref)!!))
+
+            // Removing it deletes the variables and stops its process.
+            desktop.removeServer(row.id)
+            assertEquals(null, secrets.get(ref))
+            assertEquals(listOf(row.id), released)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

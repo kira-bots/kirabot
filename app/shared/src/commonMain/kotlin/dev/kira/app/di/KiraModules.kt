@@ -40,6 +40,7 @@ import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
+import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.EmbeddingService
@@ -155,6 +156,8 @@ class PlatformServices(
     val catalogPublicKey: ByteArray? = null,
     /** System browser plus loopback redirect for pairing T3 machines (#55); hosts without one can't pair. */
     val oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
+    /** Starts local `stdio` MCP servers (X-02, AT-MCP-03, #99): desktop only; mobile hosts leave it null. */
+    val mcpStdio: McpClientPort? = null,
 )
 
 /**
@@ -347,7 +350,7 @@ class KiraRuntime(
             )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
 
-            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP)
+            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
             val mcpService = McpServerService(store, secrets, mcpClient, policy)
             val mcpSignIn = LoopbackOAuthSignIn(McpOAuthClient(broker, purpose = EgressPurpose.MCP), policy, EgressPurpose.MCP)
             val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)

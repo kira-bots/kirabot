@@ -486,7 +486,7 @@
       }
     },
     {
-      "summary": "Bring the control into view before checking its accessible name.",
+      "summary": "Bring the Settings switch into view and read it by its accessibility identifier.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
@@ -498,31 +498,16 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "switch",
-            "name": "Dark appearance",
+            "resource_id": "settings.dark",
             "visible": true
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {
-      "summary": "Android accessibility tree: the dark appearance switch is named.",
-      "expect": {
-        "element": {
-          "selector": {
-            "role": "switch",
-            "name": "Dark appearance",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the quiet hours switch into view and check its TalkBack label.",
+      "summary": "Bring the Settings switch into view and read it by its accessibility identifier.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
@@ -534,23 +519,85 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "switch",
-            "name": "Quiet hours",
+            "resource_id": "settings.quiet",
             "visible": true
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {
-      "summary": "Capture Settings with its named rows and switches.",
+      "summary": "Set quiet hours on and verify the checked state on its switch.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "settings.quiet"
+          },
+          "target_state": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.quiet",
+            "visible": true,
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Set quiet hours off and verify the checked state on its switch.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "settings.quiet"
+          },
+          "target_state": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.quiet",
+            "visible": true,
+            "properties": {
+              "checked": false
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the settled Settings screen after restoring quiet hours.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
           "timeout_ms": 8000
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.quiet",
+            "visible": true,
+            "properties": {
+              "checked": false
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     }
   ]

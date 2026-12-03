@@ -42,6 +42,12 @@ class IosAudioIO : AudioIOPort {
     private var attached = false
     private var tapInstalled = false
 
+    // When neither capture nor playback is left, the engine stops and the audio session is given back (#102).
+    private val owners = AudioOwners {
+        if (engine.running) engine.stop()
+        AVAudioSession.sharedInstance().setActive(false, error = null)
+    }
+
     private fun configureSession() {
         val session = AVAudioSession.sharedInstance()
         session.setCategory(
@@ -98,6 +104,7 @@ class IosAudioIO : AudioIOPort {
                 ts += durMs
             }
             tapInstalled = true
+            owners.captureStarted()
             if (!engine.running) {
                 engine.prepare()
                 engine.startAndReturnError(null)
@@ -120,6 +127,7 @@ class IosAudioIO : AudioIOPort {
             val hi = frame.pcm16Le[i * 2 + 1].toInt()
             dst[i] = ((hi shl 8) or lo).toShort()
         }
+        lock.withLock { owners.playbackStarted() }
         if (!playerNode.playing) playerNode.play()
         playerNode.scheduleBuffer(buffer, completionHandler = null)
     }
@@ -129,6 +137,7 @@ class IosAudioIO : AudioIOPort {
             if (playerNode.playing) {
                 playerNode.stop()
             }
+            owners.playbackStopped()
         }
     }
 
@@ -139,6 +148,7 @@ class IosAudioIO : AudioIOPort {
                 engine.inputNode.removeTapOnBus(0u)
                 tapInstalled = false
             }
+            owners.captureStopped()
         }
     }
 }

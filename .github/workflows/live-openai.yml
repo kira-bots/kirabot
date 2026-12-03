@@ -403,6 +403,7 @@ jobs:
           PY
           )
           xcrun simctl bootstatus "$udid" -b
+          testing/ci/quiet-simulator.sh "$udid"
           xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
           xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
           open -a Simulator --args -CurrentDeviceUDID "$udid"

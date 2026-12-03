@@ -175,6 +175,7 @@ jobs:
             # shellcheck disable=SC2016
             testing/ci/ui-session.sh observe \
               '--prepare=audit-00-complete-reminder=adb -s emulator-5554 shell wm density > "$RUNNER_TEMP/kira-ui/evidence/audit-density.txt" && python3 .ui-harness/agent.py "$RUNNER_TEMP"/ui-session-*/connection.json --token-file "$RUNNER_TEMP/kira-ui/token" action tree.snapshot > "$RUNNER_TEMP/kira-ui/evidence/audit-shell.json"' \
+              '--prepare=audit-02-onboarding=adb -s emulator-5554 shell am start -W -f 0x20000000 -n dev.kira.app.uitest/dev.kira.app.MainActivity --es kira.notif.deep_link kira://onboarding' \
               '--prepare=audit-live-voice=python3 .ui-harness/agent.py "$RUNNER_TEMP"/ui-session-*/connection.json --token-file "$RUNNER_TEMP/kira-ui/token" action tree.snapshot > "$RUNNER_TEMP/kira-ui/evidence/audit-settings.json"' \
               testing/ui-workflows/android/audit-*.yaml
           else

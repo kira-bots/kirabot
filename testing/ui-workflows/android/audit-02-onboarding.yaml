@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The explicit onboarding route opens the language page.",
+      "expect": {"element": {"selector": {"text": "Meet Kira"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Select Arabic and read the translated heading.",
+      "action": {"selector": {"resource_id": "onboarding.lang.1"}},
+      "expect": {"element": {"selector": {"text": "تعرّف على كيرا"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Restore English and check the heading.",
+      "action": {"selector": {"resource_id": "onboarding.lang.0"}},
+      "expect": {"element": {"selector": {"text": "Meet Kira"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Continue to the privacy summary.",
+      "action": {"selector": {"resource_id": "onboarding.next"}},
+      "expect": {"element": {"selector": {"text": "Private by default"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Continue to the provider page.",
+      "action": {"selector": {"resource_id": "onboarding.next"}},
+      "expect": {"element": {"selector": {"text": "Bring your models"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Capture the provider page and its Get started action.",
+      "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 500, "timeout_ms": 8000}},
+      "expect": {"element": {"selector": {"resource_id": "onboarding.finish"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Get started returns to the composer.",
+      "action": {"selector": {"resource_id": "onboarding.finish"}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    }
+  ]
+}

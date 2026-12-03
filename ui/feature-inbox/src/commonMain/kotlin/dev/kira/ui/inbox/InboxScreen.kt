@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
@@ -51,7 +52,7 @@ import dev.kira.ui.designsystem.resources.reminder_state_missed
 import dev.kira.ui.designsystem.resources.reminder_state_cancelled
 import dev.kira.ui.designsystem.resources.activity
 import dev.kira.ui.designsystem.resources.all_caught_up
-import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.inbox_dismiss_named
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.finished_coding_runs_missed_reminders_and
 import dev.kira.ui.designsystem.resources.reminders_today_count
@@ -206,10 +207,11 @@ fun InboxScreen(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 KiraButton(
                                     stringResource(Res.string.snooze_15m),
+                                    icon = KiraIconKind.CLOCK,
                                     onClick = { onSnoozeReminder(rem.id) },
                                     style = KiraButtonStyle.Secondary,
                                 )
-                                KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) })
+                                KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) }, icon = KiraIconKind.CHECK)
                             }
                         }
                         if (idx < state.reminders.lastIndex) {
@@ -250,14 +252,19 @@ fun InboxScreen(
                                 color = Kira.colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (item.priority == "high") {
-                                KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)
-                            }
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.CLOSE,
+                                contentDescriptionText = stringResource(Res.string.inbox_dismiss_named, item.title),
+                                onClick = { onDismissInbox(item.id) },
+                                modifier = Modifier.testTag("inbox.dismiss.${item.id}"),
+                            )
+                        }
+                        if (item.priority == "high") {
+                            KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)
                         }
                         if (item.body.isNotBlank()) {
                             Text(item.body, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         }
-                        KiraButton(stringResource(Res.string.dismiss), onClick = { onDismissInbox(item.id) }, style = KiraButtonStyle.Secondary)
                         if (idx < state.inboxItems.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()

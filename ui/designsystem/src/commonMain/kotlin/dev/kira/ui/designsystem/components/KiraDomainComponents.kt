@@ -583,16 +583,17 @@ fun KiraSectionHeader(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (icon != null) {
                 KiraVectorIcon(kind = icon, tint = Kira.colors.primary, size = 18.dp)
             }
-            Text(title, style = Kira.typography.title, color = Kira.colors.onSurface)
+            Text(title, modifier = Modifier.weight(1f), style = Kira.typography.title, color = Kira.colors.onSurface)
         }
         if (!subtitle.isNullOrBlank()) {
-            Text(subtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+            Text(subtitle, modifier = Modifier.fillMaxWidth(), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
         }
     }
 }

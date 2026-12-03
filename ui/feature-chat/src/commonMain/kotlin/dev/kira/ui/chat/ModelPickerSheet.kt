@@ -438,6 +438,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 KiraChip(
                                     label = stringResource(if (picker.refreshing) Res.string.picker_refreshing else Res.string.picker_refresh),
                                     selected = false,
+                                    icon = KiraIconKind.REFRESH,
                                     onClick = actions::refresh,
                                     modifier = Modifier.testTag("picker.refresh"),
                                 )

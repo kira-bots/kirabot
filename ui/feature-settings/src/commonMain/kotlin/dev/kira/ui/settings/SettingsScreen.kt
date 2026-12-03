@@ -209,7 +209,7 @@ fun SettingsScreen(
                     KiraListRow(
                         title = stringResource(Res.string.model_setup),
                         subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
-                        leadingIcon = KiraIconKind.SPARKLES,
+                        leadingIcon = if (state.activeModel == null) KiraIconKind.PLUS else KiraIconKind.EDIT,
                         showChevron = true,
                         onClick = { showModelSetup = true },
                         modifier = Modifier.testTag("settings.models"),

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -34,12 +33,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -62,6 +55,7 @@ import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_message_copied
@@ -102,7 +96,7 @@ internal fun MessageActionHost(
     }
     val kind = if (message.isUser) "prompt" else "reply"
     val actionTag = if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
-    val actionIcon = if (message.isUser) EditGlyph else RegenerateGlyph
+    val actionIcon = if (message.isUser) KiraIconKind.EDIT else KiraIconKind.REFRESH
     var copied by remember(message.id) { mutableStateOf(false) }
     val copyText = {
         clipboard.setText(AnnotatedString(message.text))
@@ -116,10 +110,10 @@ internal fun MessageActionHost(
     val previousLabel = stringResource(Res.string.chat_previous_version)
     val nextLabel = stringResource(Res.string.chat_next_version)
     val items = buildList {
-        if (message.text.isNotBlank()) add(KiraMenuItem(copy, onClick = copyText))
-        if (enabled && message.canModify) add(KiraMenuItem(action, onClick = onAction))
-        if (enabled && previous != null) add(KiraMenuItem(previousLabel) { onSelectVersion(previous) })
-        if (enabled && next != null) add(KiraMenuItem(nextLabel) { onSelectVersion(next) })
+        if (message.text.isNotBlank()) add(KiraMenuItem(copy, icon = KiraIconKind.COPY, onClick = copyText))
+        if (enabled && message.canModify) add(KiraMenuItem(action, icon = actionIcon, onClick = onAction))
+        if (enabled && previous != null) add(KiraMenuItem(previousLabel, icon = KiraIconKind.BACK) { onSelectVersion(previous) })
+        if (enabled && next != null) add(KiraMenuItem(nextLabel, icon = KiraIconKind.CHEVRON_RIGHT) { onSelectVersion(next) })
     }
     val haptics = LocalHapticFeedback.current
     val menuLabel = stringResource(Res.string.chat_message_commands)
@@ -164,7 +158,7 @@ internal fun MessageActionHost(
                 verticalArrangement = Arrangement.Center,
             ) {
                 if (message.text.isNotBlank() && message.stateLabel != "streaming") {
-                    ActionIcon(copy, CopyGlyph, "chat.message.$kind.copy", copyText)
+                    ActionIcon(copy, KiraIconKind.COPY, "chat.message.$kind.copy", copyText)
                 }
                 if (enabled && message.canModify) ActionIcon(action, actionIcon, actionTag, onAction)
                 if (hasVersions) {
@@ -200,7 +194,7 @@ internal fun MessageActionHost(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ActionIcon(label: String, glyph: ImageVector, tag: String, onClick: () -> Unit) {
+private fun ActionIcon(label: String, icon: KiraIconKind, tag: String, onClick: () -> Unit) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
@@ -212,23 +206,10 @@ private fun ActionIcon(label: String, glyph: ImageVector, tag: String, onClick: 
             onClick = onClick,
             modifier = Modifier.size(48.dp),
         ) {
-            Icon(glyph, contentDescription = null, tint = Kira.colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+            KiraVectorIcon(kind = icon, tint = Kira.colors.onSurfaceVariant, size = 17.dp)
         }
     }
 }
-
-private fun outlineGlyph(name: String, path: String): ImageVector =
-    ImageVector.Builder(name, 20.dp, 20.dp, 20f, 20f).apply {
-        addPath(
-            pathData = PathParser().parsePathString(path).toNodes(),
-            stroke = SolidColor(Color.Black), strokeLineWidth = 1.6f,
-            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
-        )
-    }.build()
-
-private val CopyGlyph = outlineGlyph("Copy", "M7 6 H15 Q17 6 17 8 V16 Q17 18 15 18 H7 Q5 18 5 16 V8 Q5 6 7 6 Z M3 13 V4 Q3 2 5 2 H13")
-private val EditGlyph = outlineGlyph("Edit", "M3 17 L4 12.5 L13.8 2.7 Q14.5 2 15.3 2.8 L17.2 4.7 Q18 5.5 17.3 6.2 L7.5 16 Z M12.4 4.2 L15.8 7.6")
-private val RegenerateGlyph = outlineGlyph("Regenerate", "M16.5 7.5 A7 7 0 1 0 16.7 12 M16.5 3.3 V7.6 H12.2")
 
 @Composable
 internal fun EditMessageSheet(
@@ -264,6 +245,7 @@ internal fun EditMessageSheet(
                 )
                 KiraButton(
                     text = stringResource(Res.string.chat_send_edited_message),
+                    icon = KiraIconKind.ARROW_UP,
                     enabled = draft.isNotBlank() && draft.trim() != message.text,
                     onClick = { onSubmit(draft.trim()); close() },
                     modifier = Modifier.testTag("chat.message.edit_send"),

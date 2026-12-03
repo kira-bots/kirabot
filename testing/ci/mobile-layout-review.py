@@ -177,7 +177,8 @@ class LayoutReview:
         if self.target == "android":
             selected["properties"] = {"checked": True}
         self.tap("Filter saved preferences", tag("memory.filter.preferences"), selected)
-        saved = {"label_contains" if self.target == "ios" else "text_contains": "Prefers concise technical answers"}
+        # The Forget control's accessibility label also contains the memory body.
+        saved = {"label" if self.target == "ios" else "text": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."}
         self.command("Read the matching saved memory", "element.scroll_into_view", {"selector": saved}, on_screen(saved))
         self.tab("tab_inbox", "nav.inbox", "inbox.root")
         self.tap("Open the reminder editor", tag("inbox.reminder.add"), tag("inbox.reminder.title"))

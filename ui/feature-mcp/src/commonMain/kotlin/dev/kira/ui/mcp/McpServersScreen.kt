@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDialog
@@ -43,6 +44,7 @@ import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.mcp_disconnect_named
 import dev.kira.ui.designsystem.resources.active
 import dev.kira.ui.designsystem.resources.approve_update
 import dev.kira.ui.designsystem.resources.changed
@@ -231,15 +233,16 @@ fun McpServersScreen(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             KiraButton(
                                 text = stringResource(Res.string.mcp_refresh_tools),
+                                icon = KiraIconKind.REFRESH,
                                 onClick = { onRefreshTools(srv.id) },
                                 enabled = !srv.quarantined,
                                 style = KiraButtonStyle.Secondary,
                                 modifier = Modifier.testTag("mcp.refresh.${srv.id}"),
                             )
-                            KiraButton(
-                                text = strings.disconnect,
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = stringResource(Res.string.mcp_disconnect_named, srv.label),
                                 onClick = { serverToDisconnect = srv.id },
-                                style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("mcp.disconnect.${srv.id}"),
                             )
                         }

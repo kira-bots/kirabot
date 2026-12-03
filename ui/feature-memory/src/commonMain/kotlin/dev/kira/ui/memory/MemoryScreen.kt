@@ -34,7 +34,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
-import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDialog
@@ -221,18 +221,17 @@ fun MemoryScreen(
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
                                 text = strings.confirm,
+                                icon = KiraIconKind.CHECK,
                                 onClick = { onConfirmMemory(mem.id) },
                                 modifier = Modifier
                                     .testTag("memory.confirm.${mem.id}")
                                     .semantics { contentDescription = confirmLabel },
                             )
-                            KiraButton(
-                                text = strings.forget,
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = forgetLabel,
                                 onClick = { memoryToForget = mem.id },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier
-                                    .testTag("memory.forget.pending.${mem.id}")
-                                    .semantics { contentDescription = forgetLabel },
+                                modifier = Modifier.testTag("memory.forget.pending.${mem.id}"),
                             )
                         }
                     }
@@ -280,13 +279,11 @@ fun MemoryScreen(
                                 tone = KiraPillTone.NEUTRAL,
                             )
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
-                            KiraButton(
-                                text = strings.forget,
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = forgetLabel,
                                 onClick = { memoryToForget = mem.id },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier
-                                    .testTag("memory.forget.${mem.id}")
-                                    .semantics { contentDescription = forgetLabel },
+                                modifier = Modifier.testTag("memory.forget.${mem.id}"),
                             )
                         }
                         if (idx < filteredMemories.lastIndex) {

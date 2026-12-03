@@ -801,6 +801,7 @@ fun KiraApp(
                                     KiraMenuItem(
                                         title = strings.newChat,
                                         testTag = "menu.new-chat",
+                                        icon = KiraIconKind.PLUS,
                                         onClick = {
                                             controller?.createNewChat()
                                             navigate(KiraRoute.Chat())
@@ -815,6 +816,7 @@ fun KiraApp(
                                             stringResource(Res.string.dark_mode)
                                         },
                                         testTag = "shell.theme",
+                                        icon = if (ui.darkTheme) KiraIconKind.SUN else KiraIconKind.MOON,
                                         onClick = { controller?.setDarkTheme(!ui.darkTheme) },
                                     ),
                                 )
@@ -823,6 +825,7 @@ fun KiraApp(
                                         KiraMenuItem(
                                             title = strings.settingsTitle,
                                             testTag = "nav.settings",
+                                            icon = KiraIconKind.SETTINGS,
                                             onClick = { navigate(KiraRoute.Settings) },
                                         ),
                                     )

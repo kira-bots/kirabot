@@ -45,7 +45,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
-import io.github.apdelrahman1911.kira.ui.dropdown.AdaptiveDropDownItem
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveNavigationBar
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveScaffold
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveTopBar
@@ -158,9 +157,7 @@ fun KiraMobileScaffold(
                             UIKitUIBarButtonItem(
                                 image = UIKitImage.SystemName("ellipsis"),
                                 accessibilityLabel = moreLabel,
-                                menuItems = menu.map { item ->
-                                    AdaptiveDropDownItem(item.title, isDestructive = item.destructive, isDisabled = !item.enabled, onClick = item.onClick)
-                                },
+                                menuItems = menu.map { it.nativeItem() },
                             ),
                         )
                         if (onSearch != null) {

@@ -345,7 +345,7 @@ fun ChatScreen(
                                         items = state.spaceNames.map { space ->
                                             KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
                                         } + listOfNotNull(
-                                            onCreateSpace?.let { KiraMenuItem(newSpaceLabel, onClick = { showNewSpace = true }) },
+                                            onCreateSpace?.let { KiraMenuItem(newSpaceLabel, icon = KiraIconKind.PLUS, onClick = { showNewSpace = true }) },
                                         ),
                                     )
                                 }

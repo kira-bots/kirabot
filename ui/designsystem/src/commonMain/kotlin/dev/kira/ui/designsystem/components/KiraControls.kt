@@ -65,6 +65,7 @@ import io.github.apdelrahman1911.kira.ui.slider.AdaptiveSlider
 import io.github.apdelrahman1911.kira.ui.timepicker.AdaptiveTimePicker
 import io.github.apdelrahman1911.kira.ui.timepicker.rememberAdaptiveTimePickerState
 import io.github.apdelrahman1911.kira.ui.toggle.AdaptiveSwitch
+import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 import kotlinx.coroutines.launch
 
 /*
@@ -355,7 +356,16 @@ data class KiraMenuItem(
     val destructive: Boolean = false,
     val enabled: Boolean = true,
     val testTag: String? = null,
+    val icon: KiraIconKind? = null,
     val onClick: () -> Unit,
+)
+
+internal fun KiraMenuItem.nativeItem() = AdaptiveDropDownItem(
+    title = title,
+    iosIcon = icon?.let { UIKitImage.SystemName(it.iosSymbol) },
+    isDestructive = destructive,
+    isDisabled = !enabled,
+    onClick = onClick,
 )
 
 /** A drop-down menu anchored in a [BoxScope], powered by NativeCmpKit [AdaptiveDropDown]. */
@@ -365,7 +375,7 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        iosItems = items.map { AdaptiveDropDownItem(it.title, isDestructive = it.destructive, isDisabled = !it.enabled, onClick = it.onClick) },
+        iosItems = items.map { it.nativeItem() },
         modifier = modifier.kiraWindowSemantics(),
         shape = RoundedCornerShape(KiraRadius.l),
         containerColor = Kira.colors.surfaceElevated,
@@ -378,6 +388,9 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
                 Modifier.kiraWindowSemantics()
             }
             DropdownMenuItem(
+                leadingIcon = item.icon?.let { glyph ->
+                    { KiraVectorIcon(glyph, tint = if (item.destructive) Kira.colors.danger else Kira.colors.onSurfaceVariant) }
+                },
                 text = {
                     Text(
                         text = item.title,

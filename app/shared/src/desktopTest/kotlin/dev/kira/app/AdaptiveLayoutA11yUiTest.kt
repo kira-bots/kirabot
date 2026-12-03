@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runDesktopComposeUiTest
@@ -28,6 +30,7 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.cancel
 import dev.kira.ui.designsystem.resources.forget
+import dev.kira.ui.designsystem.resources.memory_title
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -169,7 +172,7 @@ class AdaptiveLayoutA11yUiTest {
             val memory = app.controller.ui.value.memory.activeMemories.first()
             val forgetRowAction = "memory.forget.${memory.id}"
             onNodeWithTag("memory.list").performScrollToNode(hasTestTag(forgetRowAction))
-            onNodeWithTag(forgetRowAction).performClick()
+            onNodeWithTag(forgetRowAction).performScrollTo().assertIsDisplayed().performClick()
             waitForIdle()
             val dialogAction = hasAnyAncestor(hasTestTag("memory.forget.dialog")) and hasClickAction()
             val forget = onNode(dialogAction and hasText(localizedText(Res.string.forget, language.tag)))
@@ -200,13 +203,12 @@ class AdaptiveLayoutA11yUiTest {
 
     private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {
         val problems = mutableListOf<String>()
-        fun checkPhoneTitle() {
+        fun checkPhoneTitle(node: SemanticsNodeInteraction = onNodeWithTag("kira.placeholder", useUnmergedTree = true)) {
             if (width == Width.PHONE) {
                 val layouts = mutableListOf<TextLayoutResult>()
-                onNodeWithTag("kira.placeholder", useUnmergedTree = true)
-                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> read(layouts) }
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> read(layouts) }
                 val title = layouts.single()
-                assertTrue(title.lineCount == 1 && !title.hasVisualOverflow, "$language ${fontScale}x: ${title.layoutInput.text} must fit the mobile app bar")
+                assertTrue(title.lineCount == 1 && !title.hasVisualOverflow, "$language ${fontScale}x: ${title.layoutInput.text} must fit its available title width")
             }
         }
         checkPhoneTitle()
@@ -214,6 +216,10 @@ class AdaptiveLayoutA11yUiTest {
         for (destination in listOf("memory", "machines", "inbox")) {
             onNodeWithTag("nav.$destination").performClick()
             waitForIdle()
+            if (destination == "memory") {
+                val heading = hasText(localizedText(Res.string.memory_title, language.tag)) and hasAnyAncestor(hasTestTag("memory.list"))
+                checkPhoneTitle(onNode(heading, useUnmergedTree = true))
+            }
             problems += auditScreen(destination)
         }
         if (width == Width.PHONE) onNodeWithTag("shell.more").performClick().also { waitForIdle() }

@@ -1,4 +1,7 @@
 <resources>
+    <string name="machine_remove_named">إزالة الجهاز %1$s</string>
+    <string name="mcp_disconnect_named">قطع الاتصال بالخادم %1$s</string>
+    <string name="inbox_dismiss_named">إخفاء %1$s</string>
     <string name="reminder_title">عنوان التذكير</string>
     <string name="reminder_date">التاريخ</string>
     <string name="reminder_time">الوقت</string>

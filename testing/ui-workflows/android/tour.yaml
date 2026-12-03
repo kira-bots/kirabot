@@ -661,8 +661,9 @@
     {"summary": "Follow citation 18 to the original text.", "action": {"selector": {"resource_id": "machines.citation.thr-ui-polish.18", "visible": true}}, "expect": {"element": {"selector": {"label_contains": "Reviewed the compact navigation and composer on both mobile platforms."}, "state": "present"}, "timeout_ms": 10000}},
     {"summary": "Close the cited source.", "action": {"selector": {"resource_id": "machines.raw.close", "visible": true}}, "expect": {"element": {"selector": {"resource_id": "machines.raw.sheet"}, "state": "absent"}, "timeout_ms": 10000}},
     {
-      "summary": "Find the sample MacBook's removal action.",
-      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "machines.remove.mac-studio-1"}}}
+      "summary": "Find the bin button named for the sample MacBook.",
+      "action": {"command": "element.scroll_into_view", "params": {"selector": {"resource_id": "machines.remove.mac-studio-1"}}},
+      "expect": {"element": {"selector": {"resource_id": "machines.remove.mac-studio-1", "role": "button", "label": "Remove machine MacBook Pro M3", "visible": true}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Open the confirmation before removing the sample MacBook.",

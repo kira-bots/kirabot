@@ -1,4 +1,7 @@
 <resources>
+    <string name="machine_remove_named">Remove machine %1$s</string>
+    <string name="mcp_disconnect_named">Disconnect server %1$s</string>
+    <string name="inbox_dismiss_named">Dismiss %1$s</string>
     <string name="reminder_title">Reminder title</string>
     <string name="reminder_date">Date</string>
     <string name="reminder_time">Time</string>

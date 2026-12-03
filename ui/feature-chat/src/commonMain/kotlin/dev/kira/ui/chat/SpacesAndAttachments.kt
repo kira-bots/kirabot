@@ -197,6 +197,7 @@ internal fun NewSpaceSheet(
             }
             KiraButton(
                 text = stringResource(Res.string.space_create),
+                icon = KiraIconKind.PLUS,
                 onClick = {
                     onCreate(trimmed, isolated)
                     close()

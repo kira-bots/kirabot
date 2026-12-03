@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
@@ -53,6 +54,7 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.machine_remove_named
 import dev.kira.ui.designsystem.resources.t3_status_connected
 import dev.kira.ui.designsystem.resources.t3_status_signed_out
 import dev.kira.ui.designsystem.resources.t3_status_unreachable
@@ -199,11 +201,11 @@ fun MachinesScreen(
                             color = Kira.colors.onSurfaceVariant,
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton(
-                                text = strings.remove,
+                            KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, icon = KiraIconKind.REFRESH, style = KiraButtonStyle.Secondary)
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = stringResource(Res.string.machine_remove_named, m.label),
                                 onClick = { machineToRemove = m.id },
-                                style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("machines.remove.${m.id}"),
                             )
                         }

@@ -29,10 +29,19 @@ class UrlReadResult(
  * are read. Content from here is untrusted and is tainted by the caller.
  */
 class UrlReader internal constructor(
-    private val client: HttpClient,
+    private val client: HttpClient?,
     private val maxRedirects: Int,
     private val maxBodyBytes: Long,
+    /** Set where the HTTP stack cannot pin addresses (iOS, #122): each hop is checked, then fetched pinned. */
+    private val pinned: PinnedHops? = null,
 ) {
+    /** The guard and pinned fetcher for platforms whose HTTP stack resolves names itself (#122). */
+    internal class PinnedHops(
+        val guard: SsrfGuard,
+        val fetcher: PinnedHttpFetcher,
+        val record: (origin: String, result: EgressResult, status: Int?, reason: DenialReason?) -> Unit,
+    )
+
     suspend fun read(url: String): Outcome<UrlReadResult> {
         var current = runCatching { Url(url) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
@@ -42,7 +51,27 @@ class UrlReader internal constructor(
                 return Outcome.Failure(KiraError.Policy("credentials in URL"))
             }
             val outcome = try {
-                client.prepareGet(current).execute { response ->
+                if (pinned != null) pinnedHop(pinned, current, redirects) else clientHop(checkNotNull(client), current, redirects)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                return Outcome.Failure(t.toKiraError())
+            }
+            when (outcome) {
+                is Hop.Done -> return Outcome.Success(outcome.result)
+                is Hop.Redirect -> {
+                    redirects++
+                    if (redirects > maxRedirects) {
+                        return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
+                    }
+                    current = outcome.target
+                }
+            }
+        }
+    }
+
+    private suspend fun clientHop(client: HttpClient, current: Url, redirects: Int): Hop =
+        client.prepareGet(current).execute { response ->
                     val status = response.status.value
                     val location = response.headers[HttpHeaders.Location]
                     if (status in 300..399 && location != null) {
@@ -75,21 +104,44 @@ class UrlReader internal constructor(
                         )
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                return Outcome.Failure(t.toKiraError())
+
+    /**
+     * One hop on a platform that cannot pin through its HTTP stack (#122): the guard approves the host's addresses,
+     * and the connection goes to one of exactly those, so a second lookup can never pick another address.
+     */
+    private suspend fun pinnedHop(pinned: PinnedHops, current: Url, redirects: Int): Hop {
+        val origin = Origin.of(current)
+            ?: throw EgressDeniedException(DenialReason.UNSUPPORTED_SCHEME, current.protocol.name)
+        val addresses = when (val r = pinned.guard.check(origin)) {
+            is GuardResult.Allowed -> r.addresses
+            is GuardResult.Blocked -> {
+                pinned.record(origin.toString(), EgressResult.BLOCKED, null, r.reason)
+                throw EgressDeniedException(r.reason, r.detail)
             }
-            when (outcome) {
-                is Hop.Done -> return Outcome.Success(outcome.result)
-                is Hop.Redirect -> {
-                    redirects++
-                    if (redirects > maxRedirects) {
-                        return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
-                    }
-                    current = outcome.target
-                }
-            }
+        }
+        val response = try {
+            pinned.fetcher.get(current, addresses, maxBodyBytes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            pinned.record(origin.toString(), EgressResult.FAILED, null, null)
+            throw t
+        }
+        pinned.record(origin.toString(), EgressResult.COMPLETED, response.status, null)
+        val location = response.headers["location"]
+        return if (response.status in 300..399 && location != null) {
+            Hop.Redirect(URLBuilder(current).takeFrom(location).build())
+        } else {
+            Hop.Done(
+                UrlReadResult(
+                    finalUrl = current.toString(),
+                    status = response.status,
+                    contentType = response.headers["content-type"],
+                    body = response.body,
+                    truncated = response.truncated,
+                    redirects = redirects,
+                ),
+            )
         }
     }
 

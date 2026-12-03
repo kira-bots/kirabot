@@ -98,6 +98,7 @@ internal class KiraLiveVoice(
                     account = resolved.account,
                     ephemeralSecret = key,
                     instructions = runtime.store.spaces.get(spaceId.value)?.instructions.orEmpty(),
+                    tools = runtime.voiceSessionManager.toolDeclarations(spaceId),
                 )
                 issue = withTimeout(config.maxDurationSeconds * 1000) {
                     runSession(runtime, resolved, config, selectedTransport)

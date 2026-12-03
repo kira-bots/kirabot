@@ -182,7 +182,7 @@
       }
     },
     {
-      "summary": "Clear the field, which opens holding the first prompt: iOS typing would append to it.",
+      "summary": "Clear the field, which opens holding the first prompt: iOS typing would append to it. No part of the old title may remain (ui 47040096408 left 'Plan the organize tes' after a clear that reported success).",
       "action": {
         "command": "text.clear",
         "params": {
@@ -195,7 +195,7 @@
         "element": {
           "selector": {
             "resource_id": "chat.actions.title",
-            "text_contains": "Plan the organize test"
+            "text_contains": "Plan"
           },
           "state": "absent"
         },

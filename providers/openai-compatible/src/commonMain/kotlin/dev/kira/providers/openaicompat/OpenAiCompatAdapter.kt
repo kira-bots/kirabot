@@ -308,6 +308,14 @@ class OpenAiCompatAdapter(
         }
     }
 
+    /** The Chat Completions `input_audio.format` for an audio MIME type, e.g. audio/x-wav is "wav", audio/mpeg is "mp3". */
+    private fun audioFormat(mime: String): String = when (val subtype = mime.substringAfter('/').substringBefore(';').trim()) {
+        "wav", "x-wav", "wave", "vnd.wave" -> "wav"
+        "mpeg", "mp3", "mpeg3", "x-mpeg-3" -> "mp3"
+        "mp4", "x-m4a", "m4a" -> "m4a"
+        else -> subtype.removePrefix("x-")
+    }
+
     internal fun buildChatCompletionsRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
         put("model", request.route.modelId)
         put("stream", true)
@@ -338,19 +346,47 @@ class OpenAiCompatAdapter(
                                 },
                             )
                         }
-                    } else if (attachments.any { it.base64Data != null && it.mime.startsWith("image/") }) {
+                    } else if (attachments.any { it.base64Data != null }) {
+                        // Every attachment the mapper sends as bytes goes out as bytes: images as image_url, PDFs as a
+                        // file part and audio as input_audio (Chat Completions content parts). Dropping them left the
+                        // model answering about a file it never received (#110).
                         val contentArray = buildJsonArray {
                             textParts.forEach { add(buildJsonObject { put("type", "text"); put("text", it.text) }) }
                             attachments.forEach { att ->
-                                if (att.base64Data != null && att.mime.startsWith("image/")) {
-                                    add(
+                                val data = att.base64Data
+                                val mime = att.mime.lowercase()
+                                when {
+                                    data != null && mime.startsWith("image/") -> add(
                                         buildJsonObject {
                                             put("type", "image_url")
-                                            put("image_url", buildJsonObject { put("url", "data:${att.mime};base64,${att.base64Data}") })
+                                            put("image_url", buildJsonObject { put("url", "data:${att.mime};base64,$data") })
                                         },
                                     )
-                                } else if (att.extractedText != null) {
-                                    add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
+                                    data != null && mime == "application/pdf" -> add(
+                                        buildJsonObject {
+                                            put("type", "file")
+                                            put(
+                                                "file",
+                                                buildJsonObject {
+                                                    put("filename", att.filename ?: "document.pdf")
+                                                    put("file_data", "data:application/pdf;base64,$data")
+                                                },
+                                            )
+                                        },
+                                    )
+                                    data != null && mime.startsWith("audio/") -> add(
+                                        buildJsonObject {
+                                            put("type", "input_audio")
+                                            put(
+                                                "input_audio",
+                                                buildJsonObject {
+                                                    put("data", data)
+                                                    put("format", audioFormat(mime))
+                                                },
+                                            )
+                                        },
+                                    )
+                                    att.extractedText != null -> add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
                                 }
                             }
                         }

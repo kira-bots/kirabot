@@ -1,5 +1,6 @@
 package dev.kira.providers.openaicompat
 
+import dev.kira.core.model.AttachmentId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -33,6 +34,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -191,6 +195,36 @@ class OpenAiCompatAdapterTest {
             assertEquals(1, events.count { it is InferenceEvent.Failed })
             broker.close()
         }
+    }
+
+    // #110: a PDF and a recording the mapper sends as bytes reach the server as bytes, not only as their text.
+    @Test fun pdfAndAudioAttachmentsAreSentAsContentParts() = runTest {
+        val (adapter, broker) = localAdapter("data: [DONE]\n\n")
+        val body = adapter.buildChatCompletionsRequestBody(
+            InferenceRequest(
+                localRoute,
+                localAccount,
+                messages = listOf(
+                    InferenceMessage(
+                        MessageRole.USER,
+                        listOf(
+                            InferencePart.Text("What do these say?"),
+                            InferencePart.Attachment(AttachmentId("p1"), "application/pdf", "brief.pdf", base64Data = "UERG"),
+                            InferencePart.Attachment(AttachmentId("a1"), "audio/x-wav", "memo.wav", base64Data = "UklGRg=="),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val content = body["messages"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("text", "file", "input_audio"), content.map { it["type"]!!.jsonPrimitive.content })
+        val file = content[1]["file"]!!.jsonObject
+        assertEquals("brief.pdf", file["filename"]!!.jsonPrimitive.content)
+        assertEquals("data:application/pdf;base64,UERG", file["file_data"]!!.jsonPrimitive.content)
+        val audio = content[2]["input_audio"]!!.jsonObject
+        assertEquals("UklGRg==", audio["data"]!!.jsonPrimitive.content)
+        assertEquals("wav", audio["format"]!!.jsonPrimitive.content)
+        broker.close()
     }
 
     private fun localAdapter(sse: String): Pair<OpenAiCompatAdapter, EgressBroker> {

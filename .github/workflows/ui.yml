@@ -17,7 +17,7 @@ on:
       layout_locale:
         description: "Run the 100%, 150% and 200% mobile layout tour in this language"
         type: choice
-        options: ['off', en, ar]
+        options: ['off', en, ar, both]
         default: 'off'
       layout_device:
         description: "Viewport for the mobile layout tour"
@@ -403,11 +403,19 @@ jobs:
             if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
             dir="$RUNNER_TEMP/kira-layout"
             python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml \
-              "--prepare=layout-100=xcrun simctl ui $UI_DEVICE content_size large && xcrun simctl ui $UI_DEVICE content_size" \
-              "--prepare=layout-150=xcrun simctl ui $UI_DEVICE content_size accessibility-medium && xcrun simctl ui $UI_DEVICE content_size" \
-              "--prepare=layout-200=xcrun simctl ui $UI_DEVICE content_size accessibility-large && xcrun simctl ui $UI_DEVICE content_size" \
-              "$dir"/layout-*.yaml
+            hooks=()
+            replays=("$dir"/layout-*.yaml)
+            for replay in "${replays[@]}"; do
+              stem=$(basename "$replay" .yaml)
+              case "${stem##*-}" in
+                100) category=large ;;
+                150) category=accessibility-medium ;;
+                200) category=accessibility-large ;;
+                *) exit 1 ;;
+              esac
+              hooks+=("--prepare=$stem=xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size")
+            done
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "${hooks[@]}" "${replays[@]}"
           elif [[ "$AUDIT" == "true" ]]; then
             # shellcheck disable=SC2016
             testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml \

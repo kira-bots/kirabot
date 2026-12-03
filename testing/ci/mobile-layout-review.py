@@ -213,14 +213,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=("android", "ios"))
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--locale", required=True, choices=("en", "ar"))
+    parser.add_argument("--locale", required=True, choices=("en", "ar", "both"))
     parser.add_argument("--layout", choices=("phone", "sidebar"), default="phone")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for scale in (1.0, 1.5, 2.0):
-        workflow = LayoutReview(args.target, args.layout).build(scale, args.locale)
-        output = args.output / f"layout-{int(scale * 100)}.yaml"
-        output.write_text(json.dumps(workflow, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    locales = ("en", "ar") if args.locale == "both" else (args.locale,)
+    for locale in locales:
+        stem = f"layout-{locale}" if args.locale == "both" else "layout"
+        for scale in (1.0, 1.5, 2.0):
+            workflow = LayoutReview(args.target, args.layout).build(scale, locale)
+            output = args.output / f"{stem}-{int(scale * 100)}.yaml"
+            output.write_text(json.dumps(workflow, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

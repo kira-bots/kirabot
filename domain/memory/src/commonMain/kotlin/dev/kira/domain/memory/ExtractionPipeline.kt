@@ -390,6 +390,10 @@ class MemoryExtractionProcessor(
                         quoteText = c.quote,
                         extractedByRoute = extractedByRoute,
                         reason = if (uncertain) "uncertain_statement" else c.reason,
+                        // A different value for a fact Kira already holds replaces it once confirmed (#96).
+                        replacesId = existing?.takeIf {
+                            ArabicNormalizer.normalizeText(it.value_text) != ArabicNormalizer.normalizeText(c.value)
+                        }?.id,
                     ).toDomain()
                     // A waiting copy that is not marked sensitive gives way to this one, so the flag is never lost.
                     waiting?.let { store.memories.retirePending(it.id, pending.id, reason = "settled_by_newer_memory") }
@@ -438,6 +442,7 @@ class MemoryExtractionProcessor(
                             quoteText = c.quote,
                             extractedByRoute = extractedByRoute,
                             reason = "conflict_with_high_confidence_memory",
+                            replacesId = existing.id,
                         ).toDomain()
                         results += ExtractionOutcome.Applied(ExtractionOp.ASK, pending)
                     } else {

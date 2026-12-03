@@ -263,8 +263,12 @@ class MemoryService(
     }
 
     suspend fun confirm(id: String): Outcome<MemoryItem> = withContext(io) {
-        runCatching { store.memories.confirm(id).toDomain() }.fold(
-            onSuccess = { Outcome.Success(it) },
+        runCatching { store.memories.confirm(id) }.fold(
+            onSuccess = { row ->
+                // A stale confirmation (the memory it would replace changed meanwhile) comes back unconfirmed (#96).
+                if (row.status == MemoryStatus.ACTIVE.wire) Outcome.Success(row.toDomain())
+                else Outcome.Failure(KiraError.InvalidRequest("memory_changed"))
+            },
             onFailure = { Outcome.Failure(KiraError.InvalidRequest(it.message)) },
         )
     }

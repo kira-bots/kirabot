@@ -130,6 +130,48 @@ class MemoryEngineTest {
         }
     }
 
+    @Test fun confirmingAConflictingValueRetiresTheOneItReplaces() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-confirm-conflict").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val space = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val paris = (service.saveExplicit(space, MemoryType.FACT, "user", "home city", "Paris") as Outcome.Success).value
+
+            // A different value for a fact the user stated themselves waits for confirmation.
+            processor.processCandidates(space, listOf(UserTurnSample("c1", "I live in Lyon")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "home city", "Lyon", quote = "live in Lyon", confidence = 0.93)))
+            val lyon = service.listPendingConfirmation(space).single { it.valueText == "Lyon" }
+            assertEquals(listOf("Paris"), service.listActive(space).map { it.valueText })
+
+            assertIs<Outcome.Success<MemoryItem>>(service.confirm(lyon.id))
+            assertEquals(listOf("Lyon"), service.listActive(space).map { it.valueText }, "exactly one active value")
+            val retired = store.memories.get(paris.id)!!
+            assertEquals(MemoryStatus.SUPERSEDED.wire, retired.status)
+            assertEquals(lyon.id, retired.superseded_by, "the old value stays as linked history")
+
+            // Confirming again changes nothing; a superseded memory is never brought back.
+            assertIs<Outcome.Success<MemoryItem>>(service.confirm(lyon.id))
+            assertIs<Outcome.Failure>(service.confirm(paris.id))
+            assertEquals(listOf("Lyon"), service.listActive(space).map { it.valueText })
+
+            // A stale card: the value it would replace was changed meanwhile, so confirming it is refused and the
+            // newer value stays the only active one.
+            processor.processCandidates(space, listOf(UserTurnSample("c2", "I live in Cairo")),
+                listOf(ExtractionCandidate("ADD", "fact", "user", "home city", "Cairo", quote = "live in Cairo", confidence = 0.93)))
+            val cairo = service.listPendingConfirmation(space).single { it.valueText == "Cairo" }
+            store.memories.supersede(lyon.id, "Tunis", "Tunis", confidence = 1.0, byActor = "user")
+            assertIs<Outcome.Failure>(service.confirm(cairo.id))
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(cairo.id)!!.status)
+            assertEquals(listOf("Tunis"), service.listActive(space).map { it.valueText })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun spaceIsolationHybridSearchInt8VectorsAndTransactionalForgetWork() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-test").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

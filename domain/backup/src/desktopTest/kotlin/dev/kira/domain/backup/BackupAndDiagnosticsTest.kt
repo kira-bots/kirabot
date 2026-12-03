@@ -63,6 +63,7 @@ class BackupAndDiagnosticsTest {
             srcStore.settings.put("theme.mode", "dark")
             srcStore.settings.put("app_lock.enabled", "true")
             srcStore.mcp.addServer("s1", "Docs", "http", "https://mcp.example.com", "oauth", "mcp/s1")
+            srcStore.effects.addStandingRule(sp.id, "mcp_s1_publish", "s1/publish", expiresAt = null)
             srcStore.t3.addMachine("tm1", "Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "supervised", "t3/tm1")
 
             val svc = BackupService()
@@ -113,6 +114,9 @@ class BackupAndDiagnosticsTest {
             assertEquals(1, dstStore.notes.listChecklist(note.id).size)
             assertEquals("dark", dstStore.settings.get("theme.mode"))
             assertEquals(null, dstStore.settings.get("app_lock.enabled"))
+
+            // A standing approval in the backup is not granted again by restoring it (#104).
+            assertTrue(dstStore.spaces.list().all { dstStore.effects.standingRules(it.id, "mcp_s1_publish", now = 0L).isEmpty() })
 
             // Quarantine enforced
             assertEquals(1L, dstStore.mcp.listServers().single().quarantined)

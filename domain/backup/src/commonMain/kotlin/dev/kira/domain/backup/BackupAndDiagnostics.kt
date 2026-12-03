@@ -593,10 +593,10 @@ class BackupService(
                 for (b in payload.budgets) {
                     restoreBudget(b.id, b.accountId, b.periodKind, b.limitMicros, b.warnPercent, b.blockOnExceed)
                 }
-                for (sr in payload.standingRules) {
-                    val sid = mapSpace(sr.spaceId) ?: continue
-                    restoreStandingRule(sr.id, sid, sr.tool, sr.targetSelector, sr.expiresAt)
-                }
+                // Standing approvals are never restored (#104). A backup can be older than the user's latest decision, so
+                // restoring one could bring back a permission they have since withdrawn; like restored MCP servers and T3
+                // machines, any standing approval must be given again on this device. Archives still carry them so
+                // older and newer releases read the same format.
 
                 payload.settings.forEach { (k, v) ->
                     if (!isDeviceBoundSetting(k)) restoreSetting(k, v)

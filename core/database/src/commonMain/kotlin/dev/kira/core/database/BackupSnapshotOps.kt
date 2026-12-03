@@ -117,9 +117,6 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
     private val existingBudgetIds by lazy {
         db.usageQueries.listBudgets().executeAsList().mapTo(mutableSetOf()) { it.id }
     }
-    private val existingStandingRuleIds by lazy {
-        db.effectQueries.listAllStandingRules().executeAsList().mapTo(mutableSetOf()) { it.id }
-    }
 
     fun restoreSpace(
         id: String,
@@ -541,26 +538,6 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             limit_micros = limitMicros,
             warn_percent = warnPercent,
             block_on_exceed = if (blockOnExceed) 1L else 0L,
-            now = now,
-            lineage_id = identity.lineageId,
-            epoch = identity.epoch,
-        )
-    }
-
-    fun restoreStandingRule(
-        id: String,
-        spaceId: String,
-        tool: String,
-        targetSelector: String,
-        expiresAt: Long?,
-    ) {
-        if (!existingStandingRuleIds.add(id)) return
-        db.effectQueries.insertStandingRule(
-            id = id,
-            space_id = spaceId,
-            tool = tool,
-            target_selector = targetSelector,
-            expires_at = expiresAt,
             now = now,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,

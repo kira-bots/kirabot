@@ -45,7 +45,7 @@ class StdioMcpClientTest {
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
     """.trimIndent()
 
-    @Test fun aLocalServerIsStartedListedCalledAndRestartedAfterItStops() = runBlocking {
+    @Test fun aLocalServerIsStartedListedCalledAndRestartedAfterItStops() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("kira-mcp-stdio").toFile()
         val script = dir.resolve("server.py").apply { writeText(serverScript) }
         val secrets = InMemorySecretStore()
@@ -92,7 +92,7 @@ class StdioMcpClientTest {
         }
     }
 
-    @Test fun aServerThatCannotStartIsReportedNotHung() = runBlocking {
+    @Test fun aServerThatCannotStartIsReportedNotHung() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("kira-mcp-stdio-missing").toFile()
         val client = StdioMcpClient(InMemorySecretStore(), requestTimeoutMillis = 5_000)
         try {

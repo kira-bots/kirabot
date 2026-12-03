@@ -5,6 +5,7 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ChatIssue
+import dev.kira.ui.voice.VoiceIssue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -97,5 +98,19 @@ class SpacesAndAttachmentsTest {
             List(2) { SharedPayload.Binary("application/pdf", "big$it.pdf", ByteArray((ShareIntakeBridge.MAX_PENDING_BYTES / 2 + 1).toInt())) },
         )
         assertEquals(1, dropped)
+    }
+    /** #127: after Voice asked for a live model, leaving Voice to set one up brings Start back. */
+    @Test fun leavingVoiceClearsTheSetUpPrompt() = runTest {
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore()))
+        val controller = KiraAppController(kira.koin, backgroundScope)
+        assertNotNull(controller.start())
+
+        controller.startVoiceSession()
+        assertEquals(VoiceIssue.NEEDS_SETUP, controller.ui.value.voice.issue)
+        controller.endVoiceSession() // the user follows the prompt to Settings
+        assertNull(controller.ui.value.voice.issue, "back in Voice, Start is offered again")
+
+        controller.startVoiceSession() // still no live model: the prompt comes back
+        assertEquals(VoiceIssue.NEEDS_SETUP, controller.ui.value.voice.issue)
     }
 }

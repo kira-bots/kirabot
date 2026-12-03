@@ -121,6 +121,11 @@ internal class KiraLiveVoice(
 
     fun stop() {
         sessionJob?.cancel()
+        // "Set up a live model" is about the moment Start was tapped. Leaving Voice (for example to set one up) drops
+        // it, so coming back offers Start again and checks the routes afresh (#127).
+        if (sessionJob?.isCompleted != false) {
+            update { if (it.issue == VoiceIssue.NEEDS_SETUP) it.copy(issue = null) else it }
+        }
     }
 
     fun toggleMicrophone() {

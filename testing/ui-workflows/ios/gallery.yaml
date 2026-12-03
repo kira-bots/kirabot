@@ -451,7 +451,42 @@
       }
     },
     {
-      "summary": "Switch to the dark theme.",
+      "summary": "The gallery opens in the app's theme, dark by default (ui 47051637287 asked to switch to dark while it already was, so the step tested nothing).",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch the gallery to the light theme.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.dark"
+          },
+          "target_state": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.theme.state",
+            "text_contains": "Theme: light"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Switch back to the dark theme.",
       "action": {
         "command": "element.toggle",
         "params": {
@@ -469,7 +504,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 5000
+        "timeout_ms": 8000
       }
     },
     {

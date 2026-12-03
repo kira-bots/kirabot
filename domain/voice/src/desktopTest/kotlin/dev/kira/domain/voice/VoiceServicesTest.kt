@@ -195,6 +195,9 @@ class VoiceServicesTest {
             val restrictedBridge = VoiceToolBridge(registry, broker.proposer, taintTracker)
             val denied = restrictedBridge.handleToolCall(spaceId, ChatId("c1"), RunId("run-2"), "t3_send", buildJsonObject { put("message", "hi") })
             assertTrue("scope_denied" in denied)
+            // The session is told about exactly the tools its scopes allow (#103).
+            assertEquals(listOf("t3_send"), bridge.declarations(spaceId).map { it.name })
+            assertTrue(restrictedBridge.declarations(spaceId).isEmpty())
 
             // OpenAI GA Realtime transport URL encoding & GA event parsing (Issue #11)
             val rt = OpenAiRealtimeTransport(dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.EgressLogSink { }))

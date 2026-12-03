@@ -6,6 +6,7 @@ import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -151,6 +153,10 @@ class OpenAiRealtimeTransport(
                             put("session", buildJsonObject {
                                 put("type", "realtime")
                                 put("instructions", config.instructions)
+                                if (config.tools.isNotEmpty()) {
+                                    put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
+                                    put("tool_choice", "auto")
+                                }
                                 put("audio", buildJsonObject {
                                     put("input", buildJsonObject {
                                         put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
@@ -286,6 +292,9 @@ class GeminiLiveTransport(
     /** The user's words so far this turn: Gemini sends input transcription in pieces. */
     private val userTranscript = StringBuilder()
 
+    // Gemini's function response names the function it answers; the call's name is kept until then (#103).
+    private val pendingCallNames = mutableMapOf<String, String>()
+
     /** Gemini Live sends its JSON messages in binary frames; text frames are read the same way. */
     internal fun serverText(frame: Frame): String? = when (frame) {
         is Frame.Text -> frame.readText()
@@ -345,6 +354,7 @@ class GeminiLiveTransport(
             val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"
             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
+            pendingCallNames[id] = name
             events += VoiceEvent.ToolCallRequested(id, name, args)
         }
         return events
@@ -380,6 +390,7 @@ class GeminiLiveTransport(
                                 // Captions for both sides: the user's speech and the model's spoken answer.
                                 put("inputAudioTranscription", JsonObject(emptyMap()))
                                 put("outputAudioTranscription", JsonObject(emptyMap()))
+                                if (config.tools.isNotEmpty()) put("tools", VoiceToolDeclarations.geminiLive(config.tools))
                             })
                         }.toString(),
                     ),
@@ -460,6 +471,7 @@ class GeminiLiveTransport(
                     put("toolResponse", buildJsonObject {
                         put("functionResponses", JsonArray(listOf(buildJsonObject {
                             put("id", callId)
+                            pendingCallNames.remove(callId)?.let { put("name", it) }
                             put("response", buildJsonObject { put("output", outputJson) })
                         })))
                     })
@@ -495,5 +507,49 @@ class GeminiLiveTransport(
             session.also { session = null }
         }
         ws?.close()
+    }
+}
+
+/** Kira tools in each live provider's own declaration format (L-06, AT-LIVE-04, #103). */
+internal object VoiceToolDeclarations {
+    /** OpenAI Realtime `session.tools`: flat function entries with a JSON Schema. */
+    fun openAiRealtime(tools: List<ToolDefinition>): JsonArray = JsonArray(
+        tools.map { tool ->
+            buildJsonObject {
+                put("type", "function")
+                put("name", tool.name)
+                put("description", tool.description)
+                put("parameters", tool.inputSchema)
+            }
+        },
+    )
+
+    /** Gemini Live `setup.tools`: one entry of function declarations, in the OpenAPI subset Gemini accepts. */
+    fun geminiLive(tools: List<ToolDefinition>): JsonArray = JsonArray(
+        listOf(
+            buildJsonObject {
+                put(
+                    "functionDeclarations",
+                    JsonArray(
+                        tools.map { tool ->
+                            buildJsonObject {
+                                put("name", tool.name)
+                                put("description", tool.description)
+                                put("parameters", geminiSchema(tool.inputSchema))
+                            }
+                        },
+                    ),
+                )
+            },
+        ),
+    )
+
+    // Gemini refuses additionalProperties and \$schema in function parameters, as in GeminiAdapter.
+    private fun geminiSchema(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(
+            element.filterKeys { it != "additionalProperties" && it != "\$schema" }.mapValues { (_, v) -> geminiSchema(v) },
+        )
+        is JsonArray -> JsonArray(element.map(::geminiSchema))
+        else -> element
     }
 }

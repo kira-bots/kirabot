@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart in chat after microphone access was granted to the simulator fixture.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.record",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Start recording. The composer changes to its recording bar.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.record",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.bar",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read the recording status and capture visible controls.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 700,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.stop",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Discard the recording before any provider is needed.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "selector": {
+            "resource_id": "chat.voice.discard",
+            "visible": true
+          },
+          "action": "click"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "No recording bar or queued recording remains.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 700,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.voice.bar"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

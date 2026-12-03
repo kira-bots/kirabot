@@ -46,6 +46,7 @@ compose.desktop {
                 ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
                 ?.let { modules(*it.toTypedArray()) }
             macOS {
+                iconFile.set(project.file("icons/Kira.icns"))
                 // Placeholder identifier until the user confirms it (production-plan README, decision 7).
                 bundleID = "dev.kira.app"
                 minimumSystemVersion = "14.0"
@@ -55,11 +56,13 @@ compose.desktop {
                 packageVersion = "1.0.0"
             }
             windows {
+                iconFile.set(project.file("icons/Kira.ico"))
                 menuGroup = "Kira"
                 perUserInstall = true
                 upgradeUuid = "6f7c1b1e-3f0e-4f8e-9a51-1d2c7c0b9a11"
             }
             linux {
+                iconFile.set(project.file("src/main/resources/dev/kira/desktop/kira.png"))
                 packageName = "kira"
             }
         }

@@ -45,7 +45,7 @@ class KiraReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setSmallIcon(R.drawable.ic_kira_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)

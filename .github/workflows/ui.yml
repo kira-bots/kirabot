@@ -32,6 +32,10 @@ on:
         description: "Run iOS simulator UI workflows"
         type: boolean
         default: true
+      package_desktop:
+        description: "Build the macOS, Windows and Linux installers and verify their launcher icons"
+        type: boolean
+        default: false
       run_desktop:
         description: "Run Desktop (macOS/Linux/Windows) UI workflows"
         type: boolean
@@ -544,6 +548,13 @@ jobs:
             sleep 20
           done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
+      - name: Package the desktop installer and check its launcher
+        if: inputs.package_desktop
+        env:
+          DESKTOP_TARGET: ${{ matrix.target }}
+        run: |
+          ./gradlew :app:desktop:packageDistributionForCurrentOS
+          python testing/ci/desktop-launcher-icon.py "$DESKTOP_TARGET"
       - name: Check the packaged Java Access Bridge (Windows)
         if: ${{ matrix.target == 'windows' }}
         # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,

@@ -7,12 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
@@ -38,36 +34,9 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.GraphicsEnvironment
 import java.io.File
+import javax.imageio.ImageIO
 import javax.swing.JOptionPane
 import kotlin.system.exitProcess
-
-/**
- * Crisp Cobalt-Blue Kira geometric spark icon for desktop window titlebar, taskbar, and system tray
- * (replaces the default Java coffee-cup icon on Windows and Linux).
- */
-private class KiraBrandIconPainter : Painter() {
-    override val intrinsicSize: Size = Size(128f, 128f)
-
-    override fun DrawScope.onDraw() {
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = Color(0xFF165DFC),
-            cornerRadius = CornerRadius(w * 0.28f, h * 0.28f),
-        )
-        val cx = w / 2f
-        val cy = h / 2f
-        val spark = Path().apply {
-            moveTo(cx, h * 0.16f)
-            quadraticTo(cx + w * 0.06f, cy - h * 0.06f, w * 0.84f, cy)
-            quadraticTo(cx + w * 0.06f, cy + h * 0.06f, cx, h * 0.84f)
-            quadraticTo(cx - w * 0.06f, cy + h * 0.06f, w * 0.16f, cy)
-            quadraticTo(cx - w * 0.06f, cy - h * 0.06f, cx, h * 0.16f)
-            close()
-        }
-        drawPath(spark, color = Color.White)
-    }
-}
 
 /**
  * The desktop shell (T-R1-PLAT-02, Issue #7): boots Koin with real OS secret service, encrypted SQLite,
@@ -110,7 +79,10 @@ fun main() {
 
     application {
         var visible by remember { mutableStateOf(true) }
-        val appIcon = remember { KiraBrandIconPainter() }
+        val appIcon = remember {
+            val resource = checkNotNull(KiraAppEvents::class.java.getResource("/dev/kira/desktop/kira.png"))
+            BitmapPainter(ImageIO.read(resource).toComposeImageBitmap())
+        }
         val tray = isTraySupported
         if (tray) {
             Tray(

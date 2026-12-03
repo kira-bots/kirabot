@@ -1,5 +1,7 @@
 # Kira
 
+<img src="app/desktop/src/main/resources/dev/kira/desktop/kira.png" alt="Kira" width="72" height="72">
+
 Kira is a personal assistant for Android, iOS and macOS, with Windows and Linux desktop builds. It runs on your own devices, uses your own provider accounts, and keeps your data on the device.
 
 **Status: early implementation of Release 1 (R1).** The project skeleton exists. No user-facing feature is finished yet, and nothing here has been verified on a physical device. The plan for R1 is in [docs/production-plan/](docs/production-plan/README.md), and progress is tracked in [docs/production-plan/implementation-status.md](docs/production-plan/implementation-status.md).

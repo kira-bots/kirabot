@@ -1,6 +1,7 @@
 package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
+import dev.kira.core.logging.LogLevel
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
@@ -36,6 +37,8 @@ internal class KiraLiveVoice(
     private val koin: Koin,
     private val scope: CoroutineScope,
     private val update: ((VoiceScreenState) -> VoiceScreenState) -> Unit,
+    /** Called after spoken turns were saved into the chat (L-01, #105), so the chat shows them. */
+    private val onTranscriptSaved: () -> Unit = {},
 ) {
     private val muted = MutableStateFlow(false)
     private var sessionJob: Job? = null
@@ -189,6 +192,13 @@ internal class KiraLiveVoice(
             }
         }
 
+        val transcript = LiveVoiceTranscript(
+            store = runtime.store,
+            chatId = config.chatId,
+            sessionId = runId.value,
+            routeId = route.route.id.value,
+            onSaveFailed = { runtime.logs.log(LogLevel.WARN, "voice", "spoken turn not saved: ${it::class.simpleName}") },
+        )
         var issue: VoiceIssue? = null
         var lastSpeaker: String? = null
         var assistantItem: String? = null
@@ -217,11 +227,22 @@ internal class KiraLiveVoice(
                         connected.value = false
                         update { it.copy(sessionState = "Reconnecting") }
                     }
-                    is VoiceEvent.UserSpeechStarted -> update { it.copy(sessionState = "Listening") }
+                    is VoiceEvent.UserSpeechStarted -> {
+                        transcript.onBargeIn()
+                        update { it.copy(sessionState = "Listening") }
+                    }
+                    is VoiceEvent.TurnComplete -> {
+                        transcript.onTurnComplete()
+                        onTranscriptSaved()
+                    }
                     is VoiceEvent.AssistantAudioChunk -> update { it.copy(sessionState = "Speaking") }
                     is VoiceEvent.ProviderUsage -> update { it.copy(sessionState = "Listening") }
-                    is VoiceEvent.UserTranscriptDelta -> if (event.isFinal) appendCaption("You", event.text, newItem = true)
+                    is VoiceEvent.UserTranscriptDelta -> if (event.isFinal) {
+                        appendCaption("You", event.text, newItem = true)
+                        transcript.onUserFinal(event.text)
+                    }
                     is VoiceEvent.AssistantTextDelta -> {
+                        transcript.onAssistantText(event.text)
                         appendCaption("Kira", event.text, newItem = event.itemId != null && event.itemId != assistantItem)
                         assistantItem = event.itemId
                     }
@@ -234,6 +255,11 @@ internal class KiraLiveVoice(
             capture.cancel()
             micStatus.cancel()
             costStatus.cancel()
+            // Whatever was said before the session ended is kept; a reply cut off here is saved as interrupted.
+            withContext(NonCancellable) {
+                transcript.finish()
+                if (transcript.saved > 0) onTranscriptSaved()
+            }
         }
         if (meter.snapshot.value.hardCapReached) VoiceIssue.SESSION_LIMIT else issue
     }

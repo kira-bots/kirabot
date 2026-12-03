@@ -71,6 +71,11 @@ class OpenAiRealtimeTransport(
         return "$wsScheme://${origin.host}:${origin.port}$realtimePath?model=${modelId.encodeURLParameter()}"
     }
 
+    /** True for `response.done`: the reply is finished, whether or not it carried usage. */
+    internal fun isResponseDone(rawText: String): Boolean =
+        "response.done" in rawText &&
+            runCatching { json.parseToJsonElement(rawText).jsonObject["type"]?.jsonPrimitive?.contentOrNull }.getOrNull() == "response.done"
+
     internal fun parseServerEvent(rawText: String): VoiceEvent? {
         val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return null
         return when (obj["type"]?.jsonPrimitive?.contentOrNull) {
@@ -163,7 +168,9 @@ class OpenAiRealtimeTransport(
                 emit(VoiceEvent.Connected(sessionId = "oai-rt", dialect = dialectName))
                 for (frame in ws.incoming) {
                     if (frame !is Frame.Text) continue
-                    parseServerEvent(frame.readText())?.let { emit(it) }
+                    val text = frame.readText()
+                    parseServerEvent(text)?.let { emit(it) }
+                    if (isResponseDone(text)) emit(VoiceEvent.TurnComplete)
                 }
                 val wasClosed = sessionMutex.withLock {
                     session = null
@@ -302,8 +309,9 @@ class GeminiLiveTransport(
         val sc = obj["serverContent"] as? JsonObject
         (sc?.get("inputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.let { userTranscript.append(it) }
         if (sc?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true) {
-            flushUserTranscript()
+            // The barge-in comes first: what the user says now belongs after the reply they interrupted.
             events += VoiceEvent.UserSpeechStarted
+            flushUserTranscript()
         }
         val modelTurn = sc?.get("modelTurn") as? JsonObject
         val outputText = (sc?.get("outputTranscription") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
@@ -320,7 +328,8 @@ class GeminiLiveTransport(
             }
         }
         outputText?.takeIf { it.isNotEmpty() }?.let { events += VoiceEvent.AssistantTextDelta(it) }
-        if (sc?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true) flushUserTranscript()
+        val turnComplete = sc?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true
+        if (turnComplete) flushUserTranscript()
         (obj["usageMetadata"] as? JsonObject)?.let { u ->
             events += VoiceEvent.ProviderUsage(
                 TokenUsage(
@@ -330,6 +339,7 @@ class GeminiLiveTransport(
                 ),
             )
         }
+        if (turnComplete) events += VoiceEvent.TurnComplete
         (obj["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray.orEmpty().forEach { fcEl ->
             val fc = fcEl as? JsonObject ?: return@forEach
             val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"

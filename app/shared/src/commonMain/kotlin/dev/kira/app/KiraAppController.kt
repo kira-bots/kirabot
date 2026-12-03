@@ -234,9 +234,12 @@ class KiraAppController(
     )
 
     private val conversationSelection = MutableStateFlow(ConversationSelection())
-    private val liveVoice = KiraLiveVoice(koin, scope) { update ->
-        _ui.update { it.copy(voice = update(it.voice)) }
-    }
+    private val liveVoice = KiraLiveVoice(
+        koin,
+        scope,
+        update = { update -> _ui.update { it.copy(voice = update(it.voice)) } },
+        onTranscriptSaved = { scope.launch { refreshAll() } },
+    )
 
     val currentRuntime: KiraRuntime? get() = runtime
 

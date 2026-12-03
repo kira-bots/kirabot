@@ -182,6 +182,9 @@ sealed interface VoiceEvent {
     data class ProviderUsage(val usage: TokenUsage) : VoiceEvent
     data class UsageTick(val audioInSeconds: Double, val audioOutSeconds: Double, val costMicros: Long) : VoiceEvent
     data class Reconnecting(val attempt: Int) : VoiceEvent
+
+    /** The assistant finished its reply (OpenAI `response.done`, Gemini `turnComplete`): the turn can be saved (L-01). */
+    data object TurnComplete : VoiceEvent
     data class Ended(val reason: String) : VoiceEvent
     data class Failed(val error: KiraError) : VoiceEvent
 }

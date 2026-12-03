@@ -213,6 +213,39 @@ class MessageRepository internal constructor(private val store: KiraStore) {
             UserMessageInsert.Inserted(db.messageQueries.getMessage(id).executeAsOne())
         }
 
+    /**
+     * Records one finished turn of a live voice conversation (L-01, #105) as a finished message in one write, so it
+     * is never picked up as a message waiting to be sent. Recording the same [clientMsgId] again returns the first.
+     */
+    fun insertSpokenTurn(
+        chatId: String,
+        clientMsgId: String,
+        role: String,
+        text: String,
+        parentId: String?,
+        routeId: String? = null,
+        interrupted: Boolean = false,
+    ): Message = store.write {
+        require(role == "user" || role == "assistant") { "a spoken turn is the user's or the assistant's" }
+        db.messageQueries.getByClientMsgId(clientMsgId).executeAsOneOrNull()?.let { return@write it }
+        val chat = requireNotNull(db.chatQueries.getChat(chatId).executeAsOneOrNull()) { "no chat $chatId" }
+        val id = newId()
+        val state = if (interrupted) "interrupted" else "complete"
+        insert(chat, id, role, state, clientMsgId, parentId, routeId = if (role == "assistant") routeId else null)
+        putPart(chat.space_id, id, 0, "text", text, null)
+        SearchIndexer.index(this, db.messageQueries.getMessage(id).executeAsOne())
+        db.chatQueries.touchChat(now = now, id = chatId)
+        event(chat.space_id, "message", id, "create", buildJsonObject {
+            put("chat_id", chatId)
+            put("role", role)
+            put("client_msg_id", clientMsgId)
+            put("source", "live_voice")
+            put("state", state)
+            put("text_bytes", text.encodeToByteArray().size)
+        })
+        db.messageQueries.getMessage(id).executeAsOne()
+    }
+
     /** Creates the assistant reply in state `streaming`. */
     fun startAssistant(
         chatId: String,

@@ -57,23 +57,31 @@ class GeminiLiveTransportTest {
 
     @Test fun anInterruptionEndsTheUsersCaptionAndStopsPlayback() {
         transport.parseServerMessage("""{"serverContent":{"inputTranscription":{"text":"Wait, stop"}}}""")
+        // The barge-in comes first: the words are the new turn, saved after the reply they interrupted (#105).
         assertEquals(
-            listOf(VoiceEvent.UserTranscriptDelta("Wait, stop", isFinal = true), VoiceEvent.UserSpeechStarted),
+            listOf(VoiceEvent.UserSpeechStarted, VoiceEvent.UserTranscriptDelta("Wait, stop", isFinal = true)),
             transport.parseServerMessage("""{"serverContent":{"interrupted":true}}"""),
         )
     }
 
     @Test fun usageAndToolCallsAreReported() {
-        val usage = assertIs<VoiceEvent.ProviderUsage>(
-            transport.parseServerMessage(
-                """{"usageMetadata":{"promptTokenCount":120,"responseTokenCount":40,"thoughtsTokenCount":10},"serverContent":{"turnComplete":true}}""",
-            ).single(),
+        val events = transport.parseServerMessage(
+            """{"usageMetadata":{"promptTokenCount":120,"responseTokenCount":40,"thoughtsTokenCount":10},"serverContent":{"turnComplete":true}}""",
         )
+        // The end of the turn follows its usage, so the turn is saved into the chat (#105).
+        assertEquals(2, events.size)
+        assertEquals(VoiceEvent.TurnComplete, events[1])
+        val usage = assertIs<VoiceEvent.ProviderUsage>(events[0])
         assertEquals(120L, usage.usage.inputTokens)
         assertEquals(50L, usage.usage.outputTokens)
         val call = assertIs<VoiceEvent.ToolCallRequested>(
             transport.parseServerMessage("""{"toolCall":{"functionCalls":[{"id":"c1","name":"memory_search","args":{"q":"plants"}}]}}""").single(),
         )
         assertEquals("memory_search", call.name)
+        // Usage alone, mid-turn, does not end the turn.
+        assertEquals(
+            listOf<VoiceEvent>(VoiceEvent.ProviderUsage(dev.kira.domain.providers.TokenUsage(inputTokens = 5, outputTokens = 0))),
+            transport.parseServerMessage("""{"usageMetadata":{"promptTokenCount":5}}"""),
+        )
     }
 }

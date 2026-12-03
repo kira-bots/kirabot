@@ -521,14 +521,19 @@ class MemoryExtractionProcessor(
         rawPredicate: String,
         canonSubject: String,
         canonPredicate: String,
-    ) = targetMemoryId?.let { store.memories.get(it) }
-        ?: store.memories.findActive(spaceId.value, rawSubject, rawPredicate).firstOrNull()
-        ?: store.memories.findActive(spaceId.value, canonSubject, rawPredicate).firstOrNull()
-        ?: store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
-            .firstOrNull { row ->
+    ): Memory_item? {
+        // Only memories this Space can see may be updated or replaced. In an isolated Space that excludes personal
+        // memories: a match found outside it, or a target id the model named, must never be changed from here (#94).
+        val visible = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+        val newestFirst = visible.sortedByDescending { it.updated_at }
+        return targetMemoryId?.let { id -> visible.firstOrNull { it.id == id } }
+            ?: newestFirst.firstOrNull { it.subject == rawSubject && it.predicate == rawPredicate }
+            ?: newestFirst.firstOrNull { it.subject == canonSubject && it.predicate == rawPredicate }
+            ?: visible.firstOrNull { row ->
                 PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject &&
                     PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate
             }
+    }
 
     private fun meaningfulTokens(text: String): List<String> {
         val norm = ArabicNormalizer.normalizeText(text)

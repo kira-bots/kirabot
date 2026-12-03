@@ -94,6 +94,42 @@ class MemoryEngineTest {
         }
     }
 
+    /** #94: extraction in an isolated Space replaced a personal fact and made the new value visible everywhere. */
+    @Test fun extractionInAnIsolatedSpaceNeverChangesAPersonalMemory() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-iso-extract").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val sharedSpace = SpaceId(store.spaces.list().first().id)
+            val isolatedSpace = SpaceId(store.spaces.create("Clinic", MemoryScope.ISOLATED.wire).id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val paris = (service.saveExplicit(sharedSpace, MemoryType.FACT, "user", "home city", "Paris") as Outcome.Success).value
+            val turn = listOf(UserTurnSample("i1", "I moved to Lyon last month"))
+
+            // Same subject and predicate, no target: the personal fact is not this Space's to replace.
+            processor.processCandidates(isolatedSpace, turn,
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93)))
+            // A target id the model names outside the Space is not honoured either.
+            processor.processCandidates(isolatedSpace, turn,
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93,
+                    targetMemoryId = paris.id)))
+
+            assertEquals(MemoryStatus.ACTIVE.wire, store.memories.get(paris.id)!!.status)
+            assertEquals("Paris", store.memories.get(paris.id)!!.value_text)
+            assertEquals(listOf("Paris"), service.listActive(sharedSpace).map { it.valueText }, "nothing from the Clinic reaches shared Spaces")
+            assertTrue(service.listActive(isolatedSpace).all { it.valueText == "Lyon" })
+
+            // In the shared Space the same update still replaces the fact.
+            processor.processCandidates(sharedSpace, listOf(UserTurnSample("s1", "I moved to Lyon last month")),
+                listOf(ExtractionCandidate("SUPERSEDE", "fact", "user", "home city", "Lyon", quote = "moved to Lyon", confidence = 0.93)))
+            assertEquals(MemoryStatus.SUPERSEDED.wire, store.memories.get(paris.id)!!.status)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun spaceIsolationHybridSearchInt8VectorsAndTransactionalForgetWork() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-test").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

@@ -1190,7 +1190,7 @@ class KiraAppController(
                 _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
                 rt.conversationEngine.awaitTurn(cid)
                 reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(sid, cid)
+                memoryExtraction?.schedule(cid)
             }
             is Outcome.Failure -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
@@ -1284,7 +1284,7 @@ class KiraAppController(
             if (result is Outcome.Success) {
                 rt.conversationEngine.awaitTurn(cid)
                 reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(sid, cid)
+                memoryExtraction?.schedule(cid)
             }
             refreshAll()
         }

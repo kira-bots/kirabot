@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.MemoryScope
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.settings.ModelProvider
@@ -149,7 +150,7 @@ class AutomaticMemoryFlowTest {
                 val spaceId = SpaceId(assertNotNull(rt.store.chats.get(chatId)).space_id)
 
                 val extraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = 50, retryMillis = 50)
-                extraction.schedule(spaceId, ChatId(chatId))
+                extraction.schedule(ChatId(chatId))
                 while (extraction.lastSkipped == null) delay(50)
 
                 // Both attempts were made, nothing was saved, and the skip says why instead of passing as "nothing to remember".
@@ -158,6 +159,34 @@ class AutomaticMemoryFlowTest {
                 assertTrue("not json" !in assertNotNull(extraction.lastFailure), "the reply's text is not copied into the diagnostic")
                 assertEquals(2, fixture.extractionBodies.size)
                 assertTrue(rt.memoryService.listActive(spaceId).isEmpty())
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** #129: a chat moved into an isolated Space before its window runs is read under that Space's policy. */
+    @Test fun aChatMovedBeforeItsWindowRunsIsReadInItsNewSpace() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) {
+                val dir = Files.createTempDirectory("kira-auto-memory-moved").toFile().apply { deleteOnExit() }
+                val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+                // The app's own window stays closed; the test runs the window itself after the move.
+                val controller = KiraAppController(koin, scope, memoryDebounceMillis = 3_600_000)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                controller.sendMessage(FIRST)
+                val chatId = assertNotNull(controller.ui.value.chat.activeChatId)
+                val sharedSpace = SpaceId(assertNotNull(rt.store.chats.get(chatId)).space_id)
+                val clinic = SpaceId(rt.store.spaces.create("Clinic", MemoryScope.ISOLATED.wire).id)
+                assertTrue(rt.store.chats.move(chatId, sharedSpace.value, clinic.value))
+
+                val extraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = 50, retryMillis = 50)
+                assertTrue(extraction.extractOnce(ChatId(chatId)))
+
+                assertEquals(listOf("Alexandria"), rt.memoryService.listActive(clinic).map { it.valueText })
+                assertTrue(rt.memoryService.listActive(sharedSpace).isEmpty(), "nothing said in the Clinic reaches shared Spaces")
             }
         } finally {
             scope.cancel()

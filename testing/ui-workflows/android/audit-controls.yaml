@@ -498,7 +498,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.dark",
+            "role": "switch",
+            "name": "Dark appearance",
             "visible": true
           },
           "state": "present"
@@ -511,7 +512,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.dark",
+            "role": "switch",
+            "name": "Dark appearance",
             "visible": true
           },
           "state": "present"
@@ -532,9 +534,9 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.quiet",
-            "visible": true,
-            "label_contains": "Quiet hours"
+            "role": "switch",
+            "name": "Quiet hours",
+            "visible": true
           },
           "state": "present"
         },

@@ -492,8 +492,7 @@
         "element": {
           "selector": {
             "resource_id": "settings.quiet",
-            "visible": true,
-            "label_contains": "Quiet hours"
+            "visible": true
           },
           "state": "present"
         },

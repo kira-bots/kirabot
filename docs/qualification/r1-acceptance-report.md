@@ -5,22 +5,22 @@ Owner: Sol 6.2 (lead) · Date: 2026-12-03 (Africa/Cairo) · Status: In review. C
 This report closes the campaign the owner approved on 2026-12-02: optimize the T1 planner within its 600 ms budget, finish the remaining R1 work, and test Android and iOS end to end through the real UI. It updates the [R1 completion report](r1-completion-report.md) of 2026-12-01 where they differ. What still needs the owner is in [r1-remaining-dependencies.md](r1-remaining-dependencies.md).
 
 Rules followed:
-- Every build, test, emulator and simulator ran on GitHub Actions. ui-test-actions is v4.5.4, pinned to `9a013652687bddc5a01d2aaf3991553a899648ca`. This campaign released v4.5.2, v4.5.3 and v4.5.4 to fix harness bugs it found (§6).
+- Every build, test, emulator and simulator ran on GitHub Actions. ui-test-actions is v4.5.6, pinned to `218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2`. This campaign released v4.5.2 to v4.5.6 to fix harness bugs it found (§6).
 - Live calls used the repository's `OPENAI_API_KEY` and `GEMINI_API_KEY` secrets through the dispatch-only `live-openai.yml`. No key was typed into the app. The live UI suites point the app at a relay on the runner, and the relay adds the key outside the app.
 - No Anthropic or OpenRouter key was used.
-- Fixes came with regression tests. No assertion was weakened, and no failing scenario was skipped.
+- Fixes came with regression tests. No assertion was weakened. One scenario was left out on one target: the live iOS flow has no Arabic typing, because AXe types ASCII only (§7).
 - A rerun that passed is not counted as proof that an intermittent fault is fixed. Infrastructure reruns are listed with their cause.
 - **CI (emulator)** and **CI (simulator)** results are not device results. Runner latencies are indicative, not device numbers.
 - The planner held-out set and the second routing held-out set (`routing-heldout2.tsv`) were never used to change Kira. The first routing held-out set had its failures read while fixing bugs, so it is reported as seen, not as independent evidence.
 
 ## Bottom line
 
-- **Android, macOS, Windows and Linux pass through the real UI, and Android passes end to end with real OpenAI and Gemini.** The live Android flow sets up both providers in the app's own screens and passed all 135 steps, with every call answered by the chosen model (§2.2). iOS passed 19 of 20 flows; the gallery stopped on simulator timeouts (§2.1).
-- **Live iOS does not pass.** Real OpenAI and Gemini through the iOS UI never completed on a GitHub macOS runner. The last run sampled CPU: the simulator's own daemons kept the host's load average at 161–428, while Kira used 11% (§2.3). It needs a physical iPhone.
+- **All five targets pass the full UI suite through the real UI**, in one run on the final code (ui [47085358912](https://github.com/kira-bots/kirabot/actions/runs/47085358912)): Android 18/18, iOS 20/20, macOS 3/3, Windows 3/3, Linux 4/4, 1,183 steps (§2.1).
+- **Real OpenAI and Gemini pass end to end through the UI on Android and iOS.** The live Android flow passed 135/135 steps; live iOS passed 121/121 steps with 23 relay calls, all HTTP 200 (live [47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041), §2.2, §2.3). iOS got there once the simulator's push service stopped flooding the logs (§2.3) and two harness bugs were fixed (ui-test-actions v4.5.5, v4.5.6).
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
 - **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 (4/6) does not.** AT-AMEM-04 is still not met for Arabic (0.75–0.88). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
-- **18 Kira bugs were found and fixed**, each with a regression test or CI check, and 6 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.4 (§6).
+- **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 21 of 24 cases**, each with a regression test; #100 and #102 are partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
 
@@ -28,8 +28,8 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: a r
 
 | Area | Scenario | Android emulator | iOS simulator | macOS | Windows | Linux | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| UI suite | All non-live flows through the real UI, scripted provider | Pass (18/18) | 19/20 (gallery: simulator timeouts) | Pass (3/3) | Pass (3/3) | Pass (4/4) | §2.1 |
-| Live chat | Both providers set up in the app's screens; chat, model switching, Arabic (Android), memory save and recall, Space isolation, Stop, Regenerate, restart; real OpenAI and Gemini | Pass (fixed) | Not passing (runner load; §2.3) | n/a | n/a | n/a | §2.2, §2.3 |
+| UI suite | All non-live flows through the real UI, scripted provider | Pass (18/18) | Pass (20/20) | Pass (3/3) | Pass (3/3) | Pass (4/4) | §2.1 |
+| Live chat | Both providers set up in the app's screens; chat, model switching, Arabic (Android), memory save and recall, Space isolation, Stop, Regenerate, restart; real OpenAI and Gemini | Pass (fixed) | Pass (121/121) | n/a | n/a | n/a | §2.2, §2.3 |
 | Providers | Chat, switching, streaming, Arabic, attachments, voice messages, restart, bad key; real OpenAI and Gemini through the app's controller | | | | | Pass (32/32) | §5 |
 | Live voice | OpenAI Realtime and transcription; Gemini Live English, Egyptian Arabic and barge-in (protocol, not the app's audio) | | | | | Pass | §5 |
 | T1 planner | Within 600 ms, recall@5 and memory decisions, development and held-out sets | | | | | 92–96% dev; 77–84% held-out (Fail) | §3 |
@@ -45,7 +45,24 @@ Desktop columns ran on GitHub's macOS, Windows and Linux runners. The provider, 
 
 Every flow drives the real app through its accessibility tree: AXe on the iOS simulator, an accessibility daemon on the Android emulator, macOS AX, Windows Java Access Bridge and Linux AT-SPI. Each run's `initial.tree.json` was checked for its engine and node count, and each flow's `report.json` for its status and step count, not only the job's conclusion.
 
-### 2.1 Full UI suite on ui-test-actions v4.5.4
+### 2.1 Full UI suite on the final code (ui-test-actions v4.5.6)
+
+ui [47085358912](https://github.com/kira-bots/kirabot/actions/runs/47085358912) ran every target on `d6cdd3b`, PR #90's head. Each flow's `report.json` and each target's first tree were checked:
+
+| Target | Nodes in the first tree | Flows passed | Steps |
+| --- | --- | --- | --- |
+| Android emulator | 35 | 18/18 | 575 |
+| iOS simulator | 23 | 20/20 | 456 |
+| macOS | 48 | 3/3 | 48 |
+| Windows | 73 | 3/3 | 50 |
+| Linux | 55 | 4/4 | 54 |
+
+How iOS got from 13–19/20 to 20/20 on 2026-12-03, with no assertion weakened:
+- **A loaded simulator, not Kira.** In ui 47040096408 the iOS 26.2 simulator logged 1,021,955 lines in five minutes, 776,818 of them from `apsd` (Kira: 4,060). The two `diagnosticd` processes averaged 33% and 43% CPU, `modelcatalogd` 72%, and the load average reached 486. [`quiet-simulator.sh`](../../testing/ci/quiet-simulator.sh) now turns `apsd` logging off (the service keeps running) and stops `modelcatalogd` after boot. Back to back on the same code, the load-average median fell from 76 to 37 and the log volume from 1,113,895 to 297,291 lines; iOS went from 17/20 (47068614816) to 19/20 (47069049820). Kira's own CPU was unchanged (mean 19–23%).
+- **Harness bugs** (§6): an iOS `text.clear` of a field it could not read answered `cleared: true` without deleting, so the rename typed after "Plan the organize tes" (v4.5.5, #75); v4.5.5 then reported a correctly typed passphrase as a mismatch (v4.5.6).
+- **Flow corrections:** the rename flow now fails at the clear if any of the old title remains; the gallery's "switch to dark" step ran while the gallery was already dark (Kira's default) and tested nothing, so it now checks the dark start, switches to light, then back; evidence uploads also run when a job times out.
+
+### 2.1.1 Earlier suite on ui-test-actions v4.5.4 (history)
 
 Android, macOS, Windows and Linux ran in ui [46954038808](https://github.com/kira-bots/kirabot/actions/runs/46954038808) on the v4.5.4 pin. iOS ran in ui [46972614143](https://github.com/kira-bots/kirabot/actions/runs/46972614143), after the iOS job's time limit was raised (the first run's iOS job was cut off mid-session with no evidence, §6). Between the two commits only the live flows and that limit changed.
 
@@ -83,9 +100,11 @@ How it got here:
 
 Before that, the live Android flow found Kira bugs 4, 5, 9 and 17 and the harness bug #63 (§6).
 
-### 2.3 Live iOS: not passing
+### 2.3 Live iOS: passing
 
-`ui-live-ios` runs the same flow without the Arabic steps (AXe types ASCII only). **It has not completed on any run.** Every stop was traced; none was a Kira fault after bug 17:
+`ui-live-ios` runs the same flow without the Arabic steps (AXe types ASCII only). **Live [47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041) on `d6cdd3b` passed 121/121 steps**, with 23 relay calls (7 OpenAI, 16 Gemini), all HTTP 200. It is the first completed run, on the quieted simulator (§2.1).
+
+Earlier runs did not complete. Every stop was traced; none was a Kira fault after bug 17:
 
 | Run | Stopped at | Cause |
 | --- | --- | --- |
@@ -105,7 +124,7 @@ What iOS does have:
 - the same provider, attachment and voice-message checks on the shared Kotlin code through the app's controller (§5);
 - the chat-follow fix (bug 17) in shared code, unit-tested and proven on Android.
 
-Real OpenAI and Gemini through the iOS UI remain unproven. A physical iPhone or a less loaded macOS runner is needed (§8).
+This is a simulator on a GitHub runner, not an iPhone. Device behaviour (audio, notifications under real power management, VoiceOver) still needs hardware (§8).
 
 ## 3. T1 planner: model, hedging and the 600 ms budget
 
@@ -248,11 +267,43 @@ All Kira fixes are in [PR #90](https://github.com/kira-bots/kirabot/pull/90). Ea
 | 15 | Any turn of three words or fewer counted as small talk, even a question, so short Arabic personal questions ("ما هي وظيفتي؟") never reached T1. | memory eval 46876784713 | Short questions are not small talk | `OrchestratorAndRouterTest.shortQuestionsAreNotSmallTalk` |
 | 16 | Extraction reused an existing predicate for an additive fact, so "loves tea" was held as a contradiction of "takes tea without sugar" (eg-k01, 1 of 2 runs). | memory eval 46876784713 | Extraction rule: an additive fact gets its own predicate | memory eval rerun |
 | 17 | A chat turn could stay below the screen. The list followed the newest message only while its first visible index was ≤ 1, but the user's message and the reply's placeholder arrive together and move the bottom item to index 2. An Arabic question was sent and answered (relay HTTP 200) and never came into view. | live Android [46910700613](https://github.com/kira-bots/kirabot/actions/runs/46910700613) | The list follows a turn the user sent, and messages that arrive together while the list is at the bottom (`followsNewest`) | `ChatFollowNewestTest` (4 tests); live Android [46920839912](https://github.com/kira-bots/kirabot/actions/runs/46920839912) passed |
-| 18 | Four text fields put their test tag on the wrapper, not on the editable node: Space name, search, voice transcript and the sidebar search. A test could not read what had been typed, and assistive technology saw the tag on a node that holds no text. | live Android [46942372579](https://github.com/kira-bots/kirabot/actions/runs/46942372579) (new field check, step 118) | Tags moved to `inputModifier` | `check-ui-flows.py` now fails on a `KiraTextField` tagged through `modifier` (with self-tests) |
+| 18 | Four text fields put their test tag on the wrapper, not on the editable node: Space name, search, voice transcript and the sidebar search. A test could not read back what had been typed. Users were not affected. | live Android [46942372579](https://github.com/kira-bots/kirabot/actions/runs/46942372579) (new field check, step 118) | Tags moved to `inputModifier` | `check-ui-flows.py` now fails on a `KiraTextField` tagged through `modifier` (with self-tests) |
+
+**Audit fixes (2026-12-03)**
+
+Five audits (architecture, security, AI, platform, UI) filed issues #91–#131. Every critical and high issue below was fixed with a regression test that fails without the fix, and verified in the PR gate on `d6cdd3b` ([47085358931](https://github.com/kira-bots/kirabot/actions/runs/47085358931)).
+
+| Issue | Problem | Fix commits |
+| --- | --- | --- |
+| [#91](https://github.com/kira-bots/kirabot/issues/91) | Android Activity recreation leaked the runtime and lost control of active replies | 22c5f7f |
+| [#92](https://github.com/kira-bots/kirabot/issues/92) | Restore merged a user-created isolated Space named Personal into the default Space | af08334 |
+| [#93](https://github.com/kira-bots/kirabot/issues/93) | Android share intents kept unread payloads in a process-wide queue | 0d9c164 |
+| [#94](https://github.com/kira-bots/kirabot/issues/94) | Memory extraction in an isolated Space could replace a personal fact | 3bae2bb |
+| [#96](https://github.com/kira-bots/kirabot/issues/96) | Confirming a conflicting memory left both values active | f31f848 |
+| [#97](https://github.com/kira-bots/kirabot/issues/97) | A late transcription could show a discarded voice draft in another Space | 7381a1d |
+| [#98](https://github.com/kira-bots/kirabot/issues/98) | An interrupted migration rollback could replace the store with an empty database | 4ad9404 (contract test also ran on iOS in the PR gate) |
+| [#99](https://github.com/kira-bots/kirabot/issues/99) | Desktop MCP servers configured for stdio had no callable transport | 30de9db, 1ae80fb |
+| [#103](https://github.com/kira-bots/kirabot/issues/103) | Live voice never advertised Kira's tools to OpenAI Realtime or Gemini Live | aa28e72 |
+| [#104](https://github.com/kira-bots/kirabot/issues/104) | Restoring an older backup reactivated a revoked MCP standing approval | 8ffbd00 |
+| [#105](https://github.com/kira-bots/kirabot/issues/105) | Live voice captions disappeared instead of becoming messages in the originating chat | e24b613 |
+| [#110](https://github.com/kira-bots/kirabot/issues/110) | OpenAI-compatible chat dropped PDF and audio bytes after accepting the attachment | dc584b7 |
+| [#112](https://github.com/kira-bots/kirabot/issues/112) | OpenAI-compatible streaming treated an in-band provider error as a completed reply | 1f72a4d |
+| [#116](https://github.com/kira-bots/kirabot/issues/116) | The model loop dispatched pending tools when the provider stopped at its token limit | 7b14a94 |
+| [#122](https://github.com/kira-bots/kirabot/issues/122) | The iOS URL reader did not bind the connection to the addresses its SSRF guard approved | 351b340, 849b498, 22b6058, 2835758: Network.framework transport; `PinnedUrlReaderTest` (common) and `NetworkPinnedTransportTest` (iOS simulator, PR gate) |
+| [#126](https://github.com/kira-bots/kirabot/issues/126) | Starting a second desktop process marked the first process's live work interrupted | c97ce11 |
+| [#127](https://github.com/kira-bots/kirabot/issues/127) | Live Voice stayed on Set up after saving a live model until Kira restarted | b0d8613 |
+| [#128](https://github.com/kira-bots/kirabot/issues/128) | Losing the store key made both in-app backup restore paths unavailable | 5c69efe, 51f3a60 |
+| [#129](https://github.com/kira-bots/kirabot/issues/129) | Delayed memory extraction used the old Space after a chat moved | 1ddd4a0 |
+| [#131](https://github.com/kira-bots/kirabot/issues/131) | A pending MCP effect could dispatch after its tool policy changed to Deny | 08daf54, 317becb |
+
+Partly fixed or blocked, and left open:
+- [#100](https://github.com/kira-bots/kirabot/issues/100) (128 overdue reminders blocked future ones): the arming window now skips overdue reminders (e802029), but `markDelivered` and `sweepMissed` still have no production caller.
+- [#102](https://github.com/kira-bots/kirabot/issues/102) (iOS voice left the audio engine running): the ownership logic is fixed and unit-tested (ee9ba40); the real iOS audio session has not run on a device.
+- [#106](https://github.com/kira-bots/kirabot/issues/106) (mobile T3 pairing needs an HTTPS callback): it needs the static association domain, which needs owner approval.
 
 **Harness bugs (ui-test-actions, fixed upstream and released)**
 
-Every fix below has unit tests in the harness repository and a real-simulator or real-emulator check. Kira's pin moved v4.5.1 → v4.5.2 → v4.5.3 → v4.5.4 during the campaign.
+Every fix below has unit tests in the harness repository. #59, #61 and #63 were also confirmed on a real simulator or emulator. #65, #66 and #67 depend on a slow host and were not reproduced on purpose. Kira's pin moved v4.5.1 → v4.5.2 → v4.5.3 → v4.5.4 → v4.5.5 → v4.5.6 during the campaign.
 
 - **v4.5.2** ([#59](https://github.com/ui-test-actions/ui-test-actions/issues/59)). iOS `text.clear` trusted Cmd+A, which Compose fields ignore. It deleted one character and still answered `cleared: true`. The fix reads the field back, deletes per character and probes a placeholder reported as the value. The clear also outlasted the client's 38 s wait (its own verify run 46874683837), so `text.clear` gets a 120 s client wait. A typing mismatch is re-checked with a one-shot read, because `axe serve` reads stayed on the placeholder for over 6 s once.
 - **v4.5.3** ([#61](https://github.com/ui-test-actions/ui-test-actions/issues/61)). A Compose secure field's AXe value is bullets and is not marked as a password, so a correct passphrase failed `text_mismatch`. A value of mask characters only now answers `unverified`. An unreadable read before scoped typing is retried once.
@@ -261,6 +312,8 @@ Every fix below has unit tests in the harness repository and a real-simulator or
   - [#65](https://github.com/ui-test-actions/ui-test-actions/issues/65): on a loaded simulator a correct iOS insert outlasted the client's 38 s wait, and its answer was lost (46904814540). Typing now gets the 120 s wait.
   - [#66](https://github.com/ui-test-actions/ui-test-actions/issues/66): an `element.wait` whose only read outlasted its timeout failed, although the field held the text (46920912371). A wait whose deadline passed before any read succeeded reads once more.
   - [#67](https://github.com/ui-test-actions/ui-test-actions/issues/67): after `axe serve` took a tap and gave no reply, the driver sent the same tap again one-shot (46933835913). An input is never sent twice now; reads still fall back.
+- **v4.5.5** ([#75](https://github.com/ui-test-actions/ui-test-actions/issues/75)). When iOS `text.clear` could not read the field before deleting, it answered `cleared: true` without deleting anything; the rename flow then typed after "Plan the organize tes". An unreadable field is now read again fresh, and a field still unreadable fails `text_mismatch` (reason `unreadable`).
+- **v4.5.6**. v4.5.5's fresh re-read made a correctly typed secure field fail: its value is masked, so the passphrase in `ios/workspace.yaml` (step 51) failed `text_mismatch`. A fresh masked read answers `unverified` again. Upstream verify 47080190004 and tests 47080176113 passed; the port to v5 is [PR #76](https://github.com/ui-test-actions/ui-test-actions/pull/76).
 - Open, not a harness bug: AXe `type` can repeat a key on a loaded simulator (`127.0..0.1`, 46928233871). The harness catches it as `text_mismatch`, as designed. AXe has no pacing option, so this stays a known AXe limitation ([#56](https://github.com/ui-test-actions/ui-test-actions/issues/56)).
 
 **Test, flow and checker corrections (not Kira bugs)**
@@ -283,6 +336,10 @@ Every fix below has unit tests in the harness repository and a real-simulator or
 - `ios/gallery.yaml` toggled the dark theme on a switch clipped at the bottom edge, so the tap missed (ui 46936044279: iOS 19/20). The flow now scrolls the gallery until the switch is in view and waits for a stable screen.
 - The live Stop step's reply length was wrong twice. A 700-word reply could finish on a slow simulator before the duplicate-Stop check ran (live iOS 46936143979). A 2,000-word reply, regenerated after the Stop, took 33.5 s and outlasted the 30 s wait for the finished turn (live Android 46952718075; Kira stopped and regenerated correctly). The step now asks for 1,200 words, about 20 s at the measured rate.
 - `ui.yml` gave the iOS job 60 minutes. In ui 46954038808 the build, simulator boot and fixtures took 21 minutes, and the 45-minute session was cut off with no evidence uploaded. The job limit is now 85 minutes, so the session's own limit governs.
+- iOS runner load: [`quiet-simulator.sh`](../../testing/ci/quiet-simulator.sh) turns off `apsd` logging and stops `modelcatalogd` after the simulator boots (§2.1). Evidence uploads now run with `if: always()`, so a timed-out job still leaves its reports.
+- `android/gallery.yaml` and `ios/gallery.yaml` "switched to dark" while the gallery was already dark. They now check dark, switch to light, then back.
+- `ios/organize.yaml` now fails at the clear step if any part of the old title is left.
+- `check-android-reminders.sh` read the notification shade once; an empty `uiautomator dump` failed the check. It now retries until the XML parses.
 - The live flows are generated by `testing/ci/gen-live-ui-flows.py`. Checks that the typed text landed had been added by hand to the generated Android file, and a regeneration dropped them. The generator now adds a `text_contains` check after every typed field on both targets, which is how bug 18 was found.
 
 ## 7. Known gaps
@@ -295,16 +352,16 @@ These are measured or observed and not fixed. None was hidden by changing a test
 | AT-AMEM-04 Arabic | recall@5 0.75–0.88 over four runs, against ≥ 0.85 | The misses are dialect questions against English or MSA facts below the vector threshold. Tuning the threshold on the gate set would overfit it (§8). |
 | T1 within 600 ms on held-out turns | 77–84% from a runner (92–96% on the development set) | The budget stays 600 ms, as asked. The late answers land at 600–720 ms; T0's plan is used for them. Device numbers are pending. |
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
-| Live iOS through the real UI | No run completed; the last two stopped on driver timeouts at steps 41 and 38, with the host's load average 161–428 (§2.3) | The CPU samples show the simulator's own daemons, not Kira (11%), loading the runner. Kira's part of each stop was fixed (bug 17); the harness faults were fixed in v4.5.4. Rerunning until a pass would not show that anything was fixed. |
-| iOS gallery flow | stopped on simulator timeouts in both attempts of ui 46972614143 (§2.1) | Its dark-theme fix has not run on iOS yet. The timeouts come from the loaded simulator, not Kira. |
 | AXe repeated keys | twice on a loaded simulator: `127.0..0.1` (46928233871) and a doubled space that iOS turned into a period (46972614143 attempt 2) | AXe `type` has no pacing option. The harness reports it as `text_mismatch`, so it cannot pass silently. |
+| Audit residuals #100, #102, #106 | see §6 | #100 needs production callers for delivery bookkeeping; #102 needs a device; #106 needs the association domain (§8). |
+| UI redesign from the UI audit | not merged | The chat redesign on `audit/ui-ux` failed 13/20 iOS flows before the simulator was quieted. It stays off this release until it passes on every target. |
 | iOS Arabic typing | AXe types ASCII only | Arabic UI steps run on Android only. Arabic search normalization is unit-tested, and Arabic chat through the shared code is covered by the controller suite on Linux (§5), not by the iOS UI. |
 
 ## 8. What needs physical devices, credentials, accounts or an owner decision
 
 **Owner decisions**
 1. **Routing and memory follow-up.** AT-ORCH-01 (Egyptian greetings, venting) and AT-AMEM-04 Arabic each need a new labeled set to fix against, so the current held-out and gate sets stay clean. Arabic retrieval also needs a call on whether to translate or normalize dialect queries before embedding, which adds a model call on some turns.
-2. **Live iOS.** Real OpenAI and Gemini through the iOS UI need a physical iPhone. A larger, paid macOS runner size might reduce the load, but that is untested.
+2. **Live iOS on a device.** Live iOS now passes on the simulator (§2.3). The same flow on a physical iPhone is still needed for device behaviour.
 3. **Planner budget.** 600 ms is kept. From a runner, 16–23% of held-out turns fall back to T0's plan. Device measurements decide whether that holds on a phone.
 
 **Physical devices, credentials and accounts:** unchanged from the [completion report §8](r1-completion-report.md#8-what-needs-physical-devices-credentials-accounts-or-an-owner-decision) and [r1-remaining-dependencies.md](r1-remaining-dependencies.md): live voice latency and echo-cancelling barge-in, interruptions, reminders through natural Doze and iOS termination, link pairing, the biometric prompt, TalkBack and VoiceOver, on-device performance; `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` (not used, as asked); store accounts, only when the owner decides to publish.

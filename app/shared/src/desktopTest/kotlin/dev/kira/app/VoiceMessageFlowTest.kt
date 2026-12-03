@@ -22,11 +22,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,10 +89,14 @@ class VoiceMessageFlowTest {
 
         @Volatile var failTranscription = true
 
+        /** While set, a transcription request waits until it is counted down. */
+        @Volatile var holdTranscription: CountDownLatch? = null
+
         init {
             server.createContext("/v1/models") { it.reply(200, """{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""") }
             server.createContext("/v1/audio/transcriptions") { exchange ->
                 transcriptionBodies += String(exchange.requestBody.readBytes(), Charsets.ISO_8859_1)
+                holdTranscription?.await(30, TimeUnit.SECONDS)
                 if (failTranscription) {
                     exchange.reply(500, """{"error":{"message":"temporarily unavailable","type":"server_error"}}""")
                 } else {
@@ -192,6 +199,38 @@ class VoiceMessageFlowTest {
         controller.playVoiceMessage(sent.id).join()
         controller.ui.first { it.chat.voice.playingMessageId == null }
         assertEquals(16_000 * 2 * 2, audio.played.sumOf { it.pcm16Le.size })
+    }
+
+    /** #97: a transcription that finishes after the user switched Spaces is dropped, not shown in the new Space. */
+    @Test fun aTranscriptionFinishingAfterASpaceSwitchIsDropped() = flowTest { scope ->
+        val audio = ToneAudio()
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore(), audio = audio))
+        val controller = KiraAppController(kira.koin, scope)
+        val rt = assertNotNull(controller.start())
+        assertTrue(
+            controller.configureModel(
+                ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "", "fixture-transcribe"),
+            ),
+        )
+        rt.store.spaces.create("Clinic", "isolated")
+        fixture.failTranscription = false
+        val hold = CountDownLatch(1)
+        fixture.holdTranscription = hold
+
+        controller.startVoiceRecording()
+        controller.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        val stopped = controller.stopVoiceRecording()
+        while (fixture.transcriptionBodies.isEmpty()) delay(20)
+
+        // The user moves to another Space while the recording is being transcribed, then the transcript arrives.
+        controller.selectSpace("Clinic")
+        hold.countDown()
+        stopped.join()
+
+        val voice = controller.ui.value.chat.voice
+        assertNull(voice.draft, "the dropped recording's transcript is not shown in the Clinic")
+        assertFalse(voice.transcribing)
+        assertNull(rt.store.settings.get("attachment.hold.voice_draft"), "the dropped recording is not held again")
     }
 
     @Test fun anUnsentDraftSurvivesAnAppKillAndIsTranscribedOnTheNextLaunch() = flowTest { scope ->

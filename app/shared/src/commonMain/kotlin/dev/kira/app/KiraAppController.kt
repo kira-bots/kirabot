@@ -120,6 +120,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.koin.core.Koin
+import kotlin.concurrent.Volatile
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -810,6 +811,13 @@ class KiraAppController(
 
     private var voiceRecording: VoiceRecording? = null
     private var pendingVoice: PendingVoice? = null
+
+    /**
+     * Bumped each time the voice composer is discarded (also on a Space switch). A transcription that finishes after
+     * that belongs to a draft the user dropped: it is neither shown nor held again (#97).
+     */
+    @Volatile
+    private var voiceGeneration = 0L
     private var voicePlayback: Job? = null
 
     private fun updateVoice(change: (VoiceComposerUi) -> VoiceComposerUi) {
@@ -881,6 +889,7 @@ class KiraAppController(
         val rt = runtime ?: return@launch
         val recording = voiceRecording ?: return@launch
         voiceRecording = null
+        val generation = voiceGeneration
         rt.audio.stopCapture()
         recording.job.cancelAndJoin()
         val pcm = recording.pcm()
@@ -896,12 +905,13 @@ class KiraAppController(
             mimeType = WavCodec.MIME_TYPE,
             durationMillis = duration,
             transcriber = rt.transcriber,
-            onStored = { sha256 -> holdVoiceDraft(recording.spaceId, sha256, duration, transcript = null) },
+            onStored = { sha256 -> if (voiceGeneration == generation) holdVoiceDraft(recording.spaceId, sha256, duration, transcript = null) },
         )
-        showVoiceDraft(recording.spaceId, result)
+        showVoiceDraft(recording.spaceId, result, generation)
     }
 
-    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>) {
+    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>, generation: Long) {
+        if (voiceGeneration != generation) return
         when (result) {
             is Outcome.Failure -> {
                 pendingVoice = null
@@ -929,11 +939,12 @@ class KiraAppController(
     fun retryVoiceTranscription(): Job = scope.launch {
         val rt = runtime ?: return@launch
         val pending = pendingVoice ?: return@launch
+        val generation = voiceGeneration
         updateVoice { VoiceComposerUi(transcribing = true) }
         val result = rt.voiceMessageService.retryTranscription(
             pending.sha256, WavCodec.MIME_TYPE, pending.durationMillis, rt.transcriber,
         )
-        showVoiceDraft(pending.spaceId, result)
+        showVoiceDraft(pending.spaceId, result, generation)
     }
 
     /** Sends the reviewed transcript as the message text, with the recording kept on the message. */
@@ -1011,6 +1022,7 @@ class KiraAppController(
 
     /** Stops a recording or drops a draft. The encrypted audio is no longer referenced and is collected later. */
     fun discardVoice() {
+        voiceGeneration++
         voiceRecording?.let { recording ->
             voiceRecording = null
             runtime?.audio?.stopCapture()

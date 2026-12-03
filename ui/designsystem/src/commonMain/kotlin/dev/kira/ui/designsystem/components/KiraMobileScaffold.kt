@@ -156,7 +156,9 @@ fun KiraMobileScaffold(
                     iosTitle = title,
                     iosLeadingItems = leadingItems,
                     iosTrailingItems = trailingItems,
-                    iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
+                    iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary).also {
+                        TopBarDiagnostics.record(title, leadingItems, trailingItems, it)
+                    },
                 )
                 if (nativeBarsAreUIKit) SizeNativeBarActions(leadingItems, trailingItems)
             }
@@ -275,4 +277,19 @@ internal fun rememberNativeBarItems(
         }
     }
     return leading to trailing
+}
+
+/** Temporary CI diagnostic (audit/ui-ux): logs each change of the native top bar's inputs. */
+internal object TopBarDiagnostics {
+    private var last: List<Any?> = emptyList()
+    private var changes = 0
+    fun record(title: String, leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>, config: Any) {
+        if (!nativeBarsAreUIKit) return
+        val now = listOf(title, leading, trailing, config)
+        if (now.size == last.size && now.indices.all { now[it] == last[it] }) return
+        val which = if (last.isEmpty()) "first" else listOf("title", "leading", "trailing", "config").filterIndexed { i, _ -> now[i] != last[i] }.joinToString(",")
+        changes++
+        println("KIRA-DIAG topbar change #$changes [$which] title=$title trailing=${trailing.size} menu=${trailing.firstOrNull()?.menuItems?.map { it.title }}")
+        last = now
+    }
 }

@@ -1,5 +1,6 @@
 package dev.kira.app.di
 
+import dev.kira.app.KiraAppController
 import dev.kira.app.LocalBackupVault
 import dev.kira.app.LoopbackOAuthSignIn
 import dev.kira.app.McpConnectFlow
@@ -660,6 +661,21 @@ private var activeKiraKoin: Koin? = null
 
 /** Returns the active process-wide [Koin] instance if [startKira] / [startKiraOnce] has run. */
 fun currentKiraKoinOrNull(): Koin? = kiraKoinLock.withLock { activeKiraKoin }
+
+private var processController: Pair<Koin, KiraAppController>? = null
+
+/**
+ * The one [KiraAppController] for [koin] in this process (#91). Android recreates its activity on rotation and other
+ * configuration changes; a controller per composition started a second runtime, engine and set of workers, and the
+ * new one could not stop a reply the old one was still streaming.
+ */
+fun processKiraController(koin: Koin): KiraAppController = kiraKoinLock.withLock {
+    processController?.takeIf { it.first === koin }?.second
+        ?: KiraAppController(koin).also { processController = koin to it }
+}
+
+/** The process's controller for the active graph, or null before [startKira] / [startKiraOnce] has run. */
+fun processKiraControllerOrNull(): KiraAppController? = currentKiraKoinOrNull()?.let(::processKiraController)
 
 /** Starts the process-wide graph. Called once by each shell at launch. */
 fun startKira(platform: PlatformServices, extra: List<Module> = emptyList()): KoinApplication =

@@ -42,7 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.kira.app.di.currentKiraKoinOrNull
+import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ModelPickerActions
@@ -126,7 +126,7 @@ import org.jetbrains.compose.resources.stringResource
  */
 @Composable
 fun KiraApp(
-    controller: KiraAppController? = remember { currentKiraKoinOrNull()?.let(::KiraAppController) },
+    controller: KiraAppController? = remember { processKiraControllerOrNull() },
     /** `kira://` links from the host (a tapped reminder notification); each new value opens its destination. */
     deepLinks: StateFlow<String?>? = null,
     showGallery: Boolean = false,

@@ -63,6 +63,7 @@ import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.store_recovery_action
 import dev.kira.ui.designsystem.resources.chat_state_queued
 import dev.kira.ui.designsystem.resources.chat_state_sending
 import dev.kira.ui.designsystem.resources.chat_state_streaming
@@ -230,6 +231,8 @@ fun ChatScreen(
     onStop: () -> Unit,
     onRetry: () -> Unit,
     onOpenVoice: () -> Unit = {},
+    /** Opens the restore sheet when the store's key is lost (#128); null hides the action. */
+    onRecoverStore: (() -> Unit)? = null,
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
@@ -366,6 +369,8 @@ fun ChatScreen(
                 Spacer(Modifier.height(8.dp))
                 val action = when (issue) {
                     ChatIssue.STORE_UPDATE_REQUIRED -> null
+                    ChatIssue.STORE_KEY_MISSING ->
+                        onRecoverStore?.let { stringResource(Res.string.store_recovery_action) to it } ?: (strings.retry to onRetry)
                     ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
                     ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
                         stringResource(Res.string.chat_choose_model) to modelActions::open

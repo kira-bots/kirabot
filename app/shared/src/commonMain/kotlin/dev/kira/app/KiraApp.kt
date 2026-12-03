@@ -106,6 +106,7 @@ import dev.kira.ui.mcp.McpServersScreen
 import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
 import dev.kira.ui.search.SearchScreen
+import dev.kira.ui.settings.StoreRecoverySheet
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
@@ -234,6 +235,17 @@ fun KiraApp(
                     onDismiss = { controller?.dismissMachinePairing() },
                 )
             }
+            val storeRecovery = ui.storeRecovery
+            if (storeRecovery != null) {
+                StoreRecoverySheet(
+                    status = storeRecovery.status,
+                    backupAvailable = storeRecovery.backupAvailable,
+                    busy = storeRecovery.busy,
+                    onRestore = { passphrase -> controller?.recoverFromBackup(passphrase) },
+                    onDismiss = { controller?.dismissStoreRecovery() },
+                    onRestoreFromFile = openBackupFile?.let { open -> { passphrase -> controller?.recoverFromBackup(passphrase, open) } },
+                )
+            }
             val mcpConnect = ui.mcpConnect
             if (mcpConnect != null && !ui.locked) {
                 val donePage = stringResource(Res.string.mcp_add_done_page)
@@ -288,6 +300,7 @@ fun KiraApp(
                                             if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn()
                                         },
                                         onOpenVoice = { route = KiraRoute.Voice },
+                                        onRecoverStore = controller?.let { c -> { c.openStoreRecovery() } },
                                         onOpenSettings = { route = KiraRoute.Settings },
                                         onOpenSearch = { route = KiraRoute.Search() },
                                         onAttach = pickFile?.takeIf { controller != null }?.let { pick ->

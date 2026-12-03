@@ -58,6 +58,7 @@ import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.chat.VoiceDraftUi
 import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.domain.backup.RestoreReport
+import dev.kira.domain.backup.BackupService
 import dev.kira.ui.designsystem.files.FileSaveOutcome
 import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -155,6 +156,15 @@ data class KiraUiSnapshot(
     val machinePairing: MachinePairingUi? = null,
     /** The add-MCP-server sheet while it is open (#55). */
     val mcpConnect: McpConnectUi? = null,
+    /** The restore-after-key-loss sheet while it is open (#128). */
+    val storeRecovery: StoreRecoveryUi? = null,
+)
+
+/** The restore sheet shown when the store's key is lost (#128). */
+data class StoreRecoveryUi(
+    val backupAvailable: Boolean = false,
+    val busy: Boolean = false,
+    val status: SettingsStatus? = null,
 )
 
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
@@ -254,6 +264,80 @@ class KiraAppController(
     /** Shows the user-presence prompt and, once the user is verified, opens the locked store (AT-SEC-18). */
     private suspend fun startUnlocking(reason: String): KiraRuntime? =
         startMutex.withLock { startLocked(seedRequested, unlockReason = reason) }
+
+    /** Opens the restore sheet for a store whose key is lost (#128). */
+    fun openStoreRecovery() {
+        if (runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return
+        val available = runCatching { koin.get<PlatformServices>().blobs.exists(LocalBackupVault.PATH) }.getOrDefault(false)
+        _ui.update { it.copy(storeRecovery = it.storeRecovery ?: StoreRecoveryUi(backupAvailable = available)) }
+    }
+
+    fun dismissStoreRecovery() {
+        _ui.update { s -> if (s.storeRecovery?.busy == true) s else s.copy(storeRecovery = null) }
+    }
+
+    /**
+     * Restores a backup when the store's key is lost (#128): this device's archive, or a file from [open]. The archive
+     * is checked with [passphrase] first, without any store, so a wrong passphrase, a damaged file or a cancelled
+     * picker changes nothing. Only then is the unreadable store set aside (kept beside the new one, never deleted),
+     * a new encrypted store created, and the backup restored into it.
+     */
+    fun recoverFromBackup(
+        passphrase: String,
+        open: (suspend () -> FilePickResult)? = null,
+        maxBytes: Int = MAX_BACKUP_FILE_BYTES,
+    ): Job? {
+        val sheet = _ui.value.storeRecovery ?: return null
+        if (sheet.busy || runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return null
+        _ui.update { it.copy(storeRecovery = sheet.copy(busy = true, status = null)) }
+        return scope.launch {
+            var status: SettingsStatus? = null
+            try {
+                status = startMutex.withLock { recoverFromBackupLocked(passphrase, open, maxBytes) }
+            } finally {
+                _ui.update { s ->
+                    if (runtime != null && status is SettingsStatus.BackupRestored) {
+                        s.copy(storeRecovery = null, settings = s.settings.copy(status = status))
+                    } else {
+                        s.copy(storeRecovery = s.storeRecovery?.copy(busy = false, status = status))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverFromBackupLocked(
+        passphrase: String,
+        open: (suspend () -> FilePickResult)?,
+        maxBytes: Int,
+    ): SettingsStatus? {
+        if (runtime != null) return null
+        val platform = koin.get<PlatformServices>()
+        val bytes = if (open == null) {
+            withContext(Dispatchers.Default) { platform.blobs.read(LocalBackupVault.PATH) }
+                ?: return SettingsStatus.BackupFailed(BackupFailure.NO_BACKUP)
+        } else {
+            when (val picked = open()) {
+                FilePickResult.Cancelled -> return null
+                FilePickResult.Unreadable -> return SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
+                is FilePickResult.Picked -> {
+                    if (picked.file.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
+                    picked.file.bytes
+                }
+            }
+        }
+        val verified = withContext(Dispatchers.Default) { BackupService(platform.clock).verifyEncrypted(bytes, passphrase) }
+        if (verified is Outcome.Failure) return SettingsStatus.BackupFailed(backupFailure(verified.error, passphrase))
+        val logs = koin.getOrNull<LogRingBuffer>()
+        // The archive opens. From here the store is set aside and replaced, so leaving midway is not allowed.
+        return withContext(NonCancellable) {
+            val next = koin.get<StoreSession>().startOverAfterKeyLoss()
+            logs?.log(LogLevel.WARN, "store", "key loss recovery: ${StoreIssue.diagnostic(next)}")
+            val rt = startLocked(seedPopulated = false)
+                ?: return@withContext SettingsStatus.BackupFailed(BackupFailure.FAILED)
+            restoredStatus(rt, rt.backupVault.restoreFrom(bytes, passphrase), passphrase)
+        }
+    }
 
     /** Retries opening the store, for the Retry action on the store banner. */
     fun retryStart(): Job = scope.launch { start(seedRequested) }

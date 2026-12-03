@@ -448,6 +448,10 @@
     <string name="chat_actions_save_failed">Couldn't save the file. Nothing was changed.</string>
     <string name="backup_save_file">Save backup to a file</string>
     <string name="backup_restore_file">Restore from a file</string>
+    <string name="store_recovery_action">Restore a backup</string>
+    <string name="store_recovery_title">Restore from a backup</string>
+    <string name="store_recovery_body">Kira checks the passphrase first. If it opens the backup, Kira keeps the unreadable data in a separate file, starts a new encrypted store and restores the backup into it. Nothing is deleted.</string>
+    <string name="store_recovery_restore_device">Restore this device's backup</string>
     <string name="settings_backup_saved_file">Saved the encrypted backup to the file you chose.</string>
     <string name="settings_backup_save_failed">Couldn't save the backup file. The backup on this device is unchanged.</string>
     <string name="settings_backup_unreadable_file">Couldn't read that file. Nothing was changed.</string>

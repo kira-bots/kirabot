@@ -455,14 +455,16 @@ class BackupService(
     }
 
     /**
-     * Decrypts, authenticates, and atomically restores into [targetStore] inside a single SQLite
-     * transaction, preserving original IDs (idempotent on repeat restore) and quarantining MCP & T3.
+     * Checks that [archiveBytes] opens with [passphrase] and holds a readable backup, without any store (#128). Used
+     * before a lost-key recovery sets anything aside: a wrong passphrase or damaged archive changes nothing.
      */
-    suspend fun restoreEncrypted(
-        targetStore: KiraStore,
-        archiveBytes: ByteArray,
-        passphrase: String,
-    ): Outcome<RestoreReport> {
+    suspend fun verifyEncrypted(archiveBytes: ByteArray, passphrase: String): Outcome<Unit> =
+        when (val decoded = decryptPayload(archiveBytes, passphrase)) {
+            is Outcome.Success -> Outcome.Success(Unit)
+            is Outcome.Failure -> decoded
+        }
+
+    private suspend fun decryptPayload(archiveBytes: ByteArray, passphrase: String): Outcome<BackupPayload> {
         val envelope = runCatching { json.decodeFromString<EncryptedBackupEnvelope>(archiveBytes.decodeToString()) }
             .getOrElse { return Outcome.Failure(KiraError.InvalidRequest("corrupt backup archive header")) }
         if (envelope.format != BackupPayload.SCHEMA_ID) {
@@ -482,6 +484,22 @@ class BackupService(
             ?: return Outcome.Failure(KiraError.Auth("wrong passphrase or tampered backup archive"))
         val payload = runCatching { json.decodeFromString<BackupPayload>(plainBytes.decodeToString()) }
             .getOrElse { return Outcome.Failure(KiraError.Storage("invalid decrypted backup JSON")) }
+        return Outcome.Success(payload)
+    }
+
+    /**
+     * Decrypts, authenticates, and atomically restores into [targetStore] inside a single SQLite
+     * transaction, preserving original IDs (idempotent on repeat restore) and quarantining MCP & T3.
+     */
+    suspend fun restoreEncrypted(
+        targetStore: KiraStore,
+        archiveBytes: ByteArray,
+        passphrase: String,
+    ): Outcome<RestoreReport> {
+        val payload = when (val decoded = decryptPayload(archiveBytes, passphrase)) {
+            is Outcome.Success -> decoded.value
+            is Outcome.Failure -> return decoded
+        }
 
         return try {
             val report = targetStore.backups.restoreAtomic {

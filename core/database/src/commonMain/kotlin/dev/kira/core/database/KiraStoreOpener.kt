@@ -17,6 +17,12 @@ interface StoreKeySource {
      * result is [StoreKeyResult.NeedsUserAuth], and with it the platform prompt is shown with that reason.
      */
     suspend fun obtain(storeFileExists: Boolean, unlockReason: String? = null): StoreKeyResult
+
+    /**
+     * Forgets a key that can no longer open the store, after the store was set aside (#128), so the next [obtain]
+     * creates a new one. Only called once the store is [StoreKeyResult.Lost].
+     */
+    suspend fun discardLostKey() {}
 }
 
 /** A [StoreKeySource] from a function, for tests and fixed-key tools. */
@@ -90,6 +96,27 @@ class KiraStoreOpener(
         } finally {
             key.destroy()
         }
+    }
+
+    /**
+     * Moves a store whose key is lost out of the way, so a new store can be created and a backup restored into it
+     * (#128). The files are copied to `<store>.unreadable-<time>` beside it before the originals are removed, and
+     * Kira never deletes that copy. The store must be closed. Returns the copy's path.
+     */
+    suspend fun setAsideUnreadable(io: CoroutineDispatcher? = null): String {
+        val work = {
+            val path = factory.path(name)
+            val target = "$path$UNREADABLE_INFIX${clock()}"
+            if (StoreFiles.exists(path)) {
+                StoreFiles.copy(path, target)
+                if (StoreFiles.exists("$path-wal")) StoreFiles.copy("$path-wal", "$target-wal")
+                listOf("", "-wal", "-shm", "-journal").forEach { StoreFiles.delete(path + it) }
+            }
+            target
+        }
+        val target = if (io == null) work() else withContext(io) { work() }
+        keys.discardLostKey()
+        return target
     }
 
     /** Finishes a rollback a previous process left half done (#98), then reports whether the store file exists. */
@@ -172,6 +199,9 @@ class KiraStoreOpener(
 
     companion object {
         const val DEFAULT_NAME = "kira.db"
+
+        /** Marks a copy of a store whose key was lost, kept beside the new store (#128). */
+        const val UNREADABLE_INFIX = ".unreadable-"
         private const val DONE_JOB_RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000
     }
 }

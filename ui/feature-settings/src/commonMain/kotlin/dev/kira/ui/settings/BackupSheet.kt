@@ -27,6 +27,9 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.store_recovery_restore_device
+import dev.kira.ui.designsystem.resources.store_recovery_body
+import dev.kira.ui.designsystem.resources.store_recovery_title
 import dev.kira.ui.designsystem.resources.app_lock_cancelled
 import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
 import dev.kira.ui.designsystem.resources.app_lock_not_verified
@@ -190,6 +193,73 @@ internal fun BackupSheet(
                 },
                 style = KiraButtonStyle.Secondary,
                 modifier = Modifier.fillMaxWidth().testTag("settings.backup.close"),
+            )
+        }
+    }
+}
+
+/**
+ * Restores a backup when the store's key is lost (#128). The passphrase is checked against the archive before
+ * anything changes; the unreadable data is kept beside the new store, never deleted.
+ */
+@Composable
+fun StoreRecoverySheet(
+    status: SettingsStatus?,
+    backupAvailable: Boolean,
+    busy: Boolean,
+    onRestore: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onRestoreFromFile: ((String) -> Unit)? = null,
+) {
+    val strings = LocalKiraStrings.current
+    var passphrase by remember { mutableStateOf("") }
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("store.recovery.sheet")) { close ->
+        Column(
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            KiraSectionHeader(
+                title = stringResource(Res.string.store_recovery_title),
+                subtitle = stringResource(Res.string.store_recovery_body),
+            )
+            KiraTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                placeholder = stringResource(Res.string.backup_passphrase_hint),
+                leadingIcon = KiraIconKind.LOCK,
+                singleLine = true,
+                password = true,
+                enabled = !busy,
+                inputModifier = Modifier.testTag("store.recovery.passphrase"),
+            )
+            status?.let { SettingsStatusPill(it, modifier = Modifier.testTag("store.recovery.status")) }
+            if (busy) KiraProgress()
+            if (backupAvailable) {
+                KiraButton(
+                    text = stringResource(Res.string.store_recovery_restore_device),
+                    onClick = { onRestore(passphrase) },
+                    enabled = passphrase.isNotEmpty() && !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("store.recovery.restore"),
+                )
+            }
+            onRestoreFromFile?.let { restoreFile ->
+                KiraButton(
+                    text = stringResource(Res.string.backup_restore_file),
+                    onClick = { restoreFile(passphrase) },
+                    enabled = passphrase.isNotEmpty() && !busy,
+                    style = if (backupAvailable) KiraButtonStyle.Secondary else KiraButtonStyle.Primary,
+                    modifier = Modifier.fillMaxWidth().testTag("store.recovery.restore_file"),
+                )
+            }
+            KiraButton(
+                text = strings.cancel,
+                onClick = {
+                    passphrase = ""
+                    close()
+                },
+                enabled = !busy,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.fillMaxWidth().testTag("store.recovery.close"),
             )
         }
     }

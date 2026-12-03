@@ -448,6 +448,10 @@
     <string name="chat_actions_save_failed">تعذّر حفظ الملف. لم يتغيّر شيء.</string>
     <string name="backup_save_file">حفظ النسخة الاحتياطية في ملف</string>
     <string name="backup_restore_file">الاستعادة من ملف</string>
+    <string name="store_recovery_action">استعادة نسخة احتياطية</string>
+    <string name="store_recovery_title">الاستعادة من نسخة احتياطية</string>
+    <string name="store_recovery_body">يتحقق Kira من عبارة المرور أولًا. إذا فتحت النسخة الاحتياطية، يحتفظ Kira بالبيانات غير المقروءة في ملف منفصل، ويبدأ مخزنًا مشفّرًا جديدًا ويستعيد النسخة الاحتياطية فيه. لا يُحذف أي شيء.</string>
+    <string name="store_recovery_restore_device">استعادة النسخة الاحتياطية على هذا الجهاز</string>
     <string name="settings_backup_saved_file">حُفظت النسخة الاحتياطية المشفّرة في الملف الذي اخترته.</string>
     <string name="settings_backup_save_failed">تعذّر حفظ ملف النسخة الاحتياطية. لم تتغيّر النسخة الموجودة على هذا الجهاز.</string>
     <string name="settings_backup_unreadable_file">تعذّرت قراءة هذا الملف. لم يتغيّر شيء.</string>

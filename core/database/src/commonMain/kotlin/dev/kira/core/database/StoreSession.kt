@@ -70,6 +70,30 @@ class StoreSession(
         next
     }
 
+    /**
+     * After the key is lost (#128): sets the unreadable store aside, forgets the useless key and opens a new, empty
+     * store, which a backup is then restored into. Refused unless the store is in [State.KeyLost] (or its key was
+     * invalidated), so a readable store is never set aside. Returns the new state; the old files stay beside it.
+     */
+    suspend fun startOverAfterKeyLoss(): State = mutex.withLock {
+        val now = current.value
+        val lost = now is State.KeyLost ||
+            (now is State.Failed && now.secretKind == SecretStoreException.Kind.INVALIDATED)
+        if (!lost) return@withLock now
+        current.value = State.Opening
+        val next = try {
+            opener.setAsideUnreadable(dispatcher)
+            openStore(unlockReason = null)
+        } catch (e: CancellationException) {
+            current.value = now
+            throw e
+        } catch (e: Exception) {
+            State.Failed(KiraError.Storage("set aside: ${e::class.simpleName}"))
+        }
+        current.value = next
+        next
+    }
+
     /** Closes the store. Collectors of the store's flows must be cancelled first. */
     suspend fun close() = mutex.withLock {
         (current.value as? State.Ready)?.data?.store?.close()

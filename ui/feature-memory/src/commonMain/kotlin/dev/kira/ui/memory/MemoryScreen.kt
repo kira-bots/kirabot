@@ -235,7 +235,7 @@ fun MemoryScreen(
                             KiraButton(
                                 text = strings.forget,
                                 onClick = { memoryToForget = mem.id },
-                                style = KiraButtonStyle.Destructive,
+                                style = KiraButtonStyle.Secondary,
                                 modifier = Modifier
                                     .testTag("memory.forget.pending.${mem.id}")
                                     .semantics { contentDescription = forgetLabel },

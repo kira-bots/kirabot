@@ -312,24 +312,12 @@ jobs:
         with:
           path: ~/.cache/kira-sqlite3mc
           key: sqlite3mc-src-2.7.1-3.54.1
-      - name: Identify the simulator toolchain
-        id: ios_toolchain
-        run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
-      - name: Restore the simulator app for this revision
-        id: ios_app_cache
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.audit || env.LAYOUT_LOCALE != 'off') }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
-          key: ios-uitest-${{ runner.arch }}-${{ steps.ios_toolchain.outputs.build }}-${{ github.sha }}
       - name: Generate the Xcode project
-        if: steps.ios_app_cache.outputs.cache-hit != 'true'
         run: testing/ci/xcodegen.sh
       # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and
       # Kira's encrypted store cannot open. Ad-hoc sign with CI-only simulator entitlements (same approach as
       # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
       - name: Build the simulator app (UITest configuration)
-        if: steps.ios_app_cache.outputs.cache-hit != 'true'
         run: |
           # Give the simulator-only app its own Keychain group so the encrypted vault can open.
           xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
@@ -345,12 +333,6 @@ jobs:
           test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
           codesign --verify --strict --deep "$app"
           echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
-      - name: Save the simulator app for other viewports
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.audit || env.LAYOUT_LOCALE != 'off') && steps.ios_app_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
-          key: ios-uitest-${{ runner.arch }}-${{ steps.ios_toolchain.outputs.build }}-${{ github.sha }}
       - name: Boot the selected simulator
         run: |
           xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"

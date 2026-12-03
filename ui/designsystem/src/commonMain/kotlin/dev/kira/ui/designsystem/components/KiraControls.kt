@@ -36,7 +36,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick as accessibilityClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -208,7 +211,18 @@ fun KiraIconButton(
         onClick = onClick,
         modifier = modifier
             .clip(CircleShape)
-            .semantics { this.contentDescription = contentDescription; role = Role.Button },
+            .clearAndSetSemantics {
+                this.contentDescription = contentDescription
+                role = Role.Button
+                if (enabled) {
+                    accessibilityClick {
+                        onClick()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            },
         enabled = enabled,
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = containerColor,

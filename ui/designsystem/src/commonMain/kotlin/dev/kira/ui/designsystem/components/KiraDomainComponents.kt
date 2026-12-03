@@ -128,8 +128,7 @@ fun KiraStatusPill(
     }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
+            .background(bg, RoundedCornerShape(12.dp))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -154,7 +153,7 @@ fun KiraChip(
     icon: KiraIconKind? = null,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(14.dp)
     val bg by animateColorAsState(
         targetValue = if (selected) {
             Kira.colors.navPill
@@ -180,8 +179,7 @@ fun KiraChip(
             )
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
-            .clip(shape)
-            .background(bg)
+            .background(bg, shape)
             .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

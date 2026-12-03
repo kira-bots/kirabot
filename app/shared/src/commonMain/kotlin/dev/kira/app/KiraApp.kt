@@ -848,6 +848,7 @@ fun KiraApp(
                                 }
                             }
                             KiraMobileScaffold(
+                                compactTabLabels = fontScale >= 1.5f && maxWidth < 280.dp * fontScale,
                                 title = when (route) {
                                     is KiraRoute.Search -> strings.tabSearch
                                     KiraRoute.Settings -> strings.settingsTitle

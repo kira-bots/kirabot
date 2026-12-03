@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,7 @@ fun KiraMobileScaffold(
     onSearch: (() -> Unit)?,
     menu: List<KiraMenuItem>,
     destinations: List<KiraNavDestination>,
+    compactTabLabels: Boolean,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
@@ -75,6 +77,9 @@ fun KiraMobileScaffold(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
     val collapse = showTopBar && onBack == null
+    val materialCollapsed by remember(barState, collapse) {
+        derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
+    }
     var hiddenOnScroll by remember(selectedTab, showTopBar) { mutableStateOf(false) }
     val threshold = with(LocalDensity.current) { 48.dp.toPx() }
     // UIKit pins its bar to the host view and ignores Material scrollBehavior. Its observer
@@ -111,7 +116,7 @@ fun KiraMobileScaffold(
             if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
                 AdaptiveTopBar(
                     title = {
-                        Text(title, style = Kira.typography.title, modifier = Modifier.testTag("kira.placeholder"))
+                        if (!materialCollapsed) Text(title, style = Kira.typography.title, modifier = Modifier.testTag("kira.placeholder"))
                     },
                     navigationIcon = {
                         if (onBack != null) {
@@ -119,10 +124,10 @@ fun KiraMobileScaffold(
                         }
                     },
                     actions = {
-                        if (onSearch != null) {
+                        if (!materialCollapsed && onSearch != null) {
                             KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, modifier = Modifier.testTag("nav.search"))
                         }
-                        Box {
+                        if (!materialCollapsed) Box {
                             KiraCircleIconButton(
                                 KiraIconKind.MORE, moreLabel, { menuOpen = true },
                                 modifier = Modifier.testTag("shell.more"),
@@ -160,7 +165,7 @@ fun KiraMobileScaffold(
             }
         },
         bottomBar = {
-            if (destinations.isNotEmpty()) MobileTabs(destinations)
+            if (destinations.isNotEmpty()) MobileTabs(destinations, compactTabLabels)
         },
     ) { inner: PaddingValues ->
         content(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner))
@@ -168,7 +173,7 @@ fun KiraMobileScaffold(
 }
 
 @Composable
-private fun MobileTabs(destinations: List<KiraNavDestination>) {
+private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Boolean) {
     val colors = Kira.colors
     val nativeItems = destinations.map { tab ->
         val symbol = when (tab.icon) {
@@ -196,7 +201,7 @@ private fun MobileTabs(destinations: List<KiraNavDestination>) {
         destinations.forEach { tab ->
             val tint = if (tab.selected) colors.primary else colors.onSurfaceVariant
             Column(
-                modifier = Modifier.weight(1f).testTag(tab.testTag)
+                modifier = Modifier.weight(if (compactLabels && tab.selected) 1.7f else 1f).testTag(tab.testTag)
                     .kiraClickable(
                         shape = RoundedCornerShape(12.dp),
                         role = Role.Tab, contentDescriptionText = tab.label, selectedState = tab.selected, onClick = tab.onClick,
@@ -212,10 +217,12 @@ private fun MobileTabs(destinations: List<KiraNavDestination>) {
                         Box(Modifier.size(5.dp).clip(CircleShape).background(colors.primary))
                     }
                 }
-                Text(
-                    tab.label, style = Kira.typography.caption, color = tint, textAlign = TextAlign.Center,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
+                if (!compactLabels || tab.selected) {
+                    Text(
+                        tab.label, style = Kira.typography.caption, color = tint, textAlign = TextAlign.Center,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
         }
     }

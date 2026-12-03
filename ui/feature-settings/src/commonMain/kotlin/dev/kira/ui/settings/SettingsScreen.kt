@@ -191,9 +191,10 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                KiraSectionHeader(
-                    title = strings.settingsTitle,
-                    subtitle = stringResource(Res.string.settings_version_subtitle, state.appVersion),
+                Text(
+                    text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
                 )
             }
 

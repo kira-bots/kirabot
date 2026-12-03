@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1254" height="1254" viewBox="0 0 1254 1254" role="img" aria-labelledby="title">
+  <title id="title">Kira looking up at a gold star</title>
+  <defs>
+    <linearGradient id="sapphire" x1="0" y1="0" x2="0.11" y2="1">
+      <stop stop-color="#0374d4"/>
+      <stop offset=".09" stop-color="#013c8c"/>
+      <stop offset=".31" stop-color="#012b68"/>
+      <stop offset=".51" stop-color="#023887"/>
+      <stop offset=".67" stop-color="#01317b"/>
+      <stop offset=".84" stop-color="#022767"/>
+      <stop offset="1" stop-color="#01143b"/>
+    </linearGradient>
+    <radialGradient id="head-light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(488 495) rotate(7) scale(173 233)">
+      <stop offset=".72" stop-color="#0671d9" stop-opacity="0"/>
+      <stop offset=".91" stop-color="#016dd9" stop-opacity=".18"/>
+      <stop offset=".985" stop-color="#168bed" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#3ba3ee"/>
+    </radialGradient>
+    <linearGradient id="rim-fade" gradientUnits="userSpaceOnUse" x1="0" y1="360" x2="0" y2="580">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="head-rim" maskUnits="userSpaceOnUse" x="305" y="252" width="354" height="480">
+      <rect x="305" y="252" width="354" height="480" fill="url(#rim-fade)"/>
+    </mask>
+    <radialGradient id="curl" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(765 510) rotate(-37) scale(330 112)">
+      <stop stop-color="#1892ed"/>
+      <stop offset=".36" stop-color="#0479db" stop-opacity=".98"/>
+      <stop offset=".73" stop-color="#0361c3" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#03449c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="under-fold" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(671 707) rotate(-30) scale(181 42)">
+      <stop stop-color="#00153b" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#00153b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lower-light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(775 838) rotate(30) scale(205 102)">
+      <stop stop-color="#065ac1" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#05429e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1=".2" y1=".08" x2=".76" y2="1">
+      <stop stop-color="#ffcb59"/>
+      <stop offset=".36" stop-color="#ffac18"/>
+      <stop offset=".64" stop-color="#ef8c00"/>
+      <stop offset="1" stop-color="#ab5101"/>
+    </linearGradient>
+    <linearGradient id="ivory-eye" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#fff9e9"/>
+      <stop offset="1" stop-color="#ffe9cd"/>
+    </linearGradient>
+    <linearGradient id="pupil" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#272c2b"/>
+      <stop offset="1" stop-color="#101714"/>
+    </linearGradient>
+    <path id="body" d="M313 498C310 368 392 266 496 266C583 266 650 350 650 431C650 492 616 534 612 563Q608 597 638 589C692 577 769 489 813 475C843 465 860 480 864 508C870 575 803 650 697 707C661 727 638 742 634 765C631 786 646 798 683 810C777 843 847 895 847 974C847 1018 819 1039 754 1040L644 1040C594 1040 590 993 565 993C547 993 541 1021 516 1032C491 1043 391 1041 347 1038C277 1034 237 994 238 923C236 837 293 766 316 683C338 604 315 563 313 498Z"/>
+    <path id="monochrome-eye-cutouts" d="M506,432 C507,464 489,492 460,493 C432,496 408,478 408,449 C407,418 430,394 453,394 C467,393 479,397 487,405 C469,399 461,415 470,430 C481,446 503,442 506,425 Z M615,389 C623,427 598,452 568,453 C542,453 528,434 527,411 C526,379 548,359 570,361 C582,359 594,364 599,371 C582,366 572,380 579,394 C588,410 608,409 615,389 Z"/>
+    <clipPath id="inside-body"><use xlink:href="#body"/></clipPath>
+    <clipPath id="inside-left-eye"><ellipse cx="458" cy="444" rx="50" ry="49" transform="rotate(-25 458 444)"/></clipPath>
+    <clipPath id="inside-right-eye"><ellipse cx="572" cy="408" rx="45" ry="46" transform="rotate(-18 572 408)"/></clipPath>
+  </defs>
+  <rect id="background" width="1254" height="1254" fill="#faf1ed"/>
+  <g id="character">
+    <use xlink:href="#body" fill="url(#sapphire)"/>
+    <g clip-path="url(#inside-body)">
+      <ellipse cx="488" cy="495" rx="174" ry="234" transform="rotate(7 488 495)" fill="url(#head-light)" mask="url(#head-rim)"/>
+      <rect x="230" y="720" width="630" height="327" fill="url(#lower-light)"/>
+      <rect x="235" y="330" width="640" height="489" fill="url(#under-fold)"/>
+      <rect x="235" y="265" width="640" height="640" fill="url(#curl)"/>
+    </g>
+    <ellipse cx="458" cy="444" rx="50" ry="49" transform="rotate(-25 458 444)" fill="url(#ivory-eye)"/>
+    <ellipse cx="487" cy="421" rx="20" ry="20" fill="url(#pupil)" clip-path="url(#inside-left-eye)"/>
+    <ellipse cx="572" cy="408" rx="45" ry="46" transform="rotate(-18 572 408)" fill="url(#ivory-eye)"/>
+    <ellipse cx="596" cy="386" rx="20" ry="20" fill="url(#pupil)" clip-path="url(#inside-right-eye)"/>
+    <path id="star" d="M798 252Q803 238 808 256C819 314 838 336 884 342Q897 345 885 349C835 359 816 383 809 435Q805 452 800 436C790 383 774 364 723 354Q709 350 720 345C767 337 792 304 798 252Z" fill="url(#gold)"/>
+  </g>
+</svg>

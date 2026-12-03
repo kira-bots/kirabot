@@ -1,14 +1,13 @@
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.foundation.Image
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.kira_character
+import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -59,37 +58,10 @@ enum class KiraIconKind {
     PANEL_RIGHT,
 }
 
-/** Minimal geometric Kira brand mark: clean cobalt tile with crisp white 4-point spark. */
+/** The same listening character used on the system launcher. The surrounding heading names Kira. */
 @Composable
-fun KiraLogoMark(
-    size: Dp = 26.dp,
-    modifier: Modifier = Modifier,
-) {
-    val bg = Kira.colors.navPill
-    val fg = Kira.colors.onNavPill
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.30f))
-            .background(bg),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(size * 0.60f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val star = Path().apply {
-                moveTo(cx, h * 0.06f)
-                quadraticTo(cx + w * 0.08f, cy - h * 0.08f, w * 0.94f, cy)
-                quadraticTo(cx + w * 0.08f, cy + h * 0.08f, cx, h * 0.94f)
-                quadraticTo(cx - w * 0.08f, cy + h * 0.08f, w * 0.06f, cy)
-                quadraticTo(cx - w * 0.08f, cy - h * 0.08f, cx, h * 0.06f)
-                close()
-            }
-            drawPath(star, color = fg)
-        }
-    }
+fun KiraLogoMark(size: Dp = 26.dp, modifier: Modifier = Modifier) {
+    Image(painterResource(Res.drawable.kira_character), contentDescription = null, modifier = modifier.size(size))
 }
 
 /** Razor-sharp 1.6dp-stroke geometric icon drawn in Compose Canvas for identical rendering on all 5 platforms. */

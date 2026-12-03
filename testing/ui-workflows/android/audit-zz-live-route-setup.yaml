@@ -301,29 +301,10 @@
       }
     },
     {
-      "summary": "Return to chat in the same process.",
+      "summary": "Return directly to Voice and verify setup unlocked Start in the same process.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.composer.voice",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Open Voice again and check that Start is available. End the flow here without starting a connection.",
-      "action": {
-        "selector": {
-          "resource_id": "chat.composer.voice",
           "visible": true
         }
       },

@@ -44,7 +44,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -56,7 +56,7 @@
       "summary": "Kira's shell is usable again: the menu opens.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -82,7 +82,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -94,7 +94,7 @@
       "summary": "The menu opens straight away after the restart.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -120,7 +120,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },

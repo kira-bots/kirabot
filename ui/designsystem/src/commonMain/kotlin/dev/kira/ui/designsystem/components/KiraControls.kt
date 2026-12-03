@@ -20,7 +20,10 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,7 +41,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
@@ -252,6 +254,18 @@ fun KiraProgress(modifier: Modifier = Modifier, color: Color = Kira.colors.prima
     AdaptiveCircularProgressIndicator(modifier = modifier, color = color)
 }
 
+/** Prevent a platform Back event from leaving the screen underneath an open Kira presentation. */
+val LocalKiraModalCount = staticCompositionLocalOf<MutableIntState?> { null }
+
+@Composable
+private fun RegisterKiraModal() {
+    val count = LocalKiraModalCount.current ?: return
+    DisposableEffect(count) {
+        count.intValue++
+        onDispose { count.intValue-- }
+    }
+}
+
 /**
  * A confirmation dialog. On iOS it is a native `UIAlertController`; elsewhere a Material dialog.
  */
@@ -266,6 +280,7 @@ fun KiraDialog(
     dismissText: String? = null,
     destructive: Boolean = false,
 ) {
+    RegisterKiraModal()
     AdaptiveAlertDialog(
         onConfirm = onConfirm,
         onDismiss = onDismiss,
@@ -298,6 +313,7 @@ fun KiraDialog(
 /** A modal bottom sheet built on NativeCmpKit [AdaptiveBottomSheet]. */
 @Composable
 fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { onDismiss() } }
@@ -321,6 +337,7 @@ data class KiraMenuItem(
 /** A drop-down menu anchored in a [BoxScope], powered by NativeCmpKit [AdaptiveDropDown]. */
 @Composable
 fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<KiraMenuItem>, modifier: Modifier = Modifier) {
+    if (expanded) RegisterKiraModal()
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,

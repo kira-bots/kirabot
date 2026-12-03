@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraErrorBanner
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraMenu
@@ -30,6 +31,7 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.cancel
 import dev.kira.ui.designsystem.resources.change_provider
 import dev.kira.ui.designsystem.resources.chat_model_id
 import dev.kira.ui.designsystem.resources.connect_a_model_provider
@@ -207,6 +209,13 @@ fun ModelSetupSheet(
                         }
                     }
                 },
+            )
+            KiraButton(
+                text = stringResource(Res.string.cancel),
+                onClick = close,
+                enabled = !saving,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("model.cancel"),
             )
         }
     }

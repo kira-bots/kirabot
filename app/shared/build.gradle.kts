@@ -11,6 +11,7 @@ kotlin {
     }
     sourceSets {
         commonMain.dependencies {
+            implementation(libs.navigationevent.compose)
             implementation(projects.ui.designsystem)
             implementation(projects.ui.featureChat)
             implementation(projects.ui.featureSearch)

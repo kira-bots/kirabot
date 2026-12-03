@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +27,7 @@
       "summary": "Open the app menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },

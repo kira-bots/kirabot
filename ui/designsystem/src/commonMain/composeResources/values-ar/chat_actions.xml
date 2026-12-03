@@ -2,4 +2,5 @@
     <string name="chat_copy_message">نسخ الرسالة</string>
     <string name="chat_message_commands">إجراءات الرسالة</string>
     <string name="chat_picker_account_error">%1$s · %2$s</string>
+    <string name="chat_message_copied">تم النسخ</string>
 </resources>

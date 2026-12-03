@@ -6,19 +6,34 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -29,48 +44,38 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import dev.kira.ui.designsystem.components.KiraIconButton
-import dev.kira.ui.designsystem.components.KiraMenu
-import dev.kira.ui.designsystem.components.KiraMenuItem
-import dev.kira.ui.designsystem.resources.chat_copy_message
-import dev.kira.ui.designsystem.resources.chat_message_commands
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_message_copied
+import dev.kira.ui.designsystem.resources.chat_copy_message
 import dev.kira.ui.designsystem.resources.chat_edit_message
 import dev.kira.ui.designsystem.resources.chat_edit_message_help
+import dev.kira.ui.designsystem.resources.chat_message_commands
 import dev.kira.ui.designsystem.resources.chat_next_version
 import dev.kira.ui.designsystem.resources.chat_previous_version
 import dev.kira.ui.designsystem.resources.chat_regenerate
 import dev.kira.ui.designsystem.resources.chat_send_edited_message
 import dev.kira.ui.designsystem.resources.chat_version_count
 import dev.kira.ui.designsystem.theme.Kira
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
 /** Older turns expose the same commands by long press and through accessibility actions. */
@@ -85,6 +90,8 @@ internal fun MessageActionHost(
     content: @Composable () -> Unit,
 ) {
     var open by remember(message.id) { mutableStateOf(false) }
+    var anchored by remember(message.id) { mutableStateOf(false) }
+    val showMenu = { anchored = true; open = true }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val copy = stringResource(Res.string.chat_copy_message)
@@ -96,7 +103,12 @@ internal fun MessageActionHost(
     val kind = if (message.isUser) "prompt" else "reply"
     val actionTag = if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
     val actionIcon = if (message.isUser) EditGlyph else RegenerateGlyph
-    val copyText = { clipboard.setText(AnnotatedString(message.text)) }
+    var copied by remember(message.id) { mutableStateOf(false) }
+    val copyText = {
+        clipboard.setText(AnnotatedString(message.text))
+        copied = true
+    }
+    LaunchedEffect(copied) { if (copied) { delay(2500); copied = false } }
     val index = message.versions.indexOf(message.id)
     val hasVersions = index >= 0 && message.versions.size > 1
     val previous = message.versions.getOrNull(index - 1)
@@ -113,7 +125,7 @@ internal fun MessageActionHost(
     val menuLabel = stringResource(Res.string.chat_message_commands)
     Column(horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start) {
         Box(
-            modifier = Modifier.fillMaxWidth().then(
+            modifier = Modifier.fillMaxWidth().testTag("chat.message.${message.id}.actions").then(
                 if (items.isEmpty()) Modifier else Modifier
                     .pointerInput(message.id) {
                         awaitEachGesture {
@@ -123,18 +135,27 @@ internal fun MessageActionHost(
                             if (held != null) {
                                 held.consume()
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                open = true
+                                showMenu()
                             }
                         }
                     }
                     .semantics {
-                        onLongClick(label = menuLabel) { open = true; true }
+                        onLongClick(label = menuLabel) { showMenu(); true }
                         customActions = items.map { item -> CustomAccessibilityAction(item.title) { item.onClick(); true } }
                     },
             ),
         ) {
             content()
-            if (open) KiraMenu(expanded = true, onDismiss = { open = false }, items = items)
+            // UIKit retains its menu presentation on the native anchor after consuming the open request.
+            if (anchored) KiraMenu(expanded = open, onDismiss = { open = false }, items = items)
+        }
+        if (copied) {
+            Text(
+                text = stringResource(Res.string.chat_message_copied),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+                modifier = Modifier.testTag("chat.message.copied").semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
         if (latest && items.isNotEmpty()) {
             FlowRow(
@@ -238,6 +259,7 @@ internal fun EditMessageSheet(
                     text = LocalKiraStrings.current.cancel,
                     onClick = close,
                     style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.message.edit_cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.chat_send_edited_message),

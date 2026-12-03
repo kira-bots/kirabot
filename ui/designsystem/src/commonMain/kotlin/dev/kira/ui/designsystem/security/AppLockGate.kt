@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -17,8 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
@@ -89,36 +94,38 @@ fun KiraLockScreen(
     message: String? = null,
 ) {
     val strings = LocalKiraStrings.current
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Kira.colors.surface)
-            .padding(KiraSpacing.xl)
-            .testTag("kira.lockscreen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
+        modifier = modifier.fillMaxSize().background(Kira.colors.surface).testTag("kira.lockscreen"),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier.size(48.dp).clip(CircleShape).background(Kira.colors.surfaceVariant),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.widthIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(KiraSpacing.l),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            KiraVectorIcon(kind = KiraIconKind.LOCK, tint = Kira.colors.primary, size = 22.dp)
-        }
-        Text(strings.lockedTitle, style = Kira.typography.display, color = Kira.colors.onSurface)
-        Text(stringResource(Res.string.lock_unlock_to_continue), style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
-        if (message != null) {
-            Text(
-                message,
-                style = Kira.typography.caption,
-                color = Kira.colors.danger,
-                modifier = Modifier.testTag("kira.lockscreen.message").semantics { liveRegion = LiveRegionMode.Polite },
+            Box(
+                modifier = Modifier.size(48.dp).clip(CircleShape).background(Kira.colors.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                KiraVectorIcon(kind = KiraIconKind.LOCK, tint = Kira.colors.primary, size = 22.dp)
+            }
+            Text(strings.lockedTitle, style = Kira.typography.title, color = Kira.colors.onSurface, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+            Text(stringResource(Res.string.lock_unlock_to_continue), style = Kira.typography.body, color = Kira.colors.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (message != null) {
+                Text(
+                    message,
+                    style = Kira.typography.caption,
+                    color = Kira.colors.danger,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("kira.lockscreen.message").semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            KiraPrimaryPillButton(
+                text = strings.unlock,
+                onClick = onUnlock,
+                modifier = Modifier.testTag("kira.unlock"),
             )
         }
-        Spacer(Modifier.height(8.dp))
-        KiraPrimaryPillButton(
-            text = strings.unlock,
-            onClick = onUnlock,
-            modifier = Modifier.testTag("kira.unlock"),
-        )
     }
 }

@@ -681,13 +681,14 @@ class KiraAppController(
                     status = "running",
                     lastPosition = 18L,
                     lastSeenPosition = 12L,
+                    itemsJson = """[{"position":18,"role":"assistant","text":"Reviewed the compact navigation and composer on both mobile platforms."}]""",
                 )
                 rt.store.t3.upsertCheckpoint(
                     machineId = "mac-studio-1",
                     threadId = "thr-ui-polish",
                     upToPosition = 18L,
-                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nAdded floating cobalt-pill bottom navigation with RTL mirroring",
-                    citationsJson = "[]",
+                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nReviewed the compact navigation and composer [pos:18]",
+                    citationsJson = "[18]",
                 )
                 rt.store.t3.upsertThread(
                     machineId = "linux-builder-1",

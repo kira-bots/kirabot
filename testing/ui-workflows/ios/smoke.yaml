@@ -8,7 +8,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },

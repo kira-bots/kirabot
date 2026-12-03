@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },
@@ -26,7 +26,7 @@
       "summary": "Open the app menu to load the deterministic sample workspace.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -123,7 +123,7 @@
       "summary": "Open Search through the labeled navigation item.",
       "action": {
         "selector": {
-          "resource_id": "nav.search",
+          "role": "button", "label": "Search",
           "visible": true
         }
       },
@@ -250,14 +250,14 @@
       "summary": "Return from the full-screen search to the tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory",
+            "role": "button", "label": "Memory",
             "visible": true
           },
           "state": "present"
@@ -269,7 +269,7 @@
       "summary": "Open Memory through its labeled navigation item.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button", "label": "Memory",
           "visible": true
         }
       },
@@ -371,7 +371,7 @@
       "summary": "Open the app menu from Memory.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },

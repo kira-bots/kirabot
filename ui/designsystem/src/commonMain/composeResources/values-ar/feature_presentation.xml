@@ -24,4 +24,48 @@
     <string name="memory_type_other">ذكرى</string>
     <string name="memory_scope_space">هذه المساحة</string>
     <string name="memory_scope_personal">شخصي</string>
+    <string name="reminder_date_label">%2$s %1$s %3$s</string>
+    <string name="reminder_state_scheduled">مجدول</string>
+    <string name="reminder_state_snoozed">مؤجل</string>
+    <string name="reminder_state_delivered">تم التسليم</string>
+    <string name="reminder_state_done">مكتمل</string>
+    <string name="reminder_state_missed">فائت</string>
+    <string name="reminder_state_cancelled">ملغى</string>
+    <string name="t3_status_connected">متصل</string>
+    <string name="t3_status_signed_out">تم تسجيل الخروج</string>
+    <string name="t3_status_unreachable">يتعذّر الاتصال</string>
+    <string name="t3_status_incompatible">غير متوافق</string>
+    <string name="t3_status_identity_mismatch">الهوية غير مطابقة</string>
+    <string-array name="reminder_months">
+        <item>يناير</item>
+        <item>فبراير</item>
+        <item>مارس</item>
+        <item>أبريل</item>
+        <item>مايو</item>
+        <item>يونيو</item>
+        <item>يوليو</item>
+        <item>أغسطس</item>
+        <item>سبتمبر</item>
+        <item>أكتوبر</item>
+        <item>نوفمبر</item>
+        <item>ديسمبر</item>
+    </string-array>
+    <string name="reminder_in_hour">بعد ساعة</string>
+    <string name="reminder_tomorrow_morning">غدًا الساعة ٠٩:٠٠</string>
+    <plurals name="reminders_scheduled_count">
+        <item quantity="zero">لا توجد تذكيرات مجدولة</item>
+        <item quantity="one">تذكير واحد مجدول</item>
+        <item quantity="two">تذكيران مجدولان</item>
+        <item quantity="few">%1$d تذكيرات مجدولة</item>
+        <item quantity="many">%1$d تذكيرًا مجدولًا</item>
+        <item quantity="other">%1$d تذكير مجدول</item>
+    </plurals>
+    <plurals name="reminders_today_count">
+        <item quantity="zero">لا توجد تذكيرات نشطة اليوم.</item>
+        <item quantity="one">لديك تذكير نشط واحد اليوم.</item>
+        <item quantity="two">لديك تذكيران نشطان اليوم.</item>
+        <item quantity="few">لديك %1$d تذكيرات نشطة اليوم.</item>
+        <item quantity="many">لديك %1$d تذكيرًا نشطًا اليوم.</item>
+        <item quantity="other">لديك %1$d تذكير نشط اليوم.</item>
+    </plurals>
 </resources>

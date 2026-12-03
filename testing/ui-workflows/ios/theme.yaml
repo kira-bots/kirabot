@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +27,7 @@
       "summary": "Open the app menu: it offers Light mode, so the app is dark.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -80,7 +80,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -92,7 +92,7 @@
       "summary": "Open the app menu: it offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -145,7 +145,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -157,7 +157,7 @@
       "summary": "Open the app menu: it offers Light mode, so the dark theme survived the restart too.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -192,7 +192,7 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },

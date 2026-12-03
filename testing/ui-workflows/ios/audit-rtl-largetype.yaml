@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },
@@ -26,7 +26,7 @@
       "summary": "Open the app menu to load deterministic content.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -71,7 +71,7 @@
       "summary": "Open the app menu from the seeded chat.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -191,7 +191,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "المحادثات"
           },
           "state": "present"
         },
@@ -212,7 +212,7 @@
       "summary": "Open Search at the large size in Arabic.",
       "action": {
         "selector": {
-          "resource_id": "nav.search",
+          "role": "button", "label": "البحث",
           "visible": true
         }
       },
@@ -265,14 +265,14 @@
       "summary": "Return from the full-screen search to the tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "رجوع",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory",
+            "role": "button", "label": "الذاكرة",
             "visible": true
           },
           "state": "present"
@@ -284,7 +284,7 @@
       "summary": "Open Memory at the large size in Arabic.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button", "label": "الذاكرة",
           "visible": true
         }
       },
@@ -396,7 +396,7 @@
       "summary": "Open the app menu to restore language and text size.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "المزيد",
           "visible": true
         }
       },
@@ -506,7 +506,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },

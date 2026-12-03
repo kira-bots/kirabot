@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +53,14 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.t3_status_connected
+import dev.kira.ui.designsystem.resources.t3_status_signed_out
+import dev.kira.ui.designsystem.resources.t3_status_unreachable
+import dev.kira.ui.designsystem.resources.t3_status_incompatible
+import dev.kira.ui.designsystem.resources.t3_status_identity_mismatch
+import dev.kira.ui.designsystem.resources.machines_mode_read_only
+import dev.kira.ui.designsystem.resources.machines_mode_supervised
+import dev.kira.ui.designsystem.resources.machines_mode_full
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.thread_item_heading
 import dev.kira.ui.designsystem.resources.thread_loading
@@ -178,8 +189,8 @@ fun MachinesScreen(
                                 color = Kira.colors.onSurface,
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KiraStatusPill(m.status, tone = statusTone, showDot = true)
-                                KiraStatusPill(m.modeLimit, tone = modeTone)
+                                KiraStatusPill(machineStatusLabel(m.status), tone = statusTone, showDot = true)
+                                KiraStatusPill(machineModeLabel(m.modeLimit), tone = modeTone)
                             }
                         }
                         Text(
@@ -239,9 +250,10 @@ fun MachinesScreen(
                                 style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                                 color = Kira.colors.onSurface,
                                 modifier = if (position == null) Modifier else Modifier.fillMaxWidth()
+                                    .testTag("machines.citation.${t.threadId}.$position")
                                     .clickable(onClickLabel = readRaw, role = Role.Button) {
                                         reading = RawSelection(t.machineId, t.threadId, position)
-                                    }.padding(vertical = 8.dp),
+                                    }.heightIn(min = 48.dp).padding(vertical = 8.dp),
                             )
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -299,11 +311,11 @@ private fun RawThreadSheet(
     load: suspend (String, String) -> List<T3RawItemUi>,
     onDismiss: () -> Unit,
 ) {
-    var items by remember(selection) { mutableStateOf<List<T3RawItemUi>?>(null) }
+    var rawItems by remember(selection) { mutableStateOf<List<T3RawItemUi>?>(null) }
     var failed by remember(selection) { mutableStateOf(false) }
     LaunchedEffect(selection) {
         try {
-            items = load(selection.machineId, selection.threadId)
+            rawItems = load(selection.machineId, selection.threadId)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -311,13 +323,13 @@ private fun RawThreadSheet(
         }
     }
     KiraSheet(onDismiss, modifier = Modifier.testTag("machines.raw.sheet")) { close ->
-        val loaded = items
+        val loaded = rawItems
         val index = loaded?.indexOfFirst { it.position == selection.position } ?: -1
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            state = androidx.compose.runtime.key(loaded != null) { rememberLazyListState(if (index >= 0) index + 1 else 0) },
+            state = key(loaded != null) { rememberLazyListState(if (index >= 0) index + 1 else 0) },
         ) {
             item {
                 KiraSectionHeader(stringResource(Res.string.thread_read_raw), subtitle = title)
@@ -344,6 +356,24 @@ private fun RawThreadSheet(
                 }
             }
         }
-        KiraButton(stringResource(Res.string.done), onClick = close, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        KiraButton(stringResource(Res.string.done), onClick = close, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("machines.raw.close"))
     }
+}
+
+@Composable
+private fun machineStatusLabel(status: String): String = when (status) {
+    "connected" -> stringResource(Res.string.t3_status_connected)
+    "signed_out" -> stringResource(Res.string.t3_status_signed_out)
+    "unreachable" -> stringResource(Res.string.t3_status_unreachable)
+    "incompatible" -> stringResource(Res.string.t3_status_incompatible)
+    "identity_mismatch" -> stringResource(Res.string.t3_status_identity_mismatch)
+    else -> status
+}
+
+@Composable
+private fun machineModeLabel(mode: String): String = when (mode) {
+    "read_only" -> stringResource(Res.string.machines_mode_read_only)
+    "supervised" -> stringResource(Res.string.machines_mode_supervised)
+    "full_access" -> stringResource(Res.string.machines_mode_full)
+    else -> mode
 }

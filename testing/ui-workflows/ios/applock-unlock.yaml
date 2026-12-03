@@ -9,7 +9,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -18,7 +18,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button", "label": "Chats"
           },
           "state": "present"
         },
@@ -41,7 +41,7 @@
       "summary": "Open the app menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -155,36 +154,36 @@ internal fun BackupSheet(
             if (busy) KiraProgress()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
-                text = stringResource(Res.string.backup_export),
-                onClick = { onExport(passphrase) },
-                enabled = passphrase.isNotEmpty() && !busy,
-                modifier = Modifier.testTag("settings.backup.export"),
-            )
-            KiraButton(
-                text = stringResource(Res.string.backup_restore),
-                onClick = { onRestore(passphrase) },
-                enabled = passphrase.isNotEmpty() && backupAvailable && !busy,
-                style = KiraButtonStyle.Secondary,
-                modifier = Modifier.testTag("settings.backup.restore"),
-            )
-            onSaveToFile?.let { save ->
-                KiraButton(
-                    text = stringResource(Res.string.backup_save_file),
-                    onClick = save,
-                    enabled = backupAvailable && !busy,
-                    style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("settings.backup.save_file"),
-                )
-            }
-            onRestoreFromFile?.let { restoreFile ->
-                KiraButton(
-                    text = stringResource(Res.string.backup_restore_file),
-                    onClick = { restoreFile(passphrase) },
+                    text = stringResource(Res.string.backup_export),
+                    onClick = { onExport(passphrase) },
                     enabled = passphrase.isNotEmpty() && !busy,
-                    style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("settings.backup.restore_file"),
+                    modifier = Modifier.testTag("settings.backup.export"),
                 )
-            }
+                KiraButton(
+                    text = stringResource(Res.string.backup_restore),
+                    onClick = { onRestore(passphrase) },
+                    enabled = passphrase.isNotEmpty() && backupAvailable && !busy,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("settings.backup.restore"),
+                )
+                onSaveToFile?.let { save ->
+                    KiraButton(
+                        text = stringResource(Res.string.backup_save_file),
+                        onClick = save,
+                        enabled = backupAvailable && !busy,
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("settings.backup.save_file"),
+                    )
+                }
+                onRestoreFromFile?.let { restoreFile ->
+                    KiraButton(
+                        text = stringResource(Res.string.backup_restore_file),
+                        onClick = { restoreFile(passphrase) },
+                        enabled = passphrase.isNotEmpty() && !busy,
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("settings.backup.restore_file"),
+                    )
+                }
             }
             Text(
                 text = stringResource(Res.string.backup_restore_note),

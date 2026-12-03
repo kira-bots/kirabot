@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the workspace workflow from a fresh app shell. Arabic search is checked on Android only: AXe types ASCII only (HTTP 502 in ui 46799230999).",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Load sample workspace"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
+      "action": {
+        "selector": {
+          "label": "Load sample workspace"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Search.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Search",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search English by prefix: Nativ must match NativeCmpKit.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Nativ",
+          "selector": {
+            "resource_id": "search.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "text_contains": "Nativ"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The Arabic sample chat is not a hit for the English query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "مراجعة واجهة المستخدم"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Open the hit; its chat is shown with the matching message. (On iOS the result row and its text node both match the label, ui 46813955260; index 0 is the row.)",
+      "action": {
+        "selector": {
+          "label_contains": "separates NativeCmpKit",
+          "within": {
+            "resource_id": "search.results"
+          },
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The opened chat contains the found message.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "separates NativeCmpKit"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Long-press the older prompt to expose its native message menu.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "selector": {
+            "label_contains": "separates NativeCmpKit from feature screens",
+            "visible": true
+          },
+          "action": "long_click",
+          "args": {
+            "duration_ms": 850
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Edit message",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Copy is available beside Edit for the selected user message.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Copy message",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Copy this message and confirm the acknowledgement in the app.",
+      "action": {
+        "selector": {
+          "label": "Copy message",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.copied"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The action menu closes and the original prompt stays visible.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "separates NativeCmpKit from feature screens",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Reopen the menu on the same older prompt.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "selector": {
+            "label_contains": "separates NativeCmpKit from feature screens",
+            "visible": true
+          },
+          "action": "long_click",
+          "args": {
+            "duration_ms": 850
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Edit message",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Edit opens a draft containing the selected older message.",
+      "action": {
+        "selector": {
+          "label": "Edit message",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.edit_input",
+            "text_contains": "separates NativeCmpKit from feature screens"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Cancel keeps the existing message and returns to the chat.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.message.edit_cancel",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "separates NativeCmpKit from feature screens",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

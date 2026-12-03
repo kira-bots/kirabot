@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,7 +57,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.Res
@@ -234,7 +235,7 @@ fun KiraSegmentedControl(
                         selectedState = selected,
                         onClick = { onSelect(idx) },
                     )
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .background(pillBg)
                     .padding(vertical = 7.dp, horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -419,8 +420,6 @@ fun KiraTextField(
                             modifier = Modifier.clearAndSetSemantics {},
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     input()
@@ -433,10 +432,7 @@ fun KiraTextField(
     }
 }
 
-/**
- * Compact, single-row adaptive chat composer (~48.dp at rest, grows smoothly up to 5 lines):
- * `[+] [Web]  Message Kira  [Voice | Send | Stop]`
- */
+/** A compact composer with a full-width text field above its actions when type needs more space. */
 @Composable
 fun KiraComposerBox(
     value: TextFieldValue,
@@ -466,88 +462,113 @@ fun KiraComposerBox(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "composer-border",
     )
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surfaceElevated)
             .border(1.dp, borderColor, shape)
             .padding(horizontal = 3.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {
-        if (onAttach != null) {
-            KiraCircleIconButton(
-                icon = KiraIconKind.PLUS,
-                contentDescriptionText = attachLabel,
-                onClick = onAttach,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.attach"),
+        // Keep a usable text column when three independently tappable controls would squeeze it.
+        val stacked = LocalDensity.current.fontScale >= 1.5f && maxWidth < 380.dp
+        val attach: @Composable () -> Unit = {
+            if (onAttach != null) {
+                KiraCircleIconButton(
+                    icon = KiraIconKind.PLUS,
+                    contentDescriptionText = attachLabel,
+                    onClick = onAttach,
+                    sizeDp = 34,
+                    modifier = Modifier.testTag("chat.composer.attach"),
+                )
+            }
+        }
+        val field: @Composable (Modifier) -> Unit = { placement ->
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
+                cursorBrush = SolidColor(colors.primary),
+                maxLines = if (stacked) 2 else 5,
+                modifier = placement.then(inputModifier)
+                    .heightIn(min = 48.dp)
+                    .testTag("chat.composer.input")
+                    .semantics { contentDescription = placeholder },
+                // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
+                decorationBox = { input ->
+                    Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                        if (value.text.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                modifier = Modifier.clearAndSetSemantics {},
+                                style = Kira.typography.body,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        input()
+                    }
+                },
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
-            cursorBrush = SolidColor(colors.primary),
-            maxLines = 5,
-            modifier = inputModifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("chat.composer.input")
-                .semantics { contentDescription = placeholder },
-            // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
-            decorationBox = { input ->
-                Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.text.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            modifier = Modifier.clearAndSetSemantics {},
-                            style = Kira.typography.body,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    input()
-                }
-            },
-        )
-        when {
-            streaming -> KiraCircleIconButton(
-                icon = KiraIconKind.STOP,
-                contentDescriptionText = stopLabel,
-                onClick = onStop,
-                filledDanger = true,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.stop"),
-            )
-            value.text.isNotBlank() || canSend -> KiraCircleIconButton(
-                icon = KiraIconKind.ARROW_UP,
-                contentDescriptionText = sendLabel,
-                onClick = onSend,
-                filledPrimary = true,
-                enabled = true,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.send"),
-            )
-            else -> Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                if (onRecord != null) {
-                    KiraCircleIconButton(
-                        icon = KiraIconKind.MIC,
-                        contentDescriptionText = recordLabel,
-                        onClick = onRecord,
-                        sizeDp = 34,
-                        modifier = Modifier.testTag("chat.composer.record"),
-                    )
-                }
-                KiraCircleIconButton(
-                    icon = KiraIconKind.VOICE,
-                    contentDescriptionText = voiceLabel,
-                    onClick = onOpenVoice,
+        val actions: @Composable () -> Unit = {
+            when {
+                streaming -> KiraCircleIconButton(
+                    icon = KiraIconKind.STOP,
+                    contentDescriptionText = stopLabel,
+                    onClick = onStop,
+                    filledDanger = true,
+                    sizeDp = 34,
+                    modifier = Modifier.testTag("chat.composer.stop"),
+                )
+                value.text.isNotBlank() || canSend -> KiraCircleIconButton(
+                    icon = KiraIconKind.ARROW_UP,
+                    contentDescriptionText = sendLabel,
+                    onClick = onSend,
                     filledPrimary = true,
                     enabled = true,
                     sizeDp = 34,
-                    modifier = Modifier.testTag("chat.composer.voice"),
+                    modifier = Modifier.testTag("chat.composer.send"),
                 )
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    if (onRecord != null) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.MIC,
+                            contentDescriptionText = recordLabel,
+                            onClick = onRecord,
+                            sizeDp = 34,
+                            modifier = Modifier.testTag("chat.composer.record"),
+                        )
+                    }
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.VOICE,
+                        contentDescriptionText = voiceLabel,
+                        onClick = onOpenVoice,
+                        filledPrimary = true,
+                        enabled = true,
+                        sizeDp = 34,
+                        modifier = Modifier.testTag("chat.composer.voice"),
+                    )
+                }
+            }
+        }
+        if (stacked) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                field(Modifier.fillMaxWidth().padding(horizontal = 6.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    attach()
+                    Spacer(Modifier.weight(1f))
+                    actions()
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                attach()
+                field(Modifier.weight(1f))
+                actions()
             }
         }
     }

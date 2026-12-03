@@ -270,15 +270,21 @@ fun MemoryScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Text(
+                            text = mem.displayText,
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                            color = Kira.colors.onSurface,
+                        )
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.ACCENT)
-                                KiraStatusPill(stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal), tone = KiraPillTone.NEUTRAL)
-                            }
+                            KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.ACCENT)
+                            KiraStatusPill(
+                                stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal),
+                                tone = KiraPillTone.NEUTRAL,
+                            )
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
                                 text = strings.forget,
@@ -289,11 +295,6 @@ fun MemoryScreen(
                                     .semantics { contentDescription = forgetLabel },
                             )
                         }
-                        Text(
-                            text = mem.displayText,
-                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                            color = Kira.colors.onSurface,
-                        )
                         if (idx < filteredMemories.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()

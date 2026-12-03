@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -48,6 +53,8 @@ import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
 import io.github.apdelrahman1911.kira.ui.navigation.UIKitUITabBarItem
 import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 
+internal expect val nativeBarsAreUIKit: Boolean
+
 /** AdaptiveScaffold owns system and native-bar insets. Consume its measured padding exactly once. */
 @Composable
 fun KiraMobileScaffold(
@@ -63,19 +70,45 @@ fun KiraMobileScaffold(
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
-    val barState = key(title, showTopBar) { rememberTopAppBarState() }
+    val selectedTab = destinations.firstOrNull { it.selected }?.testTag
+    val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
     val collapse = showTopBar && onBack == null
+    var hiddenOnScroll by remember(selectedTab, showTopBar) { mutableStateOf(false) }
+    val threshold = with(LocalDensity.current) { 48.dp.toPx() }
+    // UIKit pins its bar to the host view and ignores Material scrollBehavior. Its observer
+    // never consumes the list's gesture; the native bar and its measured inset retire together.
+    val nativeScroll = remember(selectedTab, showTopBar, threshold) {
+        object : NestedScrollConnection {
+            var travel = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    val dy = if (hiddenOnScroll && available.y > 0) available.y else consumed.y
+                    if (dy != 0f) {
+                        if (dy * travel < 0f) travel = 0f
+                        travel = (travel + dy).coerceIn(-threshold, threshold)
+                        if (travel <= -threshold) hiddenOnScroll = true
+                        if (travel >= threshold / 3f) hiddenOnScroll = false
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
     AdaptiveScaffold(
         modifier = Modifier.fillMaxSize().then(
-            if (collapse) Modifier.nestedScroll(scrollBehavior.nestedScrollConnection) else Modifier,
+            when {
+                !collapse -> Modifier
+                nativeBarsAreUIKit -> Modifier.nestedScroll(nativeScroll)
+                else -> Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+            },
         ),
         containerColor = colors.surface,
         contentColor = colors.onSurface,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            if (showTopBar) {
+            if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
                 AdaptiveTopBar(
                     title = {
                         Text(title, style = Kira.typography.title, modifier = Modifier.testTag("kira.placeholder"))
@@ -147,8 +180,11 @@ private fun MobileTabs(destinations: List<KiraNavDestination>) {
         }
         UIKitUITabBarItem(tab.label, UIKitImage.SystemName(symbol), UIKitImage.SystemName("$symbol.fill"))
     }
+    val compactBand = if (!nativeBarsAreUIKit && LocalDensity.current.fontScale <= 1.15f) {
+        Modifier.heightIn(max = 62.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    } else Modifier
     AdaptiveNavigationBar(
-        modifier = Modifier.testTag("nav.floating-bar"),
+        modifier = Modifier.testTag("nav.floating-bar").then(compactBand),
         containerColor = colors.surface,
         contentColor = colors.onSurfaceVariant,
         tonalElevation = 0.dp,

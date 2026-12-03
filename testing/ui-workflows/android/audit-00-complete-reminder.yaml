@@ -22,7 +22,7 @@
       }
     },
     {
-      "summary": "Schedule one reminder.",
+      "summary": "New reminder opens the editor without scheduling anything.",
       "action": {
         "selector": {
           "resource_id": "inbox.reminder.add",
@@ -32,7 +32,262 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Follow up"
+            "resource_id": "inbox.reminder.title"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter a title and read back the field value.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Discard this draft",
+          "selector": {
+            "resource_id": "inbox.reminder.title"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.title",
+            "text_contains": "Discard this draft"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard to reach the schedule controls.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.tomorrow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring Cancel into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "inbox.reminder.cancel"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.cancel",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Cancel the draft and return to Inbox.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.cancel",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The cancelled draft never appears in Inbox.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Discard this draft"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "New reminder opens the editor without scheduling anything.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.title"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter a title and read back the field value.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Return library book",
+          "selector": {
+            "resource_id": "inbox.reminder.title"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.title",
+            "text_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard to reach the schedule controls.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.tomorrow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Choose tomorrow morning and check the exact local time.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.tomorrow",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "09:00 ·"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to one hour from now so the new reminder belongs in Today.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.oneHour",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.oneHour",
+            "properties": {
+              "selected": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring the save control into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "inbox.reminder.save"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.save",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Schedule the reminder and wait for the form to close.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find the scheduled user title in the list.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Return library book"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Today counts the active reminder before it is completed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "1 active reminder"
           },
           "state": "present"
         },
@@ -50,7 +305,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "done"
+            "text": "Completed"
           },
           "state": "present"
         },
@@ -72,6 +327,30 @@
             "text": "Your schedule is clear today."
           },
           "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Completed rows offer no Done action.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Done"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Completed rows offer no Snooze action.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Snooze 15m"
+          },
+          "state": "absent"
         },
         "timeout_ms": 10000
       }

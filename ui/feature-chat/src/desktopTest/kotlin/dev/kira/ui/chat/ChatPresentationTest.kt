@@ -1,0 +1,131 @@
+package dev.kira.ui.chat
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
+import dev.kira.ui.designsystem.theme.KiraTheme
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class ChatPresentationTest {
+    @Suppress("DEPRECATION")
+    @Test fun olderMessagesKeepTheirActionsWithoutAPermanentToolbar() = runDesktopComposeUiTest(width = 320, height = 568) {
+        val latest = mutableStateOf(false)
+        val busy = mutableStateOf(false)
+        var edited = 0
+        var clipboardText: String? = null
+        val prompt = ChatMessageUi("m1", isUser = true, text = "Revise this.", canModify = true)
+        setContent {
+            ProvideKiraLocale(KiraLanguage.EN) {
+                KiraTheme(dark = false) {
+                    val platformClipboard = LocalClipboardManager.current
+                    val clipboard = object : ClipboardManager by platformClipboard {
+                        override fun setText(annotatedString: AnnotatedString) { clipboardText = annotatedString.text }
+                    }
+                    CompositionLocalProvider(LocalClipboardManager provides clipboard) {
+                        MessageActionHost(prompt, latest.value, !busy.value, { edited++ }, {}) { Text(prompt.text) }
+                    }
+                }
+            }
+        }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        onNodeWithText("Edit message").performClick()
+        assertEquals(1, edited)
+        runOnIdle { latest.value = true }
+        val edit = onNodeWithTag("chat.message.edit")
+        assertTrue(edit.getBoundsInRoot().width >= 48.dp)
+        edit.performClick()
+        assertEquals(2, edited)
+        runOnIdle { busy.value = true }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        onNodeWithTag("chat.message.prompt.copy").performClick()
+        assertEquals(prompt.text, clipboardText)
+    }
+
+    @Test fun interruptedReplyOffersRetryAndSelectsThePriorVersion() = runDesktopComposeUiTest(width = 320, height = 568) {
+        var retried = false
+        var selected: String? = null
+        val reply = ChatMessageUi("r2", false, "Partial reply", stateLabel = "interrupted", versions = listOf("r1", "r2"), canModify = true)
+        setContent {
+            ProvideKiraLocale(KiraLanguage.EN) {
+                KiraTheme(dark = true) {
+                    MessageActionHost(reply, latest = true, enabled = true, onAction = { retried = true }, onSelectVersion = { selected = it }) {
+                        Text(reply.text)
+                    }
+                }
+            }
+        }
+        onNodeWithTag("chat.message.regenerate").performClick()
+        assertTrue(retried)
+        onNodeWithTag("chat.message.reply.previous").performClick()
+        assertEquals("r1", selected)
+    }
+
+    @Test fun discoveryWarningsIdentifyEachFailingAccount() = runDesktopComposeUiTest(width = 320, height = 568) {
+        val section = ModelSectionUi(
+            "compatible", null, configured = true, accountsLabel = "Office, Home, Lab",
+            error = DiscoveryErrorUi.NETWORK,
+            accountErrors = listOf(ModelAccountErrorUi("Home", DiscoveryErrorUi.NETWORK), ModelAccountErrorUi("Lab", DiscoveryErrorUi.AUTH)),
+        )
+        setContent { ProvideKiraLocale(KiraLanguage.EN) { KiraTheme(dark = false) { SectionHeader(section) {} } } }
+        onNodeWithTag("picker.section.compatible.error.0").assertTextContains("Home", substring = true)
+        onNodeWithTag("picker.section.compatible.error.1").assertTextContains("Lab", substring = true)
+        onNodeWithTag("picker.section.compatible.error.2").assertDoesNotExist()
+    }
+
+    @Test fun modelNamesAndAccountLabelsWrapAtCompactWidthsInBothDirections() {
+        val title = "Atlas Extended Reasoning and Document Understanding"
+        val account = "حساب العمل للمستندات والملخصات"
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (scale in listOf(1f, 1.5f, 2f)) {
+                runDesktopComposeUiTest(width = 320, height = 680) {
+                    setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            ProvideKiraLocale(language) {
+                                KiraTheme(dark = false) {
+                                    Column {
+                                        ModelRow(ModelOptionUi("key", title, title, accountLabel = account, selected = true)) {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (label in listOf(title, account)) {
+                        val results = mutableListOf<TextLayoutResult>()
+                        onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(results) }
+                        assertTrue(results.isNotEmpty())
+                        assertFalse(results.single().hasVisualOverflow, "$language at ${scale}x clipped $label")
+                    }
+                }
+            }
+        }
+    }
+}

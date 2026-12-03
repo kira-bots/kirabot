@@ -520,7 +520,7 @@ private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
+internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp).testTag("picker.section.${section.id}"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -576,7 +576,7 @@ internal fun modelRowTag(model: ModelOptionUi): String =
     if (model.status == ModelStatusUi.SET_UP) "picker.catalog.${model.modelId}" else "picker.model.${model.modelId}"
 
 @Composable
-private fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
+internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     val role = model.role?.let { stringResource(if (it == ModelRoleUi.MAIN) Res.string.picker_role_main else Res.string.picker_role_fast) }
     val subtitle = listOfNotNull(model.modelId.takeUnless { it == model.title }, model.accountLabel, role).joinToString(" · ")

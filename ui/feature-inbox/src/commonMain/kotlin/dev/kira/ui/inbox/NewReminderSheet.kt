@@ -1,6 +1,10 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.inbox
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,28 +27,40 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDatePicker
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraTimePicker
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.reminder_date
+import dev.kira.ui.designsystem.resources.reminder_in_hour
+import dev.kira.ui.designsystem.resources.reminder_tomorrow_morning
+import dev.kira.ui.designsystem.resources.reminder_date_label
+import dev.kira.ui.designsystem.resources.reminder_months
 import dev.kira.ui.designsystem.resources.reminder_failed
 import dev.kira.ui.designsystem.resources.reminder_past
 import dev.kira.ui.designsystem.resources.reminder_schedule
 import dev.kira.ui.designsystem.resources.reminder_time
 import dev.kira.ui.designsystem.resources.reminder_title
 import dev.kira.ui.designsystem.theme.Kira
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.plus
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -56,7 +72,9 @@ import kotlin.time.Instant
 internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolean, onDismiss: () -> Unit) {
     val strings = LocalKiraStrings.current
     val zone = remember { TimeZone.currentSystemDefault() }
-    val initial = remember { (Clock.System.now() + 1.hours).toLocalDateTime(zone) }
+    val openedAt = remember { Clock.System.now() }
+    val initial = remember { (openedAt + 1.hours).toLocalDateTime(zone) }
+    val tomorrow = remember { openedAt.toLocalDateTime(zone).date.plus(1, DateTimeUnit.DAY) }
     var title by rememberSaveable { mutableStateOf("") }
     // The native date pickers exchange UTC day keys, independent of the reminder's local time zone.
     var day by rememberSaveable { mutableStateOf(initial.date.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()) }
@@ -65,12 +83,13 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
     var past by remember { mutableStateOf(false) }
     val date = Instant.fromEpochMilliseconds(day).toLocalDateTime(TimeZone.UTC).date
     val time = LocalTime(hour, minute)
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    KiraSheet(onDismiss = { if (!saving) onDismiss() }, modifier = Modifier.testTag("inbox.reminder.sheet")) { close ->
+    KiraSheet(onDismiss = { if (!saving || saved) onDismiss() }, modifier = Modifier.testTag("inbox.reminder.sheet")) { close ->
         Column(
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -84,9 +103,41 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                 enabled = !saving,
                 inputModifier = Modifier.testTag("inbox.reminder.title"),
             )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                KiraChip(
+                    label = stringResource(Res.string.reminder_in_hour),
+                    selected = date == initial.date && hour == initial.hour && minute == initial.minute,
+                    onClick = {
+                        if (!saving) {
+                            day = initial.date.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()
+                            hour = initial.hour
+                            minute = initial.minute
+                            past = false
+                            picker = null
+                            focus.clearFocus()
+                        }
+                    },
+                    modifier = Modifier.testTag("inbox.reminder.oneHour"),
+                )
+                KiraChip(
+                    label = stringResource(Res.string.reminder_tomorrow_morning),
+                    selected = date == tomorrow && hour == 9 && minute == 0,
+                    onClick = {
+                        if (!saving) {
+                            day = tomorrow.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()
+                            hour = 9
+                            minute = 0
+                            past = false
+                            picker = null
+                            focus.clearFocus()
+                        }
+                    },
+                    modifier = Modifier.testTag("inbox.reminder.tomorrow"),
+                )
+            }
             KiraListRow(
                 title = stringResource(Res.string.reminder_date),
-                subtitle = date.toString(),
+                subtitle = reminderDateLabel(date),
                 onClick = {
                     if (!saving) {
                         focus.clearFocus()
@@ -99,11 +150,11 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                 KiraDatePicker(day, { selected ->
                     if (selected != null) day = selected
                     past = false
-                }, modifier = Modifier.horizontalScroll(rememberScrollState()).width(360.dp))
+                }, modifier = Modifier.horizontalScroll(rememberScrollState()).width(360.dp).testTag("inbox.reminder.calendar"))
             }
             KiraListRow(
                 title = stringResource(Res.string.reminder_time),
-                subtitle = "$time · ${zone.id}",
+                subtitle = "${reminderTimeLabel(time)} · ${zone.id}",
                 onClick = {
                     if (!saving) {
                         focus.clearFocus()
@@ -117,7 +168,7 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                     hour = h
                     minute = m
                     past = false
-                })
+                }, modifier = Modifier.testTag("inbox.reminder.clock"))
             }
             if (failed || past) {
                 Text(stringResource(if (past) Res.string.reminder_past else Res.string.reminder_failed), color = Kira.colors.danger)
@@ -136,15 +187,44 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                         focus.clearFocus()
                         scope.launch {
                             try {
-                                if (onSave(title.trim(), due.toString(), zone.id)) close() else failed = true
+                                saved = onSave(title.trim(), due.toString(), zone.id)
+                                if (saved) close() else failed = true
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                failed = true
                             } finally {
-                                saving = false
+                                if (!saved) saving = false
                             }
                         }
                     }
                 },
             )
-            KiraButton(strings.cancel, onClick = close, enabled = !saving, style = KiraButtonStyle.Secondary)
+            KiraButton(strings.cancel, onClick = close, enabled = !saving, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("inbox.reminder.cancel"))
         }
     }
+}
+
+@Composable
+internal fun reminderDateLabel(date: LocalDate): String {
+    val months = stringArrayResource(Res.array.reminder_months)
+    val language = LocalKiraLanguage.current
+    return stringResource(
+        Res.string.reminder_date_label,
+        months[date.month.ordinal],
+        date.day.toString().digits(language),
+        date.year.toString().digits(language),
+    )
+}
+
+@Composable
+internal fun reminderTimeLabel(time: LocalTime): String {
+    val hours = time.hour.toString().padStart(2, '0')
+    val minutes = time.minute.toString().padStart(2, '0')
+    return "$hours:$minutes".digits(LocalKiraLanguage.current)
+}
+
+private fun String.digits(language: KiraLanguage): String {
+    if (language != KiraLanguage.AR) return this
+    return map { if (it in '0'..'9') '٠' + (it - '0') else it }.joinToString("")
 }

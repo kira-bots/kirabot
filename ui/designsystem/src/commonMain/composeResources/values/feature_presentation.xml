@@ -24,4 +24,40 @@
     <string name="memory_type_other">Memory</string>
     <string name="memory_scope_space">This space</string>
     <string name="memory_scope_personal">Personal</string>
+    <string name="reminder_date_label">%1$s %2$s, %3$s</string>
+    <string name="reminder_state_scheduled">Scheduled</string>
+    <string name="reminder_state_snoozed">Snoozed</string>
+    <string name="reminder_state_delivered">Delivered</string>
+    <string name="reminder_state_done">Completed</string>
+    <string name="reminder_state_missed">Missed</string>
+    <string name="reminder_state_cancelled">Cancelled</string>
+    <string name="t3_status_connected">Connected</string>
+    <string name="t3_status_signed_out">Signed out</string>
+    <string name="t3_status_unreachable">Unreachable</string>
+    <string name="t3_status_incompatible">Incompatible</string>
+    <string name="t3_status_identity_mismatch">Identity mismatch</string>
+    <string-array name="reminder_months">
+        <item>January</item>
+        <item>February</item>
+        <item>March</item>
+        <item>April</item>
+        <item>May</item>
+        <item>June</item>
+        <item>July</item>
+        <item>August</item>
+        <item>September</item>
+        <item>October</item>
+        <item>November</item>
+        <item>December</item>
+    </string-array>
+    <string name="reminder_in_hour">In one hour</string>
+    <string name="reminder_tomorrow_morning">Tomorrow at 09:00</string>
+    <plurals name="reminders_scheduled_count">
+        <item quantity="one">%1$d reminder scheduled</item>
+        <item quantity="other">%1$d reminders scheduled</item>
+    </plurals>
+    <plurals name="reminders_today_count">
+        <item quantity="one">%1$d active reminder today.</item>
+        <item quantity="other">%1$d active reminders today.</item>
+    </plurals>
 </resources>

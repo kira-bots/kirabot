@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "button",
+            "label": "Chats"
           },
           "state": "present"
         },
@@ -26,7 +27,8 @@
       "summary": "Open the app menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -61,7 +63,8 @@
       "summary": "Open Search.",
       "action": {
         "selector": {
-          "resource_id": "nav.search",
+          "role": "button",
+          "label": "Search",
           "visible": true
         }
       },
@@ -154,7 +157,8 @@
       "summary": "Open the app menu (make a backup).",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -336,7 +340,8 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
@@ -354,7 +359,8 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -476,7 +482,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory"
+            "role": "button",
+            "label": "Memory"
           },
           "state": "present"
         },
@@ -487,7 +494,8 @@
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -566,10 +574,180 @@
       }
     },
     {
+      "summary": "Open Agents to inspect the seeded T3 source.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Agents",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find the raw activity action on the correct machine thread.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "machines.thread.raw.thr-ui-polish"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.thread.raw.thr-ui-polish",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the cached source for this thread.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.thread.raw.thr-ui-polish",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.raw.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read position 18 from the local T3 projection.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.raw.18"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The attributed source contains the full stored activity text.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Reviewed the compact navigation and composer on both mobile platforms."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the source and return to Workspaces.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.raw.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.raw.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The same thread remains reachable in the workspace list.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.thread.thr-ui-polish"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Locate the position cited by the generated change summary.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "machines.citation.thr-ui-polish.18"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.citation.thr-ui-polish.18",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Follow citation 18 to the original text.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.citation.thr-ui-polish.18",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Reviewed the compact navigation and composer on both mobile platforms."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Close the cited source.",
+      "action": {
+        "selector": {
+          "resource_id": "machines.raw.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.raw.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "resource_id": "nav.inbox",
+          "role": "button",
+          "label": "Inbox",
           "visible": true
         }
       },
@@ -584,19 +762,19 @@
       }
     },
     {
-      "summary": "No follow-up reminder exists yet.",
+      "summary": "The new reminder title is absent before scheduling.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "label_contains": "Return library book"
           },
           "state": "absent"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {
-      "summary": "Create a reminder; it is listed with its title.",
+      "summary": "New reminder opens the editor without scheduling anything.",
       "action": {
         "selector": {
           "resource_id": "inbox.reminder.add",
@@ -606,7 +784,135 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "resource_id": "inbox.reminder.title"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter a title and read back the field value.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Return library book",
+          "selector": {
+            "resource_id": "inbox.reminder.title"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.title",
+            "text_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard to reach the schedule controls.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.tomorrow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Choose tomorrow morning and check the exact local time.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.tomorrow",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "09:00 ·"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring the save control into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "inbox.reminder.save"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.save",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Schedule the reminder and wait for the form to close.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find the scheduled user title in the list.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Return library book"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read the stored local time beside the reminder.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "· 09:00"
           },
           "state": "present"
         },
@@ -625,7 +931,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.inbox"
+            "role": "button",
+            "label": "Inbox"
           },
           "state": "present"
         },
@@ -636,7 +943,8 @@
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "resource_id": "nav.inbox",
+          "role": "button",
+          "label": "Inbox",
           "visible": true
         }
       },
@@ -651,15 +959,35 @@
       }
     },
     {
-      "summary": "The reminder survived the restart.",
+      "summary": "Find the user title after relaunch.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Return library book"
+          }
+        }
+      },
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "label_contains": "Return library book"
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chosen local time survived relaunch.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "· 09:00"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     },
     {
@@ -676,7 +1004,8 @@
       "summary": "Open the app menu (wrong passphrase).",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -860,7 +1189,8 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
@@ -878,7 +1208,8 @@
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -929,7 +1260,8 @@
       "summary": "Open the app menu (restore).",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -1101,7 +1433,8 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
@@ -1119,7 +1452,8 @@
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "button",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -1180,7 +1514,8 @@
       "summary": "Open the app menu (diagnostics).",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },

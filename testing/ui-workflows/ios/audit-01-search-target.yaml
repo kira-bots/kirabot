@@ -1,30 +1,13 @@
 {
   "version": 1,
   "target": "ios",
-  "inputs": [],
+  "inputs": [
+    "bottom",
+    "adjacent"
+  ],
   "steps": [
     {
-      "summary": "Restart in English at the default text size.",
-      "action": {
-        "command": "app.restart",
-        "params": {
-          "id": "dev.kira.app.uitest",
-          "wait_ready": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "role": "button", "label": "Search",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Read Search in the settled header and retain its position for measurement.",
+      "summary": "Read the settled Search button measured by the runner.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -35,7 +18,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Search",
+            "label": "Search",
+            "role": "button",
             "visible": true
           },
           "state": "present"
@@ -44,12 +28,22 @@
       }
     },
     {
-      "summary": "Tap just below the visible Search circle, within the minimum target (402 x 874 simulator, search centered at (330,86), coordinates in points). Verify the destination.",
+      "summary": "Tap just inside the measured bottom edge of Search and verify the destination.",
+      "before": {
+        "element": {
+          "selector": {
+            "label": "Search",
+            "role": "button",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
       "action": {
         "command": "pointer.click",
         "params": {
-          "x": 330,
-          "y": 106
+          "input": "bottom"
         }
       },
       "expect": {
@@ -61,11 +55,58 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to the same chat header before probing the neighboring control.",
+      "action": {
+        "selector": {
+          "label": "Back",
+          "role": "button",
+          "visible": true
+        }
       },
-      "display": [
-        402,
-        874
-      ]
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Search",
+            "role": "button",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Tap just inside the edge of Search facing More options; verify that Search opens.",
+      "before": {
+        "element": {
+          "selector": {
+            "label": "Search",
+            "role": "button",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "input": "adjacent"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     }
   ]
 }

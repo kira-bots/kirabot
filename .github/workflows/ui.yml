@@ -199,7 +199,7 @@ jobs:
             # The observer expands runner variables when it invokes the prepare hook.
             # shellcheck disable=SC2016
             testing/ci/ui-session.sh observe \
-              '--prepare=audit-00-complete-reminder=adb -s emulator-5554 shell wm density > "$RUNNER_TEMP/kira-ui/evidence/audit-density.txt" && python3 .ui-harness/agent.py "$RUNNER_TEMP"/ui-session-*/connection.json --token-file "$RUNNER_TEMP/kira-ui/token" action tree.snapshot > "$RUNNER_TEMP/kira-ui/evidence/audit-shell.json"' \
+              '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py android' \
               '--prepare=audit-02-onboarding=adb -s emulator-5554 shell am start -W -f 0x20000000 -n dev.kira.app.uitest/dev.kira.app.MainActivity --es kira.notif.deep_link kira://onboarding' \
               '--prepare=audit-live-voice=python3 .ui-harness/agent.py "$RUNNER_TEMP"/ui-session-*/connection.json --token-file "$RUNNER_TEMP/kira-ui/token" action tree.snapshot > "$RUNNER_TEMP/kira-ui/evidence/audit-settings.json"' \
               testing/ui-workflows/android/audit-*.yaml
@@ -234,6 +234,9 @@ jobs:
       - name: Check the observer result
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the compact action bounds
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.android_observer.outcome == 'success' }}
+        run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
         if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
@@ -410,11 +413,15 @@ jobs:
             if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
             dir="$RUNNER_TEMP/kira-layout"
             python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "$dir"/layout-*.yaml
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml \
+              "--prepare=layout-100=xcrun simctl ui $UI_DEVICE content_size large && xcrun simctl ui $UI_DEVICE content_size" \
+              "--prepare=layout-150=xcrun simctl ui $UI_DEVICE content_size accessibility-medium && xcrun simctl ui $UI_DEVICE content_size" \
+              "--prepare=layout-200=xcrun simctl ui $UI_DEVICE content_size accessibility-large && xcrun simctl ui $UI_DEVICE content_size" \
+              "$dir"/layout-*.yaml
           elif [[ "$AUDIT" == "true" ]]; then
             # shellcheck disable=SC2016
             testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml \
-              '--prepare=audit-01-search-target="$UI_AXE" describe-ui --udid "$UI_DEVICE" > "$RUNNER_TEMP/kira-ui/evidence/audit-shell.json"' \
+              '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py ios' \
               '--prepare=audit-03-recording=xcrun simctl privacy "$UI_DEVICE" grant microphone dev.kira.app.uitest' \
               testing/ui-workflows/ios/audit-*.yaml
           else
@@ -451,6 +458,9 @@ jobs:
         run: |
           xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
             | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
+      - name: Check the compact action bounds
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
         if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta

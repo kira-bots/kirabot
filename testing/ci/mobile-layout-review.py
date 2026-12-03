@@ -3,6 +3,8 @@
 
 The observer captures a screenshot after every step. A replay returns to English Chat and 100% type
 without saving draft forms or contacting providers. Run with --layout sidebar at widths >= 720 dp.
+The iOS runner applies Large, Accessibility Medium and Accessibility Large with a prepare hook.
+The pinned driver's numeric font_scale option maps both 1.5 and 2.0 to Accessibility Extra Large.
 """
 
 import argparse
@@ -105,7 +107,10 @@ class LayoutReview:
         self.restart()
 
     def build(self, scale, locale):
-        self.configure(scale)
+        if self.target == "android":
+            self.configure(scale)
+        else:
+            self.restart()
         self.settings()
         self.language(locale)
         self.reveal("settings.applock")
@@ -180,7 +185,7 @@ class LayoutReview:
             self.settings()
             self.language("en")
             self.restart()
-        if scale != 1.0:
+        if self.target == "android" and scale != 1.0:
             self.configure(1.0)
         return {"version": 1, "target": self.target, "inputs": [], "steps": self.steps}
 

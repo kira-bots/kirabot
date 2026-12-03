@@ -1,30 +1,13 @@
 {
   "version": 1,
   "target": "android",
-  "inputs": [],
+  "inputs": [
+    "bottom",
+    "adjacent"
+  ],
   "steps": [
     {
-      "summary": "Restart in English at the default text size.",
-      "action": {
-        "command": "app.restart",
-        "params": {
-          "id": "dev.kira.app.uitest",
-          "wait_ready": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.search",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Read Search in the settled header and retain its position for measurement.",
+      "summary": "Read the settled Search button measured by the runner.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -44,12 +27,21 @@
       }
     },
     {
-      "summary": "Tap just below the visible Search circle, within the minimum target (864 x 1920 compact emulator, search centered near (674,166), 420 dpi). Verify the destination.",
+      "summary": "Tap just inside the measured bottom edge of Search and verify the destination.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
       "action": {
         "command": "pointer.click",
         "params": {
-          "x": 674,
-          "y": 219
+          "input": "bottom"
         }
       },
       "expect": {
@@ -61,14 +53,10 @@
           "state": "present"
         },
         "timeout_ms": 10000
-      },
-      "display": [
-        864,
-        1920
-      ]
+      }
     },
     {
-      "summary": "Return to the chat header before the horizontal target check.",
+      "summary": "Return to the same chat header before probing the neighboring control.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -83,20 +71,25 @@
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {
-      "summary": "Tap 20 dp right of the Search glyph. Check which of the two adjacent controls receives the tap.",
-      "display": [
-        864,
-        1920
-      ],
+      "summary": "Tap just inside the edge of Search facing More options; verify that Search opens.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
       "action": {
         "command": "pointer.click",
         "params": {
-          "x": 727,
-          "y": 166
+          "input": "adjacent"
         }
       },
       "expect": {
@@ -107,7 +100,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     }
   ]

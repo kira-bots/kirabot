@@ -78,7 +78,7 @@ class KiraStoreOpener(
      */
     suspend fun open(unlockReason: String? = null, io: CoroutineDispatcher? = null): StoreOpenResult {
         val path = factory.path(name)
-        val exists = if (io == null) StoreFiles.exists(path) else withContext(io) { StoreFiles.exists(path) }
+        val exists = if (io == null) existsAfterRecovery(path) else withContext(io) { existsAfterRecovery(path) }
         val key = when (val k = keys.obtain(exists, unlockReason)) {
             StoreKeyResult.Lost -> return StoreOpenResult.KeyLost
             StoreKeyResult.NeedsUserAuth -> return StoreOpenResult.Locked()
@@ -90,6 +90,12 @@ class KiraStoreOpener(
         } finally {
             key.destroy()
         }
+    }
+
+    /** Finishes a rollback a previous process left half done (#98), then reports whether the store file exists. */
+    private fun existsAfterRecovery(path: String): Boolean {
+        SnapshotManager(path).finishInterruptedRestore()
+        return StoreFiles.exists(path)
     }
 
     private fun openWithKey(path: String, exists: Boolean, key: StoreKey): StoreOpenResult {

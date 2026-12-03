@@ -337,6 +337,33 @@ abstract class KiraStoreContract {
         }
     }
 
+    /** #98: a rollback that died after deleting the store is finished from the snapshot on the next start. */
+    @Test fun aRollbackInterruptedAfterDeletingTheStoreIsFinishedOnTheNextStart() = runTest {
+        val v1 = openStore()
+        val chatId = v1.store.chats.create(v1.store.spaces.list().single().id, title = "keep me").id
+        val lineage = v1.store.identity.lineageId
+        v1.store.close()
+
+        // The process dies mid-restore: the restore was recorded and the live store deleted, nothing copied yet.
+        val path = factory.path(name)
+        val snapshots = SnapshotManager(path)
+        val label = snapshots.take("v${KiraStore.SCHEMA_VERSION}-interrupted")
+        snapshots.beginRestore(label)
+        listOf("", "-wal", "-shm", "-journal").forEach { StoreFiles.delete(path + it) }
+
+        val again = openStore()
+        try {
+            assertFalse(again.created, "the user's store is put back, not replaced by a new one")
+            assertEquals("keep me", again.store.chats.get(chatId)?.title)
+            assertEquals(lineage, again.store.identity.lineageId)
+            assertEquals("ok", again.store.integrityCheck())
+            assertFalse(StoreFiles.exists("$path.restore-pending"))
+        } finally {
+            again.store.close()
+            cleanUp()
+        }
+    }
+
     @Test fun missingKeyForAnExistingStoreIsReportedAsLost() = runTest {
         openStore().store.close()
         try {

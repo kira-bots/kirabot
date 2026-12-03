@@ -397,32 +397,20 @@
       }
     },
     {
-      "summary": "Return to the top of the gallery.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
+      "summary": "The RTL switch is in the pinned top row, whatever the list scroll.",
+      "expect": {
+        "element": {
           "selector": {
-            "resource_id": "gallery.rtl"
+            "resource_id": "gallery.rtl",
+            "visible": true
           },
-          "container_selector": {
-            "resource_id": "gallery.root"
-          },
-          "direction": "up",
-          "max_scrolls": 20
-        }
+          "state": "present"
+        },
+        "timeout_ms": 5000
       }
     },
     {
-      "summary": "Scroll one more page up: the top row (Close, RTL, Dark) wraps, and scroll_into_view stops while the RTL switch is still clipped under the status bar (run 46413936084).",
-      "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "scroll_backward",
-          "selector": {
-            "resource_id": "gallery.root"
-          }
-        }
-      },
+      "summary": "Close and Dark are in the same pinned row.",
       "expect": {
         "element": {
           "selector": {
@@ -432,16 +420,6 @@
           "state": "present"
         },
         "timeout_ms": 5000
-      }
-    },
-    {
-      "summary": "Let the list stop scrolling before tapping (a tap on a moving list only stops the fling).",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
       }
     },
     {

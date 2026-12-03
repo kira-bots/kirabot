@@ -173,11 +173,9 @@ def flow(target):
               STOP_PROMPT)
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
     wait("Stop is offered while the real reply streams in.", sel(resource_id="chat.composer.stop"), 20000)
-    # A plain screenshot (no settling) gives the first tokens about a second to arrive. A 700-word story streamed for
-    # ~12 s (live run 46808358370), but on a loaded iOS simulator the steps up to Stop took longer and the reply had
-    # ended (46936143979), so the story is now 2,000 words and Stop lands mid-reply. Settling waits for the stream to end, and a 300-number reply
-    # finished in 1.5 s (46802356451); a wait for a word in the reply missed it as the list scrolled (46808358370).
-    step("Capture the reply as it streams.", {"command": "screenshot.capture", "params": {"wait_stable_ms": 0, "timeout_ms": 10000}})
+    # Stop is tapped straight after it appears: Stop is shown only while the reply streams, and the relay log checks that
+    # the app closed a live stream early. A screenshot here (5.5 s on a loaded iOS host) let gpt-4o-mini finish the
+    # whole story first (live run 47018566406); 700- and 2,000-word asks streamed for about 12 s either way.
     tap("Stop the reply while it streams.", sel(resource_id="chat.composer.stop"))
     wait("The turn ends and the composer is ready again.", sel(resource_id="chat.composer.voice"), 15000)
     shot("Capture the stopped reply with its partial text.")

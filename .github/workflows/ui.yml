@@ -318,7 +318,7 @@ jobs:
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
       - name: Start the loopback streaming fixture
         run: |
-          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          KIRA_FIXTURE_STREAM_TAIL_SECONDS=15 KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
       - name: Sample CPU use while the flows run
         # Evidence only, to compare with the live iOS flow (live-openai.yml).

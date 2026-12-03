@@ -425,7 +425,7 @@
       }
     },
     {
-      "summary": "Stop is offered while the reply is still streaming (checked before the screenshot: an iOS screenshot took 6.4 s of the fixture's 7 s stream in ui 46799230999).",
+      "summary": "Stop is offered while the reply is still streaming (checked before the screenshot; the iOS job streams for 17 s because reading the first chunk alone took 9 s of a 7 s stream on a loaded host, ui 47016068713).",
       "expect": {
         "element": {
           "selector": {
@@ -447,7 +447,17 @@
       }
     },
     {
-      "summary": "Wait for the assistant to finish the response and restore the default composer action.",
+      "summary": "Wait for the assistant to finish the response and restore the default composer action (the iOS job streams for 17 s).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.voice"
+          },
+          "state": "present",
+          "timeout_ms": 30000
+        }
+      },
       "expect": {
         "element": {
           "selector": {

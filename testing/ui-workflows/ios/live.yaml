@@ -1340,16 +1340,6 @@
       }
     },
     {
-      "summary": "Capture the reply as it streams.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 0,
-          "timeout_ms": 10000
-        }
-      }
-    },
-    {
       "summary": "Stop the reply while it streams.",
       "action": {
         "selector": {

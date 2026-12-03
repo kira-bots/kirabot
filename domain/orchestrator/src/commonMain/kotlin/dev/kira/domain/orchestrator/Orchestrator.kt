@@ -170,6 +170,7 @@ class Orchestrator(
                 val opaqueReasoning = mutableListOf<InferencePart.OpaqueReasoning>()
                 val pendingCalls = linkedMapOf<String, MutableToolCall>()
                 var stepFailed: KiraError? = null
+                var stepStop: StopReason? = null
 
                 port.stream(request).failWhenIdle(limits.streamIdleMillis).collect { event ->
                     when (event) {
@@ -209,7 +210,10 @@ class Orchestrator(
                                 audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
                             )
                         }
-                        is InferenceEvent.Completed -> finalStop = event.stopReason
+                        is InferenceEvent.Completed -> {
+                            finalStop = event.stopReason
+                            stepStop = event.stopReason
+                        }
                         is InferenceEvent.Failed -> stepFailed = event.error
                     }
                 }
@@ -221,6 +225,13 @@ class Orchestrator(
                 }
 
                 if (pendingCalls.isEmpty()) {
+                    break
+                }
+
+                // A step the provider cut off (output limit) or blocked (content filter) never finished its tool calls,
+                // so none of them may run, and no further step is started: the reply keeps its text and stop reason (#116).
+                if (stepStop == StopReason.MAX_TOKENS || stepStop == StopReason.CONTENT_FILTER) {
+                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: the model was cut off before it finished a tool request]"))
                     break
                 }
 

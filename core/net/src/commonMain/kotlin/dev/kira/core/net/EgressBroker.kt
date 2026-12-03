@@ -41,6 +41,11 @@ class EgressBroker(
     private val guard: SsrfGuard = SsrfGuard(),
     private val engines: EngineFactory = PlatformEngines,
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    /**
+     * Where the platform HTTP stack resolves names itself (Apple, #122), untrusted URLs are read over this
+     * transport instead, connecting only to the addresses the guard approved for that hop. Test engines use none.
+     */
+    private val pinnedTransport: PinnedTransport? = if (engines === PlatformEngines) platformPinnedTransport() else null,
 ) : AutoCloseable {
     private val allowlistedEngine by lazy { engines.create(guard = null) }
     private val guardedEngine by lazy { engines.create(guard = guard) }
@@ -75,6 +80,17 @@ class EgressBroker(
 
     /** The SSRF-guarded reader for the `url_read` tool, reusing one shared guarded [HttpClient]. */
     fun urlReader(maxRedirects: Int = 5, maxBodyBytes: Long = 2L * 1024 * 1024): UrlReader {
+        if (pinnedTransport != null) {
+            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { origin, result, status, reason ->
+                log.record(
+                    EgressLogEntry(
+                        nowMillis(), EgressPurpose.URL_READ, origin, "GET", result,
+                        status = status, denialReason = reason,
+                    ),
+                )
+            }
+            return UrlReader(client = null, maxRedirects, maxBodyBytes, hops)
+        }
         val client = lock.withLock {
             cachedUrlReaderClient ?: HttpClient(guardedEngine) {
                 configureCommon(streaming = false)

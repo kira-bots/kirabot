@@ -23,13 +23,18 @@ import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
 
 /**
- * NSURLSession resolves names itself, so iOS cannot pin guard-approved addresses. The guard
- * still runs before every hop (EgressBroker's plugin), leaving a DNS-rebinding window that is recorded as
- * a residual risk in T-R1-SEC-03.
+ * NSURLSession resolves names itself, so it cannot be held to guard-approved addresses. Untrusted URLs are
+ * therefore never read through it: [EgressBroker] reads them over [platformPinnedTransport] (#122), and a
+ * guarded engine is refused here so nothing can fall back to an unpinned fetch.
  */
 actual object PlatformEngines : EngineFactory {
-    actual override fun create(guard: SsrfGuard?): HttpClientEngine = Darwin.create()
+    actual override fun create(guard: SsrfGuard?): HttpClientEngine {
+        check(guard == null) { "untrusted URLs are read over the pinned transport on iOS (#122)" }
+        return Darwin.create()
+    }
 }
+
+actual fun platformPinnedTransport(): PinnedTransport? = NetworkPinnedTransport
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun systemHostResolver(): HostResolver = HostResolver { host ->

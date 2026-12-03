@@ -3,6 +3,7 @@
 package dev.kira.ui.chat
 
 import dev.kira.ui.designsystem.files.FileSaver
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,7 +44,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraActionBanner
 import dev.kira.ui.designsystem.components.KiraChip
@@ -115,7 +115,6 @@ import dev.kira.ui.designsystem.resources.space_personal
 import dev.kira.ui.designsystem.resources.untitled_conversation
 import dev.kira.ui.designsystem.resources.what_can_i_help_with
 import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -288,9 +287,9 @@ fun ChatScreen(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 780.dp)
-                .padding(horizontal = KiraSpacing.l),
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
         ) {
             // Honest warning banner when no model is configured (never a green pill)
             if (noModelConfigured) {
@@ -305,32 +304,28 @@ fun ChatScreen(
             }
             // The model chip is always reachable, so the user can see and change what answers (C-08).
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // The chip and the space share the free width. The space keeps its own width (up to a cap) and
-                // the chip shrinks first, so at 200% text on a phone neither is squeezed to nothing.
+                // Scroll long model and Space names independently of the trailing chat controls.
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ModelChip(picker = modelPicker, onClick = modelActions::open, modifier = Modifier.weight(1f, fill = false))
-                    Box(modifier = Modifier.widthIn(max = 160.dp)) {
-                        Text(
-                            text = localizedSpaceName(state.activeSpace),
-                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    ModelChip(picker = modelPicker, onClick = modelActions::open)
+                    Box {
+                        val spaceLabel = localizedSpaceName(state.activeSpace)
+                        Box(
                             modifier = Modifier.testTag("chat.space").then(
-                                if (spaceMenu) {
-                                    Modifier.kiraClickable(shape = RoundedCornerShape(8.dp), onClick = { showSpaces = true })
-                                        .padding(vertical = 10.dp)
-                                } else Modifier,
-                            ),
-                        )
+                                if (spaceMenu) Modifier.kiraClickable(shape = RoundedCornerShape(10.dp), onClick = { showSpaces = true })
+                                else Modifier,
+                            ).heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(spaceLabel, style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium), color = colors.onSurfaceVariant)
+                        }
                         if (spaceMenu) {
                             val newSpaceLabel = stringResource(Res.string.space_new)
                             KiraMenu(
@@ -407,15 +402,15 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterVertically),
+                            .padding(vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            KiraLogoMark(size = 36.dp)
+                            KiraLogoMark(size = 30.dp)
                             Text(
                                 text = stringResource(Res.string.what_can_i_help_with),
                                 style = Kira.typography.display,
@@ -465,10 +460,9 @@ fun ChatScreen(
                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onSurfaceVariant,
                                     )
-                                    // The caption is 18 dp tall; the control keeps a 28 dp target (WCAG 2.5.8 asks 24).
                                     Box(
                                         modifier = Modifier
-                                            .heightIn(min = 28.dp)
+                                            .heightIn(min = 48.dp)
                                             .kiraClickable(shape = RoundedCornerShape(6.dp), onClick = onOpenSearch)
                                             .padding(horizontal = 6.dp),
                                         contentAlignment = Alignment.Center,
@@ -518,6 +512,8 @@ fun ChatScreen(
                         listState.scrollToItem(0)
                     }
                 }
+                val latestPrompt = state.messages.lastOrNull { it.isUser }?.id
+                val latestReply = state.messages.lastOrNull { !it.isUser }?.id
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -526,47 +522,49 @@ fun ChatScreen(
                         .testTag("chat.messages"),
                     reverseLayout = true,
                     contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(state.messages.asReversed(), key = { it.id }) { msg ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            KiraMessageBubble(
-                                roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
-                                text = msg.text,
-                                isUser = msg.isUser,
-                                stateLabel = msg.stateLabel?.let { stateText(it) },
-                                citations = msg.citations,
-                                attachments = msg.attachments,
-                                modifier = Modifier.testTag("chat.msg.${msg.id}"),
-                                streaming = msg.stateLabel == "streaming",
-                            )
-                            msg.voiceDurationMillis?.let { duration ->
-                                VoiceMessageChip(
-                                    messageId = msg.id,
-                                    durationMillis = duration,
-                                    playing = state.voice.playingMessageId == msg.id,
-                                    actions = voiceActions,
-                                    modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
+                        MessageActionHost(
+                            message = msg,
+                            latest = msg.id == latestPrompt || msg.id == latestReply,
+                            enabled = !state.streaming,
+                            onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                            onSelectVersion = onSelectVersion,
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                KiraMessageBubble(
+                                    roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
+                                    text = msg.text,
+                                    isUser = msg.isUser,
+                                    stateLabel = msg.stateLabel?.let { stateText(it) },
+                                    citations = msg.citations,
+                                    attachments = msg.attachments,
+                                    modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                                    streaming = msg.stateLabel == "streaming",
                                 )
+                                msg.voiceDurationMillis?.let { duration ->
+                                    VoiceMessageChip(
+                                        messageId = msg.id,
+                                        durationMillis = duration,
+                                        playing = state.voice.playingMessageId == msg.id,
+                                        actions = voiceActions,
+                                        modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
+                                    )
+                                }
+                                if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
+                                    Text(
+                                        text = if (msg.routeLabel != null) {
+                                            stringResource(Res.string.chat_answered_by, msg.routeLabel)
+                                        } else {
+                                            stringResource(Res.string.chat_answered_by_removed)
+                                        },
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
+                                    )
+                                }
                             }
-                            if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
-                                Text(
-                                    text = if (msg.routeLabel != null) {
-                                        stringResource(Res.string.chat_answered_by, msg.routeLabel)
-                                    } else {
-                                        stringResource(Res.string.chat_answered_by_removed)
-                                    },
-                                    style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
-                                )
-                            }
-                            MessageActions(
-                                message = msg,
-                                enabled = !state.streaming,
-                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
-                                onSelectVersion = onSelectVersion,
-                            )
                         }
                     }
                 }

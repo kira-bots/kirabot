@@ -1,5 +1,12 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.mcp
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -159,7 +166,7 @@ fun AddMcpServerSheet(
         modifier = Modifier.testTag("mcp.add.sheet"),
     ) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -289,12 +296,12 @@ fun AddMcpServerSheet(
                     modifier = Modifier.testTag("mcp.add.problem").semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 KiraButton(
                     text = strings.cancel,
                     onClick = { if (state.busy) onCancelConnect() else close() },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.weight(1f).testTag("mcp.add.cancel"),
+                    modifier = Modifier.testTag("mcp.add.cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.mcp_add_start),
@@ -308,7 +315,7 @@ fun AddMcpServerSheet(
                     },
                     enabled = !state.busy && if (isLocal) command.isNotBlank() && folder.isNotBlank() else address.isNotBlank(),
                     busy = state.busy,
-                    modifier = Modifier.weight(1f).testTag("mcp.add.start"),
+                    modifier = Modifier.testTag("mcp.add.start"),
                 )
             }
         }

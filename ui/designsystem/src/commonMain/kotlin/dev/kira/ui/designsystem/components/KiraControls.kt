@@ -130,7 +130,7 @@ fun KiraButton(
         enabled = enabled && !busy,
         shape = RoundedCornerShape(KiraRadius.m),
         colors = buttonColors,
-        contentPadding = if (icon == null) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -169,7 +169,7 @@ fun KiraPrimaryPillButton(
             disabledContainerColor = colors.surfaceElevated,
             disabledContentColor = colors.onSurfaceVariant,
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -186,8 +186,6 @@ fun KiraPrimaryPillButton(
                 text = text,
                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                 color = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

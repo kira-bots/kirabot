@@ -1,5 +1,44 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import dev.kira.ui.designsystem.components.KiraIconButton
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
+import dev.kira.ui.designsystem.resources.chat_copy_message
+import dev.kira.ui.designsystem.resources.chat_message_commands
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,58 +73,140 @@ import dev.kira.ui.designsystem.resources.chat_version_count
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
+/** Older turns expose the same commands by long press and through accessibility actions. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun MessageActions(
+internal fun MessageActionHost(
     message: ChatMessageUi,
+    latest: Boolean,
     enabled: Boolean,
     onAction: () -> Unit,
     onSelectVersion: (String) -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    if (!message.canModify && message.versions.isEmpty()) return
+    var open by remember(message.id) { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val copy = stringResource(Res.string.chat_copy_message)
+    val action = when {
+        message.isUser -> stringResource(Res.string.chat_edit_message)
+        message.stateLabel == "failed" || message.stateLabel == "interrupted" -> LocalKiraStrings.current.retry
+        else -> stringResource(Res.string.chat_regenerate)
+    }
+    val kind = if (message.isUser) "prompt" else "reply"
+    val actionTag = if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
+    val actionIcon = if (message.isUser) EditGlyph else RegenerateGlyph
+    val copyText = { clipboard.setText(AnnotatedString(message.text)) }
     val index = message.versions.indexOf(message.id)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, if (message.isUser) Alignment.End else Alignment.Start),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (message.canModify) {
-            KiraButton(
-                text = stringResource(if (message.isUser) Res.string.chat_edit_message else Res.string.chat_regenerate),
-                onClick = onAction,
-                style = KiraButtonStyle.Secondary,
-                enabled = enabled,
-                modifier = Modifier.testTag(if (message.isUser) "chat.message.edit" else "chat.message.regenerate"),
-            )
+    val hasVersions = index >= 0 && message.versions.size > 1
+    val previous = message.versions.getOrNull(index - 1)
+    val next = if (hasVersions) message.versions.getOrNull(index + 1) else null
+    val previousLabel = stringResource(Res.string.chat_previous_version)
+    val nextLabel = stringResource(Res.string.chat_next_version)
+    val items = buildList {
+        if (message.text.isNotBlank()) add(KiraMenuItem(copy, onClick = copyText))
+        if (enabled && message.canModify) add(KiraMenuItem(action, onClick = onAction))
+        if (enabled && previous != null) add(KiraMenuItem(previousLabel) { onSelectVersion(previous) })
+        if (enabled && next != null) add(KiraMenuItem(nextLabel) { onSelectVersion(next) })
+    }
+    val haptics = LocalHapticFeedback.current
+    val menuLabel = stringResource(Res.string.chat_message_commands)
+    Column(horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start) {
+        Box(
+            modifier = Modifier.fillMaxWidth().then(
+                if (items.isEmpty()) Modifier else Modifier
+                    .pointerInput(message.id) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // Leaving touch slop, starting a scroll or lifting early cancels the menu gesture.
+                            val held = awaitLongPressOrCancellation(down.id)
+                            if (held != null) {
+                                held.consume()
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                open = true
+                            }
+                        }
+                    }
+                    .semantics {
+                        onLongClick(label = menuLabel) { open = true; true }
+                        customActions = items.map { item -> CustomAccessibilityAction(item.title) { item.onClick(); true } }
+                    },
+            ),
+        ) {
+            content()
+            if (open) KiraMenu(expanded = true, onDismiss = { open = false }, items = items)
         }
-        if (index >= 0) {
-            val previous = message.versions.getOrNull(index - 1)
-            val next = message.versions.getOrNull(index + 1)
-            val kind = if (message.isUser) "prompt" else "reply"
-            KiraCircleIconButton(
-                icon = KiraIconKind.BACK,
-                contentDescriptionText = stringResource(Res.string.chat_previous_version),
-                onClick = { previous?.let(onSelectVersion) },
-                enabled = enabled && previous != null,
-                sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.$kind.previous"),
-            )
-            Text(
-                text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
-                style = Kira.typography.caption,
-                color = Kira.colors.onSurfaceVariant,
-                modifier = Modifier.testTag("chat.message.$kind.version"),
-            )
-            KiraCircleIconButton(
-                icon = KiraIconKind.CHEVRON_RIGHT,
-                contentDescriptionText = stringResource(Res.string.chat_next_version),
-                onClick = { next?.let(onSelectVersion) },
-                enabled = enabled && next != null,
-                sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.$kind.next"),
-            )
+        if (latest && items.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(0.dp, if (message.isUser) Alignment.End else Alignment.Start),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (message.text.isNotBlank() && message.stateLabel != "streaming") {
+                    ActionIcon(copy, CopyGlyph, "chat.message.$kind.copy", copyText)
+                }
+                if (enabled && message.canModify) ActionIcon(action, actionIcon, actionTag, onAction)
+                if (hasVersions) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.BACK,
+                            contentDescriptionText = previousLabel,
+                            onClick = { previous?.let(onSelectVersion) },
+                            enabled = enabled && previous != null,
+                            sizeDp = 48,
+                            modifier = Modifier.testTag("chat.message.$kind.previous"),
+                        )
+                        Text(
+                            text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("chat.message.$kind.version"),
+                        )
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.CHEVRON_RIGHT,
+                            contentDescriptionText = nextLabel,
+                            onClick = { next?.let(onSelectVersion) },
+                            enabled = enabled && next != null,
+                            sizeDp = 48,
+                            modifier = Modifier.testTag("chat.message.$kind.next"),
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionIcon(label: String, glyph: ImageVector, tag: String, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+    ) {
+        KiraIconButton(
+            contentDescription = label,
+            onClick = onClick,
+            modifier = Modifier.size(48.dp).testTag(tag),
+        ) {
+            Icon(glyph, contentDescription = null, tint = Kira.colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+        }
+    }
+}
+
+private fun outlineGlyph(name: String, path: String): ImageVector =
+    ImageVector.Builder(name, 20.dp, 20.dp, 20f, 20f).apply {
+        addPath(
+            pathData = PathParser().parsePathString(path).toNodes(),
+            stroke = SolidColor(Color.Black), strokeLineWidth = 1.6f,
+            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+        )
+    }.build()
+
+private val CopyGlyph = outlineGlyph("Copy", "M7 6 H15 Q17 6 17 8 V16 Q17 18 15 18 H7 Q5 18 5 16 V8 Q5 6 7 6 Z M3 13 V4 Q3 2 5 2 H13")
+private val EditGlyph = outlineGlyph("Edit", "M3 17 L4 12.5 L13.8 2.7 Q14.5 2 15.3 2.8 L17.2 4.7 Q18 5.5 17.3 6.2 L7.5 16 Z M12.4 4.2 L15.8 7.6")
+private val RegenerateGlyph = outlineGlyph("Regenerate", "M16.5 7.5 A7 7 0 1 0 16.7 12 M16.5 3.3 V7.6 H12.2")
 
 @Composable
 internal fun EditMessageSheet(
@@ -97,7 +218,7 @@ internal fun EditMessageSheet(
     val title = stringResource(Res.string.chat_edit_message)
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.message.edit_sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = Kira.typography.title, color = Kira.colors.onSurface)
@@ -112,7 +233,7 @@ internal fun EditMessageSheet(
                 placeholder = title,
                 inputModifier = Modifier.testTag("chat.message.edit_input"),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = LocalKiraStrings.current.cancel,
                     onClick = close,

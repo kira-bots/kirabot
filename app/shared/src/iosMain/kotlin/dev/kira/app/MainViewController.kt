@@ -77,6 +77,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             }
         }
         KiraApp(
+            guideFirstLaunch = true,
             showGallery = showGallery,
             seedPopulated = seedPopulated,
             onDarkThemeChanged = { dark ->

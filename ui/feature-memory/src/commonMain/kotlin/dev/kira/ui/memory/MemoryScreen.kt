@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.memory
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
@@ -42,6 +47,18 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.memory_type_preference
+import dev.kira.ui.designsystem.resources.memory_type_fact
+import dev.kira.ui.designsystem.resources.memory_type_person
+import dev.kira.ui.designsystem.resources.memory_type_project
+import dev.kira.ui.designsystem.resources.memory_type_decision
+import dev.kira.ui.designsystem.resources.memory_type_commitment
+import dev.kira.ui.designsystem.resources.memory_type_date
+import dev.kira.ui.designsystem.resources.memory_type_instruction
+import dev.kira.ui.designsystem.resources.memory_type_context
+import dev.kira.ui.designsystem.resources.memory_type_other
+import dev.kira.ui.designsystem.resources.memory_scope_space
+import dev.kira.ui.designsystem.resources.memory_scope_personal
 import dev.kira.ui.designsystem.resources.commitments
 import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_saving
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
@@ -118,8 +135,8 @@ fun MemoryScreen(
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
                 .testTag("memory.list"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -199,12 +216,12 @@ fun MemoryScreen(
                         modifier = Modifier.testTag("memory.pending.${mem.id}"),
                         borderColor = Kira.colors.warning.copy(alpha = 0.35f),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KiraStatusPill(mem.type, tone = KiraPillTone.WARNING, showDot = true)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.WARNING, showDot = true)
                             if (mem.sensitive) KiraStatusPill(stringResource(Res.string.sensitive), tone = KiraPillTone.DANGER)
                         }
-                        Text(mem.displayText, style = Kira.typography.body, color = Kira.colors.onSurface)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(mem.displayText, style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = Kira.colors.onSurface)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             // Each button names its memory, so a screen reader doesn't hear several identical buttons.
                             val confirmLabel = stringResource(Res.string.memory_confirm_named, mem.displayText)
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
@@ -253,14 +270,14 @@ fun MemoryScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                KiraStatusPill(mem.type, tone = KiraPillTone.ACCENT)
-                                KiraStatusPill(mem.scope, tone = KiraPillTone.NEUTRAL)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.ACCENT)
+                                KiraStatusPill(stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal), tone = KiraPillTone.NEUTRAL)
                             }
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
@@ -274,7 +291,7 @@ fun MemoryScreen(
                         }
                         Text(
                             text = mem.displayText,
-                            style = Kira.typography.body,
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                             color = Kira.colors.onSurface,
                         )
                         if (idx < filteredMemories.lastIndex) {
@@ -303,3 +320,19 @@ fun MemoryScreen(
         )
     }
 }
+
+@Composable
+private fun memoryTypeLabel(type: String): String = stringResource(
+    when (type) {
+        "preference" -> Res.string.memory_type_preference
+        "fact" -> Res.string.memory_type_fact
+        "person" -> Res.string.memory_type_person
+        "project" -> Res.string.memory_type_project
+        "decision" -> Res.string.memory_type_decision
+        "commitment" -> Res.string.memory_type_commitment
+        "date" -> Res.string.memory_type_date
+        "instruction" -> Res.string.memory_type_instruction
+        "context" -> Res.string.memory_type_context
+        else -> Res.string.memory_type_other
+    },
+)

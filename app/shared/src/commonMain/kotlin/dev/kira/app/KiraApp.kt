@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -50,7 +51,7 @@ import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
-import dev.kira.ui.designsystem.components.KiraFloatingNavBar
+import dev.kira.ui.designsystem.components.KiraMobileScaffold
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraLogoMark
@@ -90,7 +91,6 @@ import dev.kira.ui.designsystem.resources.more_options
 import dev.kira.ui.designsystem.resources.needs_setup
 import dev.kira.ui.designsystem.resources.no_conversations_yet
 import dev.kira.ui.designsystem.resources.recent_conversations
-import dev.kira.ui.designsystem.resources.reminder_follow_up
 import dev.kira.ui.designsystem.resources.tab_memory
 import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.toggle_context_panel
@@ -118,9 +118,7 @@ import org.jetbrains.compose.resources.stringResource
  * Root adaptive Kira R1 application shell backed by [KiraAppController] and the live encrypted
  * [KiraStore] (T-R1-UI-03..12).
  *
- * - Mobile (< 720dp): Ultra-clean 2-icon top bar (Search + NativeCmpKit overflow menu) and the
- *   signature floating charcoal pill navigation bar with vibrant cobalt active pill (Chats, Memory,
- *   Agents, Inbox).
+ * - Compact windows use NativeCmpKit top and tab bars. The keyboard takes the bottom tab bar’s space.
  * - Desktop (>= 720dp): Full multi-pane workspace — left sidebar (New Chat, Search, Destinations,
  *   live Recent Conversations) + spacious center canvas + collapsible right Context Inspector
  *   (>= 920dp).
@@ -132,6 +130,7 @@ fun KiraApp(
     deepLinks: StateFlow<String?>? = null,
     showGallery: Boolean = false,
     seedPopulated: Boolean = false,
+    guideFirstLaunch: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
     requestMicrophone: suspend () -> Boolean = { true },
     /**
@@ -173,8 +172,17 @@ fun KiraApp(
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var route by remember { mutableStateOf<KiraRoute>(KiraRoute.Chat()) }
     var agentsSubTab by remember { mutableStateOf(0) } // 0 = Workspaces, 1 = Tools
-    var showOverflowMenu by remember { mutableStateOf(false) }
     var showInspector by remember { mutableStateOf(true) }
+    var openModelSetupFromGuide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ui.offerOnboarding, guideFirstLaunch, seedPopulated) {
+        if (guideFirstLaunch && ui.offerOnboarding && !seedPopulated && deepLinks?.value == null && route is KiraRoute.Chat) {
+            route = KiraRoute.Onboarding
+        }
+    }
+    LaunchedEffect(route) {
+        if (route != KiraRoute.Settings) openModelSetupFromGuide = false
+    }
 
     LaunchedEffect(controller, seedPopulated) {
         controller?.start(seedPopulated = seedPopulated)
@@ -267,19 +275,32 @@ fun KiraApp(
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = { route = KiraRoute.Chat() })
                 route is KiraRoute.Onboarding -> OnboardingScreen(
                     onSelectLanguage = { controller?.setLanguage(it) },
-                    onComplete = { route = KiraRoute.Chat() },
+                    initialStep = ui.onboardingStep,
+                    onStepChanged = { controller?.setOnboardingStep(it) },
+                    onSkip = {
+                        controller?.skipOnboarding()
+                        route = KiraRoute.Chat()
+                    },
+                    onComplete = {
+                        controller?.finishOnboarding()
+                        route = KiraRoute.Chat()
+                    },
+                    onSetUpModel = {
+                        controller?.finishOnboarding()
+                        openModelSetupFromGuide = true
+                        route = KiraRoute.Settings
+                    },
                 )
                 else -> {
-                    val followUpTitle = stringResource(Res.string.reminder_follow_up)
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Kira.colors.surface)
-                            .safeDrawingPadding()
                             .testTag("kira.root"),
                     ) {
-                        val expanded = maxWidth >= 720.dp
-                        val canShowInspector = maxWidth >= 900.dp
+                        val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+                        val expanded = maxWidth >= (720 + 144 * (fontScale - 1)).dp
+                        val canShowInspector = maxWidth >= (900 + 300 * (fontScale - 1)).dp
                         val isSecondaryFullScreen = route is KiraRoute.Voice || route is KiraRoute.Search || route is KiraRoute.Settings
                         val density = LocalDensity.current
                         val ime = WindowInsets.ime
@@ -376,6 +397,7 @@ fun KiraApp(
                                                     state = ui.machines,
                                                     onAddMachine = { controller?.openMachinePairing() },
                                                     onRefreshMachine = { controller?.refreshMachine(it) },
+                                                    readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                     onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                     onRemoveMachine = { controller?.removeMachine(it) },
                                                     modifier = Modifier.weight(1f),
@@ -404,7 +426,7 @@ fun KiraApp(
                                     )
                                     is KiraRoute.Inbox -> InboxScreen(
                                         state = ui.inbox,
-                                        onNewReminder = { controller?.createQuickReminder(followUpTitle) },
+                                        onNewReminder = { title, localIso, zoneId -> controller?.createReminder(title, localIso, zoneId) ?: false },
                                         onSnoozeReminder = { controller?.snoozeReminder(it) },
                                         onDoneReminder = { controller?.markReminderDone(it) },
                                         onDismissInbox = { controller?.dismissInboxItem(it) },
@@ -434,6 +456,11 @@ fun KiraApp(
                                             onRestoreBackupFromFile = openBackupFile?.takeIf { controller != null }?.let { open ->
                                                 { passphrase -> controller?.restoreBackupFromFile(passphrase, open) }
                                             },
+                                            openModelSetup = openModelSetupFromGuide,
+                                            onOpenOnboarding = {
+                                                controller?.resumeOnboarding()
+                                                route = KiraRoute.Onboarding
+                                            },
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                         )
                                     }
@@ -444,7 +471,7 @@ fun KiraApp(
 
                         if (expanded) {
                             // True Multi-Pane Desktop Workspace: Left Sidebar | Active Canvas | Collapsible Context Inspector
-                            Row(modifier = Modifier.fillMaxSize()) {
+                            Row(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                                 Column(
                                     modifier = Modifier
                                         .width(252.dp)
@@ -659,8 +686,8 @@ fun KiraApp(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(44.dp)
-                                            .padding(horizontal = 16.dp),
+                                            .heightIn(min = 44.dp)
+                                            .padding(horizontal = 12.dp, vertical = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -721,175 +748,104 @@ fun KiraApp(
                                 }
                             }
                         } else {
-                            // Mobile Shell: Simplified 2-Icon Top Bar + Content + Flagship Floating Cobalt Pill Nav Bar
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                if (route !is KiraRoute.Voice) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .padding(horizontal = 14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            if (isSecondaryFullScreen) {
-                                                KiraCircleIconButton(
-                                                    icon = KiraIconKind.BACK,
-                                                    contentDescriptionText = stringResource(Res.string.back),
-                                                    onClick = { route = KiraRoute.Chat() },
-                                                    sizeDp = 34,
-                                                    modifier = Modifier.testTag("shell.back"),
-                                                )
-                                                Text(
-                                                    text = when (route) {
-                                                        is KiraRoute.Search -> strings.tabSearch
-                                                        is KiraRoute.Settings -> strings.settingsTitle
-                                                        else -> strings.appName
-                                                    },
-                                                    style = Kira.typography.title,
-                                                    color = Kira.colors.onSurface,
-                                                )
-                                            } else {
-                                                KiraLogoMark(size = 24.dp)
-                                                Text(
-                                                    text = strings.appName,
-                                                    style = Kira.typography.title,
-                                                    color = Kira.colors.onSurface,
-                                                    modifier = Modifier.testTag("kira.placeholder"),
-                                                )
-                                            }
-                                        }
-
-                                        // Clean 2-icon header: Search + NativeCmpKit Overflow Menu (⋯)
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            if (route !is KiraRoute.Search) {
-                                                KiraCircleIconButton(
-                                                    icon = KiraIconKind.SEARCH,
-                                                    contentDescriptionText = strings.tabSearch,
-                                                    onClick = { route = KiraRoute.Search() },
-                                                    sizeDp = 36,
-                                                    modifier = Modifier.testTag("nav.search"),
-                                                )
-                                            }
-                                            Box {
-                                                KiraCircleIconButton(
-                                                    icon = KiraIconKind.MORE,
-                                                    contentDescriptionText = stringResource(Res.string.more_options),
-                                                    onClick = { showOverflowMenu = true },
-                                                    active = showOverflowMenu,
-                                                    sizeDp = 36,
-                                                    modifier = Modifier.testTag("shell.more"),
-                                                )
-                                                val menuItems = buildList {
-                                                    add(
-                                                        KiraMenuItem(
-                                                            title = strings.newChat,
-                                                            testTag = "menu.new-chat",
-                                                            onClick = {
-                                                                controller?.createNewChat()
-                                                                route = KiraRoute.Chat()
-                                                            },
-                                                        ),
-                                                    )
-                                                    add(
-                                                        KiraMenuItem(
-                                                            title = if (ui.darkTheme) {
-                                                                stringResource(Res.string.light_mode)
-                                                            } else {
-                                                                stringResource(Res.string.dark_mode)
-                                                            },
-                                                            testTag = "shell.theme",
-                                                            onClick = { controller?.setDarkTheme(!ui.darkTheme) },
-                                                        ),
-                                                    )
-                                                    if (route !is KiraRoute.Settings) {
-                                                        add(
-                                                            KiraMenuItem(
-                                                                title = strings.settingsTitle,
-                                                                testTag = "nav.settings",
-                                                                onClick = { route = KiraRoute.Settings },
-                                                            ),
-                                                        )
-                                                    }
-                                                    if (showGallery) {
-                                                        add(
-                                                            KiraMenuItem(
-                                                                title = stringResource(Res.string.load_sample_workspace),
-                                                                testTag = "debug.seed-populated",
-                                                                onClick = {
-                                                                    controller?.seedPopulatedWorkspace()
-                                                                    route = KiraRoute.Chat()
-                                                                },
-                                                            ),
-                                                        )
-                                                        add(
-                                                            KiraMenuItem(
-                                                                title = strings.galleryLabel,
-                                                                testTag = "kira.open-gallery",
-                                                                onClick = { route = KiraRoute.Gallery },
-                                                            ),
-                                                        )
-                                                    }
-                                                }
-                                                KiraMenu(
-                                                    expanded = showOverflowMenu,
-                                                    onDismiss = { showOverflowMenu = false },
-                                                    items = menuItems,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    KiraDivider()
-                                }
-
-                                bodyContent(Modifier.weight(1f).fillMaxWidth())
-
-                                // Flagship Floating Cobalt-Pill Navigation Bar (matches reference design)
-                                if (!isSecondaryFullScreen && !keyboardVisible) {
-                                    KiraFloatingNavBar(
-                                        destinations = listOf(
-                                            KiraNavDestination(
-                                                testTag = "nav.chat",
-                                                label = strings.tabChat,
-                                                icon = KiraIconKind.CHAT,
-                                                selected = route is KiraRoute.Chat,
-                                                onClick = { route = KiraRoute.Chat() },
-                                            ),
-                                            KiraNavDestination(
-                                                testTag = "nav.memory",
-                                                label = strings.tabMemory,
-                                                icon = KiraIconKind.MEMORY,
-                                                selected = route is KiraRoute.Memory,
-                                                badgeDot = memoryNeedsAttention,
-                                                onClick = { route = KiraRoute.Memory },
-                                            ),
-                                            KiraNavDestination(
-                                                testTag = "nav.machines",
-                                                label = strings.tabMachines,
-                                                icon = KiraIconKind.MACHINES,
-                                                selected = route is KiraRoute.Machines || route is KiraRoute.Mcp,
-                                                onClick = { route = KiraRoute.Machines() },
-                                            ),
-                                            KiraNavDestination(
-                                                testTag = "nav.inbox",
-                                                label = strings.tabInbox,
-                                                icon = KiraIconKind.INBOX,
-                                                selected = route is KiraRoute.Inbox,
-                                                badgeDot = ui.inbox.reminders.isNotEmpty() || ui.inbox.inboxItems.isNotEmpty(),
-                                                onClick = { route = KiraRoute.Inbox() },
-                                            ),
+                            val menuItems = buildList {
+                                add(
+                                    KiraMenuItem(
+                                        title = strings.newChat,
+                                        testTag = "menu.new-chat",
+                                        onClick = {
+                                            controller?.createNewChat()
+                                            route = KiraRoute.Chat()
+                                        },
+                                    ),
+                                )
+                                add(
+                                    KiraMenuItem(
+                                        title = if (ui.darkTheme) {
+                                            stringResource(Res.string.light_mode)
+                                        } else {
+                                            stringResource(Res.string.dark_mode)
+                                        },
+                                        testTag = "shell.theme",
+                                        onClick = { controller?.setDarkTheme(!ui.darkTheme) },
+                                    ),
+                                )
+                                if (route !is KiraRoute.Settings) {
+                                    add(
+                                        KiraMenuItem(
+                                            title = strings.settingsTitle,
+                                            testTag = "nav.settings",
+                                            onClick = { route = KiraRoute.Settings },
                                         ),
-                                        modifier = Modifier.testTag("nav.floating-bar"),
+                                    )
+                                }
+                                if (showGallery) {
+                                    add(
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.load_sample_workspace),
+                                            testTag = "debug.seed-populated",
+                                            onClick = {
+                                                controller?.seedPopulatedWorkspace()
+                                                route = KiraRoute.Chat()
+                                            },
+                                        ),
+                                    )
+                                    add(
+                                        KiraMenuItem(
+                                            title = strings.galleryLabel,
+                                            testTag = "kira.open-gallery",
+                                            onClick = { route = KiraRoute.Gallery },
+                                        ),
                                     )
                                 }
                             }
+                            KiraMobileScaffold(
+                                title = when (route) {
+                                    is KiraRoute.Search -> strings.tabSearch
+                                    KiraRoute.Settings -> strings.settingsTitle
+                                    else -> strings.appName
+                                },
+                                backLabel = stringResource(Res.string.back),
+                                searchLabel = strings.tabSearch,
+                                moreLabel = stringResource(Res.string.more_options),
+                                showTopBar = route != KiraRoute.Voice && !(keyboardVisible && route is KiraRoute.Chat),
+                                onBack = if (isSecondaryFullScreen) ({ route = KiraRoute.Chat() }) else null,
+                                onSearch = if (route is KiraRoute.Search) null else ({ route = KiraRoute.Search() }),
+                                menu = menuItems,
+                                destinations = if (isSecondaryFullScreen || keyboardVisible) emptyList() else listOf(
+                                    KiraNavDestination(
+                                        testTag = "nav.chat",
+                                        label = strings.tabChat,
+                                        icon = KiraIconKind.CHAT,
+                                        selected = route is KiraRoute.Chat,
+                                        onClick = { route = KiraRoute.Chat() },
+                                    ),
+                                    KiraNavDestination(
+                                        testTag = "nav.memory",
+                                        label = strings.tabMemory,
+                                        icon = KiraIconKind.MEMORY,
+                                        selected = route is KiraRoute.Memory,
+                                        badgeDot = memoryNeedsAttention,
+                                        onClick = { route = KiraRoute.Memory },
+                                    ),
+                                    KiraNavDestination(
+                                        testTag = "nav.machines",
+                                        label = strings.tabMachines,
+                                        icon = KiraIconKind.MACHINES,
+                                        selected = route is KiraRoute.Machines || route is KiraRoute.Mcp,
+                                        onClick = { route = KiraRoute.Machines() },
+                                    ),
+                                    KiraNavDestination(
+                                        testTag = "nav.inbox",
+                                        label = strings.tabInbox,
+                                        icon = KiraIconKind.INBOX,
+                                        selected = route is KiraRoute.Inbox,
+                                        badgeDot = ui.inbox.reminders.isNotEmpty() || ui.inbox.inboxItems.isNotEmpty(),
+                                        onClick = { route = KiraRoute.Inbox() },
+                                    ),
+                                ),
+                                content = bodyContent,
+                            )
                         }
                     }
                 }

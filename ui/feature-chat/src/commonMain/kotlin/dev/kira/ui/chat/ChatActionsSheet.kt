@@ -1,11 +1,14 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,7 +29,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -166,7 +168,7 @@ fun ChatActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
@@ -193,7 +195,7 @@ fun ChatActionsSheet(
                 singleLine = true,
                 inputModifier = Modifier.testTag("chat.actions.title"),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_rename),
                     onClick = { actions.rename(title) },
@@ -207,7 +209,7 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.pin"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_export_md),
                     onClick = { actions.export(markdown = true) },
@@ -222,7 +224,7 @@ fun ChatActionsSheet(
                 )
             }
             if (fileSaver != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     KiraButton(
                         text = stringResource(Res.string.chat_actions_save_md),
                         onClick = { actions.export(markdown = true, toFile = true) },
@@ -258,7 +260,7 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_archive),
                     onClick = { actions.archive(); close() },
@@ -372,19 +374,8 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun ChatLine(chat: ChatListItemUi, index: Int, buttons: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().testTag("chat.line.$index"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = localizedChatTitle(chat.title),
-            style = Kira.typography.body,
-            color = Kira.colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        buttons()
+    Column(modifier = Modifier.fillMaxWidth().testTag("chat.line.$index")) {
+        Text(text = localizedChatTitle(chat.title), style = Kira.typography.body, color = Kira.colors.onSurface)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { buttons() }
     }
 }

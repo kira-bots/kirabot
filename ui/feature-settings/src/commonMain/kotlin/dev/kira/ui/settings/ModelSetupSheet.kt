@@ -90,8 +90,8 @@ fun ModelSetupSheet(
 
     KiraSheet(onDismiss = { if (!saving) onDismiss() }) { close ->
         Column(
-            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KiraSectionHeader(
                 title = stringResource(Res.string.connect_a_model_provider),
@@ -190,7 +190,7 @@ fun ModelSetupSheet(
                 text = stringResource(Res.string.save_provider),
                 enabled = canSave,
                 busy = saving,
-                modifier = Modifier.fillMaxWidth().testTag("model.save"),
+                modifier = Modifier.testTag("model.save"),
                 onClick = {
                     saving = true
                     failed = false

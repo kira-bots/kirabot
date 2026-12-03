@@ -1,12 +1,13 @@
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -26,7 +27,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
@@ -92,9 +92,7 @@ internal fun PendingAttachmentsRow(
                         text = file.name,
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                         color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 180.dp),
+                        // The tray scrolls horizontally, so even a long filename can be read in full.
                     )
                     KiraCircleIconButton(
                         icon = KiraIconKind.CLOSE,
@@ -141,7 +139,7 @@ internal fun NewSpaceSheet(
     val taken = existingNames.any { it.equals(trimmed, ignoreCase = true) }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("space.new.sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(

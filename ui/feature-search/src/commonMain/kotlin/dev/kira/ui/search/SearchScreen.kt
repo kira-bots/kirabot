@@ -71,8 +71,8 @@ fun SearchScreen(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

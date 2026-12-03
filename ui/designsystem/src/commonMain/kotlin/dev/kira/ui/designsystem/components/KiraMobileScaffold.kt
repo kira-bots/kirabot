@@ -1,0 +1,186 @@
+@file:OptIn(ExperimentalKiraUiApi::class, ExperimentalMaterial3Api::class)
+
+package dev.kira.ui.designsystem.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.theme.Kira
+import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
+import io.github.apdelrahman1911.kira.ui.dropdown.AdaptiveDropDownItem
+import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveNavigationBar
+import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveScaffold
+import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveTopBar
+import io.github.apdelrahman1911.kira.ui.navigation.UIKitNavigationBarConfiguration
+import io.github.apdelrahman1911.kira.ui.navigation.UIKitTabBarConfiguration
+import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
+import io.github.apdelrahman1911.kira.ui.navigation.UIKitUITabBarItem
+import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
+
+/** AdaptiveScaffold owns system and native-bar insets. Consume its measured padding exactly once. */
+@Composable
+fun KiraMobileScaffold(
+    title: String,
+    backLabel: String,
+    searchLabel: String,
+    moreLabel: String,
+    showTopBar: Boolean,
+    onBack: (() -> Unit)?,
+    onSearch: (() -> Unit)?,
+    menu: List<KiraMenuItem>,
+    destinations: List<KiraNavDestination>,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val colors = Kira.colors
+    val barState = key(title, showTopBar) { rememberTopAppBarState() }
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
+    var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
+    val collapse = showTopBar && onBack == null
+    AdaptiveScaffold(
+        modifier = Modifier.fillMaxSize().then(
+            if (collapse) Modifier.nestedScroll(scrollBehavior.nestedScrollConnection) else Modifier,
+        ),
+        containerColor = colors.surface,
+        contentColor = colors.onSurface,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            if (showTopBar) {
+                AdaptiveTopBar(
+                    title = {
+                        Text(title, style = Kira.typography.title, modifier = Modifier.testTag("kira.placeholder"))
+                    },
+                    navigationIcon = {
+                        if (onBack != null) {
+                            KiraCircleIconButton(KiraIconKind.BACK, backLabel, onBack, modifier = Modifier.testTag("shell.back"))
+                        }
+                    },
+                    actions = {
+                        if (onSearch != null) {
+                            KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, modifier = Modifier.testTag("nav.search"))
+                        }
+                        Box {
+                            KiraCircleIconButton(
+                                KiraIconKind.MORE, moreLabel, { menuOpen = true },
+                                modifier = Modifier.testTag("shell.more"),
+                            )
+                            KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
+                        }
+                    },
+                    expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
+                    scrollBehavior = scrollBehavior.takeIf { collapse },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = colors.surface,
+                        scrolledContainerColor = colors.surface,
+                        titleContentColor = colors.onSurface,
+                    ),
+                    iosTitle = title,
+                    iosLeadingItems = if (onBack == null) emptyList() else listOf(
+                        UIKitUIBarButtonItem(image = UIKitImage.SystemName("chevron.backward"), accessibilityLabel = backLabel, onClick = onBack),
+                    ),
+                    iosTrailingItems = buildList {
+                        add(
+                            UIKitUIBarButtonItem(
+                                image = UIKitImage.SystemName("ellipsis"),
+                                accessibilityLabel = moreLabel,
+                                menuItems = menu.map { item ->
+                                    AdaptiveDropDownItem(item.title, isDestructive = item.destructive, isDisabled = !item.enabled, onClick = item.onClick)
+                                },
+                            ),
+                        )
+                        if (onSearch != null) {
+                            add(UIKitUIBarButtonItem(image = UIKitImage.SystemName("magnifyingglass"), accessibilityLabel = searchLabel, onClick = onSearch))
+                        }
+                    },
+                    iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
+                )
+            }
+        },
+        bottomBar = {
+            if (destinations.isNotEmpty()) MobileTabs(destinations)
+        },
+    ) { inner: PaddingValues ->
+        content(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner))
+    }
+}
+
+@Composable
+private fun MobileTabs(destinations: List<KiraNavDestination>) {
+    val colors = Kira.colors
+    val nativeItems = destinations.map { tab ->
+        val symbol = when (tab.icon) {
+            KiraIconKind.CHAT -> "bubble.left.and.bubble.right"
+            KiraIconKind.MEMORY -> if (tab.badgeDot) "bookmark.circle" else "bookmark"
+            KiraIconKind.MACHINES -> "terminal"
+            KiraIconKind.INBOX -> if (tab.badgeDot) "tray.full" else "tray"
+            else -> "circle"
+        }
+        UIKitUITabBarItem(tab.label, UIKitImage.SystemName(symbol), UIKitImage.SystemName("$symbol.fill"))
+    }
+    AdaptiveNavigationBar(
+        modifier = Modifier.testTag("nav.floating-bar"),
+        containerColor = colors.surface,
+        contentColor = colors.onSurfaceVariant,
+        tonalElevation = 0.dp,
+        iosItems = nativeItems,
+        iosSelectedIndex = destinations.indexOfFirst { it.selected },
+        iosOnItemSelected = { destinations.getOrNull(it)?.onClick?.invoke() },
+        iosConfiguration = UIKitTabBarConfiguration(selectedItemColor = colors.primary, unselectedItemColor = colors.onSurfaceVariant),
+    ) {
+        destinations.forEach { tab ->
+            val tint = if (tab.selected) colors.primary else colors.onSurfaceVariant
+            Column(
+                modifier = Modifier.weight(1f).testTag(tab.testTag)
+                    .kiraClickable(
+                        shape = RoundedCornerShape(12.dp),
+                        role = Role.Tab, contentDescriptionText = tab.label, selectedState = tab.selected, onClick = tab.onClick,
+                    )
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 2.dp, vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                    KiraVectorIcon(tab.icon, tint, size = 20.dp)
+                    if (tab.badgeDot && !tab.selected) {
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(colors.primary))
+                    }
+                }
+                Text(
+                    tab.label, style = Kira.typography.caption, color = tint, textAlign = TextAlign.Center,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        }
+    }
+}

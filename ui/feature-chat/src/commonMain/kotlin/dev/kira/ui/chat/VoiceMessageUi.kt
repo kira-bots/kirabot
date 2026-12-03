@@ -1,5 +1,11 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -157,7 +163,7 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
     var text by remember(draft) { mutableStateOf(draft.transcript) }
     KiraSheet(onDismiss = actions::discard, modifier = Modifier.testTag("chat.voice.review")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -200,25 +206,25 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
                     inputModifier = Modifier.testTag("chat.voice.transcript"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 KiraButton(
                     text = stringResource(Res.string.voice_discard),
                     onClick = { close() },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.weight(1f).testTag("chat.voice.review.discard"),
+                    modifier = Modifier.testTag("chat.voice.review.discard"),
                 )
                 if (failure != null) {
                     KiraButton(
                         text = stringResource(Res.string.voice_retry),
                         onClick = actions::retryTranscription,
-                        modifier = Modifier.weight(1f).testTag("chat.voice.retry"),
+                        modifier = Modifier.testTag("chat.voice.retry"),
                     )
                 } else {
                     KiraButton(
                         text = stringResource(Res.string.voice_send),
                         onClick = { actions.send(text.trim()) },
                         enabled = text.isNotBlank(),
-                        modifier = Modifier.weight(1f).testTag("chat.voice.send"),
+                        modifier = Modifier.testTag("chat.voice.send"),
                     )
                 }
             }

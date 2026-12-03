@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.settings
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -133,8 +137,8 @@ internal fun BackupSheet(
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.backup.sheet")) { close ->
         Column(
-            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KiraSectionHeader(title = strings.backupTitle, subtitle = stringResource(Res.string.backup_sheet_body))
             KiraTextField(
@@ -149,18 +153,19 @@ internal fun BackupSheet(
             )
             backupStatus?.let { SettingsStatusPill(it, modifier = Modifier.testTag("settings.backup.status")) }
             if (busy) KiraProgress()
-            KiraButton(
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                KiraButton(
                 text = stringResource(Res.string.backup_export),
                 onClick = { onExport(passphrase) },
                 enabled = passphrase.isNotEmpty() && !busy,
-                modifier = Modifier.fillMaxWidth().testTag("settings.backup.export"),
+                modifier = Modifier.testTag("settings.backup.export"),
             )
             KiraButton(
                 text = stringResource(Res.string.backup_restore),
                 onClick = { onRestore(passphrase) },
                 enabled = passphrase.isNotEmpty() && backupAvailable && !busy,
                 style = KiraButtonStyle.Secondary,
-                modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore"),
+                modifier = Modifier.testTag("settings.backup.restore"),
             )
             onSaveToFile?.let { save ->
                 KiraButton(
@@ -168,7 +173,7 @@ internal fun BackupSheet(
                     onClick = save,
                     enabled = backupAvailable && !busy,
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.fillMaxWidth().testTag("settings.backup.save_file"),
+                    modifier = Modifier.testTag("settings.backup.save_file"),
                 )
             }
             onRestoreFromFile?.let { restoreFile ->
@@ -177,8 +182,9 @@ internal fun BackupSheet(
                     onClick = { restoreFile(passphrase) },
                     enabled = passphrase.isNotEmpty() && !busy,
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.fillMaxWidth().testTag("settings.backup.restore_file"),
+                    modifier = Modifier.testTag("settings.backup.restore_file"),
                 )
+            }
             }
             Text(
                 text = stringResource(Res.string.backup_restore_note),
@@ -192,7 +198,7 @@ internal fun BackupSheet(
                     close()
                 },
                 style = KiraButtonStyle.Secondary,
-                modifier = Modifier.fillMaxWidth().testTag("settings.backup.close"),
+                modifier = Modifier.testTag("settings.backup.close"),
             )
         }
     }

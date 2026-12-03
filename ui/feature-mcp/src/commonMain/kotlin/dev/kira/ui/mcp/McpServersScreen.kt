@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.mcp
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +39,7 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -103,26 +108,20 @@ fun McpServersScreen(
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                KiraSectionActionHeader(
+                    title = strings.mcpTitle,
+                    subtitle = if (state.servers.isEmpty()) {
+                        stringResource(Res.string.external_tools_with_per_action_approval)
+                    } else {
+                        stringResource(Res.string.mcp_connected_count, state.servers.size)
+                    },
                 ) {
-                    KiraSectionHeader(
-                        title = strings.mcpTitle,
-                        subtitle = if (state.servers.isEmpty()) {
-                            stringResource(Res.string.external_tools_with_per_action_approval)
-                        } else {
-                            stringResource(Res.string.mcp_connected_count, state.servers.size)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
                     KiraPrimaryPillButton(
                         text = strings.addMcpServer,
                         icon = KiraIconKind.PLUS,
@@ -153,17 +152,17 @@ fun McpServersScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = srv.label,
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = Kira.colors.onSurface,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 KiraStatusPill(srv.transport)
                                 when {
                                     srv.quarantined -> KiraStatusPill(stringResource(Res.string.paused), tone = KiraPillTone.DANGER, showDot = true)
@@ -181,10 +180,10 @@ fun McpServersScreen(
                             KiraCard(containerColor = Kira.colors.surfaceVariant) {
                                 srv.tools.forEachIndexed { tIdx, t ->
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(
+                                        FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             Text(
                                                 text = t.name,
@@ -202,7 +201,7 @@ fun McpServersScreen(
                                                 color = Kira.colors.onSurfaceVariant,
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             listOf("allow", "ask", "deny").forEach { pol ->
                                                 val polLabel = when (pol) {
                                                     "allow" -> stringResource(Res.string.mcp_policy_allow)
@@ -230,7 +229,7 @@ fun McpServersScreen(
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             KiraButton(
                                 text = stringResource(Res.string.mcp_refresh_tools),
                                 onClick = { onRefreshTools(srv.id) },

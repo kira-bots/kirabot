@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.inbox
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +18,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +36,7 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -71,49 +80,46 @@ data class InboxScreenState(
     val todayCalendarSummary: List<String> = emptyList(),
     val reminders: List<ReminderUi> = emptyList(),
     val inboxItems: List<InboxItemUi> = emptyList(),
+    val upcomingReminderCount: Int = 0,
 )
 
 /** Clean Today schedule, reminders, and agent activity inbox (T-R1-UI-10). */
 @Composable
 fun InboxScreen(
     state: InboxScreenState,
-    onNewReminder: () -> Unit,
+    onNewReminder: suspend (title: String, localIso: String, zoneId: String) -> Boolean,
     onSnoozeReminder: (String) -> Unit,
     onDoneReminder: (String) -> Unit,
     onDismissInbox: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val scheduled = state.reminders.count { it.state == "scheduled" || it.state == "snoozed" }
     Box(
         modifier = modifier.fillMaxSize().testTag("inbox.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                KiraSectionActionHeader(
+                    title = strings.inboxTitle,
+                    subtitle = if (state.reminders.isEmpty()) {
+                        stringResource(Res.string.schedule_reminders_and_workspace_updates)
+                    } else {
+                        stringResource(Res.string.inbox_reminders_scheduled, scheduled)
+                    },
                 ) {
-                    KiraSectionHeader(
-                        title = strings.inboxTitle,
-                        subtitle = if (state.reminders.isEmpty()) {
-                            stringResource(Res.string.schedule_reminders_and_workspace_updates)
-                        } else {
-                            stringResource(Res.string.inbox_reminders_scheduled, state.reminders.size)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
                     KiraPrimaryPillButton(
                         text = strings.addReminder,
                         icon = KiraIconKind.PLUS,
-                        onClick = onNewReminder,
+                        onClick = { editing = true },
                         modifier = Modifier.testTag("inbox.reminder.add"),
                     )
                 }
@@ -135,22 +141,22 @@ fun InboxScreen(
                             color = Kira.colors.onSurface,
                         )
                     }
-                    if (state.todayCalendarSummary.isEmpty() && state.reminders.isEmpty()) {
+                    if (state.todayCalendarSummary.isEmpty() && state.upcomingReminderCount == 0) {
                         Text(
                             text = stringResource(Res.string.your_schedule_is_clear_today),
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
                         )
-                    } else if (state.todayCalendarSummary.isEmpty()) {
+                    }
+                    if (state.upcomingReminderCount > 0) {
                         Text(
-                            text = stringResource(Res.string.inbox_active_reminders_today, state.reminders.size),
+                            text = stringResource(Res.string.inbox_active_reminders_today, state.upcomingReminderCount),
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
                         )
-                    } else {
-                        state.todayCalendarSummary.forEach { ev ->
-                            Text("• $ev", style = Kira.typography.body, color = Kira.colors.onSurface)
-                        }
+                    }
+                    state.todayCalendarSummary.forEach { ev ->
+                        Text("• $ev", style = Kira.typography.body, color = Kira.colors.onSurface)
                     }
                 }
             }
@@ -183,7 +189,7 @@ fun InboxScreen(
                             )
                         }
                         Text(rem.whenLabel, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (rem.state != "done" && rem.state != "cancelled") FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             KiraButton(stringResource(Res.string.snooze_15m), onClick = { onSnoozeReminder(rem.id) }, style = KiraButtonStyle.Secondary)
                             KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) })
                         }
@@ -244,4 +250,5 @@ fun InboxScreen(
             item { Spacer(Modifier.height(8.dp)) }
         }
     }
+    if (editing) NewReminderSheet(onSave = onNewReminder, onDismiss = { editing = false })
 }

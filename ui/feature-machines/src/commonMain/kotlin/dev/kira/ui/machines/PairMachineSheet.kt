@@ -1,5 +1,12 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.machines
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,7 +116,7 @@ fun PairMachineSheet(
         modifier = Modifier.testTag("machines.pair.sheet"),
     ) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -148,7 +155,7 @@ fun PairMachineSheet(
                 style = Kira.typography.label,
                 color = Kira.colors.onSurface,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 MachineAccess.entries.forEach { option ->
                     KiraChip(
                         label = stringResource(
@@ -214,21 +221,21 @@ fun PairMachineSheet(
                     modifier = Modifier.testTag("machines.pair.problem").semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 KiraButton(
                     text = strings.cancel,
                     onClick = {
                         if (state.busy) onCancelPairing() else close()
                     },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.weight(1f).testTag("machines.pair.cancel"),
+                    modifier = Modifier.testTag("machines.pair.cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.machines_pair_start),
                     onClick = { onPair(MachinePairingInput(name.trim(), address.trim(), access, confirmed)) },
                     enabled = !state.busy && address.isNotBlank() && (access != MachineAccess.FULL_ACCESS || confirmed),
                     busy = state.busy,
-                    modifier = Modifier.weight(1f).testTag("machines.pair.start"),
+                    modifier = Modifier.testTag("machines.pair.start"),
                 )
             }
         }

@@ -1,0 +1,27 @@
+<resources>
+    <string name="reminder_title">عنوان التذكير</string>
+    <string name="reminder_date">التاريخ</string>
+    <string name="reminder_time">الوقت</string>
+    <string name="reminder_schedule">جدولة التذكير</string>
+    <string name="reminder_past">اختر تاريخًا ووقتًا في المستقبل.</string>
+    <string name="reminder_failed">تعذّر حفظ التذكير. حاول مرة أخرى.</string>
+    <string name="thread_read_raw">قراءة النشاط الأصلي</string>
+    <string name="thread_no_raw">لا يتوفر نشاط أصلي محفوظ لهذه المحادثة.</string>
+    <string name="thread_raw_unavailable">تعذّر تحميل النشاط المحفوظ.</string>
+    <string name="thread_citation_missing">لم يعد العنصر المشار إليه متوفرًا في الذاكرة المحلية.</string>
+    <string name="thread_loading">جارٍ تحميل النشاط…</string>
+    <string name="thread_item_heading">العنصر %1$s · %2$s</string>
+    <string name="setup_guide">دليل الإعداد</string>
+    <string name="memory_type_preference">تفضيل</string>
+    <string name="memory_type_fact">حقيقة</string>
+    <string name="memory_type_person">شخص</string>
+    <string name="memory_type_project">مشروع</string>
+    <string name="memory_type_decision">قرار</string>
+    <string name="memory_type_commitment">التزام</string>
+    <string name="memory_type_date">تاريخ</string>
+    <string name="memory_type_instruction">تعليمات</string>
+    <string name="memory_type_context">سياق</string>
+    <string name="memory_type_other">ذكرى</string>
+    <string name="memory_scope_space">هذه المساحة</string>
+    <string name="memory_scope_personal">شخصي</string>
+</resources>

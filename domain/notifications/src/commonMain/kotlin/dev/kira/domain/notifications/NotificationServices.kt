@@ -142,7 +142,13 @@ class NotificationReconciler(
     suspend fun reconcile(policy: QuietHoursPolicy? = null): Outcome<Int> {
         val effectivePolicy = policy ?: QuietHoursPolicy.loadFrom(store)
         val now = clock.nowMillis()
-        val rawScheduled = store.notifications.listScheduled(limit = notifier.maxPendingSlots.toLong() * 2L)
+        // Only rows that may still be due: a reminder that already fired stays `scheduled`, and with a plain
+        // earliest-first fetch 128 of them took every candidate slot, so new reminders were never armed (#100).
+        // The margin covers a stored due time that tzdb or a timezone change moves later on recomputation.
+        val rawScheduled = store.notifications.listUpcoming(
+            afterMillis = now - RECOMPUTE_MARGIN_MILLIS,
+            limit = notifier.maxPendingSlots.toLong() * 2L,
+        )
         val recomputed = rawScheduled.map { rem ->
             val tz = runCatching { TimeZone.of(rem.timezone) }.getOrDefault(TimeZone.UTC)
             val freshDue = runCatching { LocalDateTime.parse(rem.local_iso).toInstant(tz).toEpochMilliseconds() }
@@ -169,6 +175,11 @@ class NotificationReconciler(
             )
         }
         return notifier.replaceScheduled(osItems)
+    }
+
+    private companion object {
+        /** More than the largest UTC offset change (UTC-12 to UTC+14). */
+        const val RECOMPUTE_MARGIN_MILLIS = 27L * 3_600_000L
     }
 }
 

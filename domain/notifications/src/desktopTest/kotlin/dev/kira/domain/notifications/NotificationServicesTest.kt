@@ -21,6 +21,43 @@ import kotlin.test.assertTrue
 
 /** Reminders, iOS 64-slot refill, quiet hours & redaction, commitment nudges, and Today card (T-R1-NOTIF-01/02, T-R1-TOOL-03). */
 class NotificationServicesTest {
+    /** #100: reminders that already fired stay `scheduled`; 128 of them took every slot, and new ones were never armed. */
+    @Test fun remindersThatAlreadyFiredDoNotKeepNewOnesFromBeingArmed() = runTest {
+        val dir = Files.createTempDirectory("kira-notif-backlog").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var nowMs = 1_764_547_200_000L // 2025-12-01T00:00:00Z
+            val clock = KiraClock { nowMs }
+            val scheduled = mutableListOf<ScheduledOsNotification>()
+            val notifier = object : LocalNotifierPort {
+                override val maxPendingSlots = 64
+                override suspend fun permissionState() = NotificationPermissionState.GRANTED
+                override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
+                    scheduled.clear()
+                    scheduled += items
+                    return Outcome.Success(items.size)
+                }
+                override suspend fun cancelAll() { scheduled.clear() }
+            }
+            val reminders = ReminderService(store, NotificationReconciler(store, notifier, clock), clock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            // 130 reminders over the first days of December, all of which then fire (nothing marks them delivered).
+            repeat(130) { idx ->
+                val iso = "2025-12-0${idx / 24 + 1}T${(idx % 24).toString().padStart(2, '0')}:30:00"
+                assertIs<Outcome.Success<*>>(reminders.create(spaceId, "Done #$idx", iso, "UTC", allowPast = true))
+            }
+            nowMs = 1_765_152_000_000L // 2025-12-08T00:00:00Z: every one of them is in the past
+            val next = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Tomorrow", "2025-12-09T09:00:00", "UTC"),
+            ).value
+            assertEquals(listOf("reminder:${next.id}"), scheduled.map { it.id })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun reminderReconcile64SlotCapQuietHoursMissedNudgesAndTodayCard() = runTest {
         val dir = Files.createTempDirectory("kira-notif-test").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

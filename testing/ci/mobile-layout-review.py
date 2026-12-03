@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate real mobile layout-review replays for an English, seeded, unlocked Chat workspace.
 
-The observer captures a screenshot after every step. A replay returns to English Chat and 100% type
-without saving draft forms or contacting providers. Run with --layout sidebar at widths >= 720 dp.
-The iOS runner applies Large, Accessibility Medium and Accessibility Large with a prepare hook.
+The observer captures a screenshot after every step. A replay returns to English Chat and discards
+its draft forms. Android also restores 100% type. Use --layout sidebar at widths >= 720 dp.
+The iOS runner sets each replay's Dynamic Type category with a prepare hook.
 The pinned driver's numeric font_scale option maps both 1.5 and 2.0 to Accessibility Extra Large.
 """
 
@@ -124,7 +124,8 @@ class LayoutReview:
         self.open_and_cancel("chat options", "chat.actions", "chat.actions.title", "chat.actions.close", "chat.root")
         self.tap("Open the model picker", tag("chat.model"), tag("picker.search"))
         self.type_text("picker.search", "LayoutProbe")
-        self.command("Dismiss the picker keyboard", "keyboard.dismiss", {}, tag("picker.empty"))
+        self.command("Dismiss the picker keyboard", "keyboard.dismiss", {}, tag("picker.search"))
+        self.reveal("picker.empty")
         self.reveal("picker.close")
         self.tap("Close the filtered picker", tag("picker.close"), tag("chat.root"))
 

@@ -118,6 +118,16 @@
       "action": {
         "command": "keyboard.dismiss",
         "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.results",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     },
     {
@@ -160,7 +170,10 @@
         "params": {
           "selector": {
             "label_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "action": "long_click",
           "args": {
@@ -216,7 +229,10 @@
         "element": {
           "selector": {
             "label_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "state": "present"
         },
@@ -230,7 +246,10 @@
         "params": {
           "selector": {
             "label_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "action": "long_click",
           "args": {
@@ -280,7 +299,10 @@
         "element": {
           "selector": {
             "label_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "state": "present"
         },

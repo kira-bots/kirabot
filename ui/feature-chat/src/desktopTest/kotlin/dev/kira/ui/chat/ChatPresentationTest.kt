@@ -123,8 +123,52 @@ class ChatPresentationTest {
                         onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
                             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(results) }
                         assertTrue(results.isNotEmpty())
-                        assertFalse(results.single().hasVisualOverflow, "$language at ${scale}x clipped $label")
+                        val layout = results.single()
+                        assertFalse(
+                            layout.hasVisualOverflow,
+                            "$language at ${scale}x clipped $label: box=${layout.size}, " +
+                                "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}, lines=${layout.lineCount}",
+                        )
                     }
+                }
+            }
+        }
+    }
+
+    @Test fun compactChatShowsTheWholeSpaceNameBesideTheModelAndActions() {
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (scale in listOf(1f, 1.5f, 2f)) {
+                runDesktopComposeUiTest(width = 329, height = 640) {
+                    val space = "Research and planning · فريق العمل"
+                    val model = "Atlas Extended Reasoning"
+                    setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            ProvideKiraLocale(language) {
+                                KiraTheme(dark = true) {
+                                    ChatScreen(
+                                        state = ChatScreenState(
+                                            activeChatId = "chat",
+                                            spaceNames = listOf("Personal", space),
+                                            activeSpace = space,
+                                            messages = listOf(ChatMessageUi("reply", false, "Hello")),
+                                        ),
+                                        onSelectSpace = {}, onSelectChat = {}, onNewChat = {},
+                                        onSend = {}, onStop = {}, onRetry = {},
+                                        chatActions = object : ChatActions by ChatActions.None {},
+                                        modelPicker = ModelPickerUi(auto = false, manualModel = model),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    for (name in listOf(model, space)) {
+                        val text = onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+                        assertTrue(text.boundsInRoot.width + 1 >= text.size.width, "$language at ${scale}x clipped $name")
+                    }
+                    onNodeWithTag("chat.actions", useUnmergedTree = true).assertIsDisplayed()
+                    onNodeWithTag("chat.new", useUnmergedTree = true).assertIsDisplayed()
+                    onNodeWithTag("chat.composer.input", useUnmergedTree = true).assertIsDisplayed()
                 }
             }
         }

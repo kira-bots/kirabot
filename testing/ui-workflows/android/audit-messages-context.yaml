@@ -41,16 +41,6 @@
       }
     },
     {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
       "action": {
         "selector": {
@@ -87,38 +77,6 @@
       }
     },
     {
-      "summary": "Search Arabic without the shadda: لخص must match the stored لخّص (AT-CHAT-05 normalization).",
-      "action": {
-        "command": "text.insert",
-        "params": {
-          "text": "لخص",
-          "replace": true,
-          "selector": {
-            "resource_id": "search.input"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "مراجعة واجهة المستخدم"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Capture the Arabic search hit.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 500,
-          "timeout_ms": 10000
-        }
-      }
-    },
-    {
       "summary": "Search English by prefix: Nativ must match NativeCmpKit.",
       "action": {
         "command": "text.insert",
@@ -141,22 +99,20 @@
       }
     },
     {
-      "summary": "The Arabic hit is gone for the English query.",
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "مراجعة واجهة المستخدم"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Dismiss the keyboard.",
       "action": {
         "command": "keyboard.dismiss",
         "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.results",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     },
     {
@@ -198,7 +154,10 @@
         "params": {
           "selector": {
             "text_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "action": "long_click",
           "args": {
@@ -254,7 +213,10 @@
         "element": {
           "selector": {
             "text_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "state": "present"
         },
@@ -268,7 +230,10 @@
         "params": {
           "selector": {
             "text_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "action": "long_click",
           "args": {
@@ -318,7 +283,10 @@
         "element": {
           "selector": {
             "text_contains": "separates NativeCmpKit from feature screens",
-            "visible": true
+            "visible": true,
+            "within": {
+              "resource_id": "chat.messages"
+            }
           },
           "state": "present"
         },

@@ -3,7 +3,6 @@
 package dev.kira.ui.chat
 
 import dev.kira.ui.designsystem.files.FileSaver
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,6 +44,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraActionBanner
 import dev.kira.ui.designsystem.components.KiraChip
@@ -286,9 +286,9 @@ fun ChatScreen(
         modifier = modifier.fillMaxSize().testTag("chat.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
-        // With the keyboard or large text on a short screen, let setup and error notices scroll
+        // With the keyboard or large text, let setup and error notices scroll
         // with the conversation. They must never consume the composer's last available row.
-        val scrollControls = maxHeight < 320.dp || (LocalDensity.current.fontScale >= 1.45f && maxHeight < 560.dp)
+        val scrollControls = maxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = maxHeight * 0.30f
         Column(
             modifier = Modifier
@@ -312,14 +312,14 @@ fun ChatScreen(
                     // The model chip is always reachable, so the user can see and change what answers (C-08).
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Scroll long model and Space names independently of the trailing chat controls.
-                        Row(
-                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        // Keep both complete names in view. A long model or Space wraps above the composer.
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             ModelChip(picker = modelPicker, onClick = modelActions::open)
                             Box {
@@ -331,7 +331,11 @@ fun ChatScreen(
                                     ).heightIn(min = 48.dp).padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(spaceLabel, style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium), color = colors.onSurfaceVariant)
+                                    Text(
+                                        spaceLabel,
+                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
+                                        color = colors.onSurfaceVariant,
+                                    )
                                 }
                                 if (spaceMenu) {
                                     val newSpaceLabel = stringResource(Res.string.space_new)

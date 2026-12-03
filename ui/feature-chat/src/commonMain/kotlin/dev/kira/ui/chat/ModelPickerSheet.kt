@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -318,7 +319,7 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             )
             .heightIn(min = 48.dp)
             .padding(vertical = 6.dp)
-            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant)
+            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant, shape)
             .border(1.dp, if (warn) Kira.colors.warning else Kira.colors.borderSubtle, shape)
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag("chat.model"),
@@ -330,7 +331,7 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             text = label,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = Kira.colors.onSurface,
-            modifier = Modifier.testTag("chat.route"),
+            modifier = Modifier.weight(1f, fill = false).testTag("chat.route"),
         )
         KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 12.dp)
     }
@@ -623,10 +624,22 @@ internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = model.title,
-                style = Kira.typography.label.copy(fontWeight = if (model.selected) FontWeight.SemiBold else FontWeight.Medium),
+                modifier = Modifier.fillMaxWidth(),
+                style = Kira.typography.label.copy(
+                    fontWeight = if (model.selected) FontWeight.SemiBold else FontWeight.Medium,
+                    textDirection = TextDirection.Content,
+                    lineHeight = TextUnit.Unspecified,
+                ),
                 color = if (model.selectable) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
             )
-            if (subtitle.isNotEmpty()) Text(subtitle, style = Kira.typography.caption.copy(textDirection = TextDirection.Content), color = Kira.colors.onSurfaceVariant)
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content, lineHeight = TextUnit.Unspecified),
+                    color = Kira.colors.onSurfaceVariant,
+                )
+            }
             if (badges.isNotEmpty() || price != null || statusText != null) {
                 // Wraps onto more lines at large text sizes. A single Row squeezed the last badge (the price) into a
                 // one-character column at iOS accessibility sizes (ios/adaptive.yaml, 2026-12-01).

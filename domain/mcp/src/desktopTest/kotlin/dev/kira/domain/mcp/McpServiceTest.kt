@@ -254,8 +254,10 @@ class McpServiceTest {
             assertEquals(EffectState.FAILED, dispatch(changed))
             assertEquals(0, calls)
 
-            // A call that is still permitted runs exactly once.
+            // A changed definition revoked the standing approval (AT-MCP-04); once the user accepts the new definition
+            // and allows the tool again, a permitted call runs exactly once.
             svc.approveDigest(server.id, "publish")
+            svc.setToolPolicy(spaceId, server.id, "publish", McpToolPolicyKind.ALLOW)
             assertEquals(EffectState.SUCCEEDED, dispatch(approvedCall("r4")))
             assertEquals(1, calls)
         } finally {

@@ -296,11 +296,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the Preferences filter is named.",
+      "summary": "iOS accessibility tree: the Preferences filter has a single localized name.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.preferences"
+            "resource_id": "memory.filter.preferences",
+            "label": "Preferences"
           },
           "state": "present"
         },
@@ -308,11 +309,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the Facts filter is named.",
+      "summary": "iOS accessibility tree: the Facts filter has a single localized name.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.facts"
+            "resource_id": "memory.filter.facts",
+            "label": "Facts"
           },
           "state": "present"
         },

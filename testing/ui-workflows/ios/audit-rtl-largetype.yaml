@@ -311,11 +311,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the Arabic Preferences filter is named.",
+      "summary": "iOS accessibility tree: the Arabic Preferences filter has a single localized name.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.preferences"
+            "resource_id": "memory.filter.preferences",
+            "label": "التفضيلات"
           },
           "state": "present"
         },
@@ -323,11 +324,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the Arabic Facts filter is named.",
+      "summary": "iOS accessibility tree: the Arabic Facts filter has a single localized name.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.facts"
+            "resource_id": "memory.filter.facts",
+            "label": "الحقائق"
           },
           "state": "present"
         },

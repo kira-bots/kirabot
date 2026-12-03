@@ -106,13 +106,26 @@ class LayoutReview:
         self.command(f"Set system text scale to {scale:g}", "device.configure", {"font_scale": scale}, tag("chat.root"))
         self.restart()
 
+    def appearance(self, dark):
+        switch = tag("settings.dark")
+        self.reveal("settings.dark")
+        self.command(
+            "Apply dark appearance" if dark else "Apply light appearance",
+            "element.toggle", {"selector": switch, "target_state": dark},
+            {**switch, "properties": {"checked": dark}},
+        )
+
     def build(self, scale, locale):
+        # Each Android viewport exercises both themes at each size across the EN and AR replays.
+        dark = (scale == 1.5) == (locale == "ar")
         if self.target == "android":
             self.configure(scale)
         else:
             self.restart()
         self.settings()
         self.language(locale)
+        if self.target == "android":
+            self.appearance(dark)
         self.reveal("settings.applock")
         self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", True)
         self.open_and_cancel("backup", "settings.backup", "settings.backup.passphrase", "settings.backup.close", "settings.root", True)
@@ -162,7 +175,7 @@ class LayoutReview:
         self.reveal("memory.filter.preferences")
         selected = tag("memory.filter.preferences")
         if self.target == "android":
-            selected["properties"] = {"selected": True}
+            selected["properties"] = {"checked": True}
         self.tap("Filter saved preferences", tag("memory.filter.preferences"), selected)
         saved = {"label_contains" if self.target == "ios" else "text_contains": "Prefers concise technical answers"}
         self.command("Read the matching saved memory", "element.scroll_into_view", {"selector": saved}, on_screen(saved))
@@ -182,9 +195,12 @@ class LayoutReview:
         self.tap("Restore the Workspaces tab", tag("agents.tab.0"), tag("machines.root"))
         self.tab("tab_chat", "nav.chat", "chat.root")
 
-        if locale != "en":
+        if locale != "en" or (self.target == "android" and not dark):
             self.settings()
-            self.language("en")
+            if self.target == "android" and not dark:
+                self.appearance(True)
+            if locale != "en":
+                self.language("en")
             self.restart()
         if self.target == "android" and scale != 1.0:
             self.configure(1.0)

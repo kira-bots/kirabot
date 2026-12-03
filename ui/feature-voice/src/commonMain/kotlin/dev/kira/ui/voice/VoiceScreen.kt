@@ -207,7 +207,13 @@ fun VoiceScreen(
                 sizeDp = 36,
                 modifier = Modifier.testTag("voice.close"),
             )
-            Text(strings.voiceTitle, style = Kira.typography.title, color = colors.onSurface)
+            Text(
+                text = strings.voiceTitle,
+                modifier = Modifier.weight(1f),
+                style = Kira.typography.title,
+                color = colors.onSurface,
+                textAlign = TextAlign.Start,
+            )
         }
 
         BoxWithConstraints(

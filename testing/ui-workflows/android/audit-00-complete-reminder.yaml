@@ -213,7 +213,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "In one hour",
+            "resource_id": "inbox.reminder.oneHour",
             "properties": {
               "checked": true
             }

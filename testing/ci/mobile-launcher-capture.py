@@ -72,6 +72,7 @@ def ios_capture(folder):
             # An app screen can also have the title Kira. SpringBoard's launcher elements have type Icon.
             pending = list(roots)
             home = any(r.get("AXLabel") in ("SpringBoard", "Home", "Home Screen") for r in roots)
+            screens = [r["frame"] for r in roots if (r.get("frame") or {}).get("width", 0) > 0]
             icon = None
             while pending:
                 node = pending.pop()
@@ -81,7 +82,7 @@ def ios_capture(folder):
                         and frame.get("width", 0) > 0 and frame.get("height", 0) > 0):
                     # SpringBoard can export adjacent pages. A centre-point read verifies actual visibility.
                     x, y = frame["x"] + frame["width"]/2, frame["y"] + frame["height"]/2
-                    if x > 0 and y > 0:
+                    if any(s["x"] <= x < s["x"] + s["width"] and s["y"] <= y < s["y"] + s["height"] for s in screens):
                         hit = json.loads(output(axe, "describe-ui", "--point", f"{x:.0f},{y:.0f}", "--udid", udid))
                         if any((n.get("AXLabel") or "").split(",")[0] == NAME for n in (hit if isinstance(hit, list) else [hit])):
                             icon = node

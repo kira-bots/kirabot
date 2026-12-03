@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
@@ -147,37 +146,32 @@ fun MemoryScreen(
                         title = strings.memoryTitle,
                         subtitle = stringResource(Res.string.what_kira_remembers_for_you_stored),
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            KiraChip(
-                                label = stringResource(Res.string.memory_filter_all, state.activeMemories.size),
-                                selected = categoryFilter == "all",
-                                onClick = { categoryFilter = "all" },
-                            )
-                        }
-                        item {
-                            KiraChip(
-                                label = stringResource(Res.string.preferences),
-                                selected = categoryFilter == "preference",
-                                onClick = { categoryFilter = "preference" },
-                                modifier = Modifier.testTag("memory.filter.preferences"),
-                            )
-                        }
-                        item {
-                            KiraChip(
-                                label = stringResource(Res.string.facts),
-                                selected = categoryFilter == "fact",
-                                onClick = { categoryFilter = "fact" },
-                                modifier = Modifier.testTag("memory.filter.facts"),
-                            )
-                        }
-                        item {
-                            KiraChip(
-                                label = stringResource(Res.string.commitments),
-                                selected = categoryFilter == "commitment",
-                                onClick = { categoryFilter = "commitment" },
-                            )
-                        }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KiraChip(
+                            label = stringResource(Res.string.memory_filter_all, state.activeMemories.size),
+                            selected = categoryFilter == "all",
+                            onClick = { categoryFilter = "all" },
+                        )
+                        KiraChip(
+                            label = stringResource(Res.string.preferences),
+                            selected = categoryFilter == "preference",
+                            onClick = { categoryFilter = "preference" },
+                            modifier = Modifier.testTag("memory.filter.preferences"),
+                        )
+                        KiraChip(
+                            label = stringResource(Res.string.facts),
+                            selected = categoryFilter == "fact",
+                            onClick = { categoryFilter = "fact" },
+                            modifier = Modifier.testTag("memory.filter.facts"),
+                        )
+                        KiraChip(
+                            label = stringResource(Res.string.commitments),
+                            selected = categoryFilter == "commitment",
+                            onClick = { categoryFilter = "commitment" },
+                        )
                     }
                 }
             }

@@ -2,6 +2,7 @@ package dev.kira.app
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -13,7 +14,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.kira.app.di.isolatedKira
@@ -186,6 +189,16 @@ class AdaptiveLayoutA11yUiTest {
 
     private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {
         val problems = mutableListOf<String>()
+        fun checkPhoneTitle() {
+            if (width == Width.PHONE) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                onNodeWithTag("kira.placeholder", useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> read(layouts) }
+                val title = layouts.single()
+                assertTrue(title.lineCount == 1 && !title.hasVisualOverflow, "$language ${fontScale}x: ${title.layoutInput.text} must fit the mobile app bar")
+            }
+        }
+        checkPhoneTitle()
         problems += auditScreen("chat")
         for (destination in listOf("memory", "machines", "inbox")) {
             onNodeWithTag("nav.$destination").performClick()
@@ -195,6 +208,7 @@ class AdaptiveLayoutA11yUiTest {
         if (width == Width.PHONE) onNodeWithTag("shell.more").performClick().also { waitForIdle() }
         onNodeWithTag("nav.settings").performClick()
         waitForIdle()
+        checkPhoneTitle()
         problems += auditScreen("settings")
         if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
     }

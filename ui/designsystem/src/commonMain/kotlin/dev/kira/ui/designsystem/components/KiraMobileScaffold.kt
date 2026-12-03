@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -116,7 +117,13 @@ fun KiraMobileScaffold(
             if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
                 AdaptiveTopBar(
                     title = {
-                        if (!materialCollapsed) Text(title, style = Kira.typography.title, modifier = Modifier.testTag("kira.placeholder"))
+                        if (!materialCollapsed) {
+                            Text(
+                                title,
+                                style = Kira.typography.title,
+                                modifier = Modifier.fillMaxWidth().testTag("kira.placeholder"),
+                            )
+                        }
                     },
                     navigationIcon = {
                         if (onBack != null) {
@@ -202,9 +209,10 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
             val tint = if (tab.selected) colors.primary else colors.onSurfaceVariant
             Column(
                 modifier = Modifier.weight(if (compactLabels && tab.selected) 1.7f else 1f).testTag(tab.testTag)
+                    .kiraActionSemantics(tab.label, Role.Tab, selectedState = tab.selected, onClick = tab.onClick)
                     .kiraClickable(
                         shape = RoundedCornerShape(12.dp),
-                        role = Role.Tab, contentDescriptionText = tab.label, selectedState = tab.selected, onClick = tab.onClick,
+                        role = Role.Tab, onClick = tab.onClick,
                     )
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 2.dp, vertical = 3.dp),

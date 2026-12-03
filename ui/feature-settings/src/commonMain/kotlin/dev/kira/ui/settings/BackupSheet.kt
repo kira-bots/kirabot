@@ -221,8 +221,8 @@ fun StoreRecoverySheet(
     var passphrase by remember { mutableStateOf("") }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("store.recovery.sheet")) { close ->
         Column(
-            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KiraSectionHeader(
                 title = stringResource(Res.string.store_recovery_title),
@@ -254,7 +254,7 @@ fun StoreRecoverySheet(
                     onClick = { restoreFile(passphrase) },
                     enabled = passphrase.isNotEmpty() && !busy,
                     style = if (backupAvailable) KiraButtonStyle.Secondary else KiraButtonStyle.Primary,
-                    modifier = Modifier.fillMaxWidth().testTag("store.recovery.restore_file"),
+                    modifier = Modifier.testTag("store.recovery.restore_file"),
                 )
             }
             KiraButton(
@@ -265,7 +265,7 @@ fun StoreRecoverySheet(
                 },
                 enabled = !busy,
                 style = KiraButtonStyle.Secondary,
-                modifier = Modifier.fillMaxWidth().testTag("store.recovery.close"),
+                modifier = Modifier.testTag("store.recovery.close"),
             )
         }
     }

@@ -104,6 +104,27 @@ fun Modifier.kiraClickable(
 
 enum class KiraButtonStyle { Primary, Secondary, Destructive }
 
+/** Keep identifiers, names, actions and selection on one native accessibility node. */
+internal fun Modifier.kiraActionSemantics(
+    name: String,
+    role: Role,
+    enabled: Boolean = true,
+    selectedState: Boolean? = null,
+    onClick: () -> Unit,
+): Modifier = clearAndSetSemantics {
+    contentDescription = name
+    this.role = role
+    if (selectedState != null) selected = selectedState
+    if (enabled) {
+        accessibilityClick {
+            onClick()
+            true
+        }
+    } else {
+        disabled()
+    }
+}
+
 @Composable
 fun KiraButton(
     text: String,
@@ -211,18 +232,7 @@ fun KiraIconButton(
         onClick = onClick,
         modifier = modifier
             .clip(CircleShape)
-            .clearAndSetSemantics {
-                this.contentDescription = contentDescription
-                role = Role.Button
-                if (enabled) {
-                    accessibilityClick {
-                        onClick()
-                        true
-                    }
-                } else {
-                    disabled()
-                }
-            },
+            .kiraActionSemantics(contentDescription, Role.Button, enabled = enabled, onClick = onClick),
         enabled = enabled,
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = containerColor,

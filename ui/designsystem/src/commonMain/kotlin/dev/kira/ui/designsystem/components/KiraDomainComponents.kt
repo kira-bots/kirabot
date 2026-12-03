@@ -170,11 +170,10 @@ fun KiraChip(
     )
     Row(
         modifier = modifier
+            .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
             .kiraClickable(
                 shape = shape,
                 role = Role.Button,
-                contentDescriptionText = label,
-                selectedState = selected,
                 onClick = onClick,
             )
             .heightIn(min = 48.dp)
@@ -226,11 +225,10 @@ fun KiraSegmentedControl(
                 modifier = Modifier
                     .weight(1f)
                     .then(tagMod)
+                    .kiraActionSemantics(label, Role.Tab, selectedState = selected, onClick = { onSelect(idx) })
                     .kiraClickable(
                         shape = innerShape,
                         role = Role.Tab,
-                        contentDescriptionText = label,
-                        selectedState = selected,
                         onClick = { onSelect(idx) },
                     )
                     .heightIn(min = 48.dp)

@@ -65,7 +65,7 @@ internal object NetworkPinnedTransport : PinnedTransport {
             ?: throw IOException("cannot create a connection")
         nw_connection_set_queue(connection, queue)
         try {
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<Unit> { cont ->
                 var settled = false
                 nw_connection_set_state_changed_handler(connection) { state, error ->
                     if (settled) return@nw_connection_set_state_changed_handler
@@ -97,7 +97,7 @@ internal object NetworkPinnedTransport : PinnedTransport {
 
         override suspend fun write(bytes: ByteArray) {
             val data = bytes.usePinned { dispatch_data_create(it.addressOf(0), bytes.size.convert(), null, null) }
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<Unit> { cont ->
                 nw_connection_send(connection, data, nw_content_context_create("request"), true) { error ->
                     if (error == null) cont.resume(Unit) else cont.resumeWithException(ioError(error, "send failed"))
                 }
@@ -106,7 +106,7 @@ internal object NetworkPinnedTransport : PinnedTransport {
 
         override suspend fun read(max: Int): ByteArray? {
             if (ended) return null
-            return suspendCancellableCoroutine { cont ->
+            return suspendCancellableCoroutine<ByteArray?> { cont ->
                 nw_connection_receive(connection, 1u, max.convert()) { content, _, isComplete, error ->
                     val bytes = mutableListOf<ByteArray>()
                     if (content != null) {

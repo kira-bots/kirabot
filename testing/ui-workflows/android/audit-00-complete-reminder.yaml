@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Open Inbox on the clean emulator.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.add"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Schedule one reminder.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Follow up"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Mark the sole reminder complete and read its resulting status.",
+      "action": {
+        "selector": {
+          "text": "Done",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "done"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The Today card clears after completing the final active reminder.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Your schedule is clear today."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

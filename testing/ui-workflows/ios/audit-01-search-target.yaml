@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart in English at the default text size.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read Search in the settled header and retain its position for measurement.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Tap just below the visible Search circle, within the minimum target (402 x 874 simulator, search centered at (330,86), coordinates in points). Verify the destination.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 330,
+          "y": 106
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

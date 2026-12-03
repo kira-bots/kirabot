@@ -1,0 +1,539 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Precondition: uiTest build with the sample-workspace menu item. Restart into the app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu to load the deterministic sample workspace.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Load sample workspace"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the native iOS menu before choosing the sample.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Load the sample workspace without any network call.",
+      "action": {
+        "selector": {
+          "label": "Load sample workspace"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the composer field is named Message Kira.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "label": "Message Kira"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the attach icon is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.attach",
+            "label": "Attach"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the record icon is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.record",
+            "label": "Record a voice message"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the Live Voice icon is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "label": "Voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Search through the labeled navigation item.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.search",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the search field is named Search conversations.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "label": "Search conversations..."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The empty search state is shown before a query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the empty search screen semantic layout.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Type an ASCII query natively: AXe must not paste into the Compose field.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Native",
+          "method": "native",
+          "selector": {
+            "resource_id": "search.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "text_contains": "Native"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the clear action appears and is named once a query exists.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.clear",
+            "label": "Clear"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The seeded conversation matches the ASCII query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.results"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard so the result list can settle.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the search result with its typed query.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return from the full-screen search to the tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.memory",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Memory through its labeled navigation item.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The seeded Memory title is shown.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Memory"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the Preferences filter is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences",
+            "label": "Preferences"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.filter.facts"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the Facts filter is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "label": "Facts"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select Preferences and find its filter. The following check verifies the filtered content.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll the filtered list to the saved preference.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "text_contains": "concise technical"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "concise technical"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the selected memory filter and its announced state.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open the app menu from Memory.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the native menu with its Settings item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.models"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the model setup row is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "label_contains": "Model setup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.dark"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the dark appearance switch is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark",
+            "label_contains": "Dark appearance"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the quiet hours switch into view and check its VoiceOver label.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.quiet"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.quiet",
+            "visible": true,
+            "label_contains": "Quiet hours"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture Settings with its named rows and switches.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

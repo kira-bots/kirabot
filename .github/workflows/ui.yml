@@ -10,6 +10,10 @@ on:
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
+      audit:
+        description: "Run focused UI audit flows"
+        type: boolean
+        default: false
       run_android:
         description: "Run Android emulator UI workflows"
         type: boolean
@@ -163,7 +167,18 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
+        env:
+          AUDIT: ${{ inputs.audit }}
+        run: |
+          if [[ "$AUDIT" == "true" ]]; then
+            # The observer expands runner variables when it invokes the prepare hook.
+            # shellcheck disable=SC2016
+            testing/ci/ui-session.sh observe \
+              '--prepare=audit-00-complete-reminder=adb -s emulator-5554 shell wm density > "$RUNNER_TEMP/kira-ui/evidence/audit-density.txt" && adb -s emulator-5554 shell uiautomator dump /data/local/tmp/kira-audit.xml >/dev/null && adb -s emulator-5554 shell cat /data/local/tmp/kira-audit.xml > "$RUNNER_TEMP/kira-ui/evidence/audit-shell.xml"' \
+              testing/ui-workflows/android/audit-*.yaml
+          else
+            testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
+          fi
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@9a013652687bddc5a01d2aaf3991553a899648ca # v4.5.4
         with:
@@ -189,19 +204,19 @@ jobs:
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check that the attached document reached the provider
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-attachment.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check that the voice message was transcribed and only its text reached the model
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-voice.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Check the reminders fire with Kira killed, in Doze and after a reboot, and open the Inbox
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.android_observer.outcome == 'success' }}
         timeout-minutes: 15
         run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Capture Android crash diagnostics
@@ -325,7 +340,17 @@ jobs:
         run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
       - name: Start the observer
         id: ios_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
+        env:
+          AUDIT: ${{ inputs.audit }}
+        run: |
+          if [[ "$AUDIT" == "true" ]]; then
+            # shellcheck disable=SC2016
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml \
+              '--prepare=audit-01-search-target="$UI_AXE" describe-ui --udid "$UI_DEVICE" > "$RUNNER_TEMP/kira-ui/evidence/audit-shell.json"' \
+              testing/ui-workflows/ios/audit-*.yaml
+          else
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
+          fi
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@9a013652687bddc5a01d2aaf3991553a899648ca # v4.5.4
         with:
@@ -358,10 +383,10 @@ jobs:
           xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
             | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}

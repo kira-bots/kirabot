@@ -1,0 +1,660 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Precondition: uiTest build with the Load sample workspace entry point. Restart into the app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu to reach the deterministic sample workspace.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "debug.seed-populated"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing the sample.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Load the sample workspace (chats, memories, reminders) without any network call.",
+      "action": {
+        "selector": {
+          "resource_id": "debug.seed-populated",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: Chats is a selected tab with a label.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "label": "Chats",
+            "properties": {
+              "selected": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: Memory is an unselected tab with a label.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.memory",
+            "label": "Memory",
+            "properties": {
+              "selected": false
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the chat header actions are named Chat options and New chat.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions",
+            "label": "Chat options"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the new-chat icon is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.new",
+            "label": "New chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the composer field is named Message Kira.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input",
+            "label": "Message Kira"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: attach, record and Live Voice each expose a distinct label.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.attach",
+            "label": "Attach"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the record action is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.record",
+            "label": "Record a voice message"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the Live Voice action is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "label": "Voice"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Search through the labeled navigation tab.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.search",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the search field is named Search conversations.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "label": "Search conversations..."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The empty search state is shown before a query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the empty search screen semantic layout.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Type an ASCII query into the labeled search field.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Native",
+          "replace": true,
+          "selector": {
+            "resource_id": "search.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "text_contains": "Native"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the clear action appears and is named once a query exists.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.clear",
+            "label": "Clear"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The seeded conversation matches the query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.results"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard so the result list can settle.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the search result with its typed query.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Return from the full-screen search to the tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.memory",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Memory through its labeled navigation tab.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: Memory is now the selected tab and Chats is not.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.memory",
+            "label": "Memory",
+            "properties": {
+              "selected": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The previous tab loses its selected state.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "properties": {
+              "selected": false
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The seeded memory category row is visible.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Memory"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the Preferences filter chip is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences",
+            "label": "Preferences"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.filter.facts"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the Facts filter chip is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "label": "Facts"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select the Preferences memory filter.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences",
+            "properties": {
+              "selected": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.filter.facts"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The Facts chip stays unselected after Preferences is chosen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "properties": {
+              "selected": false
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll the filtered list to the saved preference.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "text_contains": "concise technical"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "concise technical"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the selected memory filter and its named control state.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Open the app menu from Memory.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.models"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the model setup row is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "label_contains": "Model setup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the control into view before checking its accessible name.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.dark"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Android accessibility tree: the dark appearance switch is named.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark",
+            "label_contains": "Dark appearance"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the quiet hours switch into view and check its TalkBack label.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.quiet"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.quiet",
+            "visible": true,
+            "label_contains": "Quiet hours"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture Settings with its named rows and switches.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    }
+  ]
+}

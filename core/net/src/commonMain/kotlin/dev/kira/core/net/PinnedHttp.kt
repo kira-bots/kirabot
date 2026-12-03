@@ -1,8 +1,6 @@
 package dev.kira.core.net
 
 import io.ktor.http.Url
-import io.ktor.http.encodedPath
-import io.ktor.http.encodedQuery
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.Buffer
 import kotlinx.io.IOException

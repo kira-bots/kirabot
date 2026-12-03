@@ -205,11 +205,12 @@ private fun ActionIcon(label: String, glyph: ImageVector, tag: String, onClick: 
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
+        modifier = Modifier.testTag(tag),
     ) {
         KiraIconButton(
             contentDescription = label,
             onClick = onClick,
-            modifier = Modifier.size(48.dp).testTag(tag),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(glyph, contentDescription = null, tint = Kira.colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
         }

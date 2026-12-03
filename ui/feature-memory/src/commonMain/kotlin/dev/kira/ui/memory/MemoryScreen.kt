@@ -303,6 +303,7 @@ fun MemoryScreen(
     memoryToForget?.let { memoryId ->
         KiraDialog(
             title = strings.forgetMemoryTitle,
+            modifier = Modifier.testTag("memory.forget.dialog"),
             text = strings.forgetMemoryMessage,
             confirmText = strings.forget,
             dismissText = strings.cancel,

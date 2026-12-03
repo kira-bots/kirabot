@@ -187,7 +187,8 @@ class KiraModulesTest {
         val controller = KiraAppController(isolatedKira(platform()).koin, backgroundScope)
         val rt = assertNotNull(controller.start(seedPopulated = true))
         assertFalse(controller.ui.value.offerOnboarding)
-        val thread = controller.ui.value.machines.threads.single { it.threadId == "thr-ui-polish" }
+        val seeded = controller.ui.first { ui -> ui.machines.threads.any { it.threadId == "thr-ui-polish" } }
+        val thread = seeded.machines.threads.single { it.threadId == "thr-ui-polish" }
         val position = Regex("""^- \[pos:(\d+)\]""").find(thread.citedDeltaBullets.single())
             ?.groupValues?.get(1)?.toLong()
         assertEquals(18L, position)

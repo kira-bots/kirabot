@@ -8,12 +8,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
@@ -23,6 +25,9 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.cancel
+import dev.kira.ui.designsystem.resources.forget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,8 +80,11 @@ class AdaptiveLayoutA11yUiTest {
                 }
             }
             waitUntil(timeoutMillis = 20_000) { app.controller.ui.value.ready }
-            // Seeding sets the voice captions last; audit the populated screens, not a half-seeded one.
-            waitUntil(timeoutMillis = 30_000) { app.controller.ui.value.voice.captionsText.isNotEmpty() }
+            // The seed writes captions before refreshAll publishes the stored rows.
+            waitUntil(timeoutMillis = 30_000) {
+                val ui = app.controller.ui.value
+                ui.voice.captionsText.isNotEmpty() && ui.memory.activeMemories.isNotEmpty()
+            }
             runOnIdle { app.controller.setLanguage(language) }
             waitUntil(timeoutMillis = 10_000) { app.controller.ui.value.language == language }
             waitForIdle()
@@ -155,17 +163,25 @@ class AdaptiveLayoutA11yUiTest {
             val problems = auditScreen("model picker") + squeezedText("model picker")
             if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
         }
-        shell(width, language, fontScale) {
+        shell(width, language, fontScale) { app ->
             onNodeWithTag("nav.memory").performClick()
             waitForIdle()
-            val before = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
-            // An active memory's Forget asks first; a pending one's does not.
-            onAllNodes(hasTestTagPrefix("memory.forget.", except = "memory.forget.pending.")).onFirst().performClick()
+            val memory = app.controller.ui.value.memory.activeMemories.first()
+            val forgetRowAction = "memory.forget.${memory.id}"
+            onNodeWithTag("memory.list").performScrollToNode(hasTestTag(forgetRowAction))
+            onNodeWithTag(forgetRowAction).performClick()
             waitForIdle()
-            val after = onAllNodes(hasClickAction()).fetchSemanticsNodes().size
-            assertTrue(after >= before + 2, "the dialog's Forget and Cancel buttons are audited ($before clickable nodes before, $after after)")
+            val dialogAction = hasAnyAncestor(hasTestTag("memory.forget.dialog")) and hasClickAction()
+            val forget = onNode(dialogAction and hasText(localizedText(Res.string.forget, language.tag)))
+            val cancel = onNode(dialogAction and hasText(localizedText(Res.string.cancel, language.tag)))
+            forget.assertIsDisplayed()
+            cancel.assertIsDisplayed()
             val problems = auditScreen("forget-memory dialog")
             if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
+            cancel.performClick()
+            waitForIdle()
+            onNodeWithTag("memory.forget.dialog").assertDoesNotExist()
+            assertTrue(app.controller.ui.value.memory.activeMemories.any { it.id == memory.id })
         }
     }
 
@@ -180,11 +196,6 @@ class AdaptiveLayoutA11yUiTest {
             val (w, h) = node.size.width to node.size.height
             if (node.layoutInfo.isPlaced && text.length > 3 && w < narrow && h > 3 * w) "$screen: text \"$text\" squeezed to ${w}x$h px" else null
         }
-    }
-
-    private fun hasTestTagPrefix(prefix: String, except: String) = SemanticsMatcher("test tag starts with $prefix, not $except") { node ->
-        val tag = node.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
-        tag.startsWith(prefix) && !tag.startsWith(except)
     }
 
     private fun audit(width: Width, language: KiraLanguage, fontScale: Float = 1f) = shell(width, language, fontScale) {

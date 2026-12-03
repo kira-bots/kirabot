@@ -29,6 +29,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraSheet
@@ -200,7 +202,13 @@ internal fun NewSpaceSheet(
                     close()
                 },
                 enabled = trimmed.isNotEmpty() && !taken,
-                modifier = Modifier.fillMaxWidth().testTag("space.new.create"),
+                modifier = Modifier.testTag("space.new.create"),
+            )
+            KiraButton(
+                text = LocalKiraStrings.current.cancel,
+                onClick = close,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("space.new.cancel"),
             )
         }
     }

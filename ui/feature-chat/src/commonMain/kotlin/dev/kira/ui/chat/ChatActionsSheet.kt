@@ -31,6 +31,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
@@ -39,6 +41,7 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.chat_actions_archive
 import dev.kira.ui.designsystem.resources.chat_actions_archived
@@ -174,12 +177,20 @@ fun ChatActionsSheet(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.chat_actions),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(Res.string.chat_actions),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    modifier = Modifier.testTag("chat.actions.close"),
+                )
+            }
             if (organize.failed) {
                 Text(
                     text = stringResource(Res.string.chat_actions_failed),

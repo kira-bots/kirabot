@@ -687,7 +687,7 @@ class KiraAppController(
                     machineId = "mac-studio-1",
                     threadId = "thr-ui-polish",
                     upToPosition = 18L,
-                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nReviewed the compact navigation and composer [pos:18]",
+                    summaryText = "- [pos:18] (assistant): Reviewed the compact navigation and composer on both mobile platforms.",
                     citationsJson = "[18]",
                 )
                 rt.store.t3.upsertThread(

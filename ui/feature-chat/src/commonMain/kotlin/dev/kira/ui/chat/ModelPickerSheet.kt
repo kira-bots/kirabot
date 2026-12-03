@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
@@ -54,6 +55,7 @@ import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.resources.chat_picker_account_error
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_close_picker
 import dev.kira.ui.designsystem.resources.picker_auto
 import dev.kira.ui.designsystem.resources.picker_auto_hint
 import dev.kira.ui.designsystem.resources.picker_auto_none
@@ -339,7 +341,7 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
 fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
     // Feed new text back to the IME immediately. The filtered results arrive through the controller.
     var searchText by remember { mutableStateOf(picker.query) }
-    KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { _ ->
+    KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { close ->
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().imePadding()) {
             // With the keyboard up in landscape, only Search stays pinned. Every other row can scroll.
             val collapseTitle = maxHeight < 270.dp
@@ -347,7 +349,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (!collapseTitle) PickerHeading(picker, actions::chooseAuto)
+                if (!collapseTitle) PickerHeading(picker, actions::chooseAuto, close)
                 KiraTextField(
                     value = searchText,
                     onValueChange = {
@@ -388,7 +390,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                 ) {
                     item(key = "model-options") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (collapseTitle) PickerHeading(picker, actions::chooseAuto)
+                            if (collapseTitle) PickerHeading(picker, actions::chooseAuto, close)
                             Text(
                                 text = autoSummary(picker),
                                 style = Kira.typography.caption,
@@ -497,7 +499,7 @@ internal fun selectedModelIndex(sections: List<ModelSectionUi>): Int? {
 }
 
 @Composable
-private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit) {
+private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit, onClose: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -515,6 +517,12 @@ private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit) {
             icon = if (picker.auto) KiraIconKind.CHECK else KiraIconKind.SPARKLES,
             onClick = onClick,
             modifier = Modifier.testTag("picker.auto"),
+        )
+        KiraCircleIconButton(
+            icon = KiraIconKind.CLOSE,
+            contentDescriptionText = stringResource(Res.string.chat_close_picker),
+            onClick = onClose,
+            modifier = Modifier.testTag("picker.close"),
         )
     }
 }

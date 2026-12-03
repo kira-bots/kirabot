@@ -515,7 +515,7 @@ fun KiraApp(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     LazyColumn(
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("sidebar.destinations"),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         item(key = "sidebar-destinations") {
@@ -527,6 +527,7 @@ fun KiraApp(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     Row(
+                                                        modifier = Modifier.weight(1f),
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     ) {
@@ -535,7 +536,7 @@ fun KiraApp(
                                                             text = strings.appName,
                                                             style = Kira.typography.title,
                                                             color = Kira.colors.onSurface,
-                                                            modifier = Modifier.testTag("kira.placeholder"),
+                                                            modifier = Modifier.weight(1f).testTag("kira.placeholder"),
                                                         )
                                                     }
                                                     KiraCircleIconButton(
@@ -761,11 +762,14 @@ fun KiraApp(
                                                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                                                 color = Kira.colors.onSurface,
                                             )
-                                            Text(
-                                                text = localizedSpaceName(ui.chat.activeSpace),
-                                                style = Kira.typography.caption,
-                                                color = Kira.colors.onSurfaceVariant,
-                                            )
+                                            // In a short landscape conversation, the Space chooser already names this Space.
+                                            if (route !is KiraRoute.Chat || maxHeight >= 480.dp) {
+                                                Text(
+                                                    text = localizedSpaceName(ui.chat.activeSpace),
+                                                    style = Kira.typography.caption,
+                                                    color = Kira.colors.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                         if (canShowInspector) {
                                             KiraCircleIconButton(

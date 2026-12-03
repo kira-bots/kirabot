@@ -207,7 +207,12 @@
       }
     },
     {
-      "summary": "Turn the phone to landscape. The CI screen is 864x1920 px at 420 dpi, so landscape is about 731 dp less the system-bar insets: under the 720 dp breakpoint, Kira keeps the phone layout (the tablet layout is covered by AdaptiveLayoutA11yUiTest).",
+      "summary": "Dismiss the Arabic keyboard and verify the tab destinations return.",
+      "action": {"command": "keyboard.dismiss", "params": {}},
+      "expect": {"element": {"selector": {"resource_id": "nav.inbox", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Rotate to landscape and verify the sidebar's pinned Voice control is visible at 200% text.",
       "action": {
         "command": "device.orientation",
         "params": {
@@ -218,7 +223,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.floating-bar",
+            "resource_id": "nav.voice",
             "visible": true
           },
           "state": "present"
@@ -238,6 +243,18 @@
         },
         "timeout_ms": 8000
       }
+    },
+    {
+      "summary": "Scroll the landscape sidebar until Inbox is visible.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "container_selector": {"resource_id": "sidebar.destinations"},
+          "selector": {"resource_id": "nav.inbox"},
+          "direction": "down"
+        }
+      },
+      "expect": {"element": {"selector": {"resource_id": "nav.inbox", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Navigation works in landscape, in Arabic, at 200%: open the Inbox.",

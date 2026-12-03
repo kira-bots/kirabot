@@ -414,8 +414,9 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.space",
-            "text": "Travel"
+            "label": "Travel",
+            "within": {"resource_id": "chat.root"},
+            "visible": true
           },
           "state": "present"
         },
@@ -474,8 +475,9 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.space",
-            "text": "Personal"
+            "label": "Personal",
+            "within": {"resource_id": "chat.root"},
+            "visible": true
           },
           "state": "present"
         },

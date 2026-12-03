@@ -393,7 +393,7 @@
       }
     },
     {
-      "summary": "Return to Chat Home in English.",
+      "summary": "Back returns to the Memory tab that opened Settings.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -403,12 +403,17 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "memory.root"
           },
           "state": "present"
         },
         "timeout_ms": 8000
       }
+    },
+    {
+      "summary": "Open Chats in English.",
+      "action": {"selector": {"resource_id": "nav.chat", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.root"}, "state": "present"}, "timeout_ms": 8000}
     },
     {
       "summary": "Open overflow menu and switch to Light mode.",

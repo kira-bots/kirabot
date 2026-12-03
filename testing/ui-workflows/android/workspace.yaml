@@ -867,6 +867,14 @@
       }
     },
     {
+      "summary": "Return to the Inbox header and verify that the app menu is visible.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {"selector": {"resource_id": "inbox.reminder.add"}, "direction": "up"}
+      },
+      "expect": {"element": {"selector": {"resource_id": "shell.more", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
       "summary": "Open the app menu (wrong passphrase).",
       "action": {
         "selector": {
@@ -1062,7 +1070,7 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Inbox after the refused restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -1072,7 +1080,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "inbox.root"
           },
           "state": "present"
         },
@@ -1314,28 +1322,10 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Memory after the successful restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open Memory after the restore.",
-      "action": {
-        "selector": {
-          "resource_id": "nav.memory",
           "visible": true
         }
       },

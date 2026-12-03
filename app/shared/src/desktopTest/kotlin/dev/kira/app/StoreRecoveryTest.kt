@@ -188,15 +188,15 @@ class StoreRecoveryTest {
         assertNotNull(controller.recoverFromBackup("wrong passphrase!")).join()
         assertEquals(SettingsStatus.BackupFailed(BackupFailure.WRONG_PASSPHRASE), controller.ui.value.storeRecovery?.status)
         assertNothingChanged()
-        assertNotNull(controller.recoverFromBackup(passphrase) { FilePickResult.Cancelled }).join()
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Cancelled })).join()
         assertNull(controller.ui.value.storeRecovery?.status)
         assertNothingChanged()
-        assertNotNull(controller.recoverFromBackup(passphrase) { FilePickResult.Picked(PickedFile("x", "x", "not a backup".encodeToByteArray())) }).join()
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Picked(PickedFile("x", "x", "not a backup".encodeToByteArray())) })).join()
         assertIs<SettingsStatus.BackupFailed>(controller.ui.value.storeRecovery?.status)
         assertNothingChanged()
 
         // The right passphrase on a picked copy of the archive: a new store holds the backup.
-        assertNotNull(controller.recoverFromBackup(passphrase) { FilePickResult.Picked(PickedFile("b", "x", archive)) }).join()
+        assertNotNull(controller.recoverFromBackup(passphrase, open = { FilePickResult.Picked(PickedFile("b", "x", archive)) })).join()
         val rt = assertNotNull(controller.currentRuntime)
         assertNull(controller.ui.value.storeIssue)
         assertNull(controller.ui.value.storeRecovery)

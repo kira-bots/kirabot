@@ -76,6 +76,18 @@ class ComponentGalleryTest {
         onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: dark")
     }
 
+    @Test fun theProgressIndicatorRunsOnlyWhileShown() = runComposeUiTest {
+        setContent { KiraTheme(dark = false) { galleryEntries.single { it.id == "progress" }.content() } }
+        onNodeWithTag("gallery.progress.indicator").assertDoesNotExist()
+        onNodeWithTag("gallery.progress.state").assertTextEquals("Progress: hidden")
+        onNodeWithTag("gallery.progress.toggle").performClick()
+        onNodeWithTag("gallery.progress.indicator").assertExists()
+        onNodeWithTag("gallery.progress.state").assertTextEquals("Progress: shown")
+        onNodeWithTag("gallery.progress.toggle").performClick()
+        onNodeWithTag("gallery.progress.indicator").assertDoesNotExist()
+        onNodeWithTag("gallery.progress.state").assertTextEquals("Progress: hidden")
+    }
+
     @Test fun dialogConfirmsAndDismisses() = runComposeUiTest {
         setContent { KiraTheme(dark = false) { galleryEntries.single { it.id == "dialog" }.content() } }
         onNodeWithTag("gallery.dialog.open").performClick()

@@ -154,6 +154,78 @@
       }
     },
     {
+      "summary": "Bring the progress toggle into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.progress.toggle"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Let the list stop scrolling before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Show the indeterminate progress indicator; the gallery records it.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: shown"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Hide it again, so no indicator keeps redrawing while the later steps read the screen (ui 47006210068).",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.progress.toggle",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.state",
+            "text_contains": "Progress: hidden"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The indicator is gone.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.progress.indicator"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
       "summary": "Bring the dialog trigger into view.",
       "action": {
         "command": "element.scroll_into_view",
@@ -165,7 +237,7 @@
       }
     },
     {
-      "summary": "Let the list stop scrolling before tapping. Screenshot only: the indeterminate Progress spinner keeps the iOS accessibility tree changing, and a tree read here timed out (HTTP 504, ui 46813955260); the next step's click reads the tree.",
+      "summary": "Let the list stop scrolling before tapping. Screenshot only: a tree read here timed out (HTTP 504, ui 46813955260) while the Progress indicator was always running; the next step's click reads the tree.",
       "action": {
         "command": "screenshot.capture",
         "params": {

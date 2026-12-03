@@ -90,7 +90,17 @@ val galleryEntries: List<GalleryEntry> = listOf(
         GalleryState("slider", "Slider: ${(value * 100).toInt()}%")
     },
     GalleryEntry("progress", "Progress") {
-        KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
+        // Shown on request: an indeterminate indicator redraws every frame for as long as it is on screen. Left
+        // running, it kept the CPU-rendered iOS simulator busy while every later gallery step was read (ui 47006210068).
+        var shown by remember { mutableStateOf(false) }
+        KiraButton(
+            if (shown) "Hide progress" else "Show progress",
+            onClick = { shown = !shown },
+            style = KiraButtonStyle.Secondary,
+            modifier = Modifier.testTag("gallery.progress.toggle"),
+        )
+        if (shown) KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
+        GalleryState("progress", if (shown) "Progress: shown" else "Progress: hidden")
     },
     GalleryEntry("dialog", "Dialog") {
         var open by remember { mutableStateOf(false) }

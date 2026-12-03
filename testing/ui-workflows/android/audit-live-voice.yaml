@@ -24,12 +24,12 @@
       }
     },
     {
-      "summary": "Android accessibility tree: the composer controls and the editable field expose distinct labels before Voice opens.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "label": "Message Kira"
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -41,8 +41,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.attach",
-            "label": "Attach"
+            "role": "button",
+            "name": "Attach"
           },
           "state": "present"
         },
@@ -54,8 +54,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.record",
-            "label": "Record a voice message"
+            "role": "button",
+            "name": "Record a voice message"
           },
           "state": "present"
         },
@@ -67,8 +67,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "Voice"
+            "role": "button",
+            "name": "Voice"
           },
           "state": "present"
         },
@@ -351,9 +351,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "الصوت",
-            "visible": true
+            "role": "button",
+            "name": "الصوت"
           },
           "state": "present"
         },

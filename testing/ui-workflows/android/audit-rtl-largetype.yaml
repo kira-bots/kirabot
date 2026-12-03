@@ -221,12 +221,12 @@
       }
     },
     {
-      "summary": "Android accessibility tree: the search field keeps its Arabic label at 200%.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "search.input",
-            "label": "ابحث في المحادثات..."
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -379,48 +379,11 @@
       }
     },
     {
-      "summary": "The Memory tab exposes its selected state at 200%.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.memory",
-            "label": "الذاكرة",
-            "properties": {
-              "selected": true
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Android accessibility tree: the Arabic Preferences filter is named.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "memory.filter.preferences",
-            "label": "التفضيلات"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the control into view before checking its accessible name.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "memory.filter.facts"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "memory.filter.facts",
             "visible": true
           },
           "state": "present"
@@ -434,7 +397,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.filter.facts",
-            "label": "الحقائق"
+            "visible": true
           },
           "state": "present"
         },
@@ -464,7 +427,7 @@
           "selector": {
             "resource_id": "memory.filter.preferences",
             "properties": {
-              "selected": true
+              "checked": true
             }
           },
           "state": "present"

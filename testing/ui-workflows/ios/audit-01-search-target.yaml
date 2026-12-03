@@ -61,7 +61,11 @@
           "state": "present"
         },
         "timeout_ms": 10000
-      }
+      },
+      "display": [
+        402,
+        874
+      ]
     }
   ]
 }

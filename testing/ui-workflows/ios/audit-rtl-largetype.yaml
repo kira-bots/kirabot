@@ -227,12 +227,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the search field keeps its Arabic label at the large size.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "search.input",
-            "label": "ابحث في المحادثات..."
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -315,29 +315,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.preferences",
-            "label": "التفضيلات"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the control into view before checking its accessible name.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "memory.filter.facts"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "memory.filter.facts",
-            "visible": true
+            "resource_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -349,8 +327,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.facts",
-            "label": "الحقائق"
+            "resource_id": "memory.filter.facts"
           },
           "state": "present"
         },

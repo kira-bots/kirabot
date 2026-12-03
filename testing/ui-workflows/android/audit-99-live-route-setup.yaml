@@ -1,0 +1,342 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart with no live account configured.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Live Voice.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.start",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Request the setup path while the store has no live route.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.setup",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Follow the setup button.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.setup",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider form.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.gemini",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Choose Gemini. The credential and model IDs below are inert fixture literals for a local save.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.gemini",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter the fixture value in model.key.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "selector": {
+            "resource_id": "model.key"
+          },
+          "text": "ui-test-placeholder",
+          "replace": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.key",
+            "properties": {
+              "focused": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Hide the keyboard and locate the chat model field.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter the fixture value in model.id.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "text": "audit-chat-fixture",
+          "replace": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "audit-chat-fixture"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Hide the keyboard and locate the live model field.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter the fixture value in model.voice.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "selector": {
+            "resource_id": "model.voice"
+          },
+          "text": "audit-live-fixture",
+          "replace": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.voice",
+            "text_contains": "audit-live-fixture"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read the enabled Save action.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "enabled": true,
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Save locally and check the provider form closed.",
+      "action": {
+        "selector": {
+          "resource_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Verify Settings names the saved model.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "audit-chat-fixture"
+          },
+          "state": "present",
+          "timeout_ms": 15000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "audit-chat-fixture"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to chat in the same process.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Voice again and check that Start is available. End the flow here without starting a connection.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.start",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

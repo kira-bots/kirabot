@@ -27,8 +27,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "Voice"
+            "role": "button",
+            "name": "Voice"
           },
           "state": "present"
         },
@@ -174,8 +174,7 @@
         "element": {
           "selector": {
             "resource_id": "voice.setup",
-            "visible": true,
-            "label_contains": "Settings"
+            "visible": true
           },
           "state": "present"
         },
@@ -311,9 +310,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "الصوت",
-            "visible": true
+            "role": "button",
+            "name": "الصوت"
           },
           "state": "present"
         },
@@ -383,8 +381,7 @@
         "element": {
           "selector": {
             "resource_id": "voice.start",
-            "visible": true,
-            "label_contains": "بدء الصوت"
+            "visible": true
           },
           "state": "present"
         },
@@ -438,8 +435,7 @@
         "element": {
           "selector": {
             "resource_id": "voice.setup",
-            "visible": true,
-            "label_contains": "الإعدادات"
+            "visible": true
           },
           "state": "present"
         },

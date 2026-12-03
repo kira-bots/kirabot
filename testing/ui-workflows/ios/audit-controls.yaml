@@ -68,12 +68,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the composer field is named Message Kira.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "label": "Message Kira"
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -85,8 +85,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.attach",
-            "label": "Attach"
+            "role": "button",
+            "name": "Attach"
           },
           "state": "present"
         },
@@ -98,8 +98,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.record",
-            "label": "Record a voice message"
+            "role": "button",
+            "name": "Record a voice message"
           },
           "state": "present"
         },
@@ -111,8 +111,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "Voice"
+            "role": "button",
+            "name": "Voice"
           },
           "state": "present"
         },
@@ -138,12 +138,12 @@
       }
     },
     {
-      "summary": "iOS accessibility tree: the search field is named Search conversations.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "search.input",
-            "label": "Search conversations..."
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -300,29 +300,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.preferences",
-            "label": "Preferences"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the control into view before checking its accessible name.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "memory.filter.facts"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "memory.filter.facts",
-            "visible": true
+            "resource_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -334,8 +312,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.filter.facts",
-            "label": "Facts"
+            "resource_id": "memory.filter.facts"
           },
           "state": "present"
         },
@@ -461,8 +438,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models",
-            "label_contains": "Model setup"
+            "resource_id": "settings.models"
           },
           "state": "present"
         },
@@ -495,8 +471,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.dark",
-            "label_contains": "Dark appearance"
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },

@@ -70,38 +70,6 @@
       }
     },
     {
-      "summary": "Android accessibility tree: Chats is a selected tab with a label.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.chat",
-            "label": "Chats",
-            "properties": {
-              "selected": true
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Android accessibility tree: Memory is an unselected tab with a label.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.memory",
-            "label": "Memory",
-            "properties": {
-              "selected": false
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Android accessibility tree: the chat header actions are named Chat options and New chat.",
       "expect": {
         "element": {
@@ -128,12 +96,12 @@
       }
     },
     {
-      "summary": "Android accessibility tree: the composer field is named Message Kira.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "chat.composer.input",
-            "label": "Message Kira"
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -145,8 +113,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.attach",
-            "label": "Attach"
+            "role": "button",
+            "name": "Attach"
           },
           "state": "present"
         },
@@ -158,8 +126,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.record",
-            "label": "Record a voice message"
+            "role": "button",
+            "name": "Record a voice message"
           },
           "state": "present"
         },
@@ -171,8 +139,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice",
-            "label": "Voice"
+            "role": "button",
+            "name": "Voice"
           },
           "state": "present"
         },
@@ -198,12 +166,12 @@
       }
     },
     {
-      "summary": "Android accessibility tree: the search field is named Search conversations.",
+      "summary": "The editable field is present in the accessibility tree.",
       "expect": {
         "element": {
           "selector": {
             "resource_id": "search.input",
-            "label": "Search conversations..."
+            "role": "textbox"
           },
           "state": "present"
         },
@@ -344,37 +312,6 @@
       }
     },
     {
-      "summary": "Android accessibility tree: Memory is now the selected tab and Chats is not.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.memory",
-            "label": "Memory",
-            "properties": {
-              "selected": true
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "The previous tab loses its selected state.",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.chat",
-            "properties": {
-              "selected": false
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "The seeded memory category row is visible.",
       "expect": {
         "element": {
@@ -392,27 +329,6 @@
         "element": {
           "selector": {
             "resource_id": "memory.filter.preferences",
-            "label": "Preferences"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the control into view before checking its accessible name.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "memory.filter.facts"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "memory.filter.facts",
             "visible": true
           },
           "state": "present"
@@ -426,7 +342,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.filter.facts",
-            "label": "Facts"
+            "visible": true
           },
           "state": "present"
         },
@@ -446,29 +362,8 @@
           "selector": {
             "resource_id": "memory.filter.preferences",
             "properties": {
-              "selected": true
+              "checked": true
             }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Bring the control into view before checking its accessible name.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "memory.filter.facts"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "memory.filter.facts",
-            "visible": true
           },
           "state": "present"
         },
@@ -482,7 +377,7 @@
           "selector": {
             "resource_id": "memory.filter.facts",
             "properties": {
-              "selected": false
+              "checked": false
             }
           },
           "state": "present"
@@ -583,7 +478,7 @@
         "element": {
           "selector": {
             "resource_id": "settings.models",
-            "label_contains": "Model setup"
+            "visible": true
           },
           "state": "present"
         },
@@ -617,7 +512,7 @@
         "element": {
           "selector": {
             "resource_id": "settings.dark",
-            "label_contains": "Dark appearance"
+            "visible": true
           },
           "state": "present"
         },

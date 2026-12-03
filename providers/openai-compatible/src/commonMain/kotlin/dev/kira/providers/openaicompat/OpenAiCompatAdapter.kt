@@ -167,6 +167,7 @@ class OpenAiCompatAdapter(
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
+                    if (failed) return@collect
                     val data = sse.data.trim()
                     if (data.isEmpty()) return@collect
                     if (data == "[DONE]") {
@@ -174,6 +175,16 @@ class OpenAiCompatAdapter(
                         return@collect
                     }
                     val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
+
+                    // A provider can report an error inside a stream that already started (OpenRouter sends an `error`
+                    // object, sometimes with finish_reason "error"). The reply failed: a later [DONE] must not turn it
+                    // into a completed answer, and nothing it started may run (#112).
+                    (chunk["error"] as? JsonObject)?.let { err ->
+                        val status = err["code"]?.jsonPrimitive?.intOrNull?.takeIf { it in 400..599 } ?: 502
+                        failed = true
+                        send(InferenceEvent.Failed(ProviderHttp.mapHttpError(status, data, response.headers)))
+                        return@collect
+                    }
 
                     (chunk["usage"] as? JsonObject)?.let { u ->
                         val promptDetails = u["prompt_tokens_details"] as? JsonObject
@@ -220,6 +231,11 @@ class OpenAiCompatAdapter(
                     }
 
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { reason ->
+                        if (reason == "error") {
+                            failed = true
+                            send(InferenceEvent.Failed(KiraError.ProviderUnavailable("stream finished with an error")))
+                            return@collect
+                        }
                         sawTerminalEvent = true
                         stopReason = when (reason) {
                             "stop" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN

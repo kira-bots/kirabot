@@ -162,6 +162,37 @@ class OpenAiCompatAdapterTest {
         broker.close()
     }
 
+    // #112: an error reported inside a stream that already started is a failure, even when [DONE] follows.
+    @Test fun anErrorInsideAStartedStreamFailsTheReply() = runTest {
+        val streams = listOf(
+            buildString {
+                append("""data: {"choices":[{"delta":{"content":"Partial"}}]}""" + "\n\n")
+                append("""data: {"error":{"code":502,"message":"upstream provider error"},"choices":[{"delta":{},"finish_reason":"error"}]}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+            buildString {
+                append("""data: {"choices":[{"delta":{"content":"Partial"}}]}""" + "\n\n")
+                append("""data: {"choices":[{"delta":{},"finish_reason":"error"}]}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+            buildString {
+                append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"calc","arguments":"{"}}]}}]}""" + "\n\n")
+                append("""data: {"error":{"code":429,"message":"rate limited"}}""" + "\n\n")
+                append("data: [DONE]\n\n")
+            },
+        )
+        for (sse in streams) {
+            val (adapter, broker) = localAdapter(sse)
+            val events = adapter.stream(
+                InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+            ).toList()
+            assertTrue(events.none { it is InferenceEvent.Completed }, "no completion after a stream error: $events")
+            assertTrue(events.none { it is InferenceEvent.ToolCallEnd }, "no started call is finished: $events")
+            assertEquals(1, events.count { it is InferenceEvent.Failed })
+            broker.close()
+        }
+    }
+
     private fun localAdapter(sse: String): Pair<OpenAiCompatAdapter, EgressBroker> {
         val engine = MockEngine { respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }
         val policy = DestinationPolicy(

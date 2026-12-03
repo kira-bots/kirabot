@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -204,16 +205,18 @@ fun KiraSegmentedControl(
     modifier: Modifier = Modifier,
     optionTagPrefix: String? = null,
 ) {
+    if (options.isEmpty()) return
     val outerShape = RoundedCornerShape(KiraRadius.m)
     val innerShape = RoundedCornerShape(8.dp)
-    Row(
-        modifier = modifier
-            .clip(outerShape)
-            .background(Kira.colors.surfaceVariant)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        options.forEachIndexed { idx, label ->
+    val measurer = rememberTextMeasurer()
+    val caption = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold)
+    val density = LocalDensity.current
+    val naturalWidths = options.map { label ->
+        with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
+    }
+    BoxWithConstraints(modifier.clip(outerShape).background(Kira.colors.surfaceVariant).padding(3.dp)) {
+        val option: @Composable (Int, Modifier) -> Unit = { idx, slot ->
+            val label = options[idx]
             val selected = idx == selectedIndex
             val tagMod = if (optionTagPrefix != null) Modifier.testTag("$optionTagPrefix.$idx") else Modifier
             val pillBg by animateColorAsState(
@@ -223,7 +226,7 @@ fun KiraSegmentedControl(
             )
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(slot)
                     .then(tagMod)
                     .kiraActionSemantics(label, Role.Tab, selectedState = selected, onClick = { onSelect(idx) })
                     .kiraClickable(
@@ -241,8 +244,25 @@ fun KiraSegmentedControl(
                     style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                     color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.clearAndSetSemantics {},
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                 )
+            }
+        }
+        val available = maxWidth - 3.dp * (options.size - 1)
+        val total = naturalWidths.fold(0.dp) { sum, width -> sum + width }
+        if (total > available) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                options.indices.forEach { option(it, Modifier.fillMaxWidth()) }
+            }
+        } else {
+            val equalWidth = available / options.size
+            val extra = (available - total) / options.size
+            val equalSegments = naturalWidths.all { it <= equalWidth }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                options.indices.forEach { idx ->
+                    val weight = if (equalSegments) 1f else (naturalWidths[idx] + extra).value
+                    option(idx, Modifier.weight(weight))
+                }
             }
         }
     }

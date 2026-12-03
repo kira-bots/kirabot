@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
+            "role": "radio",
             "label": "Chats"
           },
           "state": "present"

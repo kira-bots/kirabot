@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
+            "role": "radio",
             "label": "Chats"
           },
           "state": "present"
@@ -359,7 +359,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -482,7 +482,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
+            "role": "radio",
             "label": "Memory"
           },
           "state": "present"
@@ -494,7 +494,7 @@
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -577,7 +577,7 @@
       "summary": "Open Agents to inspect the seeded T3 source.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Agents",
           "visible": true
         }
@@ -746,7 +746,7 @@
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -931,7 +931,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
+            "role": "radio",
             "label": "Inbox"
           },
           "state": "present"
@@ -943,7 +943,7 @@
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -1208,7 +1208,7 @@
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -1452,7 +1452,7 @@
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }

@@ -1496,7 +1496,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "button", "label": "Memory",
+          "role": "radio", "label": "Memory",
           "visible": true
         }
       },
@@ -1651,7 +1651,7 @@
       "summary": "Go back to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Chats",
+          "role": "radio", "label": "Chats",
           "visible": true
         }
       },

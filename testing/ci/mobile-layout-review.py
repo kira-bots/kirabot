@@ -64,7 +64,8 @@ class LayoutReview:
 
     def native(self, key, resource):
         if self.target == "ios" and not self.sidebar:
-            return {"role": "button", "label": self.strings[self.locale][key]}
+            role = "radio" if resource in ("nav.chat", "nav.memory", "nav.machines", "nav.inbox") else "button"
+            return {"role": role, "label": self.strings[self.locale][key]}
         return tag(resource)
 
     def caption(self, key):

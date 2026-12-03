@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Chats"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },
@@ -288,7 +288,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "المحادثات"
+            "role": "radio", "label": "المحادثات"
           },
           "state": "present"
         },
@@ -539,7 +539,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Chats"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },

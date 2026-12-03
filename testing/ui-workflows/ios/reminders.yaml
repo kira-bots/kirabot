@@ -246,7 +246,7 @@
       "summary": "Open the Inbox.",
       "action": {
         "selector": {
-          "role": "button", "label": "Inbox",
+          "role": "radio", "label": "Inbox",
           "visible": true
         }
       },
@@ -318,7 +318,7 @@
       "summary": "Open the Inbox after the restart.",
       "action": {
         "selector": {
-          "role": "button", "label": "Inbox",
+          "role": "radio", "label": "Inbox",
           "visible": true
         }
       },

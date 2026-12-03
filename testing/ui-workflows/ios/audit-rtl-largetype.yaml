@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Chats"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },
@@ -191,7 +191,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "المحادثات"
+            "role": "radio", "label": "المحادثات"
           },
           "state": "present"
         },
@@ -272,7 +272,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "الذاكرة",
+            "role": "radio", "label": "الذاكرة",
             "visible": true
           },
           "state": "present"
@@ -284,7 +284,7 @@
       "summary": "Open Memory at the large size in Arabic.",
       "action": {
         "selector": {
-          "role": "button", "label": "الذاكرة",
+          "role": "radio", "label": "الذاكرة",
           "visible": true
         }
       },
@@ -526,7 +526,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Chats"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },

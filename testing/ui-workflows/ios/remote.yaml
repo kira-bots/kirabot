@@ -41,7 +41,7 @@
       "summary": "Open Agents in the navigation bar.",
       "action": {
         "selector": {
-          "role": "button", "label": "Agents",
+          "role": "radio", "label": "Agents",
           "visible": true
         }
       },
@@ -450,7 +450,7 @@
       "summary": "Return to Chats for the next workflows.",
       "action": {
         "selector": {
-          "role": "button", "label": "Chats",
+          "role": "radio", "label": "Chats",
           "visible": true
         }
       },

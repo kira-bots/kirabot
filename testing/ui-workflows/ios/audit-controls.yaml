@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Chats"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },
@@ -257,7 +257,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "Memory",
+            "role": "radio", "label": "Memory",
             "visible": true
           },
           "state": "present"
@@ -269,7 +269,7 @@
       "summary": "Open Memory through its labeled navigation item.",
       "action": {
         "selector": {
-          "role": "button", "label": "Memory",
+          "role": "radio", "label": "Memory",
           "visible": true
         }
       },

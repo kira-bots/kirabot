@@ -142,7 +142,7 @@ jobs:
           adb -s emulator-5554 push "$RUNNER_TEMP/kira-notes.md" /sdcard/Download/kira-notes.md
           adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/kira-notes.md
           for _ in $(seq 1 30); do
-            if adb -s emulator-5554 shell "content query --uri content://media/external/file --projection _display_name --where \"_display_name='kira-notes.md'\"" | grep -q kira-notes.md; then
+            if adb -s emulator-5554 shell "content query --uri content://media/external/file --projection _display_name --where \"_display_name='kira-notes.md'\"" | grep -F kira-notes.md > /dev/null; then
               echo "The document is in the media store."
               exit 0
             fi
@@ -165,7 +165,7 @@ jobs:
         # Run 46813955260 typed the PIN before the PIN pad was up and stayed locked: swipe the pad into view, clear it,
         # and retry a bounded number of times (four wrong entries stay below the lockout threshold).
         run: |
-          locked() { adb -s emulator-5554 shell 'dumpsys window; dumpsys activity activities' | grep -qE '(mKeyguardShowing|isKeyguardShowing)=true'; }
+          locked() { adb -s emulator-5554 shell 'dumpsys window; dumpsys activity activities' | grep -E '(mKeyguardShowing|isKeyguardShowing)=true' > /dev/null; }
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           sleep 1

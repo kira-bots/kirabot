@@ -190,7 +190,8 @@ def flow(target):
     shot("Capture the regenerated reply and its version selector.")
 
     # 6. The ordinary fact was saved, the health fact waits for confirmation.
-    tap("Open Memory.", sel(resource_id="nav.memory", visible=True), present(sel(resource_id="memory.root")))
+    tap("Open Memory.", sel(role="radio", label="Memory", visible=True) if ios else sel(resource_id="nav.memory", visible=True),
+        present(sel(resource_id="memory.root")))
     # The model's own memory_save copies wait for confirmation; extraction, once the chat has been quiet for 20 seconds,
     # saves the ordinary fact and settles its waiting copy (live run 46803336826 opened Memory after 14 s).
     wait("Extraction saved one memory automatically.", sel(text_contains="All (1)"), 30000)
@@ -201,7 +202,8 @@ def flow(target):
     wait("Nothing is left to confirm.", sel(label_contains="Save: "), 15000, state="absent")
     step("The confirmed fact is saved.", None, present(sel(text_contains="enicillin", within={"resource_id": "memory.list"})))
     shot("Capture both saved memories.")
-    tap("Go back to Chats.", sel(resource_id="nav.chat", visible=True), present(sel(resource_id="chat.root")))
+    tap("Go back to Chats.", sel(role="radio", label="Chats", visible=True) if ios else sel(resource_id="nav.chat", visible=True),
+        present(sel(resource_id="chat.root")))
     new_chat()
     ask("Ask about it in a new chat, which has no history: only the saved memory can answer.",
         "What is my favorite color? Answer in one word.", "teal", 30000, match="eal")

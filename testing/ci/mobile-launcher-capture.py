@@ -33,23 +33,37 @@ def android_capture(folder):
     if resolve("android.intent.category.LAUNCHER", APP) != APP:
         raise RuntimeError("The test package has no launcher activity")
     launcher = resolve("android.intent.category.HOME")
-    sizes = re.findall(r"(\d+)x(\d+)", output(*shell, "wm", "size").decode())
-    width, height = map(int, sizes[-1])
+    output(*shell, "input", "keyevent", "KEYCODE_HOME")
+    xml = "/data/local/tmp/kira-launcher.xml"
     for appearance, setting in (("light", "no"), ("dark", "yes")):
         output(*shell, "cmd", "uimode", "night", setting)
-        output(*shell, "input", "keyevent", "KEYCODE_HOME")
-        time.sleep(1)
-        output(*shell, "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height//4), "350")
-        xml = "/data/local/tmp/kira-launcher.xml"
-        for _ in range(3):
+        for attempt in range(6):
             time.sleep(1)
             output(*shell, "uiautomator", "dump", xml)
             tree = ET.fromstring(output(*shell, "cat", xml))
-            icon = next((n for n in tree.iter("node") if n.get("package") == launcher
-                         and NAME in (n.get("text"), n.get("content-desc")) and n.get("bounds")), None)
+            nodes = [n for n in tree.iter("node") if n.get("package") == launcher]
+            icon = next((n for n in nodes if NAME in (n.get("text"), n.get("content-desc"))
+                         and n.get("bounds") and n.get("enabled") == "true"), None)
             if icon is not None:
                 break
+            if attempt == 0:
+                # Pixel Launcher may keep the previous drawer open across an appearance change.
+                # Open All Apps only after a settled tree proves Kira is not already visible.
+                output(*shell, "input", "keyevent", "KEYCODE_ALL_APPS")
+            elif nodes:
+                # Tablet launchers can rotate on returning Home. Use the visible launcher bounds
+                # for opening or scrolling its drawer, independent of the emulator's natural size.
+                bounds = [list(map(int, re.findall(r"-?\d+", n.get("bounds", "")))) for n in nodes]
+                left, top, right, bottom = max((b for b in bounds if len(b) == 4),
+                                               key=lambda b: (b[2]-b[0]) * (b[3]-b[1]))
+                mid = str((left + right) // 2)
+                output(*shell, "input", "swipe", mid, str(top + (bottom-top)*4//5),
+                       mid, str(top + (bottom-top)//3), "350")
+            else:
+                output(*shell, "input", "keyevent", "KEYCODE_HOME")
         if icon is None:
+            # Preserve the actual native launcher state when no verified icon can be captured.
+            (folder / f"android-{appearance}-unresolved.xml").write_bytes(ET.tostring(tree))
             raise RuntimeError(f"{NAME} is missing from the {appearance} {launcher} app drawer")
         filename = folder / f"android-{appearance}"
         filename.with_suffix(".png").write_bytes(output(*adb, "exec-out", "screencap", "-p"))

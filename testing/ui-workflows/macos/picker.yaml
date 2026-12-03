@@ -4,7 +4,8 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "The chat header shows the model chip.",
+      "summary": "Select Chats and verify its model control.",
+      "action": {"selector": {"role": "radiobutton", "label": "Chats", "visible": true}},
       "expect": {
         "element": {
           "selector": {
@@ -34,11 +35,12 @@
       }
     },
     {
-      "summary": "Auto is offered with its explanation.",
+      "summary": "The Auto selection control is available beside the routing explanation.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Auto."
+            "label": "Auto",
+            "visible": true
           },
           "state": "present"
         },

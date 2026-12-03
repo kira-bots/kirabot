@@ -4,7 +4,8 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "The chat header shows the model chip.",
+      "summary": "Select Chats and verify its model control.",
+      "action": {"selector": {"role": "tab", "label": "Chats", "visible": true}},
       "expect": {
         "element": {
           "selector": {

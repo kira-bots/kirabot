@@ -76,43 +76,70 @@ def ios_capture(folder):
     udid = os.environ["UI_DEVICE"]
     axe = os.environ["UI_AXE"]
     output("xcrun", "simctl", "get_app_container", udid, APP, "app")
-    output(axe, "button", "home", "--udid", udid)
-    time.sleep(2)
+    def read_screen():
+        return json.loads(output(axe, "describe-ui", "--minimal-keys", "--udid", udid))
+
+    def home():
+        output(axe, "button", "home", "--udid", udid)
+        time.sleep(1)
+
+    def installed_icon(roots):
+        # SpringBoard changes AX types and role descriptions across releases. Use the installed
+        # name or bundle identifier, a visible frame, and a real launch to identify its icon.
+        screen = roots[0].get("frame") or {}
+        pending = list(roots[0].get("children") or [])
+        while pending:
+            node = pending.pop()
+            pending.extend(node.get("children") or [])
+            label = (node.get("AXLabel") or "").split(",")[0].strip()
+            if label.casefold() != NAME.casefold() and node.get("AXUniqueId") != APP:
+                continue
+            frame = node.get("frame") or {}
+            x = frame.get("x", 0) + frame.get("width", 0) / 2
+            y = frame.get("y", 0) + frame.get("height", 0) / 2
+            if frame.get("width", 0) > 0 and frame.get("height", 0) > 0 and 0 < x < screen["width"] and 0 < y < screen["height"]:
+                return node, x, y
+        return None
+
     for appearance in ("light", "dark"):
         output("xcrun", "simctl", "ui", udid, "appearance", appearance)
-        for page in range(4):
-            time.sleep(1)
-            roots = json.loads(output(axe, "describe-ui", "--minimal-keys", "--udid", udid))
-            # An app screen can also have the title Kira. SpringBoard's launcher elements have type Icon.
-            pending = list(roots)
-            home = any(r.get("AXLabel") in ("SpringBoard", "Home", "Home Screen") for r in roots)
-            screens = [r["frame"] for r in roots if (r.get("frame") or {}).get("width", 0) > 0]
-            icon = None
-            while pending:
-                node = pending.pop()
-                frame = node.get("frame") or {}
-                is_icon = node.get("type") == "Icon" or (home and node.get("type") == "Button")
-                if (is_icon and (node.get("AXLabel") or "").split(",")[0] == NAME
-                        and frame.get("width", 0) > 0 and frame.get("height", 0) > 0):
-                    # SpringBoard can export adjacent pages. A centre-point read verifies actual visibility.
-                    x, y = frame["x"] + frame["width"]/2, frame["y"] + frame["height"]/2
-                    if any(s["x"] <= x < s["x"] + s["width"] and s["y"] <= y < s["y"] + s["height"] for s in screens):
-                        hit = json.loads(output(axe, "describe-ui", "--point", f"{x:.0f},{y:.0f}", "--udid", udid))
-                        if any((n.get("AXLabel") or "").split(",")[0] == NAME for n in (hit if isinstance(hit, list) else [hit])):
-                            icon = node
-                            break
-                pending.extend(node.get("children") or [])
-            if icon is not None:
+        # Termination makes the final launch assertion meaningful, including when a prior test left a sheet open.
+        subprocess.run(["xcrun", "simctl", "terminate", udid, APP], capture_output=True, timeout=15)
+        home()
+        for page in range(5):
+            roots = read_screen()
+            candidate = installed_icon(roots)
+            if candidate is not None:
+                icon, x, y = candidate
+                filename = folder / f"ios-{appearance}"
+                # The image is captured before tapping and published only after the named app opens.
+                capture = folder / "ios-pending.png"
+                output("xcrun", "simctl", "io", udid, "screenshot", str(capture))
+                output(axe, "tap", "-x", str(round(x)), "-y", str(round(y)), "--udid", udid)
+                for _ in range(4):
+                    time.sleep(1)
+                    opened = read_screen()
+                    if any(r.get("type") == "Application" and r.get("AXLabel") == NAME for r in opened):
+                        capture.replace(filename.with_suffix(".png"))
+                        filename.with_suffix(".json").write_text(json.dumps({
+                            "launcher": "SpringBoard", "package": APP, "label": icon.get("AXLabel"),
+                            "type": icon.get("type"), "frame": icon["frame"], "opened_app": NAME,
+                        }, indent=2) + "\n")
+                        break
+                else:
+                    capture.unlink(missing_ok=True)
+                    raise RuntimeError(f"The {appearance} SpringBoard target did not open {NAME}")
                 break
-            if page < 3:
-                output(axe, "gesture", "scroll-left", "--distance", "0.7", "--udid", udid)
-        if icon is None:
-            raise RuntimeError(f"{NAME} was missing from four {appearance} SpringBoard pages")
-        filename = folder / f"ios-{appearance}"
-        output("xcrun", "simctl", "io", udid, "screenshot", str(filename.with_suffix(".png")))
-        filename.with_suffix(".json").write_text(json.dumps({
-            "launcher": "SpringBoard", "package": APP, "label": icon["AXLabel"], "frame": icon["frame"],
-        }, indent=2) + "\n")
+            if page < 4:
+                bounds = roots[0]["frame"]
+                width, height = bounds["width"], bounds["height"]
+                # Move the finger right-to-left on SpringBoard to advance to the next Home Screen.
+                output(axe, "swipe", "--start-x", str(round(width*.85)), "--start-y", str(round(height*.5)),
+                       "--end-x", str(round(width*.15)), "--end-y", str(round(height*.5)), "--udid", udid)
+                time.sleep(1)
+        else:
+            (folder / f"ios-{appearance}-unresolved.json").write_text(json.dumps(roots, ensure_ascii=False))
+            raise RuntimeError(f"{NAME} was missing from five {appearance} SpringBoard pages")
 
 
 if __name__ == "__main__":

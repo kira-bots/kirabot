@@ -56,6 +56,9 @@ import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 
 internal expect val nativeBarsAreUIKit: Boolean
 
+@Composable
+internal expect fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>)
+
 /** AdaptiveScaffold owns system and native-bar insets. Consume its measured padding exactly once. */
 @Composable
 fun KiraMobileScaffold(
@@ -114,6 +117,21 @@ fun KiraMobileScaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
+                val leadingItems = if (onBack == null) emptyList() else listOf(
+                    UIKitUIBarButtonItem(image = UIKitImage.SystemName("chevron.backward"), accessibilityLabel = backLabel, onClick = onBack),
+                )
+                val trailingItems = buildList {
+                    add(
+                        UIKitUIBarButtonItem(
+                            image = UIKitImage.SystemName("ellipsis"),
+                            accessibilityLabel = moreLabel,
+                            menuItems = menu.map { it.nativeItem() },
+                        ),
+                    )
+                    if (onSearch != null) {
+                        add(UIKitUIBarButtonItem(image = UIKitImage.SystemName("magnifyingglass"), accessibilityLabel = searchLabel, onClick = onSearch))
+                    }
+                }
                 AdaptiveTopBar(
                     title = {
                         if (!materialCollapsed) {
@@ -149,23 +167,11 @@ fun KiraMobileScaffold(
                         titleContentColor = colors.onSurface,
                     ),
                     iosTitle = title,
-                    iosLeadingItems = if (onBack == null) emptyList() else listOf(
-                        UIKitUIBarButtonItem(image = UIKitImage.SystemName("chevron.backward"), accessibilityLabel = backLabel, onClick = onBack),
-                    ),
-                    iosTrailingItems = buildList {
-                        add(
-                            UIKitUIBarButtonItem(
-                                image = UIKitImage.SystemName("ellipsis"),
-                                accessibilityLabel = moreLabel,
-                                menuItems = menu.map { it.nativeItem() },
-                            ),
-                        )
-                        if (onSearch != null) {
-                            add(UIKitUIBarButtonItem(image = UIKitImage.SystemName("magnifyingglass"), accessibilityLabel = searchLabel, onClick = onSearch))
-                        }
-                    },
+                    iosLeadingItems = leadingItems,
+                    iosTrailingItems = trailingItems,
                     iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
                 )
+                if (nativeBarsAreUIKit) SizeNativeBarActions(leadingItems, trailingItems)
             }
         },
         bottomBar = {

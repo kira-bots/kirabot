@@ -4,7 +4,8 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "The chat header shows the model chip.",
+      "summary": "Select Chats and verify its model control.",
+      "action": {"selector": {"role": "radiobutton", "label": "Chats", "visible": true}},
       "expect": {
         "element": {
           "selector": {
@@ -59,7 +60,7 @@
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "label": "OpenAI",
+          "label_contains": "Change provider",
           "visible": true
         }
       },

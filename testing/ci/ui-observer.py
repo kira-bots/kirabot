@@ -174,8 +174,11 @@ def main() -> int:
                 sys.executable, str(args.harness / "workflow.py"), "run", str(workflow), str(connection_path),
                 "--token-file", str(args.token_file), "--output", str(out), "--screenshots",
             ]
-            if args.inputs:
-                command += ["--inputs", str(args.inputs)]
+            # A prepare hook can supply per-flow capture data such as coordinates measured in the live tree.
+            measured_inputs = args.evidence / f"{workflow.stem}.inputs.json"
+            inputs = measured_inputs if measured_inputs.is_file() else args.inputs
+            if inputs:
+                command += ["--inputs", str(inputs)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=1200)
             (args.evidence / f"{workflow.stem}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
             workflow_result = {"workflow": workflow.name, "exit": result.returncode}

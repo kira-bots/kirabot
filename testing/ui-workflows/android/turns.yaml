@@ -144,6 +144,19 @@
       }
     },
     {
+      "summary": "A completed reply exposes the compact Copy action beside Regenerate.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.reply.copy",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Regenerate the existing reply.",
       "action": {
         "selector": {

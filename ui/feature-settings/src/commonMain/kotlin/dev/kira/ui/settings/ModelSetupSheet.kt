@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraErrorBanner
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraMenu
@@ -30,6 +31,7 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.cancel
 import dev.kira.ui.designsystem.resources.change_provider
 import dev.kira.ui.designsystem.resources.chat_model_id
 import dev.kira.ui.designsystem.resources.connect_a_model_provider
@@ -90,8 +92,8 @@ fun ModelSetupSheet(
 
     KiraSheet(onDismiss = { if (!saving) onDismiss() }) { close ->
         Column(
-            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KiraSectionHeader(
                 title = stringResource(Res.string.connect_a_model_provider),
@@ -190,7 +192,7 @@ fun ModelSetupSheet(
                 text = stringResource(Res.string.save_provider),
                 enabled = canSave,
                 busy = saving,
-                modifier = Modifier.fillMaxWidth().testTag("model.save"),
+                modifier = Modifier.testTag("model.save"),
                 onClick = {
                     saving = true
                     failed = false
@@ -207,6 +209,13 @@ fun ModelSetupSheet(
                         }
                     }
                 },
+            )
+            KiraButton(
+                text = stringResource(Res.string.cancel),
+                onClick = close,
+                enabled = !saving,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("model.cancel"),
             )
         }
     }

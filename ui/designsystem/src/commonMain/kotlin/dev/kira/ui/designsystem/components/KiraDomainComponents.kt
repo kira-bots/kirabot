@@ -1,13 +1,9 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.designsystem.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,12 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -60,7 +58,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.Res
@@ -102,7 +99,7 @@ fun KiraCard(
         border = if (borderColor == Color.Transparent) null else BorderStroke(1.dp, borderColor),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
             content = content,
         )
@@ -132,8 +129,7 @@ fun KiraStatusPill(
     }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
+            .background(bg, RoundedCornerShape(12.dp))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -145,8 +141,6 @@ fun KiraStatusPill(
             text = text,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -160,7 +154,7 @@ fun KiraChip(
     icon: KiraIconKind? = null,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(14.dp)
     val bg by animateColorAsState(
         targetValue = if (selected) {
             Kira.colors.navPill
@@ -177,15 +171,16 @@ fun KiraChip(
     )
     Row(
         modifier = modifier
+            .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
             .kiraClickable(
                 shape = shape,
                 role = Role.Button,
-                contentDescriptionText = label,
-                selectedState = selected,
                 onClick = onClick,
             )
-            .background(bg)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .heightIn(min = 48.dp)
+            .padding(vertical = 5.dp)
+            .background(bg, shape)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -196,8 +191,7 @@ fun KiraChip(
             text = label,
             style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
@@ -211,16 +205,18 @@ fun KiraSegmentedControl(
     modifier: Modifier = Modifier,
     optionTagPrefix: String? = null,
 ) {
+    if (options.isEmpty()) return
     val outerShape = RoundedCornerShape(KiraRadius.m)
     val innerShape = RoundedCornerShape(8.dp)
-    Row(
-        modifier = modifier
-            .clip(outerShape)
-            .background(Kira.colors.surfaceVariant)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        options.forEachIndexed { idx, label ->
+    val measurer = rememberTextMeasurer()
+    val caption = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold)
+    val density = LocalDensity.current
+    val naturalWidths = options.map { label ->
+        with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
+    }
+    BoxWithConstraints(modifier.clip(outerShape).background(Kira.colors.surfaceVariant).padding(3.dp)) {
+        val option: @Composable (Int, Modifier) -> Unit = { idx, slot ->
+            val label = options[idx]
             val selected = idx == selectedIndex
             val tagMod = if (optionTagPrefix != null) Modifier.testTag("$optionTagPrefix.$idx") else Modifier
             val pillBg by animateColorAsState(
@@ -230,15 +226,15 @@ fun KiraSegmentedControl(
             )
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(slot)
                     .then(tagMod)
+                    .kiraActionSemantics(label, Role.Tab, selectedState = selected, onClick = { onSelect(idx) })
                     .kiraClickable(
                         shape = innerShape,
                         role = Role.Tab,
-                        contentDescriptionText = label,
-                        selectedState = selected,
                         onClick = { onSelect(idx) },
                     )
+                    .heightIn(min = 48.dp)
                     .background(pillBg)
                     .padding(vertical = 7.dp, horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -247,9 +243,26 @@ fun KiraSegmentedControl(
                     text = label,
                     style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                     color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                 )
+            }
+        }
+        val available = maxWidth - 3.dp * (options.size - 1)
+        val total = naturalWidths.fold(0.dp) { sum, width -> sum + width }
+        if (total > available) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                options.indices.forEach { option(it, Modifier.fillMaxWidth()) }
+            }
+        } else {
+            val equalWidth = available / options.size
+            val extra = (available - total) / options.size
+            val equalSegments = naturalWidths.all { it <= equalWidth }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                options.indices.forEach { idx ->
+                    val weight = if (equalSegments) 1f else (naturalWidths[idx] + extra).value
+                    option(idx, Modifier.weight(weight))
+                }
             }
         }
     }
@@ -294,9 +307,7 @@ fun KiraNavItem(
             text = label,
             style = Kira.typography.label.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics {},
         )
         if (!badge.isNullOrBlank()) {
             Box(
@@ -324,109 +335,6 @@ data class KiraNavDestination(
     val badgeDot: Boolean = false,
     val onClick: () -> Unit,
 )
-
-/** The floating tab group uses NativeCmpKit press feedback with a width-animated cobalt selection. */
-@Composable
-fun KiraFloatingNavBar(
-    destinations: List<KiraNavDestination>,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Kira.colors
-    val outerShape = RoundedCornerShape(percent = 50)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            modifier = Modifier.widthIn(max = 332.dp).fillMaxWidth(),
-            shape = outerShape,
-            color = colors.navSurface,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
-            shadowElevation = if (colors.isDark) 6.dp else 4.dp,
-        ) {
-            BoxWithConstraints(Modifier.padding(5.dp)) {
-                val gap = 4.dp
-                val slotWidth = maxWidth - gap * (destinations.size - 1)
-                // Limit the selected slot's share so the inactive slots keep 48 dp where space permits.
-                val selectedWeight = (slotWidth.value / 48f - (destinations.size - 1)).coerceIn(1f, 1.85f)
-                Row(
-                    modifier = Modifier.fillMaxWidth().selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(gap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    destinations.forEach { destination ->
-                        val weight by animateFloatAsState(
-                            targetValue = if (destination.selected) selectedWeight else 1f,
-                            animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
-                            label = "float-nav-width",
-                        )
-                        KiraFloatingNavTab(destination, Modifier.weight(weight))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KiraFloatingNavTab(destination: KiraNavDestination, modifier: Modifier) {
-    val colors = Kira.colors
-    val pillColor by animateColorAsState(
-        targetValue = if (destination.selected) colors.navPill else Color.Transparent,
-        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
-        label = "float-nav-pill",
-    )
-    val contentTint by animateColorAsState(
-        targetValue = if (destination.selected) colors.onNavPill else colors.navInactive,
-        animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS),
-        label = "float-nav-tint",
-    )
-    Row(
-        modifier = modifier
-            .testTag(destination.testTag)
-            .height(48.dp)
-            .kiraClickable(
-                shape = RoundedCornerShape(percent = 50),
-                role = Role.Tab,
-                contentDescriptionText = destination.label,
-                selectedState = destination.selected,
-                onClick = destination.onClick,
-            )
-            .background(pillColor)
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(contentAlignment = Alignment.TopEnd) {
-            KiraVectorIcon(kind = destination.icon, tint = contentTint, size = 20.dp)
-            if (destination.badgeDot && !destination.selected) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(colors.navPill))
-            }
-        }
-        AnimatedVisibility(
-            visible = destination.selected,
-            enter = fadeIn(tween(KiraMotion.SHORT_MS)) + expandHorizontally(
-                animationSpec = tween(KiraMotion.MEDIUM_MS),
-                expandFrom = Alignment.Start,
-            ),
-            exit = fadeOut(tween(80)) + shrinkHorizontally(
-                animationSpec = tween(KiraMotion.SHORT_MS),
-                shrinkTowards = Alignment.Start,
-            ),
-        ) {
-            Text(
-                text = destination.label,
-                style = Kira.typography.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-                color = contentTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 7.dp).clearAndSetSemantics {},
-            )
-        }
-    }
-}
 
 /** Clean circular icon button built on NativeCmpKit [KiraIconButton] / [AdaptiveIconButton]. */
 @Composable
@@ -460,11 +368,15 @@ fun KiraCircleIconButton(
         contentDescription = contentDescriptionText,
         onClick = onClick,
         enabled = enabled,
-        containerColor = bg,
         contentColor = tint,
-        modifier = modifier.size(sizeDp.dp),
+        modifier = modifier.size(maxOf(48, sizeDp).dp),
     ) {
-        KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * 0.50f).dp)
+        Box(
+            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * 0.50f).dp)
+        }
     }
 }
 
@@ -524,8 +436,6 @@ fun KiraTextField(
                             modifier = Modifier.clearAndSetSemantics {},
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     input()
@@ -538,10 +448,7 @@ fun KiraTextField(
     }
 }
 
-/**
- * Compact, single-row adaptive chat composer (~48.dp at rest, grows smoothly up to 5 lines):
- * `[+] [Web]  Message Kira  [Voice | Send | Stop]`
- */
+/** A compact composer with a full-width text field above its actions when type needs more space. */
 @Composable
 fun KiraComposerBox(
     value: TextFieldValue,
@@ -571,90 +478,113 @@ fun KiraComposerBox(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "composer-border",
     )
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surfaceElevated)
             .border(1.dp, borderColor, shape)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 3.dp, vertical = 2.dp),
     ) {
-        if (onAttach != null) {
-            KiraCircleIconButton(
-                icon = KiraIconKind.PLUS,
-                contentDescriptionText = attachLabel,
-                onClick = onAttach,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.attach"),
+        // Keep a usable text column when three independently tappable controls would squeeze it.
+        val stacked = LocalDensity.current.fontScale >= 1.5f && maxWidth < 380.dp
+        val attach: @Composable () -> Unit = {
+            if (onAttach != null) {
+                KiraCircleIconButton(
+                    icon = KiraIconKind.PLUS,
+                    contentDescriptionText = attachLabel,
+                    onClick = onAttach,
+                    sizeDp = 34,
+                    modifier = Modifier.testTag("chat.composer.attach"),
+                )
+            }
+        }
+        val field: @Composable (Modifier) -> Unit = { placement ->
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
+                cursorBrush = SolidColor(colors.primary),
+                maxLines = if (stacked) 2 else 5,
+                modifier = placement.then(inputModifier)
+                    .heightIn(min = 48.dp)
+                    .testTag("chat.composer.input")
+                    .semantics { contentDescription = placeholder },
+                // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
+                decorationBox = { input ->
+                    Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                        if (value.text.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                modifier = Modifier.clearAndSetSemantics {},
+                                style = Kira.typography.body,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        input()
+                    }
+                },
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
-            cursorBrush = SolidColor(colors.primary),
-            maxLines = 5,
-            modifier = inputModifier
-                .weight(1f)
-                .heightIn(min = 34.dp, max = 128.dp)
-                .testTag("chat.composer.input")
-                .semantics { contentDescription = placeholder },
-            // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
-            decorationBox = { input ->
-                Box(modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.text.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            modifier = Modifier.clearAndSetSemantics {},
-                            style = Kira.typography.body,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    input()
-                }
-            },
-        )
-        when {
-            streaming -> KiraCircleIconButton(
-                icon = KiraIconKind.STOP,
-                contentDescriptionText = stopLabel,
-                onClick = onStop,
-                filledDanger = true,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.stop"),
-            )
-            value.text.isNotBlank() || canSend -> KiraCircleIconButton(
-                icon = KiraIconKind.ARROW_UP,
-                contentDescriptionText = sendLabel,
-                onClick = onSend,
-                filledPrimary = true,
-                enabled = true,
-                sizeDp = 34,
-                modifier = Modifier.testTag("chat.composer.send"),
-            )
-            else -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (onRecord != null) {
-                    KiraCircleIconButton(
-                        icon = KiraIconKind.MIC,
-                        contentDescriptionText = recordLabel,
-                        onClick = onRecord,
-                        sizeDp = 34,
-                        modifier = Modifier.testTag("chat.composer.record"),
-                    )
-                }
-                KiraCircleIconButton(
-                    icon = KiraIconKind.VOICE,
-                    contentDescriptionText = voiceLabel,
-                    onClick = onOpenVoice,
+        val actions: @Composable () -> Unit = {
+            when {
+                streaming -> KiraCircleIconButton(
+                    icon = KiraIconKind.STOP,
+                    contentDescriptionText = stopLabel,
+                    onClick = onStop,
+                    filledDanger = true,
+                    sizeDp = 34,
+                    modifier = Modifier.testTag("chat.composer.stop"),
+                )
+                value.text.isNotBlank() || canSend -> KiraCircleIconButton(
+                    icon = KiraIconKind.ARROW_UP,
+                    contentDescriptionText = sendLabel,
+                    onClick = onSend,
                     filledPrimary = true,
                     enabled = true,
                     sizeDp = 34,
-                    modifier = Modifier.testTag("chat.composer.voice"),
+                    modifier = Modifier.testTag("chat.composer.send"),
                 )
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    if (onRecord != null) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.MIC,
+                            contentDescriptionText = recordLabel,
+                            onClick = onRecord,
+                            sizeDp = 34,
+                            modifier = Modifier.testTag("chat.composer.record"),
+                        )
+                    }
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.VOICE,
+                        contentDescriptionText = voiceLabel,
+                        onClick = onOpenVoice,
+                        filledPrimary = true,
+                        enabled = true,
+                        sizeDp = 34,
+                        modifier = Modifier.testTag("chat.composer.voice"),
+                    )
+                }
+            }
+        }
+        if (stacked) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                field(Modifier.fillMaxWidth().padding(horizontal = 6.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    attach()
+                    Spacer(Modifier.weight(1f))
+                    actions()
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                attach()
+                field(Modifier.weight(1f))
+                actions()
             }
         }
     }
@@ -673,16 +603,17 @@ fun KiraSectionHeader(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (icon != null) {
                 KiraVectorIcon(kind = icon, tint = Kira.colors.primary, size = 18.dp)
             }
-            Text(title, style = Kira.typography.title, color = Kira.colors.onSurface)
+            Text(title, modifier = Modifier.weight(1f), style = Kira.typography.title, color = Kira.colors.onSurface)
         }
         if (!subtitle.isNullOrBlank()) {
-            Text(subtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+            Text(subtitle, modifier = Modifier.fillMaxWidth(), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
         }
     }
 }
@@ -897,7 +828,7 @@ fun KiraMessageBubble(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (attachments.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     attachments.forEach { att ->
                         KiraStatusPill(att, tone = KiraPillTone.NEUTRAL)
                     }
@@ -912,7 +843,7 @@ fun KiraMessageBubble(
             ) {
                 Text(
                     text = text,
-                    style = Kira.typography.body,
+                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                     color = colors.onNavPill,
                 )
             }
@@ -950,31 +881,31 @@ fun KiraMessageBubble(
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth().padding(start = 28.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 blocks.forEach { block ->
                     when (block) {
                         is MarkdownBlock.Heading -> Text(
                             text = block.text,
-                            style = Kira.typography.title.copy(fontSize = 15.5.sp),
+                            style = Kira.typography.title.copy(fontSize = 15.5.sp, textDirection = TextDirection.Content),
                             color = colors.onSurface,
                         )
                         is MarkdownBlock.Bullet -> Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Text("•", style = Kira.typography.body, color = colors.primary)
+                            Text("•", style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = colors.primary)
                             Text(
                                 text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                                style = Kira.typography.body,
+                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                                 color = colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
                         }
                         is MarkdownBlock.Paragraph -> Text(
                             text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                            style = Kira.typography.body,
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                             color = colors.onSurface,
                         )
                         is MarkdownBlock.Code -> Column(
@@ -1005,6 +936,7 @@ fun KiraMessageBubble(
                                 text = block.content,
                                 style = Kira.typography.caption.copy(
                                     fontFamily = FontFamily.Monospace,
+                                    textDirection = TextDirection.Ltr,
                                     lineHeight = 18.sp,
                                 ),
                                 color = colors.onSurface,
@@ -1054,10 +986,10 @@ fun KiraApprovalCard(
         containerColor = Kira.colors.surfaceElevated,
         borderColor = if (tainted) Kira.colors.danger.copy(alpha = 0.40f) else Kira.colors.warning.copy(alpha = 0.35f),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(kind, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
             if (tainted) {
@@ -1081,7 +1013,7 @@ fun KiraApprovalCard(
                     .padding(10.dp),
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             KiraButton(
                 text = stringResource(Res.string.approval_approve_once),
                 onClick = onApprove,

@@ -62,6 +62,10 @@ How iOS got from 13–19/20 to 20/20 on 2026-12-03, with no assertion weakened:
 - **Harness bugs** (§6): an iOS `text.clear` of a field it could not read answered `cleared: true` without deleting, so the rename typed after "Plan the organize tes" (v4.5.5, #75); v4.5.5 then reported a correctly typed passphrase as a mismatch (v4.5.6).
 - **Flow corrections:** the rename flow now fails at the clear if any of the old title remains; the gallery's "switch to dark" step ran while the gallery was already dark (Kira's default) and tested nothing, so it now checks the dark start, switches to light, then back; evidence uploads also run when a job times out.
 
+### 2.1.2 UI audit redesign (2026-12-04)
+
+The redesign from the UI audit adds native iOS bars and menus, a message action row under each message (long press) and a larger logo. On `audit/ui-ux`: Android 19/19, macOS 3/3, Windows 3/3 and Linux 4/4 (ui [47221211075](https://github.com/kira-bots/kirabot/actions/runs/47221211075)); iOS 20/20, 475 steps (ui [47232664189](https://github.com/kira-bots/kirabot/actions/runs/47232664189), on the final flow order). Fixes found on the way: native menus were rebuilt with new click callbacks on every recomposition (`NativeMenuItemsTest`), and the iOS workspace flow expected Back to return to Chats where the redesign returns to the screen that opened Settings. The first-menu behaviour on a fresh simulator is in §7 (#146).
+
 ### 2.1.1 Earlier suite on ui-test-actions v4.5.4 (history)
 
 Android, macOS, Windows and Linux ran in ui [46954038808](https://github.com/kira-bots/kirabot/actions/runs/46954038808) on the v4.5.4 pin. iOS ran in ui [46972614143](https://github.com/kira-bots/kirabot/actions/runs/46972614143), after the iOS job's time limit was raised (the first run's iOS job was cut off mid-session with no evidence, §6). Between the two commits only the live flows and that limit changed.
@@ -354,7 +358,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
 | AXe repeated keys | twice on a loaded simulator: `127.0..0.1` (46928233871) and a doubled space that iOS turned into a period (46972614143 attempt 2) | AXe `type` has no pacing option. The harness reports it as `text_mismatch`, so it cannot pass silently. |
 | Audit residuals #100, #102, #106 | see §6 | #100 needs production callers for delivery bookkeeping; #102 needs a device; #106 needs the association domain (§8). |
-| UI redesign from the UI audit | not merged | The chat redesign on `audit/ui-ux` failed 13/20 iOS flows before the simulator was quieted. It stays off this release until it passes on every target. |
+| First native iOS menu after a fresh simulator boot ([#146](https://github.com/kira-bots/kirabot/issues/146)) | Until a hardware Return or Escape had reached a focused field, no More options tap opened the redesign's native menu (five runs); afterwards it opened in every Kira process | The iOS flows check the menu after the keyboard flow. Whether a physical iPhone opens it on the first tap after install is not known. |
 | iOS Arabic typing | AXe types ASCII only | Arabic UI steps run on Android only. Arabic search normalization is unit-tested, and Arabic chat through the shared code is covered by the controller suite on Linux (§5), not by the iOS UI. |
 
 ## 8. What needs physical devices, credentials, accounts or an owner decision

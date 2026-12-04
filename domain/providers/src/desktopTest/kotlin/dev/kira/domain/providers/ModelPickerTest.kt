@@ -26,9 +26,10 @@ import kotlin.test.assertTrue
 class ModelPickerTest {
     private class FakePort(override val dialect: Dialect, var result: Outcome<List<RemoteModel>>) : InferencePort {
         var calls = 0
+        val accountResults = mutableMapOf<ProviderAccountId, Outcome<List<RemoteModel>>>()
         override suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>> {
             calls++
-            return result
+            return accountResults[account.id] ?: result
         }
         override fun stream(request: InferenceRequest): Flow<InferenceEvent> = emptyFlow()
         override suspend fun embed(request: EmbedRequest): Outcome<EmbedResult> = Outcome.Failure(KiraError.InvalidRequest("unused"))
@@ -153,6 +154,31 @@ class ModelPickerTest {
             val failed = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
             assertIs<KiraError.Network>(failed.discoveryError)
             assertEquals(2, failed.models.size, "the last good list stays visible")
+        }
+    }
+
+    @Test fun discoveryFailureBelongsToTheFailingAccountAndClearsWhenItRecovers() = runTest {
+        withFixture {
+            val first = accounts.addAccount("Studio", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE,
+                "http://127.0.0.1:1234/v1", allowCleartext = true).ok()
+            val second = accounts.addAccount("Lab", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE,
+                "http://127.0.0.1:8080/v1", allowCleartext = true).ok()
+            val refused = KiraError.Network("connection refused")
+            compatPort.accountResults[first.id] = Outcome.Success(listOf(RemoteModel("studio-model")))
+            compatPort.accountResults[second.id] = Outcome.Failure(refused)
+
+            picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
+            val partial = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
+            assertEquals(listOf(AccountDiscoveryError("Lab", refused)), partial.accountErrors)
+            assertEquals(first.id, partial.models.single { it.modelId == "studio-model" }.accountId)
+
+            compatPort.accountResults[second.id] = Outcome.Success(listOf(RemoteModel("lab-model")))
+            picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
+            val recovered = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
+            assertTrue(recovered.accountErrors.isEmpty())
+            assertNull(recovered.discoveryError)
+            assertEquals(mapOf("studio-model" to first.id, "lab-model" to second.id),
+                recovered.models.associate { it.modelId to it.accountId })
         }
     }
 

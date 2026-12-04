@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,7 +24,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -31,7 +31,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
@@ -203,7 +203,6 @@ fun KiraListRow(
         Modifier.kiraClickable(
             shape = RoundedCornerShape(KiraRadius.m),
             role = Role.Button,
-            contentDescriptionText = title,
             onClick = onClick,
         )
     } else {
@@ -213,7 +212,8 @@ fun KiraListRow(
         modifier = modifier
             .fillMaxWidth()
             .then(clickMod)
-            .padding(horizontal = 6.dp, vertical = 10.dp),
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -228,26 +228,17 @@ fun KiraListRow(
                 text = title,
                 style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
                 color = Kira.colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = Kira.typography.caption,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                     color = Kira.colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (!trailingText.isNullOrBlank()) {
-            Text(
-                text = trailingText,
-                style = Kira.typography.caption,
-                color = Kira.colors.onSurfaceVariant,
-                maxLines = 1,
-            )
+            if (!trailingText.isNullOrBlank()) {
+                Text(trailingText, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+            }
         }
         if (showChevron) {
             KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 15.dp)
@@ -279,7 +270,6 @@ fun KiraActionBanner(
             .kiraClickable(
                 shape = RoundedCornerShape(KiraRadius.m),
                 role = Role.Button,
-                contentDescriptionText = "$text $actionLabel",
                 onClick = onClick,
             )
             .background(accent.copy(alpha = if (Kira.colors.isDark) 0.12f else 0.09f))
@@ -291,8 +281,6 @@ fun KiraActionBanner(
             text = text,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = Kira.colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Row(

@@ -110,6 +110,7 @@ class MainActivity : FragmentActivity() {
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
+                    guideFirstLaunch = true,
                     deepLinks = deepLinks,
                     showGallery = isDebuggable,
                     seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),

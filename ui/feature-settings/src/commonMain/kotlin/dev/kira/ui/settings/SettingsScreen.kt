@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.settings
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +48,7 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.setup_guide
 import dev.kira.ui.designsystem.resources.app_lock
 import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
 import dev.kira.ui.designsystem.resources.app_lock_warning
@@ -161,11 +166,13 @@ fun SettingsScreen(
     onRestoreBackupFromFile: ((passphrase: String) -> Unit)? = null,
     onToggleMemorySearch: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    onOpenOnboarding: (() -> Unit)? = null,
+    openModelSetup: Boolean = false,
 ) {
     val strings = LocalKiraStrings.current
     val lang = LocalKiraLanguage.current
     val colors = Kira.colors
-    var showModelSetup by remember { mutableStateOf(false) }
+    var showModelSetup by remember(openModelSetup) { mutableStateOf(openModelSetup) }
     var showBackup by remember { mutableStateOf(false) }
     val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
     val diagnosticsResultPosition = remember { BringIntoViewRequester() }
@@ -177,16 +184,17 @@ fun SettingsScreen(
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
                 .testTag("settings.list"),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                KiraSectionHeader(
-                    title = strings.settingsTitle,
-                    subtitle = stringResource(Res.string.settings_version_subtitle, state.appVersion),
+                Text(
+                    text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
                 )
             }
 
@@ -201,11 +209,19 @@ fun SettingsScreen(
                     KiraListRow(
                         title = stringResource(Res.string.model_setup),
                         subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
-                        leadingIcon = KiraIconKind.SPARKLES,
+                        leadingIcon = if (state.activeModel == null) KiraIconKind.PLUS else KiraIconKind.EDIT,
                         showChevron = true,
                         onClick = { showModelSetup = true },
                         modifier = Modifier.testTag("settings.models"),
                     )
+                    onOpenOnboarding?.let { open ->
+                        KiraListRow(
+                            title = stringResource(Res.string.setup_guide),
+                            showChevron = true,
+                            onClick = open,
+                            modifier = Modifier.testTag("settings.onboarding"),
+                        )
+                    }
                     Text(
                         text = stringResource(Res.string.preferences),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -372,7 +388,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             KiraStatusPill(row.purpose, tone = KiraPillTone.ACCENT)
                             KiraStatusPill(
                                 text = row.result,

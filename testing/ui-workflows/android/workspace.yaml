@@ -631,19 +631,19 @@
       }
     },
     {
-      "summary": "No follow-up reminder exists yet.",
+      "summary": "The new reminder title is absent before scheduling.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "label_contains": "Return library book"
           },
           "state": "absent"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {
-      "summary": "Create a reminder; it is listed with its title.",
+      "summary": "New reminder opens the editor without scheduling anything.",
       "action": {
         "selector": {
           "resource_id": "inbox.reminder.add",
@@ -653,7 +653,134 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "resource_id": "inbox.reminder.title"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter a title and read back the field value.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Return library book",
+          "selector": {
+            "resource_id": "inbox.reminder.title"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.title",
+            "text_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard to reach the schedule controls.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.tomorrow"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Choose tomorrow morning and check the exact local time.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.tomorrow",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "09:00 ·"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring the save control into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "inbox.reminder.save"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.save",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Schedule the reminder and wait for the form to close.",
+      "action": {
+        "selector": {
+          "resource_id": "inbox.reminder.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.reminder.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find the scheduled user title in the list.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Return library book"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Return library book"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read the stored local time beside the reminder.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "· 09:00"
           },
           "state": "present"
         },
@@ -698,15 +825,35 @@
       }
     },
     {
-      "summary": "The reminder survived the restart.",
+      "summary": "Find the user title after relaunch.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Return library book"
+          }
+        }
+      },
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Follow up"
+            "label_contains": "Return library book"
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The chosen local time survived relaunch.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "· 09:00"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     },
     {
@@ -718,6 +865,14 @@
           "timeout_ms": 10000
         }
       }
+    },
+    {
+      "summary": "Return to the Inbox header and verify that the app menu is visible.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {"selector": {"resource_id": "inbox.reminder.add"}, "direction": "up"}
+      },
+      "expect": {"element": {"selector": {"resource_id": "shell.more", "visible": true}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Open the app menu (wrong passphrase).",
@@ -915,7 +1070,7 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Inbox after the refused restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -925,7 +1080,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "inbox.root"
           },
           "state": "present"
         },
@@ -1167,28 +1322,10 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Back returns to Memory after the successful restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open Memory after the restore.",
-      "action": {
-        "selector": {
-          "resource_id": "nav.memory",
           "visible": true
         }
       },

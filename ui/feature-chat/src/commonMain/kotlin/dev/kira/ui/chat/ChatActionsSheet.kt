@@ -1,11 +1,14 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,9 +29,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
@@ -37,6 +41,7 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.chat_actions_archive
 import dev.kira.ui.designsystem.resources.chat_actions_archived
@@ -166,18 +171,26 @@ fun ChatActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.chat_actions),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(Res.string.chat_actions),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    modifier = Modifier.testTag("chat.actions.close"),
+                )
+            }
             if (organize.failed) {
                 Text(
                     text = stringResource(Res.string.chat_actions_failed),
@@ -193,44 +206,50 @@ fun ChatActionsSheet(
                 singleLine = true,
                 inputModifier = Modifier.testTag("chat.actions.title"),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_rename),
+                    icon = KiraIconKind.EDIT,
                     onClick = { actions.rename(title) },
                     enabled = title.isNotBlank() && title.trim() != organize.title,
                     modifier = Modifier.testTag("chat.actions.rename"),
                 )
                 KiraButton(
                     text = stringResource(if (organize.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                    icon = if (organize.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
                     onClick = actions::togglePin,
                     style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.pin"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_export_md),
+                    icon = KiraIconKind.COPY,
                     onClick = { actions.export(markdown = true) },
                     style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.export.md"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_export_json),
+                    icon = KiraIconKind.COPY,
                     onClick = { actions.export(markdown = false) },
                     style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.export.json"),
                 )
             }
             if (fileSaver != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     KiraButton(
                         text = stringResource(Res.string.chat_actions_save_md),
+                        icon = KiraIconKind.DOWNLOAD,
                         onClick = { actions.export(markdown = true, toFile = true) },
                         style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("chat.actions.save.md"),
                     )
                     KiraButton(
                         text = stringResource(Res.string.chat_actions_save_json),
+                        icon = KiraIconKind.DOWNLOAD,
                         onClick = { actions.export(markdown = false, toFile = true) },
                         style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("chat.actions.save.json"),
@@ -258,15 +277,17 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_archive),
+                    icon = KiraIconKind.ARCHIVE,
                     onClick = { actions.archive(); close() },
                     style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.archive"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_trash),
+                    icon = KiraIconKind.DELETE,
                     onClick = { actions.trash(); close() },
                     style = KiraButtonStyle.Destructive,
                     modifier = Modifier.testTag("chat.actions.trash"),
@@ -278,6 +299,7 @@ fun ChatActionsSheet(
                     ChatLine(chat, index) {
                         KiraButton(
                             text = stringResource(Res.string.chat_actions_restore),
+                            icon = KiraIconKind.RESTORE,
                             onClick = { actions.restore(chat.id) },
                             style = KiraButtonStyle.Secondary,
                             modifier = Modifier.testTag("chat.archived.$index.restore"),
@@ -296,6 +318,7 @@ fun ChatActionsSheet(
                     ChatLine(chat, index) {
                         KiraButton(
                             text = stringResource(Res.string.chat_actions_restore),
+                            icon = KiraIconKind.RESTORE,
                             onClick = { actions.restore(chat.id) },
                             style = KiraButtonStyle.Secondary,
                             modifier = Modifier.testTag("chat.trash.$index.restore"),
@@ -303,6 +326,7 @@ fun ChatActionsSheet(
                         if (confirmDelete == chat.id) {
                             KiraButton(
                                 text = stringResource(Res.string.chat_actions_delete_confirm),
+                                icon = KiraIconKind.DELETE,
                                 onClick = { actions.deleteForever(chat.id); confirmDelete = null },
                                 style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("chat.trash.$index.confirm"),
@@ -310,6 +334,7 @@ fun ChatActionsSheet(
                         } else {
                             KiraButton(
                                 text = stringResource(Res.string.chat_actions_delete),
+                                icon = KiraIconKind.DELETE,
                                 onClick = { confirmDelete = chat.id },
                                 style = KiraButtonStyle.Secondary,
                                 modifier = Modifier.testTag("chat.trash.$index.delete"),
@@ -330,6 +355,7 @@ fun ChatActionsSheet(
                 Box {
                     KiraButton(
                         text = stringResource(Res.string.chat_move_to_space),
+                        icon = KiraIconKind.LAYERS,
                         onClick = { showSpaces = true },
                         enabled = !streaming,
                         style = KiraButtonStyle.Secondary,
@@ -346,12 +372,14 @@ fun ChatActionsSheet(
             }
             KiraButton(
                 text = stringResource(Res.string.chat_export_space_markdown),
+                icon = KiraIconKind.COPY,
                 onClick = { actions.export(markdown = true, space = true) },
                 style = KiraButtonStyle.Secondary,
                 modifier = Modifier.testTag("chat.actions.export_space.md"),
             )
             KiraButton(
                 text = stringResource(Res.string.chat_export_space_json),
+                icon = KiraIconKind.COPY,
                 onClick = { actions.export(markdown = false, space = true) },
                 style = KiraButtonStyle.Secondary,
                 modifier = Modifier.testTag("chat.actions.export_space.json"),
@@ -372,19 +400,8 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun ChatLine(chat: ChatListItemUi, index: Int, buttons: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().testTag("chat.line.$index"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = localizedChatTitle(chat.title),
-            style = Kira.typography.body,
-            color = Kira.colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        buttons()
+    Column(modifier = Modifier.fillMaxWidth().testTag("chat.line.$index")) {
+        Text(text = localizedChatTitle(chat.title), style = Kira.typography.body, color = Kira.colors.onSurface)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { buttons() }
     }
 }

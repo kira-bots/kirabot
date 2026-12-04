@@ -1,0 +1,537 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Precondition: uiTest build with the sample-workspace menu item. Restart for the RTL plus large-type audit.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio", "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu to load deterministic content.",
+      "action": {
+        "selector": {
+          "role": "button", "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Load sample workspace"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the native menu before loading the sample.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Load the sample workspace: Arabic chat, search content and preference memories.",
+      "action": {
+        "selector": {
+          "label": "Load sample workspace"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu from the seeded chat.",
+      "action": {
+        "selector": {
+          "role": "button", "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the native menu with its Settings item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the Arabic language option into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.1"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.lang.1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the list settle before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Switch the app to Arabic.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.1",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "اللغة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture Arabic Settings before the Dynamic Type change.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Raise Dynamic Type to the largest mapped size (font_scale 2.0).",
+      "action": {
+        "command": "device.configure",
+        "params": {
+          "font_scale": 2.0
+        }
+      }
+    },
+    {
+      "summary": "Restart so Search and Memory start at the large size in Arabic.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio", "label": "المحادثات"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the Arabic large-type chat shell.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Search at the large size in Arabic.",
+      "action": {
+        "selector": {
+          "role": "button", "label": "البحث",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The editable field is present in the accessibility tree.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.input",
+            "role": "textbox"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The empty search state is shown before a query.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the empty Arabic search at the large size.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return from the full-screen search to the tab bar.",
+      "action": {
+        "selector": {
+          "role": "button", "label": "رجوع",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio", "label": "الذاكرة",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Memory at the large size in Arabic.",
+      "action": {
+        "selector": {
+          "role": "radio", "label": "الذاكرة",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The Arabic Memory screen describes what is stored.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "ما يتذكره كيرا عنك"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the Arabic Preferences filter has a single localized name.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences",
+            "label": "التفضيلات"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "iOS accessibility tree: the Arabic Facts filter has a single localized name.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.facts",
+            "label": "الحقائق"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture Memory in Arabic at the large size.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Select Preferences and find its filter. The following check verifies the filtered content.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.filter.preferences"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll the filtered list to the saved preference.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "concise technical"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "concise technical"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the filtered RTL memory list.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Scroll toward the start of Memory to reveal the collapsed native header.",
+      "action": {
+        "command": "element.scroll",
+        "params": {
+          "selector": {"resource_id": "memory.list"},
+          "direction": "up",
+          "distance": 0.65
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {"role": "button", "label": "المزيد", "visible": true},
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu to restore language and text size.",
+      "action": {
+        "selector": {
+          "role": "button", "label": "المزيد",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "الإعدادات"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the Arabic native menu before opening Settings.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings in Arabic.",
+      "action": {
+        "selector": {
+          "label": "الإعدادات"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Bring the English option into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.0"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.lang.0"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the list settle at the large size.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Switch back to English.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.lang.0",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Language"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restore the system text size.",
+      "action": {
+        "command": "device.configure",
+        "params": {
+          "font_scale": 1.0
+        }
+      }
+    },
+    {
+      "summary": "Restart at the normal size in English so later workflows start clean.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio", "label": "Chats"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

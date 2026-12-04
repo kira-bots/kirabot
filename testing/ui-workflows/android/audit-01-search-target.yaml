@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [
+    "bottom",
+    "adjacent"
+  ],
+  "steps": [
+    {
+      "summary": "Read the settled Search button measured by the runner.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Tap just inside the measured bottom edge of Search and verify the destination.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "input": "bottom"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to the same chat header before probing the neighboring control.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Tap just inside the edge of Search facing More options; verify that Search opens.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.search",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "input": "adjacent"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "search.root",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

@@ -25,6 +25,10 @@ def fix_selector(sel, where, for_expect=False):
         return sel
     sel = dict(sel)
     rid = sel.get("resource_id")
+    tabs = {"nav.chat": "Chats", "nav.memory": "Memory", "nav.machines": "Agents", "nav.inbox": "Inbox"}
+    if rid in tabs:
+        del sel["resource_id"]
+        return {**sel, "role": "radio", "label": tabs[rid]}
     table = EXPECT_LABEL_FOR if for_expect else LABEL_FOR
     if rid in table:
         return dict(table[rid])

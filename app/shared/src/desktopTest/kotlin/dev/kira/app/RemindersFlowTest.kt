@@ -24,7 +24,6 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.Collections
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -117,23 +116,27 @@ class RemindersFlowTest {
         val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore(), notifier = notifier)).koin, scope)
         assertNotNull(controller.start())
 
-        val before = System.currentTimeMillis()
-        controller.createQuickReminder("Call the dentist")
-        val reminder = controller.ui.first { it.inbox.reminders.isNotEmpty() }.inbox.reminders.single()
+        assertTrue(controller.createReminder("Call the dentist", dueLocal.toString(), "UTC"))
+        val created = controller.ui.value.inbox
+        assertEquals(1, created.upcomingReminderCount)
+        val reminder = created.reminders.single()
         assertEquals("Call the dentist", reminder.title)
         val first = notifier.scheduled.first { it.isNotEmpty() }.single()
         assertEquals("kira://reminders/${reminder.id}", first.deepLink)
         assertEquals("reminder", first.category)
-        assertTrue(abs(first.triggerAtMillis - (before + 3_600_000L)) < 120_000L, "scheduled one hour ahead")
+        assertEquals(dueLocal.toInstant(ZoneOffset.UTC).toEpochMilli(), first.triggerAtMillis)
 
         controller.snoozeReminder(reminder.id)
-        val snoozed = notifier.scheduled.first { it.singleOrNull()?.triggerAtMillis != first.triggerAtMillis }.single()
+        val snoozed = notifier.scheduled.first { it.singleOrNull()?.triggerAtMillis == first.triggerAtMillis + 15 * 60_000L }.single()
         assertEquals(first.triggerAtMillis + 15 * 60_000L, snoozed.triggerAtMillis, "snooze moves it 15 minutes")
+        assertEquals(1, controller.ui.first { ui -> ui.inbox.reminders.any { it.state == "snoozed" } }.inbox.upcomingReminderCount)
 
         controller.markReminderDone(reminder.id)
         notifier.scheduled.first { it.isEmpty() }
-        assertEquals("done", controller.ui.first { ui -> ui.inbox.reminders.any { it.state == "done" } }
-            .inbox.reminders.single().state)
+        val completed = controller.ui.first { ui -> ui.inbox.reminders.any { it.state == "done" } }.inbox
+        assertEquals(reminder.id, completed.reminders.single().id, "the completed reminder stays in the list")
+        assertEquals(0, completed.upcomingReminderCount, "a completed reminder no longer counts towards Today")
+        controller.shutdown()
     }
 
     @Test fun askingInChatCreatesAScheduledReminder() = flowTest { scope ->

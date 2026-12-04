@@ -37,6 +37,7 @@ import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import dev.kira.ui.machines.T3RawItemUi
 import dev.kira.ui.voice.VoiceIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -129,6 +130,84 @@ class KiraModulesTest {
         assertEquals(2, again.data.spaces().first().size)
         assertIs<Outcome.Success<*>>(space)
         second.close()
+    }
+
+    @Test fun firstLaunchSkipResumeAndCompletionSurviveRestarts() = runTest {
+        val secrets = InMemorySecretStore()
+        suspend fun reopen() = KiraAppController(isolatedKira(platform(secrets)).koin, backgroundScope).also {
+            assertNotNull(it.start())
+        }
+
+        val first = reopen()
+        assertTrue(first.ui.value.offerOnboarding)
+        assertEquals(0, first.ui.value.onboardingStep)
+        first.setOnboardingStep(1)
+        first.skipOnboarding()
+        first.shutdown()
+
+        val skipped = reopen()
+        assertFalse(skipped.ui.value.offerOnboarding)
+        assertEquals(1, skipped.ui.value.onboardingStep)
+        skipped.resumeOnboarding()
+        assertTrue(skipped.ui.value.offerOnboarding)
+        assertEquals(1, skipped.ui.value.onboardingStep)
+        skipped.setOnboardingStep(2)
+        skipped.shutdown()
+
+        val resumed = reopen()
+        assertTrue(resumed.ui.value.offerOnboarding)
+        assertEquals(2, resumed.ui.value.onboardingStep)
+        resumed.finishOnboarding()
+        resumed.shutdown()
+
+        val finished = reopen()
+        assertFalse(finished.ui.value.offerOnboarding)
+        assertEquals(0, finished.ui.value.onboardingStep)
+        finished.shutdown()
+    }
+
+    @Test fun existingStoreWithoutAnOnboardingPreferenceOpensWithoutTheTour() = runTest {
+        val secrets = InMemorySecretStore()
+        val session = isolatedKira(platform(secrets)).koin.get<StoreSession>()
+        val previous = assertIs<StoreSession.State.Ready>(session.open())
+        assertIs<Outcome.Success<*>>(previous.data.createSpace("Existing workspace"))
+        session.close()
+
+        val controller = KiraAppController(isolatedKira(platform(secrets)).koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        assertFalse(controller.ui.value.offerOnboarding)
+        assertTrue(rt.store.spaces.list().any { it.name == "Existing workspace" })
+        controller.resumeOnboarding()
+        assertTrue(controller.ui.value.offerOnboarding)
+        assertEquals(0, controller.ui.value.onboardingStep)
+        controller.shutdown()
+    }
+
+    @Test fun seededThreadCitationOpensTheRawItemFromItsOwnMachine() = runTest {
+        val controller = KiraAppController(isolatedKira(platform()).koin, backgroundScope)
+        val rt = assertNotNull(controller.start(seedPopulated = true))
+        assertFalse(controller.ui.value.offerOnboarding)
+        val seeded = controller.ui.first { ui -> ui.machines.threads.any { it.threadId == "thr-ui-polish" } }
+        val thread = seeded.machines.threads.single { it.threadId == "thr-ui-polish" }
+        val position = Regex("""^- \[pos:(\d+)\]""").find(thread.citedDeltaBullets.single())
+            ?.groupValues?.get(1)?.toLong()
+        assertEquals(18L, position)
+
+        rt.store.t3.upsertThread(
+            machineId = "linux-builder-1", threadId = thread.threadId, projectId = "kirabot",
+            title = "Independent thread", status = "running", lastPosition = 18L, lastSeenPosition = 18L,
+            itemsJson = """[{"position":18,"role":"user","text":"Different machine, same thread and position"}]""",
+        )
+        assertEquals(
+            T3RawItemUi(18L, "assistant", "Reviewed the compact navigation and composer on both mobile platforms."),
+            controller.readThreadItems(thread.machineId, thread.threadId).single { it.position == position },
+        )
+        assertEquals(
+            listOf(T3RawItemUi(18L, "user", "Different machine, same thread and position")),
+            controller.readThreadItems("linux-builder-1", thread.threadId),
+        )
+        assertTrue(controller.readThreadItems(thread.machineId, "unknown-thread").isEmpty())
+        controller.shutdown()
     }
 
     @Test fun lostKeyIsReportedWithoutTouchingTheStore() = runTest {

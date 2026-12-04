@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The explicit onboarding route opens the language page.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Meet Kira"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Select Arabic and read the translated heading.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.lang.1"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "تعرّف على كيرا"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Restore English and check the heading.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.lang.0"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Meet Kira"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Continue to the privacy summary.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.next"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Private by default"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Continue to the provider page.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.next"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text": "Bring your models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the model page with its provider setup action.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "onboarding.finish"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Continue into the real model setup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.finish",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The provider model field can be edited.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Locate Cancel without entering credentials.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.cancel"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.cancel",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Cancel provider setup and return to Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "model.cancel",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Settings offers the setup guide again.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.onboarding"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +27,7 @@
       "summary": "Open Settings from the Android app shell.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -246,7 +246,7 @@
       "summary": "Return to Chats and open the new conversation action.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },
@@ -264,7 +264,7 @@
       "summary": "Open the Chats overflow menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },

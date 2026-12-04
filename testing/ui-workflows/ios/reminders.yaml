@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +27,7 @@
       "summary": "Open the Chats overflow menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -246,7 +246,7 @@
       "summary": "Open the Inbox.",
       "action": {
         "selector": {
-          "resource_id": "nav.inbox",
+          "role": "radio", "label": "Inbox",
           "visible": true
         }
       },
@@ -306,7 +306,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -318,7 +318,7 @@
       "summary": "Open the Inbox after the restart.",
       "action": {
         "selector": {
-          "resource_id": "nav.inbox",
+          "role": "radio", "label": "Inbox",
           "visible": true
         }
       },

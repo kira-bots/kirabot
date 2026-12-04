@@ -19,7 +19,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "nav.chat",
+            "role": "radio", "label": "Chats",
             "visible": true
           },
           "state": "present",
@@ -29,7 +29,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "role": "radio", "label": "Chats",
             "visible": true
           },
           "state": "present"
@@ -41,7 +41,7 @@
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.memory",
+          "role": "radio", "label": "Memory",
           "visible": true
         }
       },
@@ -69,7 +69,7 @@
       "summary": "Select Agents in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.machines",
+          "role": "radio", "label": "Agents",
           "visible": true
         }
       },
@@ -97,7 +97,7 @@
       "summary": "Select Inbox in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.inbox",
+          "role": "radio", "label": "Inbox",
           "visible": true
         }
       },
@@ -125,7 +125,7 @@
       "summary": "Return to Chats via the floating navigation bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.chat",
+          "role": "radio", "label": "Chats",
           "visible": true
         }
       },
@@ -208,7 +208,7 @@
       "summary": "Open Search from the simplified 2-icon top bar.",
       "action": {
         "selector": {
-          "resource_id": "nav.search",
+          "role": "button", "label": "Search",
           "visible": true
         }
       },
@@ -236,7 +236,7 @@
       "summary": "Return from Search to Chat Home.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },

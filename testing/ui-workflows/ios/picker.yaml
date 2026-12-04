@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button", "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +27,7 @@
       "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -246,7 +246,7 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },
@@ -264,7 +264,7 @@
       "summary": "Open the Chats menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -600,7 +600,7 @@
       "summary": "Visit Settings to leave the chat. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button", "label": "More options",
           "visible": true
         }
       },
@@ -635,7 +635,7 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "role": "button", "label": "Back",
           "visible": true
         }
       },

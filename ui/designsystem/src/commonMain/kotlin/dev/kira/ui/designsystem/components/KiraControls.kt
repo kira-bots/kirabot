@@ -20,8 +20,12 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -33,12 +37,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick as accessibilityClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
@@ -60,6 +66,7 @@ import io.github.apdelrahman1911.kira.ui.slider.AdaptiveSlider
 import io.github.apdelrahman1911.kira.ui.timepicker.AdaptiveTimePicker
 import io.github.apdelrahman1911.kira.ui.timepicker.rememberAdaptiveTimePickerState
 import io.github.apdelrahman1911.kira.ui.toggle.AdaptiveSwitch
+import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 import kotlinx.coroutines.launch
 
 /*
@@ -99,6 +106,27 @@ fun Modifier.kiraClickable(
 
 enum class KiraButtonStyle { Primary, Secondary, Destructive }
 
+/** Keep identifiers, names, actions and selection on one native accessibility node. */
+internal fun Modifier.kiraActionSemantics(
+    name: String,
+    role: Role,
+    enabled: Boolean = true,
+    selectedState: Boolean? = null,
+    onClick: () -> Unit,
+): Modifier = clearAndSetSemantics {
+    contentDescription = name
+    this.role = role
+    if (selectedState != null) selected = selectedState
+    if (enabled) {
+        accessibilityClick {
+            onClick()
+            true
+        }
+    } else {
+        disabled()
+    }
+}
+
 @Composable
 fun KiraButton(
     text: String,
@@ -130,7 +158,7 @@ fun KiraButton(
         enabled = enabled && !busy,
         shape = RoundedCornerShape(KiraRadius.m),
         colors = buttonColors,
-        contentPadding = if (icon == null) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -169,7 +197,7 @@ fun KiraPrimaryPillButton(
             disabledContainerColor = colors.surfaceElevated,
             disabledContentColor = colors.onSurfaceVariant,
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -186,8 +214,6 @@ fun KiraPrimaryPillButton(
                 text = text,
                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                 color = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -208,7 +234,7 @@ fun KiraIconButton(
         onClick = onClick,
         modifier = modifier
             .clip(CircleShape)
-            .semantics { this.contentDescription = contentDescription; role = Role.Button },
+            .kiraActionSemantics(contentDescription, Role.Button, enabled = enabled, onClick = onClick),
         enabled = enabled,
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = containerColor,
@@ -254,6 +280,18 @@ fun KiraProgress(modifier: Modifier = Modifier, color: Color = Kira.colors.prima
     AdaptiveCircularProgressIndicator(modifier = modifier, color = color)
 }
 
+/** Prevent a platform Back event from leaving the screen underneath an open Kira presentation. */
+val LocalKiraModalCount = staticCompositionLocalOf<MutableIntState?> { null }
+
+@Composable
+private fun RegisterKiraModal() {
+    val count = LocalKiraModalCount.current ?: return
+    DisposableEffect(count) {
+        count.intValue++
+        onDispose { count.intValue-- }
+    }
+}
+
 /**
  * A confirmation dialog. On iOS it is a native `UIAlertController`; elsewhere a Material dialog.
  */
@@ -268,6 +306,7 @@ fun KiraDialog(
     dismissText: String? = null,
     destructive: Boolean = false,
 ) {
+    RegisterKiraModal()
     AdaptiveAlertDialog(
         onConfirm = onConfirm,
         onDismiss = onDismiss,
@@ -300,6 +339,7 @@ fun KiraDialog(
 /** A modal bottom sheet built on NativeCmpKit [AdaptiveBottomSheet]. */
 @Composable
 fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { onDismiss() } }
@@ -317,16 +357,43 @@ data class KiraMenuItem(
     val destructive: Boolean = false,
     val enabled: Boolean = true,
     val testTag: String? = null,
+    val icon: KiraIconKind? = null,
     val onClick: () -> Unit,
 )
+
+/** What a native menu entry shows, without its callback: two menus that look the same compare equal. */
+private data class NativeMenuShape(val title: String, val destructive: Boolean, val enabled: Boolean, val icon: KiraIconKind?)
+
+/**
+ * NativeCmpKit replaces a UIKit menu whenever its item list changes, and a replaced menu closes
+ * while it is open. Click lambdas are new on every recomposition, so the native items are
+ * remembered by what they show and call the latest [KiraMenuItem.onClick].
+ */
+@Composable
+internal fun rememberNativeMenuItems(items: List<KiraMenuItem>): List<AdaptiveDropDownItem> {
+    val latest by rememberUpdatedState(items)
+    val shape = items.map { NativeMenuShape(it.title, it.destructive, it.enabled, it.icon) }
+    return remember(shape) {
+        shape.mapIndexed { index, item ->
+            AdaptiveDropDownItem(
+                title = item.title,
+                iosIcon = item.icon?.let { UIKitImage.SystemName(it.iosSymbol) },
+                isDestructive = item.destructive,
+                isDisabled = !item.enabled,
+                onClick = { latest.getOrNull(index)?.onClick?.invoke() },
+            )
+        }
+    }
+}
 
 /** A drop-down menu anchored in a [BoxScope], powered by NativeCmpKit [AdaptiveDropDown]. */
 @Composable
 fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<KiraMenuItem>, modifier: Modifier = Modifier) {
+    if (expanded) RegisterKiraModal()
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        iosItems = items.map { AdaptiveDropDownItem(it.title, isDestructive = it.destructive, isDisabled = !it.enabled, onClick = it.onClick) },
+        iosItems = rememberNativeMenuItems(items),
         modifier = modifier.kiraWindowSemantics(),
         shape = RoundedCornerShape(KiraRadius.l),
         containerColor = Kira.colors.surfaceElevated,
@@ -339,6 +406,9 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
                 Modifier.kiraWindowSemantics()
             }
             DropdownMenuItem(
+                leadingIcon = item.icon?.let { glyph ->
+                    { KiraVectorIcon(glyph, tint = if (item.destructive) Kira.colors.danger else Kira.colors.onSurfaceVariant) }
+                },
                 text = {
                     Text(
                         text = item.title,

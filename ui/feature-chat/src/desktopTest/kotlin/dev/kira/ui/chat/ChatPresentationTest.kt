@@ -1,0 +1,234 @@
+package dev.kira.ui.chat
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.i18n.KiraLanguage
+import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
+import dev.kira.ui.designsystem.theme.KiraTheme
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class ChatPresentationTest {
+    /**
+     * An older message has no permanent toolbar. A long press shows its actions in a row under the message (never a
+     * menu beside it), using the action buttons themselves, and acting or long-pressing again hides the row.
+     */
+    @Suppress("DEPRECATION")
+    @Test fun olderMessagesShowTheirActionsInARowUnderTheMessageOnLongPress() = runDesktopComposeUiTest(width = 320, height = 568) {
+        val latest = mutableStateOf(false)
+        val busy = mutableStateOf(false)
+        val expanded = mutableStateOf(false)
+        var edited = 0
+        var clipboardText: String? = null
+        val prompt = ChatMessageUi("m1", isUser = true, text = "Revise this.", canModify = true)
+        setContent {
+            ProvideKiraLocale(KiraLanguage.EN) {
+                KiraTheme(dark = false) {
+                    val platformClipboard = LocalClipboardManager.current
+                    val clipboard = object : ClipboardManager by platformClipboard {
+                        override fun setText(annotatedString: AnnotatedString) { clipboardText = annotatedString.text }
+                    }
+                    CompositionLocalProvider(LocalClipboardManager provides clipboard) {
+                        MessageActionHost(
+                            message = prompt,
+                            showActions = latest.value || expanded.value,
+                            expanded = expanded.value,
+                            onExpandedChange = { expanded.value = it },
+                            enabled = !busy.value,
+                            onAction = { edited++ },
+                            onSelectVersion = {},
+                        ) { Text(prompt.text, modifier = Modifier.testTag("body")) }
+                    }
+                }
+            }
+        }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        onNodeWithText("Edit message").assertDoesNotExist()
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        // The row sits below the message, not beside it.
+        val body = onNodeWithTag("body").getBoundsInRoot()
+        val row = onNodeWithTag("chat.message.m1.toolbar").getBoundsInRoot()
+        assertTrue(row.top >= body.bottom, "actions start at ${row.top}, message ends at ${body.bottom}")
+        onNodeWithTag("chat.message.edit").performClick()
+        assertEquals(1, edited)
+        assertEquals(false, expanded.value, "acting closes the row")
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        // A second long press toggles the row closed again.
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        onNodeWithTag("chat.message.edit").assertExists()
+        onNodeWithTag("chat.message.m1.actions").performTouchInput { longClick() }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        runOnIdle { latest.value = true }
+        val edit = onNodeWithTag("chat.message.edit")
+        val bounds = edit.getBoundsInRoot()
+        assertTrue(bounds.right - bounds.left >= 48.dp)
+        edit.performClick()
+        assertEquals(2, edited)
+        runOnIdle { busy.value = true }
+        onNodeWithTag("chat.message.edit").assertDoesNotExist()
+        onNodeWithTag("chat.message.prompt.copy").performClick()
+        assertEquals(prompt.text, clipboardText)
+    }
+
+    /** A new chat shows the Kira mark large and centred directly above the welcome prompt, on phones and tablets. */
+    @Test fun aNewChatShowsALargeCentredLogoAboveTheWelcomePrompt() {
+        for ((width, height) in listOf(390 to 844, 820 to 1180)) {
+            runDesktopComposeUiTest(width = width, height = height) {
+                setContent {
+                    ProvideKiraLocale(KiraLanguage.EN) {
+                        KiraTheme(dark = false) {
+                            ChatScreen(
+                                state = ChatScreenState(),
+                                onSelectSpace = {}, onSelectChat = {}, onNewChat = {},
+                                onSend = {}, onStop = {}, onRetry = {},
+                                chatActions = object : ChatActions by ChatActions.None {},
+                            )
+                        }
+                    }
+                }
+                val logo = onNodeWithTag("chat.welcome.logo", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+                val prompt = onNodeWithText("What can I help with?").assertIsDisplayed().getBoundsInRoot()
+                assertTrue(logo.right - logo.left >= 48.dp, "logo is ${logo.right - logo.left} wide at ${width}x$height")
+                assertTrue(logo.bottom <= prompt.top, "logo overlaps the prompt at ${width}x$height")
+                assertTrue(prompt.top - logo.bottom <= 24.dp, "logo is detached from the prompt at ${width}x$height")
+                val logoCentre = (logo.left + logo.right) / 2
+                val promptCentre = (prompt.left + prompt.right) / 2
+                assertTrue((logoCentre - promptCentre).value in -2f..2f, "logo is off centre at ${width}x$height")
+            }
+        }
+    }
+
+    @Test fun interruptedReplyOffersRetryAndSelectsThePriorVersion() = runDesktopComposeUiTest(width = 320, height = 568) {
+        var retried = false
+        var selected: String? = null
+        val reply = ChatMessageUi("r2", false, "Partial reply", stateLabel = "interrupted", versions = listOf("r1", "r2"), canModify = true)
+        setContent {
+            ProvideKiraLocale(KiraLanguage.EN) {
+                KiraTheme(dark = true) {
+                    MessageActionHost(
+                        reply, showActions = true, expanded = false, onExpandedChange = {}, enabled = true,
+                        onAction = { retried = true }, onSelectVersion = { selected = it },
+                    ) {
+                        Text(reply.text)
+                    }
+                }
+            }
+        }
+        onNodeWithTag("chat.message.regenerate").performClick()
+        assertTrue(retried)
+        onNodeWithTag("chat.message.reply.previous").performClick()
+        assertEquals("r1", selected)
+    }
+
+    @Test fun discoveryWarningsIdentifyEachFailingAccount() = runDesktopComposeUiTest(width = 320, height = 568) {
+        val section = ModelSectionUi(
+            "compatible", null, configured = true, accountsLabel = "Office, Home, Lab",
+            error = DiscoveryErrorUi.NETWORK,
+            accountErrors = listOf(ModelAccountErrorUi("Home", DiscoveryErrorUi.NETWORK), ModelAccountErrorUi("Lab", DiscoveryErrorUi.AUTH)),
+        )
+        setContent { ProvideKiraLocale(KiraLanguage.EN) { KiraTheme(dark = false) { SectionHeader(section) {} } } }
+        onNodeWithTag("picker.section.compatible.error.0").assertTextContains("Home", substring = true)
+        onNodeWithTag("picker.section.compatible.error.1").assertTextContains("Lab", substring = true)
+        onNodeWithTag("picker.section.compatible.error.2").assertDoesNotExist()
+    }
+
+    @Test fun modelNamesAndAccountLabelsWrapAtCompactWidthsInBothDirections() {
+        val title = "Atlas Extended Reasoning and Document Understanding"
+        val account = "حساب العمل للمستندات والملخصات"
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (scale in listOf(1f, 1.5f, 2f)) {
+                runDesktopComposeUiTest(width = 320, height = 680) {
+                    setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            ProvideKiraLocale(language) {
+                                KiraTheme(dark = false) {
+                                    Column {
+                                        ModelRow(ModelOptionUi("key", title, title, accountLabel = account, selected = true)) {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (label in listOf(title, account)) {
+                        val results = mutableListOf<TextLayoutResult>()
+                        onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(results) }
+                        assertTrue(results.isNotEmpty())
+                        val layout = results.single()
+                        assertFalse(
+                            layout.hasVisualOverflow,
+                            "$language at ${scale}x clipped $label: box=${layout.size}, " +
+                                "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}, lines=${layout.lineCount}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun compactChatShowsTheWholeSpaceNameBesideTheModelAndActions() {
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (scale in listOf(1f, 1.5f, 2f)) {
+                runDesktopComposeUiTest(width = 329, height = 640) {
+                    val space = "Research and planning · فريق العمل"
+                    val model = "Atlas Extended Reasoning"
+                    setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            ProvideKiraLocale(language) {
+                                KiraTheme(dark = true) {
+                                    ChatScreen(
+                                        state = ChatScreenState(
+                                            activeChatId = "chat",
+                                            spaceNames = listOf("Personal", space),
+                                            activeSpace = space,
+                                            messages = listOf(ChatMessageUi("reply", false, "Hello")),
+                                        ),
+                                        onSelectSpace = {}, onSelectChat = {}, onNewChat = {},
+                                        onSend = {}, onStop = {}, onRetry = {},
+                                        chatActions = object : ChatActions by ChatActions.None {},
+                                        modelPicker = ModelPickerUi(auto = false, manualModel = model),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    for (name in listOf(model, space)) {
+                        val text = onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+                        assertTrue(text.boundsInRoot.width + 1 >= text.size.width, "$language at ${scale}x clipped $name")
+                    }
+                    onNodeWithTag("chat.actions", useUnmergedTree = true).assertIsDisplayed()
+                    onNodeWithTag("chat.new", useUnmergedTree = true).assertIsDisplayed()
+                    onNodeWithTag("chat.composer.input", useUnmergedTree = true).assertIsDisplayed()
+                }
+            }
+        }
+    }
+}

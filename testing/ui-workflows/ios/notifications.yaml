@@ -44,7 +44,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -53,25 +54,26 @@
       }
     },
     {
-      "summary": "Kira's shell is usable again: the menu opens.",
+      "summary": "Kira's shell is usable again: tapping the composer shows the software keyboard.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "resource_id": "chat.composer.input",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "role": "radio",
+            "label": "Chats"
           },
-          "state": "present"
+          "state": "absent"
         },
         "timeout_ms": 8000
       }
     },
     {
-      "summary": "Restart Kira: the answer is remembered, so no prompt blocks the shell.",
+      "summary": "Restart Kira: the notification answer is remembered, so no prompt blocks the shell.",
       "action": {
         "command": "app.restart",
         "params": {
@@ -82,7 +84,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -91,17 +94,18 @@
       }
     },
     {
-      "summary": "The menu opens straight away after the restart.",
+      "summary": "No prompt returns after the restart: the tab bar responds. The native menu is checked from the theme flow on, after the keyboard flow (issue #146).",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "radio",
+          "label": "Memory",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "resource_id": "memory.root"
           },
           "state": "present"
         },
@@ -120,7 +124,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "radio",
+            "label": "Chats"
           },
           "state": "present"
         },

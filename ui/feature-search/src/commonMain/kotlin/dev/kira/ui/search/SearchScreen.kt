@@ -2,10 +2,9 @@ package dev.kira.ui.search
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -69,75 +68,74 @@ fun SearchScreen(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp)
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        LazyColumn(
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize()
+                .then(if (state.hits.isNotEmpty()) Modifier.testTag("search.results") else Modifier),
+            contentPadding = PaddingValues(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            KiraTextField(
-                value = state.query,
-                onValueChange = onQueryChange,
-                placeholder = strings.searchPlaceholder,
-                leadingIcon = KiraIconKind.SEARCH,
-                singleLine = true,
-                trailingAction = if (state.query.isNotEmpty()) {
-                    {
-                        KiraCircleIconButton(
-                            icon = KiraIconKind.CLOSE,
-                            contentDescriptionText = stringResource(Res.string.clear),
-                            onClick = { onQueryChange("") },
-                            sizeDp = 28,
-                            modifier = Modifier.testTag("search.clear"),
-                        )
-                    }
-                } else {
-                    null
-                },
-                modifier = Modifier.fillMaxWidth(),
-                inputModifier = Modifier.testTag("search.input"),
-            )
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
-                item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
-                item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
-            }
-
-            if (state.hits.isEmpty()) {
-                KiraEmptyState(
-                    title = if (state.query.isBlank()) {
-                        stringResource(Res.string.search_your_history)
-                    } else {
-                        strings.noResults
-                    },
-                    subtitle = if (state.query.isBlank()) {
-                        stringResource(Res.string.find_past_messages_and_attachments_in)
-                    } else {
-                        stringResource(Res.string.try_another_keyword_or_clear_the)
-                    },
-                    icon = KiraIconKind.SEARCH,
-                    modifier = Modifier.testTag("search.empty"),
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("search.results"),
-                ) {
-                    itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
-                        KiraListRow(
-                            title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
-                            subtitle = hit.snippet,
-                            leadingIcon = KiraIconKind.CHAT,
-                            trailingText = hit.roleLabel,
-                            showChevron = true,
-                            onClick = { onOpenHit(hit.chatId, hit.messageId) },
-                            modifier = Modifier.testTag("search.hit.${hit.messageId}"),
-                        )
-                        if (idx < state.hits.lastIndex) {
-                            KiraDivider()
+            item(key = "search.query") {
+                KiraTextField(
+                    value = state.query,
+                    onValueChange = onQueryChange,
+                    placeholder = strings.searchPlaceholder,
+                    leadingIcon = KiraIconKind.SEARCH,
+                    singleLine = true,
+                    trailingAction = if (state.query.isNotEmpty()) {
+                        {
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.CLOSE,
+                                contentDescriptionText = stringResource(Res.string.clear),
+                                onClick = { onQueryChange("") },
+                                sizeDp = 28,
+                                modifier = Modifier.testTag("search.clear"),
+                            )
                         }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("search.input"),
+                )
+            }
+            item(key = "search.filters") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
+                    item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                    item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                    item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
+                }
+            }
+            if (state.hits.isEmpty()) {
+                item(key = "search.empty") {
+                    KiraEmptyState(
+                        title = if (state.query.isBlank()) {
+                            stringResource(Res.string.search_your_history)
+                        } else {
+                            strings.noResults
+                        },
+                        subtitle = if (state.query.isBlank()) {
+                            stringResource(Res.string.find_past_messages_and_attachments_in)
+                        } else {
+                            stringResource(Res.string.try_another_keyword_or_clear_the)
+                        },
+                        icon = KiraIconKind.SEARCH,
+                        modifier = Modifier.testTag("search.empty"),
+                    )
+                }
+            } else {
+                itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
+                    KiraListRow(
+                        title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
+                        subtitle = hit.snippet,
+                        leadingIcon = KiraIconKind.CHAT,
+                        trailingText = hit.roleLabel,
+                        showChevron = true,
+                        onClick = { onOpenHit(hit.chatId, hit.messageId) },
+                        modifier = Modifier.testTag("search.hit.${hit.messageId}"),
+                    )
+                    if (idx < state.hits.lastIndex) {
+                        KiraDivider()
                     }
                 }
             }

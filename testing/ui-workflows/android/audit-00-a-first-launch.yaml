@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "A new install offers the language and privacy tour on first launch.",
+      "expect": {"element": {"selector": {"resource_id": "onboarding.root"}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "Skip the tour and enter Chat.",
+      "action": {"selector": {"resource_id": "onboarding.skip", "visible": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    },
+    {
+      "summary": "A restart respects the saved choice.",
+      "action": {"command": "app.restart", "params": {"id": "dev.kira.app.uitest", "wait_ready": true}},
+      "expect": {"element": {"selector": {"resource_id": "chat.composer.input", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+    }
+  ]
+}

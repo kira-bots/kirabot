@@ -19,6 +19,7 @@ import dev.kira.domain.providers.ProviderFamily
 import dev.kira.domain.usage.BudgetCheck
 import dev.kira.ui.chat.AutoReasonUi
 import dev.kira.ui.chat.DiscoveryErrorUi
+import dev.kira.ui.chat.ModelAccountErrorUi
 import dev.kira.ui.chat.ModelBadgeUi
 import dev.kira.ui.chat.ModelFilterId
 import dev.kira.ui.chat.ModelFilterUi
@@ -123,6 +124,7 @@ class ChatModelPicker(
                         configured = section.configured,
                         accountsLabel = section.accountLabels.takeIf { it.isNotEmpty() }?.joinToString(" · "),
                         error = section.discoveryError?.toUi(),
+                        accountErrors = section.accountErrors.map { ModelAccountErrorUi(it.accountLabel, it.error.toUi()) },
                         models = section.models.map { it.toUi(selectedRoute) },
                     )
                 }

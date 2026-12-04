@@ -1,18 +1,19 @@
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.foundation.Image
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.kira_character
+import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.PathParser
+import io.github.apdelrahman1911.kira.sf.symbols.SFSymbol
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -26,70 +27,55 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 
 /** Crisp pure-Compose vector icons for every Kira R1 destination and action (zero external icon-font deps). */
-enum class KiraIconKind {
-    CHAT,
-    SEARCH,
-    MEMORY,
-    MACHINES,
-    VOICE,
-    INBOX,
-    SETTINGS,
-    MCP,
-    PLUS,
-    ARROW_UP,
-    STOP,
-    ATTACH,
-    MIC,
-    SPARKLES,
-    SHIELD,
-    SUN,
-    MOON,
-    GLOBE,
-    CLOCK,
-    CHECK,
-    CHEVRON_RIGHT,
-    TERMINAL,
-    TRANSLATE,
-    LAYERS,
-    LOCK,
-    BACK,
-    CLOSE,
-    MUTE,
-    MORE,
-    PANEL_RIGHT,
+enum class KiraIconKind(internal val iosSymbol: String, internal val outline: String? = null) {
+    CHAT(SFSymbol.bubbleLeftAndBubbleRight),
+    SEARCH(SFSymbol.magnifyingglass),
+    MEMORY(SFSymbol.bookmark),
+    MACHINES(SFSymbol.desktopcomputer),
+    VOICE(SFSymbol.waveform),
+    INBOX(SFSymbol.tray),
+    SETTINGS(SFSymbol.gearshape),
+    MCP(SFSymbol.link),
+    PLUS(SFSymbol.plus),
+    ARROW_UP(SFSymbol.arrowUp),
+    STOP(SFSymbol.stopFill),
+    ATTACH(SFSymbol.paperclip),
+    MIC("mic"),
+    SPARKLES(SFSymbol.sparkles),
+    SHIELD(SFSymbol.shield),
+    SUN(SFSymbol.sunMax),
+    MOON(SFSymbol.moon),
+    GLOBE(SFSymbol.globe),
+    CLOCK(SFSymbol.clock),
+    CHECK(SFSymbol.checkmark),
+    CHEVRON_RIGHT(SFSymbol.chevronForward),
+    TERMINAL(SFSymbol.chevronLeftForwardslashChevronRight),
+    TRANSLATE(SFSymbol.characterBubble),
+    LAYERS(SFSymbol.square3Layers3d),
+    LOCK(SFSymbol.lock),
+    BACK(SFSymbol.chevronBackward),
+    CLOSE(SFSymbol.xmark),
+    MUTE("mic.slash"),
+    MORE(SFSymbol.ellipsis),
+    PANEL_RIGHT(SFSymbol.sidebarTrailing),
+    EDIT(SFSymbol.pencil, "M4 20 L5 15 L16 4 Q17 3 18 4 L20 6 Q21 7 20 8 L9 19 Z M14 6 L18 10"),
+    DELETE(SFSymbol.trash, "M3 7 H21 M9 7 V4 H15 V7 M6 7 L7 20 H17 L18 7 M10 10 V17 M14 10 V17"),
+    COPY("doc.on.doc", "M8 8 H20 V21 H8 Z M15 5 V3 H4 V16 H5"),
+    REFRESH(SFSymbol.arrowClockwise, "M20 4 V10 H14 M20 10 A8 8 0 1 0 20 15"),
+    HISTORY("clock.arrow.circlepath", "M3 4 V9 H8 M3.5 9 A8.5 8.5 0 1 1 3.5 15 M12 7 V12 L15 14"),
+    ARCHIVE(SFSymbol.archivebox, "M3 4 H21 V9 H3 Z M5 9 V20 H19 V9 M9 13 H15"),
+    RESTORE(SFSymbol.arrowUturnBackward, "M9 4 L4 9 L9 14 M5 9 H14 A6 6 0 0 1 14 21"),
+    PIN(SFSymbol.pin, "M8 4 H16 L15 6 V10 L18 13 V15 H6 V13 L9 10 V6 Z M12 15 V21"),
+    UNPIN(SFSymbol.pinSlash, "M9 4 H16 L15 6 V10 L18 13 M17 15 H6 V13 L9 10 M12 15 V21 M3 3 L21 21"),
+    DOWNLOAD(SFSymbol.squareAndArrowDown, "M12 3 V14 M7 10 L12 15 L17 10 M4 14 V20 H20 V14"),
+    SHARE(SFSymbol.squareAndArrowUp, "M12 15 V3 M7 8 L12 3 L17 8 M7 10 H4 V21 H20 V10 H17"),
+    PLAY(SFSymbol.playFill, "M6 3 L21 12 L6 21 Z"),
 }
 
-/** Minimal geometric Kira brand mark: clean cobalt tile with crisp white 4-point spark. */
+/** The same listening character used on the system launcher. The surrounding heading names Kira. */
 @Composable
-fun KiraLogoMark(
-    size: Dp = 26.dp,
-    modifier: Modifier = Modifier,
-) {
-    val bg = Kira.colors.navPill
-    val fg = Kira.colors.onNavPill
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.30f))
-            .background(bg),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(size * 0.60f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val star = Path().apply {
-                moveTo(cx, h * 0.06f)
-                quadraticTo(cx + w * 0.08f, cy - h * 0.08f, w * 0.94f, cy)
-                quadraticTo(cx + w * 0.08f, cy + h * 0.08f, cx, h * 0.94f)
-                quadraticTo(cx - w * 0.08f, cy + h * 0.08f, w * 0.06f, cy)
-                quadraticTo(cx - w * 0.08f, cy - h * 0.08f, cx, h * 0.06f)
-                close()
-            }
-            drawPath(star, color = fg)
-        }
-    }
+fun KiraLogoMark(size: Dp = 26.dp, modifier: Modifier = Modifier) {
+    Image(painterResource(Res.drawable.kira_character), contentDescription = null, modifier = modifier.size(size))
 }
 
 /** Razor-sharp 1.6dp-stroke geometric icon drawn in Compose Canvas for identical rendering on all 5 platforms. */
@@ -101,6 +87,7 @@ fun KiraVectorIcon(
     modifier: Modifier = Modifier,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val outline = remember(kind) { kind.outline?.let { PathParser().parsePathString(it).toPath() } }
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -444,7 +431,20 @@ fun KiraVectorIcon(
                     cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
                     style = stroke,
                 )
-                drawLine(tint, Offset(w * 0.62f, h * 0.20f), Offset(w * 0.62f, h * 0.80f), stroke.width, StrokeCap.Round)
+                val dividerX = w * if (isRtl) 0.38f else 0.62f
+                drawLine(tint, Offset(dividerX, h * 0.20f), Offset(dividerX, h * 0.80f), stroke.width, StrokeCap.Round)
+            }
+            KiraIconKind.EDIT, KiraIconKind.DELETE, KiraIconKind.COPY, KiraIconKind.REFRESH,
+            KiraIconKind.HISTORY, KiraIconKind.ARCHIVE, KiraIconKind.RESTORE, KiraIconKind.PIN,
+            KiraIconKind.UNPIN, KiraIconKind.DOWNLOAD, KiraIconKind.SHARE, KiraIconKind.PLAY -> {
+                withTransform({
+                    if (isRtl && kind == KiraIconKind.RESTORE) {
+                        scale(-1f, 1f, Offset(w / 2f, h / 2f))
+                    }
+                    scale(w / 24f, h / 24f, Offset.Zero)
+                }) {
+                    drawPath(requireNotNull(outline), tint, style = if (kind == KiraIconKind.PLAY) androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
             }
         }
     }

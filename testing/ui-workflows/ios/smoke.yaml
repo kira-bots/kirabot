@@ -8,7 +8,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "radio", "label": "Chats"
           },
           "state": "present"
         },
@@ -53,6 +53,7 @@
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -155,6 +156,7 @@
       "summary": "Return to Chats and verify the composer is reachable.",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "Chats",
           "visible": true
         }

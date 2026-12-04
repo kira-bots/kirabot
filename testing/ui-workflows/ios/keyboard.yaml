@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "role": "radio", "label": "Chats"
           },
           "state": "absent"
         },
@@ -102,7 +102,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "role": "radio", "label": "Chats",
             "visible": true
           },
           "state": "present"

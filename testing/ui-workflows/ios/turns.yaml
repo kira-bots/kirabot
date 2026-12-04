@@ -19,7 +19,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present",
@@ -29,7 +30,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -41,7 +43,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -133,6 +136,19 @@
       "action": {
         "command": "keyboard.dismiss",
         "params": {}
+      }
+    },
+    {
+      "summary": "A completed reply exposes the compact Copy action beside Regenerate.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.message.reply.copy",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {

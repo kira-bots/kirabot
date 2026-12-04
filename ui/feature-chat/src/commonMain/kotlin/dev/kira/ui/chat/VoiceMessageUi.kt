@@ -1,5 +1,11 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -133,14 +139,14 @@ internal fun VoiceRecordingBar(state: VoiceComposerUi, actions: VoiceMessageActi
         )
         if (state.recording) {
             KiraCircleIconButton(
-                icon = KiraIconKind.CLOSE,
+                icon = KiraIconKind.DELETE,
                 contentDescriptionText = stringResource(Res.string.voice_discard),
                 onClick = actions::discard,
                 sizeDp = 34,
                 modifier = Modifier.testTag("chat.voice.discard"),
             )
             KiraCircleIconButton(
-                icon = KiraIconKind.CHECK,
+                icon = KiraIconKind.STOP,
                 contentDescriptionText = stringResource(Res.string.voice_stop_recording),
                 onClick = actions::stopRecording,
                 filledPrimary = true,
@@ -157,7 +163,7 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
     var text by remember(draft) { mutableStateOf(draft.transcript) }
     KiraSheet(onDismiss = actions::discard, modifier = Modifier.testTag("chat.voice.review")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -200,25 +206,28 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
                     inputModifier = Modifier.testTag("chat.voice.transcript"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 KiraButton(
                     text = stringResource(Res.string.voice_discard),
+                    icon = KiraIconKind.DELETE,
                     onClick = { close() },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.weight(1f).testTag("chat.voice.review.discard"),
+                    modifier = Modifier.testTag("chat.voice.review.discard"),
                 )
                 if (failure != null) {
                     KiraButton(
                         text = stringResource(Res.string.voice_retry),
+                        icon = KiraIconKind.REFRESH,
                         onClick = actions::retryTranscription,
-                        modifier = Modifier.weight(1f).testTag("chat.voice.retry"),
+                        modifier = Modifier.testTag("chat.voice.retry"),
                     )
                 } else {
                     KiraButton(
                         text = stringResource(Res.string.voice_send),
+                        icon = KiraIconKind.ARROW_UP,
                         onClick = { actions.send(text.trim()) },
                         enabled = text.isNotBlank(),
-                        modifier = Modifier.weight(1f).testTag("chat.voice.send"),
+                        modifier = Modifier.testTag("chat.voice.send"),
                     )
                 }
             }
@@ -241,7 +250,7 @@ internal fun VoiceMessageChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         KiraCircleIconButton(
-            icon = if (playing) KiraIconKind.STOP else KiraIconKind.VOICE,
+            icon = if (playing) KiraIconKind.STOP else KiraIconKind.PLAY,
             contentDescriptionText = stringResource(if (playing) Res.string.voice_stop_playback else Res.string.voice_play),
             onClick = { if (playing) actions.stopPlayback() else actions.play(messageId) },
             sizeDp = 28,

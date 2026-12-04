@@ -150,7 +150,10 @@ data class PickerSection(
     val models: List<PickerModel>,
     /** Set when the last model-list refresh for this family failed; the UI maps it to localized text. */
     val discoveryError: KiraError? = null,
+    val accountErrors: List<AccountDiscoveryError> = emptyList(),
 )
+
+data class AccountDiscoveryError(val accountLabel: String, val error: KiraError)
 
 /** Capability filters offered by the picker. */
 enum class ModelFilter { VISION, TOOLS, REASONING, AUDIO, LONG_CONTEXT, AVAILABLE }
@@ -276,14 +279,17 @@ class ModelPickerService(
                     deprecatedAt = entry.deprecatedAt,
                 )
             }
-            val error = familyAccounts.firstNotNullOfOrNull { errors[it.id] }
+            val accountErrors = familyAccounts.mapNotNull { account ->
+                errors[account.id]?.let { AccountDiscoveryError(account.label, it) }
+            }
             PickerSection(
                 family = family,
                 configured = familyAccounts.isNotEmpty(),
                 accountLabels = familyAccounts.map { it.label },
                 models = models.filter { it.matches(query, filters) }
                     .sortedWith(compareBy<PickerModel> { it.source.ordinal }.thenBy { !it.availability.usable }.thenBy { it.displayName.lowercase() }),
-                discoveryError = error,
+                discoveryError = accountErrors.firstOrNull()?.error,
+                accountErrors = accountErrors,
             )
         }
     }

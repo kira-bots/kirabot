@@ -10,6 +10,20 @@ on:
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
+      audit:
+        description: "Run focused UI audit flows"
+        type: boolean
+        default: false
+      layout_locale:
+        description: "Run the 100%, 150% and 200% mobile layout tour in this language"
+        type: choice
+        options: ['off', en, ar, both]
+        default: 'off'
+      layout_device:
+        description: "Viewport for the mobile layout tour"
+        type: choice
+        options: [compact, standard, tablet]
+        default: compact
       run_android:
         description: "Run Android emulator UI workflows"
         type: boolean
@@ -18,6 +32,10 @@ on:
         description: "Run iOS simulator UI workflows"
         type: boolean
         default: true
+      package_desktop:
+        description: "Build the macOS, Windows and Linux installers and verify their launcher icons"
+        type: boolean
+        default: false
       run_desktop:
         description: "Run Desktop (macOS/Linux/Windows) UI workflows"
         type: boolean
@@ -27,10 +45,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}
+  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}-${{ inputs.audit }}-${{ inputs.layout_locale }}-${{ inputs.layout_device }}
   cancel-in-progress: true
 
 env:
+  LAYOUT_LOCALE: ${{ inputs.layout_locale || 'off' }}
+  LAYOUT_DEVICE: ${{ inputs.layout_device || 'compact' }}
   GRADLE_OPTS: -Dorg.gradle.daemon=false
   UI_HARNESS_REF: 218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # ui-test-actions v4.5.6
 
@@ -80,7 +100,14 @@ jobs:
         run: testing/ci/android-emulator.sh 36 5554
       - name: Configure a compact display and software keyboard
         run: |
-          adb -s emulator-5554 shell wm size 864x1920
+          case "$LAYOUT_DEVICE" in
+            compact) adb -s emulator-5554 shell wm size 864x1920 ;;
+            standard) adb -s emulator-5554 shell wm size 1080x2400 ;;
+            tablet)
+              adb -s emulator-5554 shell wm size 1600x2560
+              adb -s emulator-5554 shell wm density 280
+              ;;
+          esac
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
           adb -s emulator-5554 shell ime list -s
       - name: Give the emulator a screen lock for the app lock workflow
@@ -163,7 +190,26 @@ jobs:
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
         id: android_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
+        env:
+          AUDIT: ${{ inputs.audit }}
+        run: |
+          if [[ "$LAYOUT_LOCALE" != "off" ]]; then
+            layout=phone
+            if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
+            dir="$RUNNER_TEMP/kira-layout"
+            python3 testing/ci/mobile-layout-review.py --target android --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
+            testing/ci/ui-session.sh observe "$dir"/layout-*.yaml
+          elif [[ "$AUDIT" == "true" ]]; then
+            # The observer expands runner variables when it invokes the prepare hook.
+            # shellcheck disable=SC2016
+            testing/ci/ui-session.sh observe \
+              '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py android' \
+              '--prepare=audit-02-onboarding=adb -s emulator-5554 shell am start -W -f 0x20000000 -n dev.kira.app.uitest/dev.kira.app.MainActivity --es kira.notif.deep_link kira://onboarding' \
+              '--prepare=audit-live-voice=python3 .ui-harness/agent.py "$RUNNER_TEMP"/ui-session-*/connection.json --token-file "$RUNNER_TEMP/kira-ui/token" action tree.snapshot > "$RUNNER_TEMP/kira-ui/evidence/audit-settings.json"' \
+              testing/ui-workflows/android/audit-*.yaml
+          else
+            testing/ci/ui-session.sh observe testing/ui-workflows/android/audit-00-a-first-launch.yaml testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
+          fi
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
         with:
@@ -172,7 +218,7 @@ jobs:
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "32"
+          duration-minutes: ${{ env.LAYOUT_LOCALE != 'off' && '42' || '32' }}
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           # The observer revokes notifications before reminders.yaml, which accepts Kira's own prompt for them.
@@ -183,25 +229,32 @@ jobs:
             adb -s emulator-5554 install -r "$KIRA_APK"
             adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
             adb -s emulator-5554 shell appops set dev.kira.app.uitest SCHEDULE_EXACT_ALARM allow
-            adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
+            if [[ "$LAYOUT_LOCALE" != "off" ]]; then
+              adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity --ez seed_populated true
+            else
+              adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
+            fi
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
         if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
+      - name: Check the compact action bounds
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.android_observer.outcome == 'success' }}
+        run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check that the attached document reached the provider
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-attachment.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check that the voice message was transcribed and only its text reached the model
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-voice.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Check the reminders fire with Kira killed, in Doze and after a reboot, and open the Inbox
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         timeout-minutes: 15
         run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Capture Android crash diagnostics
@@ -209,6 +262,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
           adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
+      - name: Capture Kira in the light and dark emulator app drawer
+        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 testing/ci/mobile-launcher-capture.py android
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -220,6 +277,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-layout/*.yaml
             ${{ runner.temp }}/kira-streaming-fixture.log
             ${{ runner.temp }}/kira-chat-requests.jsonl
             ${{ runner.temp }}/kira-provider-fixture.log
@@ -275,17 +333,29 @@ jobs:
             -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/testing/ci/ios-uitest.entitlements" build \
             > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+      - name: Verify the simulator app and launcher assets
+        run: |
           app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
+          test -s "$app/Assets.car"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = dev.kira.app.uitest
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
           codesign --verify --strict --deep "$app"
           echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
-      - name: Boot an iPhone simulator
+      - name: Boot the selected simulator
         run: |
           xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
           udid=$(python3 - "$RUNNER_TEMP/simulators.json" <<'PY'
-          import json, sys
+          import json, os, sys
           runtimes = json.load(open(sys.argv[1]))["devices"]
-          print(next(d["udid"] for key in reversed(sorted(runtimes)) if ".iOS-" in key
-                     for d in runtimes[key] if d["name"].startswith("iPhone") and d["isAvailable"]))
+          kind = os.environ["LAYOUT_DEVICE"]
+          family = "iPad" if kind == "tablet" else "iPhone"
+          devices = [d for key in reversed(sorted(runtimes)) if ".iOS-" in key
+                     for d in runtimes[key] if d["isAvailable"] and d["name"].startswith(family)]
+          preferred = {"compact": ("iPhone SE", "iPhone 13 mini", "iPhone 16e", "iPhone 17e"),
+                       "standard": ("iPhone 17 Pro", "iPhone 16 Pro"), "tablet": ("iPad Air", "iPad Pro")}
+          selected = devices[0] if os.environ["LAYOUT_LOCALE"] == "off" else next((d for prefix in preferred[kind] for d in devices if d["name"].startswith(prefix)), devices[0])
+          print(selected["name"], file=sys.stderr)
+          print(selected["udid"])
           PY
           )
           xcrun simctl bootstatus "$udid" -b
@@ -326,7 +396,36 @@ jobs:
         run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
       - name: Start the observer
         id: ios_observer
-        run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
+        env:
+          AUDIT: ${{ inputs.audit }}
+        run: |
+          if [[ "$LAYOUT_LOCALE" != "off" ]]; then
+            layout=phone
+            if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
+            dir="$RUNNER_TEMP/kira-layout"
+            python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
+            hooks=()
+            replays=("$dir"/layout-*.yaml)
+            for replay in "${replays[@]}"; do
+              stem=$(basename "$replay" .yaml)
+              case "${stem##*-}" in
+                100) category=large ;;
+                150) category=accessibility-medium ;;
+                200) category=accessibility-large ;;
+                *) exit 1 ;;
+              esac
+              hooks+=("--prepare=$stem=xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size")
+            done
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "${hooks[@]}" "${replays[@]}"
+          elif [[ "$AUDIT" == "true" ]]; then
+            # shellcheck disable=SC2016
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml \
+              '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py ios' \
+              '--prepare=audit-03-recording=xcrun simctl privacy "$UI_DEVICE" grant microphone dev.kira.app.uitest' \
+              testing/ui-workflows/ios/audit-*.yaml
+          else
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
+          fi
       - name: ui-test-actions session
         uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
         with:
@@ -358,11 +457,14 @@ jobs:
         run: |
           xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
             | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
+      - name: Check the compact action bounds
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}
@@ -374,6 +476,10 @@ jobs:
           mkdir -p "$reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name 'Kira-*.ips' -mmin -30 \
             -exec cp {} "$reports/" \; 2>/dev/null || true
+      - name: Capture Kira on the light and dark simulator Home Screen
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 testing/ci/mobile-launcher-capture.py ios
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
@@ -385,6 +491,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-layout/*.yaml
             ${{ runner.temp }}/kira-cpu.log
             ${{ runner.temp }}/kira-log-volume.txt
             ${{ runner.temp }}/ios-keychain.log
@@ -450,6 +557,13 @@ jobs:
             sleep 20
           done
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
+      - name: Package the desktop installer and check its launcher
+        if: inputs.package_desktop
+        env:
+          DESKTOP_TARGET: ${{ matrix.target }}
+        run: |
+          ./gradlew :app:desktop:packageDistributionForCurrentOS
+          python testing/ci/desktop-launcher-icon.py "$DESKTOP_TARGET"
       - name: Check the packaged Java Access Bridge (Windows)
         if: ${{ matrix.target == 'windows' }}
         # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,

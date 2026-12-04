@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.machines
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,13 +13,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,19 +35,41 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.machine_remove_named
+import dev.kira.ui.designsystem.resources.t3_status_connected
+import dev.kira.ui.designsystem.resources.t3_status_signed_out
+import dev.kira.ui.designsystem.resources.t3_status_unreachable
+import dev.kira.ui.designsystem.resources.t3_status_incompatible
+import dev.kira.ui.designsystem.resources.t3_status_identity_mismatch
+import dev.kira.ui.designsystem.resources.machines_mode_read_only
+import dev.kira.ui.designsystem.resources.machines_mode_supervised
+import dev.kira.ui.designsystem.resources.machines_mode_full
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.thread_item_heading
+import dev.kira.ui.designsystem.resources.thread_loading
+import dev.kira.ui.designsystem.resources.thread_citation_missing
+import dev.kira.ui.designsystem.resources.thread_raw_unavailable
+import dev.kira.ui.designsystem.resources.thread_no_raw
+import dev.kira.ui.designsystem.resources.thread_read_raw
 import dev.kira.ui.designsystem.resources.active_threads
 import dev.kira.ui.designsystem.resources.connect_a_mac_or_linux_workstation
 import dev.kira.ui.designsystem.resources.machines_connected_count
@@ -69,6 +102,13 @@ data class T3ThreadUi(
 )
 
 @Immutable
+data class T3RawItemUi(val position: Long, val role: String, val text: String)
+
+private data class RawSelection(val machineId: String, val threadId: String, val position: Long? = null)
+
+private val citation = Regex("""^\s*[-•]?\s*\[pos:(\d+)\]""")
+
+@Immutable
 data class MachinesScreenState(
     val machines: List<MachineUi> = emptyList(),
     val threads: List<T3ThreadUi> = emptyList(),
@@ -83,8 +123,10 @@ fun MachinesScreen(
     onSummarizeThread: (machineId: String, threadId: String) -> Unit,
     onRemoveMachine: (String) -> Unit,
     modifier: Modifier = Modifier,
+    readThreadItems: suspend (machineId: String, threadId: String) -> List<T3RawItemUi> = { _, _ -> emptyList() },
 ) {
     val strings = LocalKiraStrings.current
+    var reading by remember { mutableStateOf<RawSelection?>(null) }
     var machineToRemove by remember { mutableStateOf<String?>(null) }
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
@@ -92,26 +134,20 @@ fun MachinesScreen(
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                KiraSectionActionHeader(
+                    title = strings.machinesTitle,
+                    subtitle = if (state.machines.isEmpty()) {
+                        stringResource(Res.string.remote_coding_computers_and_active_agent)
+                    } else {
+                        stringResource(Res.string.machines_connected_count, state.machines.size, state.threads.size)
+                    },
                 ) {
-                    KiraSectionHeader(
-                        title = strings.machinesTitle,
-                        subtitle = if (state.machines.isEmpty()) {
-                            stringResource(Res.string.remote_coding_computers_and_active_agent)
-                        } else {
-                            stringResource(Res.string.machines_connected_count, state.machines.size, state.threads.size)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
                     KiraPrimaryPillButton(
                         text = strings.addMachine,
                         icon = KiraIconKind.PLUS,
@@ -144,19 +180,19 @@ fun MachinesScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = m.label,
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = Kira.colors.onSurface,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                KiraStatusPill(m.status, tone = statusTone, showDot = true)
-                                KiraStatusPill(m.modeLimit, tone = modeTone)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                KiraStatusPill(machineStatusLabel(m.status), tone = statusTone, showDot = true)
+                                KiraStatusPill(machineModeLabel(m.modeLimit), tone = modeTone)
                             }
                         }
                         Text(
@@ -164,12 +200,12 @@ fun MachinesScreen(
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, style = KiraButtonStyle.Secondary)
-                            KiraButton(
-                                text = strings.remove,
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, icon = KiraIconKind.REFRESH, style = KiraButtonStyle.Secondary)
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = stringResource(Res.string.machine_remove_named, m.label),
                                 onClick = { machineToRemove = m.id },
-                                style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("machines.remove.${m.id}"),
                             )
                         }
@@ -196,27 +232,45 @@ fun MachinesScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = t.title.ifBlank { t.threadId },
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
                                 color = Kira.colors.onSurface,
-                                modifier = Modifier.weight(1f),
                             )
                             KiraStatusPill(t.status, tone = KiraPillTone.ACCENT, showDot = true)
                         }
                         t.citedDeltaBullets.forEach { bullet ->
-                            Text("• $bullet", style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                            val position = citation.find(bullet)?.groupValues?.get(1)?.toLongOrNull()
+                            val readRaw = stringResource(Res.string.thread_read_raw)
+                            Text(
+                                text = bullet.trimStart('-', ' '),
+                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                color = Kira.colors.onSurface,
+                                modifier = if (position == null) Modifier else Modifier.fillMaxWidth()
+                                    .testTag("machines.citation.${t.threadId}.$position")
+                                    .clickable(onClickLabel = readRaw, role = Role.Button) {
+                                        reading = RawSelection(t.machineId, t.threadId, position)
+                                    }.heightIn(min = 48.dp).padding(vertical = 8.dp),
+                            )
                         }
-                        KiraButton(
-                            text = strings.whatChanged,
-                            onClick = { onSummarizeThread(t.machineId, t.threadId) },
-                            style = KiraButtonStyle.Secondary,
-                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KiraButton(
+                                text = strings.whatChanged,
+                                onClick = { onSummarizeThread(t.machineId, t.threadId) },
+                                style = KiraButtonStyle.Secondary,
+                            )
+                            KiraButton(
+                                text = stringResource(Res.string.thread_read_raw),
+                                onClick = { reading = RawSelection(t.machineId, t.threadId) },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("machines.thread.raw.${t.threadId}"),
+                            )
+                        }
                         if (idx < state.threads.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()
@@ -226,6 +280,14 @@ fun MachinesScreen(
             }
 
             item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+    reading?.let { selected ->
+        val thread = state.threads.firstOrNull { it.machineId == selected.machineId && it.threadId == selected.threadId }
+        if (thread == null) {
+            LaunchedEffect(selected) { reading = null }
+        } else {
+            RawThreadSheet(selected, thread.title.ifBlank { thread.threadId }, readThreadItems, onDismiss = { reading = null })
         }
     }
     machineToRemove?.let { machineId ->
@@ -242,4 +304,78 @@ fun MachinesScreen(
             },
         )
     }
+}
+
+@Composable
+private fun RawThreadSheet(
+    selection: RawSelection,
+    title: String,
+    load: suspend (String, String) -> List<T3RawItemUi>,
+    onDismiss: () -> Unit,
+) {
+    var rawItems by remember(selection) { mutableStateOf<List<T3RawItemUi>?>(null) }
+    var failed by remember(selection) { mutableStateOf(false) }
+    LaunchedEffect(selection) {
+        try {
+            rawItems = load(selection.machineId, selection.threadId)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    KiraSheet(onDismiss, modifier = Modifier.testTag("machines.raw.sheet")) { close ->
+        val loaded = rawItems
+        val index = loaded?.indexOfFirst { it.position == selection.position } ?: -1
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            state = key(loaded != null) { rememberLazyListState(if (index >= 0) index + 1 else 0) },
+        ) {
+            item {
+                KiraSectionHeader(stringResource(Res.string.thread_read_raw), subtitle = title)
+            }
+            when {
+                failed -> item { Text(stringResource(Res.string.thread_raw_unavailable), color = Kira.colors.danger) }
+                loaded == null -> item { Text(stringResource(Res.string.thread_loading), color = Kira.colors.onSurfaceVariant) }
+                loaded.isEmpty() -> item { Text(stringResource(Res.string.thread_no_raw), color = Kira.colors.onSurfaceVariant) }
+                else -> {
+                    if (selection.position != null && index < 0) item {
+                        Text(stringResource(Res.string.thread_citation_missing), color = Kira.colors.onSurfaceVariant)
+                    }
+                    items(loaded, key = { it.position }) { item ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("machines.raw.${item.position}")) {
+                            Text(
+                                stringResource(Res.string.thread_item_heading, item.position.toString(), item.role),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.primary,
+                            )
+                            Text(item.text, style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = Kira.colors.onSurface)
+                            KiraDivider()
+                        }
+                    }
+                }
+            }
+        }
+        KiraButton(stringResource(Res.string.done), onClick = close, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("machines.raw.close"))
+    }
+}
+
+@Composable
+private fun machineStatusLabel(status: String): String = when (status) {
+    "connected" -> stringResource(Res.string.t3_status_connected)
+    "signed_out" -> stringResource(Res.string.t3_status_signed_out)
+    "unreachable" -> stringResource(Res.string.t3_status_unreachable)
+    "incompatible" -> stringResource(Res.string.t3_status_incompatible)
+    "identity_mismatch" -> stringResource(Res.string.t3_status_identity_mismatch)
+    else -> status
+}
+
+@Composable
+private fun machineModeLabel(mode: String): String = when (mode) {
+    "read_only" -> stringResource(Res.string.machines_mode_read_only)
+    "supervised" -> stringResource(Res.string.machines_mode_supervised)
+    "full_access" -> stringResource(Res.string.machines_mode_full)
+    else -> mode
 }

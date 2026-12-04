@@ -1,88 +1,216 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_message_copied
+import dev.kira.ui.designsystem.resources.chat_copy_message
 import dev.kira.ui.designsystem.resources.chat_edit_message
 import dev.kira.ui.designsystem.resources.chat_edit_message_help
+import dev.kira.ui.designsystem.resources.chat_message_commands
 import dev.kira.ui.designsystem.resources.chat_next_version
 import dev.kira.ui.designsystem.resources.chat_previous_version
 import dev.kira.ui.designsystem.resources.chat_regenerate
 import dev.kira.ui.designsystem.resources.chat_send_edited_message
 import dev.kira.ui.designsystem.resources.chat_version_count
 import dev.kira.ui.designsystem.theme.Kira
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
+/** Older turns expose the same commands by long press and through accessibility actions. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun MessageActions(
+internal fun MessageActionHost(
     message: ChatMessageUi,
+    showActions: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     enabled: Boolean,
     onAction: () -> Unit,
     onSelectVersion: (String) -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    if (!message.canModify && message.versions.isEmpty()) return
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val copy = stringResource(Res.string.chat_copy_message)
+    val action = when {
+        message.isUser -> stringResource(Res.string.chat_edit_message)
+        message.stateLabel == "failed" || message.stateLabel == "interrupted" -> LocalKiraStrings.current.retry
+        else -> stringResource(Res.string.chat_regenerate)
+    }
+    val kind = if (message.isUser) "prompt" else "reply"
+    val actionTag = if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
+    val actionIcon = if (message.isUser) KiraIconKind.EDIT else KiraIconKind.REFRESH
+    var copied by remember(message.id) { mutableStateOf(false) }
+    val copyText = {
+        onExpandedChange(false)
+        clipboard.setText(AnnotatedString(message.text))
+        copied = true
+    }
+    LaunchedEffect(copied) { if (copied) { delay(2500); copied = false } }
+    val modifyMessage = { onExpandedChange(false); onAction() }
+    val selectVersion = { id: String -> onExpandedChange(false); onSelectVersion(id) }
     val index = message.versions.indexOf(message.id)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, if (message.isUser) Alignment.End else Alignment.Start),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (message.canModify) {
-            KiraButton(
-                text = stringResource(if (message.isUser) Res.string.chat_edit_message else Res.string.chat_regenerate),
-                onClick = onAction,
-                style = KiraButtonStyle.Secondary,
-                enabled = enabled,
-                modifier = Modifier.testTag(if (message.isUser) "chat.message.edit" else "chat.message.regenerate"),
-            )
+    val hasVersions = index >= 0 && message.versions.size > 1
+    val previous = message.versions.getOrNull(index - 1)
+    val next = if (hasVersions) message.versions.getOrNull(index + 1) else null
+    val previousLabel = stringResource(Res.string.chat_previous_version)
+    val nextLabel = stringResource(Res.string.chat_next_version)
+    val canCopy = message.text.isNotBlank() && message.stateLabel != "streaming"
+    val canModify = enabled && message.canModify
+    val accessibleActions = buildList {
+        if (canCopy) add(CustomAccessibilityAction(copy) { copyText(); true })
+        if (canModify) add(CustomAccessibilityAction(action) { modifyMessage(); true })
+        if (enabled && previous != null) add(CustomAccessibilityAction(previousLabel) { selectVersion(previous); true })
+        if (enabled && next != null) add(CustomAccessibilityAction(nextLabel) { selectVersion(next); true })
+    }
+    val actionPosition = remember(message.id) { BringIntoViewRequester() }
+    val haptics = LocalHapticFeedback.current
+    val commandsLabel = stringResource(Res.string.chat_message_commands)
+    Column(horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start) {
+        Box(
+            modifier = Modifier.fillMaxWidth().testTag("chat.message.${message.id}.actions").then(
+                if (accessibleActions.isEmpty()) Modifier else Modifier
+                    .pointerInput(message.id, expanded) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // Leaving touch slop, starting a scroll or lifting early cancels the long press.
+                            val held = awaitLongPressOrCancellation(down.id)
+                            if (held != null) {
+                                held.consume()
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onExpandedChange(!expanded)
+                            }
+                        }
+                    }
+                    .semantics {
+                        onLongClick(label = commandsLabel) { onExpandedChange(!expanded); true }
+                        customActions = accessibleActions
+                    },
+            ),
+        ) {
+            content()
         }
-        if (index >= 0) {
-            val previous = message.versions.getOrNull(index - 1)
-            val next = message.versions.getOrNull(index + 1)
-            val kind = if (message.isUser) "prompt" else "reply"
-            KiraCircleIconButton(
-                icon = KiraIconKind.BACK,
-                contentDescriptionText = stringResource(Res.string.chat_previous_version),
-                onClick = { previous?.let(onSelectVersion) },
-                enabled = enabled && previous != null,
-                sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.$kind.previous"),
-            )
+        if (showActions && accessibleActions.isNotEmpty()) {
+            LaunchedEffect(expanded) { if (expanded) actionPosition.bringIntoView() }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(actionPosition).testTag("chat.message.${message.id}.toolbar"),
+                horizontalArrangement = Arrangement.spacedBy(0.dp, if (message.isUser) Alignment.End else Alignment.Start),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (canCopy) {
+                    ActionIcon(copy, KiraIconKind.COPY, "chat.message.$kind.copy", copyText)
+                }
+                if (canModify) ActionIcon(action, actionIcon, actionTag, modifyMessage)
+                if (hasVersions) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.BACK,
+                            contentDescriptionText = previousLabel,
+                            onClick = { previous?.let(selectVersion) },
+                            enabled = enabled && previous != null,
+                            sizeDp = 48,
+                            modifier = Modifier.testTag("chat.message.$kind.previous"),
+                        )
+                        Text(
+                            text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("chat.message.$kind.version"),
+                        )
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.CHEVRON_RIGHT,
+                            contentDescriptionText = nextLabel,
+                            onClick = { next?.let(selectVersion) },
+                            enabled = enabled && next != null,
+                            sizeDp = 48,
+                            modifier = Modifier.testTag("chat.message.$kind.next"),
+                        )
+                    }
+                }
+            }
+        }
+        if (copied) {
             Text(
-                text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
+                text = stringResource(Res.string.chat_message_copied),
                 style = Kira.typography.caption,
                 color = Kira.colors.onSurfaceVariant,
-                modifier = Modifier.testTag("chat.message.$kind.version"),
+                modifier = Modifier.testTag("chat.message.copied").semantics { liveRegion = LiveRegionMode.Polite },
             )
-            KiraCircleIconButton(
-                icon = KiraIconKind.CHEVRON_RIGHT,
-                contentDescriptionText = stringResource(Res.string.chat_next_version),
-                onClick = { next?.let(onSelectVersion) },
-                enabled = enabled && next != null,
-                sizeDp = 44,
-                modifier = Modifier.testTag("chat.message.$kind.next"),
-            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionIcon(label: String, icon: KiraIconKind, tag: String, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+        modifier = Modifier.testTag(tag),
+    ) {
+        KiraIconButton(
+            contentDescription = label,
+            onClick = onClick,
+            modifier = Modifier.size(48.dp),
+        ) {
+            KiraVectorIcon(kind = icon, tint = Kira.colors.onSurfaceVariant, size = 17.dp)
         }
     }
 }
@@ -97,7 +225,7 @@ internal fun EditMessageSheet(
     val title = stringResource(Res.string.chat_edit_message)
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.message.edit_sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = Kira.typography.title, color = Kira.colors.onSurface)
@@ -112,14 +240,16 @@ internal fun EditMessageSheet(
                 placeholder = title,
                 inputModifier = Modifier.testTag("chat.message.edit_input"),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraButton(
                     text = LocalKiraStrings.current.cancel,
                     onClick = close,
                     style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.message.edit_cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.chat_send_edited_message),
+                    icon = KiraIconKind.ARROW_UP,
                     enabled = draft.isNotBlank() && draft.trim() != message.text,
                     onClick = { onSubmit(draft.trim()); close() },
                     modifier = Modifier.testTag("chat.message.edit_send"),

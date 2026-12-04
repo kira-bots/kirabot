@@ -1,0 +1,7 @@
+<resources>
+    <string name="chat_copy_message">Copy message</string>
+    <string name="chat_message_commands">Message actions</string>
+    <string name="chat_picker_account_error">%1$s · %2$s</string>
+    <string name="chat_message_copied">Copied</string>
+    <string name="chat_close_picker">Close model picker</string>
+</resources>

@@ -1,7 +1,12 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.voice
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -190,183 +195,91 @@ fun VoiceScreen(
             .testTag("voice.root"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Minimal top chrome
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KiraCircleIconButton(
-                    icon = KiraIconKind.BACK,
-                    contentDescriptionText = stringResource(Res.string.back),
-                    onClick = onClose,
-                    sizeDp = 34,
-                    modifier = Modifier.testTag("voice.close"),
-                )
-                Text(
-                    text = strings.voiceTitle,
-                    style = Kira.typography.title,
-                    color = colors.onSurface,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.micActive) {
-                    KiraStatusPill(
-                        text = stringResource(Res.string.mic_live),
-                        tone = KiraPillTone.DANGER,
-                        showDot = true,
-                    )
-                }
-                if (state.active || state.captionsText.isNotBlank()) {
-                    KiraStatusPill(
-                        text = state.costFormatted,
-                        tone = if (state.softCapWarned) KiraPillTone.WARNING else KiraPillTone.NEUTRAL,
-                        modifier = Modifier.testTag("voice.cost"),
-                    )
-                }
-            }
+            KiraCircleIconButton(
+                icon = KiraIconKind.BACK,
+                contentDescriptionText = stringResource(Res.string.back),
+                onClick = onClose,
+                sizeDp = 36,
+                modifier = Modifier.testTag("voice.close"),
+            )
+            Text(
+                text = strings.voiceTitle,
+                modifier = Modifier.weight(1f),
+                style = Kira.typography.title,
+                color = colors.onSurface,
+                textAlign = TextAlign.Start,
+            )
         }
-        KiraDivider()
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .widthIn(max = 620.dp)
-                .padding(horizontal = KiraSpacing.xl, vertical = KiraSpacing.l),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        BoxWithConstraints(
+            modifier = Modifier.weight(1f).widthIn(max = 620.dp).fillMaxWidth(),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = maxHeight).padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (showExpandedTranscript) Arrangement.Top else Arrangement.Center,
             ) {
-                KiraStatusPill(
-                    text = localizedStateBadge,
-                    tone = statusTone,
-                    showDot = state.active,
-                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    KiraStatusPill(localizedStateBadge, tone = statusTone, showDot = state.active)
+                    if (state.micActive) {
+                        KiraStatusPill(stringResource(Res.string.mic_live), tone = KiraPillTone.DANGER, showDot = true)
+                    }
+                    if (state.active || state.captionsText.isNotBlank()) {
+                        KiraStatusPill(
+                            text = state.costFormatted,
+                            tone = if (state.softCapWarned) KiraPillTone.WARNING else KiraPillTone.NEUTRAL,
+                            modifier = Modifier.testTag("voice.cost"),
+                        )
+                    }
+                }
                 Text(
-                    text = state.routeLabel,
-                    style = Kira.typography.caption,
+                    state.routeLabel,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                     color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
-            }
-
-            if (showExpandedTranscript) {
-                // Active / populated transcript layout
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 KiraVoiceVisualizer(
                     active = state.active,
                     speaking = isSpeaking,
-                    size = 80.dp,
+                    size = if (showExpandedTranscript) 64.dp else 84.dp,
                     modifier = Modifier.testTag("voice.orb"),
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = headline,
-                    style = Kira.typography.title,
-                    color = colors.onSurface,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = guidance,
-                    style = Kira.typography.caption,
-                    color = colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(14.dp))
-                KiraCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("voice.captions"),
-                    containerColor = colors.surfaceVariant,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = strings.captionsLabel,
-                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onSurfaceVariant,
-                        )
-                        if (state.active) {
-                            KiraStatusPill(
-                                text = stringResource(Res.string.live),
-                                tone = KiraPillTone.ACCENT,
-                                showDot = true,
-                            )
+                Spacer(Modifier.height(8.dp))
+                Text(headline, style = Kira.typography.title, color = colors.onSurface, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(4.dp))
+                Text(guidance, style = Kira.typography.body, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                if (showExpandedTranscript) {
+                    Spacer(Modifier.height(12.dp))
+                    KiraCard(modifier = Modifier.fillMaxWidth().testTag("voice.captions"), containerColor = colors.surfaceVariant) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(strings.captionsLabel, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
+                            if (state.active) KiraStatusPill(stringResource(Res.string.live), tone = KiraPillTone.ACCENT, showDot = true)
                         }
-                    }
-                    KiraDivider()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                        KiraDivider()
                         Text(
-                            text = state.captionsText.ifBlank {
-                                stringResource(Res.string.listening_live_captions_will_appear_here)
-                            },
-                            style = Kira.typography.body,
+                            text = state.captionsText.ifBlank { stringResource(Res.string.listening_live_captions_will_appear_here) },
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                             color = if (state.captionsText.isBlank()) colors.onSurfaceVariant else colors.onSurface,
                         )
                     }
                 }
-            } else {
-                // Calm, balanced Idle state — no oversized empty transcript panel
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    KiraVoiceVisualizer(
-                        active = state.active,
-                        speaking = false,
-                        size = 112.dp,
-                        modifier = Modifier.testTag("voice.orb"),
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = headline,
-                        style = Kira.typography.display,
-                        color = colors.onSurface,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = guidance,
-                        style = Kira.typography.body,
-                        color = colors.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.widthIn(max = 320.dp),
-                    )
-                }
             }
-
-            Spacer(Modifier.height(16.dp))
-
+        }
+        Column(
+            modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(horizontal = KiraSpacing.m, vertical = KiraSpacing.s),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             if (state.active) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     KiraCircleIconButton(
                         icon = if (state.micMuted) KiraIconKind.MUTE else KiraIconKind.MIC,
@@ -385,28 +298,28 @@ fun VoiceScreen(
                         onClick = onBargeIn,
                         enabled = isSpeaking,
                         style = KiraButtonStyle.Secondary,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("voice.bargein"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("voice.bargein"),
                     )
                     KiraButton(
                         text = strings.endVoice,
                         onClick = onEndSession,
                         style = KiraButtonStyle.Destructive,
                         icon = KiraIconKind.STOP,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("voice.end"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("voice.end"),
                     )
                 }
             } else if (state.issue == VoiceIssue.NEEDS_SETUP) {
                 KiraPrimaryPillButton(
                     text = strings.settingsTitle,
                     onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().testTag("voice.setup"),
+                    modifier = Modifier.testTag("voice.setup"),
                 )
             } else {
                 KiraPrimaryPillButton(
                     text = strings.startVoice,
                     icon = KiraIconKind.MIC,
                     onClick = onStartSession,
-                    modifier = Modifier.fillMaxWidth().testTag("voice.start"),
+                    modifier = Modifier.testTag("voice.start"),
                 )
             }
         }

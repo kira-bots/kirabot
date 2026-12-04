@@ -33,11 +33,12 @@
       }
     },
     {
-      "summary": "Auto is offered with its explanation.",
+      "summary": "The Auto selection control is available beside the routing explanation.",
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Auto."
+            "label": "Auto",
+            "visible": true
           },
           "state": "present"
         },

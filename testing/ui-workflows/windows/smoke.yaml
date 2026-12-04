@@ -8,9 +8,9 @@
       "action": {"command": "screenshot.capture", "params": {"wait_stable_ms": 800, "timeout_ms": 10000}}
     },
     {
-      "summary": "Open the Memory destination and verify a stored preference.",
+      "summary": "Open Memory and verify the visible saved follow-up.",
       "action": {"selector": {"role": "tab", "label": "Memory", "visible": true}},
-      "expect": {"element": {"selector": {"label_contains": "Prefers concise technical answers"}, "state": "present"}, "timeout_ms": 10000}
+      "expect": {"element": {"selector": {"role": "text", "label": "Share the Q4 release summary and screenshots with the team before Friday 5 PM."}, "state": "present"}, "timeout_ms": 10000}
     },
     {
       "summary": "Open Agents and verify a machine from the sample workspace.",

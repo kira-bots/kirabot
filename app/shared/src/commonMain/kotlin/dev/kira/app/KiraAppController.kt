@@ -73,6 +73,7 @@ import dev.kira.ui.machines.MachinePairingUi
 import dev.kira.ui.machines.MachineUi
 import dev.kira.ui.machines.MachinesScreenState
 import dev.kira.ui.machines.T3ThreadUi
+import dev.kira.ui.machines.T3RawItemUi
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.mcp.McpConnectProblem
 import dev.kira.ui.mcp.McpConnectUi
@@ -158,6 +159,8 @@ data class KiraUiSnapshot(
     val mcpConnect: McpConnectUi? = null,
     /** The restore-after-key-loss sheet while it is open (#128). */
     val storeRecovery: StoreRecoveryUi? = null,
+    val offerOnboarding: Boolean = false,
+    val onboardingStep: Int = 0,
 )
 
 /** The restore sheet shown when the store's key is lost (#128). */
@@ -420,6 +423,11 @@ class KiraAppController(
         val lockEnabled = koin.get<StoreKeyLock>().isOn()
         val dark = rt.store.settings.get("ui.theme.dark")?.toBooleanStrictOrNull() ?: true
         val lang = if (rt.store.settings.get("ui.language") == "ar") KiraLanguage.AR else KiraLanguage.EN
+        val onboarding = rt.store.settings.get("ui.onboarding") ?: if (opened.created && !seedPopulated) {
+            "active:0".also { rt.store.settings.put("ui.onboarding", it) }
+        } else {
+            "complete"
+        }
         // With app lock on, the store opened only because the user just authenticated, so this launch starts unlocked.
         val lock = AppLockController(enabled = lockEnabled, timeoutMillis = LOCK_TIMEOUT_MILLIS, nowMillis = rt.clock::nowMillis, startLocked = false)
         appLock = lock
@@ -439,6 +447,8 @@ class KiraAppController(
                 locked = lock.locked.value,
                 darkTheme = dark,
                 language = lang,
+                offerOnboarding = !seedPopulated && onboarding.startsWith("active:"),
+                onboardingStep = onboarding.substringAfter(':', "0").toIntOrNull()?.coerceIn(0, 2) ?: 0,
                 chat = it.chat.copy(issue = null),
             )
         }
@@ -671,13 +681,14 @@ class KiraAppController(
                     status = "running",
                     lastPosition = 18L,
                     lastSeenPosition = 12L,
+                    itemsJson = """[{"position":18,"role":"assistant","text":"Reviewed the compact navigation and composer on both mobile platforms."}]""",
                 )
                 rt.store.t3.upsertCheckpoint(
                     machineId = "mac-studio-1",
                     threadId = "thr-ui-polish",
                     upToPosition = 18L,
-                    summaryText = "Migrated clickable controls to NativeCmpKit adaptiveClickable\nAdded floating cobalt-pill bottom navigation with RTL mirroring",
-                    citationsJson = "[]",
+                    summaryText = "- [pos:18] (assistant): Reviewed the compact navigation and composer on both mobile platforms.",
+                    citationsJson = "[18]",
                 )
                 rt.store.t3.upsertThread(
                     machineId = "linux-builder-1",
@@ -1758,6 +1769,24 @@ class KiraAppController(
         }
     }
 
+    suspend fun createReminder(title: String, localIso: String, zoneId: String): Boolean {
+        val rt = runtime ?: return false
+        val space = conversationSelection.value.spaceId ?: return false
+        val result = withContext(Dispatchers.Default) {
+            rt.reminderService.create(space, title.trim(), localIso, zoneId)
+        }
+        if (result !is Outcome.Success) return false
+        refreshAll()
+        return true
+    }
+
+    suspend fun readThreadItems(machineId: String, threadId: String): List<T3RawItemUi> {
+        val rt = runtime ?: return emptyList()
+        return withContext(Dispatchers.Default) {
+            rt.t3Projection.cachedItems(machineId, threadId).map { T3RawItemUi(it.position, it.role, it.text) }
+        }
+    }
+
     fun markReminderDone(reminderId: String) {
         val rt = runtime ?: return
         scope.launch {
@@ -1780,6 +1809,18 @@ class KiraAppController(
     fun setLanguage(language: KiraLanguage) {
         runtime?.store?.settings?.put("ui.language", if (language == KiraLanguage.AR) "ar" else "en")
         _ui.update { it.copy(language = language) }
+    }
+
+    fun setOnboardingStep(step: Int) = saveOnboarding("active", step)
+    fun skipOnboarding() = saveOnboarding("skipped", _ui.value.onboardingStep)
+    fun finishOnboarding() = saveOnboarding("complete", 0)
+    fun resumeOnboarding() = setOnboardingStep(_ui.value.onboardingStep)
+
+    private fun saveOnboarding(status: String, step: Int) {
+        val rt = runtime ?: return
+        val page = step.coerceIn(0, 2)
+        rt.store.settings.put("ui.onboarding", "$status:$page")
+        _ui.update { it.copy(offerOnboarding = status == "active", onboardingStep = page) }
     }
 
     /**
@@ -2180,6 +2221,7 @@ class KiraAppController(
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(
                     todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
+                    upcomingReminderCount = today.upcomingReminders.size,
                     reminders = reminders,
                     inboxItems = today.inboxItems.map {
                         InboxItemUi(it.id, it.kind, it.title, it.body, it.priority)

@@ -54,7 +54,7 @@
       }
     },
     {
-      "summary": "Kira's shell is usable again: tapping the composer shows the software keyboard. A fresh simulator opens no native menu until its software keyboard has appeared once (ui 47183754108, 47206392393), so this comes first.",
+      "summary": "Kira's shell is usable again: tapping the composer shows the software keyboard.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.input",
@@ -73,7 +73,7 @@
       }
     },
     {
-      "summary": "Restart Kira: this closes the keyboard without a hardware key, and the notification answer is remembered, so no prompt blocks the shell.",
+      "summary": "Restart Kira: the notification answer is remembered, so no prompt blocks the shell.",
       "action": {
         "command": "app.restart",
         "params": {
@@ -94,18 +94,18 @@
       }
     },
     {
-      "summary": "The menu opens straight away after the restart.",
+      "summary": "No prompt returns after the restart: the tab bar responds. The native menu is checked from the theme flow on, after the keyboard flow (issue #146).",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "role": "radio",
+          "label": "Memory",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "resource_id": "memory.root"
           },
           "state": "present"
         },

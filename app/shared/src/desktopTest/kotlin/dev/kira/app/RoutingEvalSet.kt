@@ -94,8 +94,24 @@ internal object RoutingEvalSet {
      */
     val heldOut3: List<Row> by lazy { rowsFrom("routing-heldout3.tsv") }
 
-    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET` = heldout, heldout2, heldout3, dev2 or dev3; else [rows]. */
+    /**
+     * The large multilingual development set (`routing-large-dev.tsv`, 2026-12-05, testing/evals/routing_large.py):
+     * every intent in English, MSA, Egyptian, Gulf, Levantine, Maghrebi, Franco-Arabic and code-switched forms, with
+     * misspelled, emoji and long renderings, multi-intent, adversarial and sensitive turns. May be tuned against.
+     */
+    val largeDev: List<Row> by lazy { rowsFrom("routing-large-dev.tsv") }
+
+    /**
+     * Its held-out half (`routing-large-heldout.tsv`, split by intent, sha256
+     * fadfeb9ee364cab574036852f83249a5c7d7bb98c05f77c60176e7635e8ae156), frozen when written and never tuned against.
+     * No offline test reads it.
+     */
+    val largeHeldOut: List<Row> by lazy { rowsFrom("routing-large-heldout.tsv") }
+
+    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET` = heldout, heldout2, heldout3, dev2, dev3, large-dev or large-heldout; else [rows]. */
     fun selected(): Pair<String, List<Row>> = when (System.getenv("KIRA_LIVE_ROUTING_SET")?.trim()) {
+        "large-dev" -> "large development" to largeDev
+        "large-heldout" -> "large held-out" to largeHeldOut
         "heldout" -> "held-out" to heldOut
         "heldout2" -> "held-out 2" to heldOut2
         "heldout3" -> "held-out 3" to heldOut3
@@ -106,7 +122,16 @@ internal object RoutingEvalSet {
 
     /** The slice a held-out row belongs to, from its id prefix (h-eg, h2-eg, h3-ct, ...); the category otherwise. */
     fun sliceOf(row: Row): String =
-        if (isHeldOut(row)) SLICES[row.id.substringBeforeLast('-').replaceFirst(Regex("^h[23]-"), "h-")] ?: row.category else row.category
+        if (isLarge(row)) LARGE_FORMS[row.id.split('-')[1]] ?: row.id.split('-')[1] else if (isHeldOut(row)) SLICES[row.id.substringBeforeLast('-').replaceFirst(Regex("^h[23]-"), "h-")] ?: row.category else row.category
+
+    /** A row of the large multilingual sets: `Ld-<form>-<intent>` or `Lh-<form>-<intent>`. */
+    fun isLarge(row: Row): Boolean = row.id.startsWith("Ld-") || row.id.startsWith("Lh-")
+
+    private val LARGE_FORMS = mapOf(
+        "en" to "English", "msa" to "Modern Standard Arabic", "eg" to "Egyptian Arabic", "gulf" to "Gulf Arabic",
+        "lev" to "Levantine Arabic", "magh" to "Maghrebi Arabic", "franco" to "Franco-Arabic", "mixed" to "Code-switched",
+        "typo" to "English, misspelled", "emoji" to "Egyptian with emoji", "long" to "English, long", "longeg" to "Egyptian, long",
+    )
 
     fun isHeldOut(row: Row): Boolean = row.id.startsWith("h-") || row.id.startsWith("h2-") || row.id.startsWith("h3-")
 

@@ -83,6 +83,9 @@ class LiveRoutingEvalTest {
                         if (saved is Outcome.Failure) fail("seeding memory '$subject $predicate' failed: ${saved.error}")
                     }
                     rt.store.notes.createNote(space.value, "Groceries", "Weekly shopping")
+                    // Notes the large sets' turns name (routing_large.py).
+                    rt.store.notes.createNote(space.value, "To-do", "Things to sort out")
+                    rt.store.notes.createNote(space.value, "Car service", "Oil change due at 60,000 km")
 
                     var failedInARow = 0
                     for (row in rows) {
@@ -152,7 +155,7 @@ class LiveRoutingEvalTest {
             )
         }
 
-        if (results.any { RoutingEvalSet.isHeldOut(it.row) }) {
+        if (results.any { RoutingEvalSet.isHeldOut(it.row) || RoutingEvalSet.isLarge(it.row) }) {
             out.append("\n| Slice | Turns | Selection correct | Tool outside labels | Mean model calls | Asked the planner |\n| --- | --- | --- | --- | --- | --- |\n")
             results.groupBy { RoutingEvalSet.sliceOf(it.row) }.forEach { (slice, rs) ->
                 out.append(

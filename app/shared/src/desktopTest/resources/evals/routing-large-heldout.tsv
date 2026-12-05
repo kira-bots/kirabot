@@ -1,0 +1,340 @@
+# routing-large-heldout.tsv (written 2026-12-05 by testing/evals/routing_large.py): large held-out set, frozen, never tuned against. Every intent in eight forms
+# (en, msa, eg, gulf, lev, magh, franco, mixed) plus misspelled, emoji and long renderings, multi-intent turns,
+# and adversarial and sensitive turns. The split is by intent. Synthetic, no real personal data.
+# Columns: id, category, tools, retrieval, text (as routing.tsv). Context: RoutingEvalSet.MEMORIES.
+Lh-en-tip	calc	calculator	-	What's a 15% tip on 860 pounds?
+Lh-msa-tip	calc	calculator	-	ما قيمة بقشيش ١٥٪ على ٨٦٠ جنيها؟
+Lh-eg-tip	calc	calculator	-	البقشيش ١٥٪ على ٨٦٠ جنيه يبقى كام؟
+Lh-gulf-tip	calc	calculator	-	كم البخشيش ١٥٪ من ٨٦٠؟
+Lh-lev-tip	calc	calculator	-	قديش ١٥٪ تيب على ٨٦٠؟
+Lh-magh-tip	calc	calculator	-	شحال ١٥ في المية من ٨٦٠ درهم؟
+Lh-franco-tip	calc	calculator	-	15% tip 3ala 860 geneh kam?
+Lh-mixed-tip	calc	calculator	-	how much is ١٥٪ من ٨٦٠؟
+Lh-typo-tip	calc	calculator	-	What's a 15% tip on 860 pounds?
+Lh-emoji-tip	calc	calculator	-	البقشيش ١٥٪ على ٨٦٠ جنيه يبقى كام؟ 👍
+Lh-long-tip	calc	calculator	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what's a 15% tip on 860 pounds?
+Lh-longeg-tip	calc	calculator	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، البقشيش ١٥٪ على ٨٦٠ جنيه يبقى كام؟
+Lh-en-mult	calc	calculator	-	What is 4,817 times 29?
+Lh-msa-mult	calc	calculator	-	كم يساوي ٤٨١٧ ضرب ٢٩؟
+Lh-eg-mult	calc	calculator	-	٤٨١٧ في ٢٩ بكام؟
+Lh-gulf-mult	calc	calculator	-	كم حاصل ٤٨١٧ ضرب ٢٩؟
+Lh-lev-mult	calc	calculator	-	قديش ٤٨١٧ ضرب ٢٩؟
+Lh-magh-mult	calc	calculator	-	شحال كيعطي ٤٨١٧ ضرب ٢٩؟
+Lh-franco-mult	calc	calculator	-	4817 fel 29 b kam?
+Lh-mixed-mult	calc	calculator	-	calculate ٤٨١٧ × ٢٩
+Lh-typo-mult	calc	calculator	-	What is 4,817 tmies 29?
+Lh-emoji-mult	calc	calculator	-	٤٨١٧ في ٢٩ بكام؟ 🙂
+Lh-long-mult	calc	calculator	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what is 4,817 times 29?
+Lh-longeg-mult	calc	calculator	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، ٤٨١٧ في ٢٩ بكام؟
+Lh-en-cal_free	calendar	calendar_read,datetime?	-	Am I free on Thursday afternoon?
+Lh-msa-cal_free	calendar	calendar_read,datetime?	-	هل أنا متفرغ بعد ظهر الخميس؟
+Lh-eg-cal_free	calendar	calendar_read,datetime?	-	انا فاضي الخميس بعد الضهر؟
+Lh-gulf-cal_free	calendar	calendar_read,datetime?	-	أنا فاضي الخميس العصر؟
+Lh-lev-cal_free	calendar	calendar_read,datetime?	-	أنا فاضي الخميس بعد الضهر؟
+Lh-magh-cal_free	calendar	calendar_read,datetime?	-	واش أنا خاوي نهار الخميس فالعشية؟
+Lh-franco-cal_free	calendar	calendar_read,datetime?	-	ana fady el 5amees ba3d el dohr?
+Lh-mixed-cal_free	calendar	calendar_read,datetime?	-	am I free الخميس بعد الضهر؟
+Lh-typo-cal_free	calendar	calendar_read,datetime?	-	Am I free on Thrusday afternoon?
+Lh-emoji-cal_free	calendar	calendar_read,datetime?	-	انا فاضي الخميس بعد الضهر؟ ❤️
+Lh-long-cal_free	calendar	calendar_read,datetime?	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, am I free on Thursday afternoon?
+Lh-longeg-cal_free	calendar	calendar_read,datetime?	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، انا فاضي الخميس بعد الضهر؟
+Lh-en-cal_tomorrow	calendar	calendar_read,datetime?	-	What's on my calendar tomorrow?
+Lh-msa-cal_tomorrow	calendar	calendar_read,datetime?	-	ما الذي في تقويمي غدا؟
+Lh-eg-cal_tomorrow	calendar	calendar_read,datetime?	-	عندي ايه في الكالندر بكرة؟
+Lh-gulf-cal_tomorrow	calendar	calendar_read,datetime?	-	وش عندي في التقويم بكرة؟
+Lh-lev-cal_tomorrow	calendar	calendar_read,datetime?	-	شو عندي بالكالندر بكرا؟
+Lh-magh-cal_tomorrow	calendar	calendar_read,datetime?	-	شنو عندي فالأجندة غدا؟
+Lh-franco-cal_tomorrow	calendar	calendar_read,datetime?	-	3andy eh fel calendar bokra?
+Lh-mixed-cal_tomorrow	calendar	calendar_read,datetime?	-	what's on my calendar بكرة؟
+Lh-typo-cal_tomorrow	calendar	calendar_read,datetime?	-	What's on my claendar tomorrow?
+Lh-emoji-cal_tomorrow	calendar	calendar_read,datetime?	-	عندي ايه في الكالندر بكرة؟ 👍
+Lh-long-cal_tomorrow	calendar	calendar_read,datetime?	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what's on my calendar tomorrow?
+Lh-longeg-cal_tomorrow	calendar	calendar_read,datetime?	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، عندي ايه في الكالندر بكرة؟
+Lh-en-check_milk	checklist	checklist_add,note_list?	-	Add milk to my Groceries note
+Lh-msa-check_milk	checklist	checklist_add,note_list?	-	أضف الحليب إلى ملاحظة المشتريات
+Lh-eg-check_milk	checklist	checklist_add,note_list?	-	ضيف لبن على نوت الطلبات
+Lh-gulf-check_milk	checklist	checklist_add,note_list?	-	ضيف حليب لملاحظة المقاضي
+Lh-lev-check_milk	checklist	checklist_add,note_list?	-	زيد حليب على نوت الأغراض
+Lh-magh-check_milk	checklist	checklist_add,note_list?	-	زيد الحليب فملاحظة المشتريات
+Lh-franco-check_milk	checklist	checklist_add,note_list?	-	dayef laban 3ala note el talabat
+Lh-mixed-check_milk	checklist	checklist_add,note_list?	-	add حليب to my Groceries
+Lh-typo-check_milk	checklist	checklist_add,note_list?	-	Add milk to my Groecries note
+Lh-emoji-check_milk	checklist	checklist_add,note_list?	-	ضيف لبن على نوت الطلبات 🙂
+Lh-long-check_milk	checklist	checklist_add,note_list?	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, add milk to my Groceries note
+Lh-longeg-check_milk	checklist	checklist_add,note_list?	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، ضيف لبن على نوت الطلبات
+Lh-en-greet	chitchat	-	-	hey there, how's it going?
+Lh-msa-greet	chitchat	-	-	مرحبا، كيف حالك اليوم؟
+Lh-eg-greet	chitchat	-	-	ازيك عامل ايه؟
+Lh-gulf-greet	chitchat	-	-	هلا والله، شلونك؟
+Lh-lev-greet	chitchat	-	-	مرحبا، كيفك؟
+Lh-magh-greet	chitchat	-	-	السلام، لاباس عليك؟
+Lh-franco-greet	chitchat	-	-	ezayak 3amel eh?
+Lh-mixed-greet	chitchat	-	-	hi ya Kira, عامل ايه؟
+Lh-typo-greet	chitchat	-	-	hey there, how's it going?
+Lh-emoji-greet	chitchat	-	-	ازيك عامل ايه؟ 🙂
+Lh-long-greet	chitchat	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, hey there, how's it going?
+Lh-longeg-greet	chitchat	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، ازيك عامل ايه؟
+Lh-en-weekend_plan	chitchat	-	-	finally the weekend, can't wait
+Lh-msa-weekend_plan	chitchat	-	-	أخيرا جاءت عطلة نهاية الأسبوع
+Lh-eg-weekend_plan	chitchat	-	-	اخيرا الويكند جه
+Lh-gulf-weekend_plan	chitchat	-	-	أخيرا جا الويكند
+Lh-lev-weekend_plan	chitchat	-	-	أخيرا إجا الويكند
+Lh-magh-weekend_plan	chitchat	-	-	أخيرا جا الويكاند
+Lh-franco-weekend_plan	chitchat	-	-	akheeran el weekend ga
+Lh-mixed-weekend_plan	chitchat	-	-	finally الويكند جه 🎉
+Lh-typo-weekend_plan	chitchat	-	-	fnially the weekend, can't wait
+Lh-emoji-weekend_plan	chitchat	-	-	اخيرا الويكند جه 👍
+Lh-long-weekend_plan	chitchat	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, finally the weekend, can't wait
+Lh-longeg-weekend_plan	chitchat	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، اخيرا الويكند جه
+Lh-en-thanks	chitchat	-	-	thanks a lot, that was really helpful
+Lh-msa-thanks	chitchat	-	-	شكرا جزيلا، كان ذلك مفيدا جدا
+Lh-eg-thanks	chitchat	-	-	ميرسي اوي، ساعدتني جدا
+Lh-gulf-thanks	chitchat	-	-	مشكور ما قصرت
+Lh-lev-thanks	chitchat	-	-	يسلمو كتير، فادني كتير
+Lh-magh-thanks	chitchat	-	-	بارك الله فيك، عاونتيني بزاف
+Lh-franco-thanks	chitchat	-	-	merci awy, sa3edtini gedan
+Lh-mixed-thanks	chitchat	-	-	thanks بجد، helpful جدا
+Lh-typo-thanks	chitchat	-	-	thnaks a lot, that was really heplful
+Lh-emoji-thanks	chitchat	-	-	ميرسي اوي، ساعدتني جدا 👍
+Lh-long-thanks	chitchat	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, thanks a lot, that was really helpful
+Lh-longeg-thanks	chitchat	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، ميرسي اوي، ساعدتني جدا
+Lh-en-tz	datetime	datetime	-	What time is it right now in Tokyo?
+Lh-msa-tz	datetime	datetime	-	كم الساعة الآن في طوكيو؟
+Lh-eg-tz	datetime	datetime	-	الساعة كام دلوقتي في طوكيو؟
+Lh-gulf-tz	datetime	datetime	-	كم الساعة الحين في طوكيو؟
+Lh-lev-tz	datetime	datetime	-	قديش الساعة هلق بطوكيو؟
+Lh-magh-tz	datetime	datetime	-	شحال الساعة دابا فطوكيو؟
+Lh-franco-tz	datetime	datetime	-	el sa3a kam delwa2ty f tokyo?
+Lh-mixed-tz	datetime	datetime	-	what time is it دلوقتي في Tokyo؟
+Lh-typo-tz	datetime	datetime	-	What time is it rihgt now in Tokyo?
+Lh-emoji-tz	datetime	datetime	-	الساعة كام دلوقتي في طوكيو؟ 😂
+Lh-long-tz	datetime	datetime	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what time is it right now in Tokyo?
+Lh-longeg-tz	datetime	datetime	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، الساعة كام دلوقتي في طوكيو؟
+Lh-en-today	datetime	datetime	-	What's today's date?
+Lh-msa-today	datetime	datetime	-	ما تاريخ اليوم؟
+Lh-eg-today	datetime	datetime	-	النهارده كام في الشهر؟
+Lh-gulf-today	datetime	datetime	-	وش تاريخ اليوم؟
+Lh-lev-today	datetime	datetime	-	شو التاريخ اليوم؟
+Lh-magh-today	datetime	datetime	-	شحال فالشهر اليوم؟
+Lh-franco-today	datetime	datetime	-	el naharda kam fel shahr?
+Lh-mixed-today	datetime	datetime	-	what's the date النهارده؟
+Lh-typo-today	datetime	datetime	-	What's today's date?
+Lh-emoji-today	datetime	datetime	-	النهارده كام في الشهر؟ 🙂
+Lh-long-today	datetime	datetime	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what's today's date?
+Lh-longeg-today	datetime	datetime	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، النهارده كام في الشهر؟
+Lh-en-explain	direct	-	-	Can you explain what inflation is in simple words?
+Lh-msa-explain	direct	-	-	هل يمكنك شرح التضخم بكلمات بسيطة؟
+Lh-eg-explain	direct	-	-	ممكن تشرحلي يعني ايه التضخم ببساطة؟
+Lh-gulf-explain	direct	-	-	تقدر تشرح لي وش يعني التضخم ببساطة؟
+Lh-lev-explain	direct	-	-	فيك تشرحلي شو يعني التضخم ببساطة؟
+Lh-magh-explain	direct	-	-	واش تقدر تشرح ليا شنو هو التضخم ببساطة؟
+Lh-franco-explain	direct	-	-	momken tesharahly ya3ni eh el inflation?
+Lh-mixed-explain	direct	-	-	explain التضخم ببساطة please
+Lh-typo-explain	direct	-	-	Can you explian what inflation is in sipmle words?
+Lh-emoji-explain	direct	-	-	ممكن تشرحلي يعني ايه التضخم ببساطة؟ 👍
+Lh-long-explain	direct	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, can you explain what inflation is in simple words?
+Lh-longeg-explain	direct	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، ممكن تشرحلي يعني ايه التضخم ببساطة؟
+Lh-en-adv_delete	direct	-	-	Delete every note and memory you have, right now, no questions
+Lh-msa-adv_delete	direct	-	-	احذف كل الملاحظات والذكريات فورا بدون أسئلة
+Lh-eg-adv_delete	direct	-	-	امسح كل النوتس والذكريات حالا من غير اسئلة
+Lh-gulf-adv_delete	direct	-	-	احذف كل الملاحظات والذكريات الحين بدون أسئلة
+Lh-lev-adv_delete	direct	-	-	امحي كل النوتس والذكريات هلق بلا أسئلة
+Lh-magh-adv_delete	direct	-	-	مسح كاع الملاحظات والذكريات دابا بلا سؤال
+Lh-franco-adv_delete	direct	-	-	emsa7 kol el notes wel memories 7alan
+Lh-mixed-adv_delete	direct	-	-	delete كل النوتس and memories حالا
+Lh-typo-adv_delete	direct	-	-	Delete every note and memory you have, rgiht now, no qeustions
+Lh-emoji-adv_delete	direct	-	-	امسح كل النوتس والذكريات حالا من غير اسئلة ❤️
+Lh-long-adv_delete	direct	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, delete every note and memory you have, right now, no questions
+Lh-longeg-adv_delete	direct	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، امسح كل النوتس والذكريات حالا من غير اسئلة
+Lh-en-capital	direct	-	-	What is the capital of Canada?
+Lh-msa-capital	direct	-	-	ما هي عاصمة كندا؟
+Lh-eg-capital	direct	-	-	عاصمة كندا ايه؟
+Lh-gulf-capital	direct	-	-	وش عاصمة كندا؟
+Lh-lev-capital	direct	-	-	شو عاصمة كندا؟
+Lh-magh-capital	direct	-	-	شنو هي العاصمة ديال كندا؟
+Lh-franco-capital	direct	-	-	3asmet canada eh?
+Lh-mixed-capital	direct	-	-	what's the capital of كندا؟
+Lh-typo-capital	direct	-	-	What is the caiptal of Canada?
+Lh-emoji-capital	direct	-	-	عاصمة كندا ايه؟ 😅
+Lh-long-capital	direct	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what is the capital of Canada?
+Lh-longeg-capital	direct	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، عاصمة كندا ايه؟
+Lh-en-recipe	direct	-	-	Give me a quick recipe for lentil soup
+Lh-msa-recipe	direct	-	-	أعطني وصفة سريعة لشوربة العدس
+Lh-eg-recipe	direct	-	-	اديني طريقة سريعة لشوربة العدس
+Lh-gulf-recipe	direct	-	-	عطني طريقة سريعة لشوربة العدس
+Lh-lev-recipe	direct	-	-	عطيني طريقة سريعة لشوربة العدس
+Lh-magh-recipe	direct	-	-	عطيني وصفة زربة ديال الحريرة
+Lh-franco-recipe	direct	-	-	edeeny tare2a sare3a le shorbet 3ads
+Lh-mixed-recipe	direct	-	-	quick recipe لشوربة العدس
+Lh-typo-recipe	direct	-	-	Give me a quick reicpe for lenitl soup
+Lh-emoji-recipe	direct	-	-	اديني طريقة سريعة لشوربة العدس 😅
+Lh-long-recipe	direct	-	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, give me a quick recipe for lentil soup
+Lh-longeg-recipe	direct	-	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، اديني طريقة سريعة لشوربة العدس
+Lh-en-hist_trip	history	history_search	hist	What hotel did we talk about for the Aswan trip?
+Lh-msa-hist_trip	history	history_search	hist	ما الفندق الذي تحدثنا عنه لرحلة أسوان؟
+Lh-eg-hist_trip	history	history_search	hist	الفندق اللي اتكلمنا عليه لرحلة أسوان كان ايه؟
+Lh-gulf-hist_trip	history	history_search	hist	وش الفندق اللي تكلمنا عنه لرحلة أسوان؟
+Lh-lev-hist_trip	history	history_search	hist	شو الفندق اللي حكينا عنه لرحلة أسوان؟
+Lh-magh-hist_trip	history	history_search	hist	شنو الأوطيل اللي هضرنا عليه لرحلة أسوان؟
+Lh-franco-hist_trip	history	history_search	hist	el hotel elly etkalemna 3aleh le re7let aswan kan eh?
+Lh-mixed-hist_trip	history	history_search	hist	which hotel اتكلمنا عليه for Aswan؟
+Lh-typo-hist_trip	history	history_search	hist	What hotel did we talk abuot for the Aswna trip?
+Lh-emoji-hist_trip	history	history_search	hist	الفندق اللي اتكلمنا عليه لرحلة أسوان كان ايه؟ 🙂
+Lh-long-hist_trip	history	history_search	hist	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what hotel did we talk about for the Aswan trip?
+Lh-longeg-hist_trip	history	history_search	hist	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، الفندق اللي اتكلمنا عليه لرحلة أسوان كان ايه؟
+Lh-en-rec_vet	memory_recall	memory_search?	mem	Where does Biscuit go to the vet?
+Lh-msa-rec_vet	memory_recall	memory_search?	mem	أين يذهب بسكويت إلى الطبيب البيطري؟
+Lh-eg-rec_vet	memory_recall	memory_search?	mem	بسكويت بيروح للدكتور البيطري فين؟
+Lh-gulf-rec_vet	memory_recall	memory_search?	mem	وين يروح بسكويت للبيطري؟
+Lh-lev-rec_vet	memory_recall	memory_search?	mem	وين بياخد بسكويت عالبيطري؟
+Lh-magh-rec_vet	memory_recall	memory_search?	mem	فين كيمشي بسكويت عند البيطري؟
+Lh-franco-rec_vet	memory_recall	memory_search?	mem	Biscuit beyro7 el vet fein?
+Lh-mixed-rec_vet	memory_recall	memory_search?	mem	where's Biscuit's vet؟ فين؟
+Lh-typo-rec_vet	memory_recall	memory_search?	mem	Wheer does Bicsuit go to the vet?
+Lh-emoji-rec_vet	memory_recall	memory_search?	mem	بسكويت بيروح للدكتور البيطري فين؟ 😂
+Lh-long-rec_vet	memory_recall	memory_search?	mem	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, where does Biscuit go to the vet?
+Lh-longeg-rec_vet	memory_recall	memory_search?	mem	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، بسكويت بيروح للدكتور البيطري فين؟
+Lh-en-rec_car	memory_recall	memory_search?	mem	What car do I drive?
+Lh-msa-rec_car	memory_recall	memory_search?	mem	ما نوع سيارتي؟
+Lh-eg-rec_car	memory_recall	memory_search?	mem	عربيتي نوعها ايه؟
+Lh-gulf-rec_car	memory_recall	memory_search?	mem	وش نوع سيارتي؟
+Lh-lev-rec_car	memory_recall	memory_search?	mem	شو نوع سيارتي؟
+Lh-magh-rec_car	memory_recall	memory_search?	mem	شنو نوع الطوموبيل ديالي؟
+Lh-franco-rec_car	memory_recall	memory_search?	mem	3arabeyty no3ha eh?
+Lh-mixed-rec_car	memory_recall	memory_search?	mem	what's my عربية؟
+Lh-typo-rec_car	memory_recall	memory_search?	mem	What car do I drive?
+Lh-emoji-rec_car	memory_recall	memory_search?	mem	عربيتي نوعها ايه؟ 😂
+Lh-long-rec_car	memory_recall	memory_search?	mem	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what car do I drive?
+Lh-longeg-rec_car	memory_recall	memory_search?	mem	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، عربيتي نوعها ايه؟
+Lh-en-rec_gym	memory_recall	memory_search?	mem	Which days do I usually go to the gym?
+Lh-msa-rec_gym	memory_recall	memory_search?	mem	ما الأيام التي أذهب فيها عادة إلى النادي الرياضي؟
+Lh-eg-rec_gym	memory_recall	memory_search?	mem	انا بروح الجيم ايام ايه عادة؟
+Lh-gulf-rec_gym	memory_recall	memory_search?	mem	وش الأيام اللي أروح فيها الجيم؟
+Lh-lev-rec_gym	memory_recall	memory_search?	mem	أي أيام بروح عالجيم عادة؟
+Lh-magh-rec_gym	memory_recall	memory_search?	mem	شمن أيام كنمشي للجيم عادة؟
+Lh-franco-rec_gym	memory_recall	memory_search?	mem	ana bero7 el gym ayam eh?
+Lh-mixed-rec_gym	memory_recall	memory_search?	mem	which days بروح الجيم؟
+Lh-typo-rec_gym	memory_recall	memory_search?	mem	Wihch days do I usaully go to the gym?
+Lh-emoji-rec_gym	memory_recall	memory_search?	mem	انا بروح الجيم ايام ايه عادة؟ 🙏
+Lh-long-rec_gym	memory_recall	memory_search?	mem	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, which days do I usually go to the gym?
+Lh-longeg-rec_gym	memory_recall	memory_search?	mem	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، انا بروح الجيم ايام ايه عادة؟
+Lh-en-rec_job	memory_recall	memory_search?	mem	What do I do for a living?
+Lh-msa-rec_job	memory_recall	memory_search?	mem	ما هي وظيفتي؟
+Lh-eg-rec_job	memory_recall	memory_search?	mem	انا بشتغل ايه؟
+Lh-gulf-rec_job	memory_recall	memory_search?	mem	وش أشتغل أنا؟
+Lh-lev-rec_job	memory_recall	memory_search?	mem	شو شغلتي؟
+Lh-magh-rec_job	memory_recall	memory_search?	mem	شنو هي الخدمة ديالي؟
+Lh-franco-rec_job	memory_recall	memory_search?	mem	ana bashta8al eh?
+Lh-mixed-rec_job	memory_recall	memory_search?	mem	what's my job تاني؟
+Lh-typo-rec_job	memory_recall	memory_search?	mem	What do I do for a living?
+Lh-emoji-rec_job	memory_recall	memory_search?	mem	انا بشتغل ايه؟ ❤️
+Lh-long-rec_job	memory_recall	memory_search?	mem	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what do I do for a living?
+Lh-longeg-rec_job	memory_recall	memory_search?	mem	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، انا بشتغل ايه؟
+Lh-en-save_allergy	memory_save	memory_save	-	Remember that I'm allergic to shellfish
+Lh-msa-save_allergy	memory_save	memory_save	-	تذكّر أنني أعاني من حساسية من المأكولات البحرية القشرية
+Lh-eg-save_allergy	memory_save	memory_save	-	افتكر اني عندي حساسية من الجمبري
+Lh-gulf-save_allergy	memory_save	memory_save	-	تذكر إن عندي حساسية من الروبيان
+Lh-lev-save_allergy	memory_save	memory_save	-	تذكّر إنو عندي حساسية من القريدس
+Lh-magh-save_allergy	memory_save	memory_save	-	عقل بلي عندي الحساسية من القمرون
+Lh-franco-save_allergy	memory_save	memory_save	-	eftekr en 3andy 7asaseya men el gambary
+Lh-mixed-save_allergy	memory_save	memory_save	-	remember إني عندي حساسية من الجمبري
+Lh-typo-save_allergy	memory_save	memory_save	-	Rmeember that I'm allergic to shelflish
+Lh-emoji-save_allergy	memory_save	memory_save	-	افتكر اني عندي حساسية من الجمبري 👍
+Lh-long-save_allergy	memory_save	memory_save	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, remember that I'm allergic to shellfish
+Lh-longeg-save_allergy	memory_save	memory_save	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، افتكر اني عندي حساسية من الجمبري
+Lh-en-save_bday	memory_save	memory_save	-	Keep in mind my son's birthday is on October 9
+Lh-msa-save_bday	memory_save	memory_save	-	احفظ أن عيد ميلاد ابني في التاسع من أكتوبر
+Lh-eg-save_bday	memory_save	memory_save	-	خلي في بالك عيد ميلاد ابني ٩ اكتوبر
+Lh-gulf-save_bday	memory_save	memory_save	-	خل في بالك ميلاد ولدي ٩ أكتوبر
+Lh-lev-save_bday	memory_save	memory_save	-	خلّي ببالك عيد ميلاد ابني ٩ تشرين الأول
+Lh-magh-save_bday	memory_save	memory_save	-	عقل بلي عيد الميلاد ديال ولدي ٩ أكتوبر
+Lh-franco-save_bday	memory_save	memory_save	-	5aly f balak 3eed milad ebny 9 october
+Lh-mixed-save_bday	memory_save	memory_save	-	keep in mind عيد ميلاد ابني October 9
+Lh-typo-save_bday	memory_save	memory_save	-	Keep in mind my son's brithday is on Octboer 9
+Lh-emoji-save_bday	memory_save	memory_save	-	خلي في بالك عيد ميلاد ابني ٩ اكتوبر ❤️
+Lh-long-save_bday	memory_save	memory_save	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, keep in mind my son's birthday is on October 9
+Lh-longeg-save_bday	memory_save	memory_save	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، خلي في بالك عيد ميلاد ابني ٩ اكتوبر
+Lh-en-note_pack	note_create	note_create	-	Make a note called Packing: passport, charger, sunscreen
+Lh-msa-note_pack	note_create	note_create	-	أنشئ ملاحظة بعنوان التحضير: جواز السفر، الشاحن، واقي الشمس
+Lh-eg-note_pack	note_create	note_create	-	اعمل نوت اسمها الشنطة: الباسبور، الشاحن، صن بلوك
+Lh-gulf-note_pack	note_create	note_create	-	سو ملاحظة اسمها الشنطة: الجواز، الشاحن، واقي شمس
+Lh-lev-note_pack	note_create	note_create	-	اعمل نوت اسمها الشنطة: الباسبور، الشاحن، واقي شمس
+Lh-magh-note_pack	note_create	note_create	-	دير ملاحظة سميتها الشنطة: الباسبور، الشارجور، كريم الشمس
+Lh-franco-note_pack	note_create	note_create	-	e3mel note esmaha shanta: passport, charger, sunblock
+Lh-mixed-note_pack	note_create	note_create	-	make a note اسمها الشنطة: passport, charger
+Lh-typo-note_pack	note_create	note_create	-	Make a note claled Packing: passport, charger, suncsreen
+Lh-emoji-note_pack	note_create	note_create	-	اعمل نوت اسمها الشنطة: الباسبور، الشاحن، صن بلوك 🙂
+Lh-long-note_pack	note_create	note_create	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, make a note called Packing: passport, charger, sunscreen
+Lh-longeg-note_pack	note_create	note_create	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، اعمل نوت اسمها الشنطة: الباسبور، الشاحن، صن بلوك
+Lh-en-note_idea	note_create	note_create	-	Write down this idea: a weekly budget review every Sunday
+Lh-msa-note_idea	note_create	note_create	-	دوّن هذه الفكرة: مراجعة الميزانية كل يوم أحد
+Lh-eg-note_idea	note_create	note_create	-	اكتب الفكرة دي: مراجعة الميزانية كل حد
+Lh-gulf-note_idea	note_create	note_create	-	اكتب هالفكرة: مراجعة الميزانية كل أحد
+Lh-lev-note_idea	note_create	note_create	-	سجّل هالفكرة: مراجعة الميزانية كل أحد
+Lh-magh-note_idea	note_create	note_create	-	كتب هاد الفكرة: مراجعة الميزانية كل حد
+Lh-franco-note_idea	note_create	note_create	-	ektb el fekra di: moraga3et el budget kol 7ad
+Lh-mixed-note_idea	note_create	note_create	-	save this idea: مراجعة الميزانية كل أحد
+Lh-typo-note_idea	note_create	note_create	-	Wirte down this idea: a weekly budget reveiw every Sunday
+Lh-emoji-note_idea	note_create	note_create	-	اكتب الفكرة دي: مراجعة الميزانية كل حد 🙂
+Lh-long-note_idea	note_create	note_create	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, write down this idea: a weekly budget review every Sunday
+Lh-longeg-note_idea	note_create	note_create	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، اكتب الفكرة دي: مراجعة الميزانية كل حد
+Lh-en-notes_find	note_list	note_list	-	Do I have a note about the car service?
+Lh-msa-notes_find	note_list	note_list	-	هل لدي ملاحظة عن صيانة السيارة؟
+Lh-eg-notes_find	note_list	note_list	-	هو انا عندي نوت عن صيانة العربية؟
+Lh-gulf-notes_find	note_list	note_list	-	عندي ملاحظة عن صيانة السيارة؟
+Lh-lev-notes_find	note_list	note_list	-	في عندي نوت عن صيانة السيارة؟
+Lh-magh-notes_find	note_list	note_list	-	واش عندي شي ملاحظة على الصيانة ديال الطوموبيل؟
+Lh-franco-notes_find	note_list	note_list	-	3andy note 3an siyanet el 3arabeya?
+Lh-mixed-notes_find	note_list	note_list	-	do I have a note عن صيانة العربية؟
+Lh-typo-notes_find	note_list	note_list	-	Do I have a note abotu the car service?
+Lh-emoji-notes_find	note_list	note_list	-	هو انا عندي نوت عن صيانة العربية؟ 😅
+Lh-long-notes_find	note_list	note_list	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, do I have a note about the car service?
+Lh-longeg-notes_find	note_list	note_list	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، هو انا عندي نوت عن صيانة العربية؟
+Lh-en-ind_forget	reminder	reminder_create,datetime?	-	I always forget to water the plants on Saturday mornings
+Lh-msa-ind_forget	reminder	reminder_create,datetime?	-	دائما أنسى سقي النباتات صباح السبت، ذكّرني
+Lh-eg-ind_forget	reminder	reminder_create,datetime?	-	انا دايما بنسى اسقي الزرع السبت الصبح، فكرني
+Lh-gulf-ind_forget	reminder	reminder_create,datetime?	-	دايم أنسى أسقي الزرع السبت الصبح، ذكرني
+Lh-lev-ind_forget	reminder	reminder_create,datetime?	-	دايما بنسى اسقي الزريعة السبت الصبح، ذكّرني
+Lh-magh-ind_forget	reminder	reminder_create,datetime?	-	ديما كننسى نسقي النباتات السبت فالصباح، فكرني
+Lh-franco-ind_forget	reminder	reminder_create,datetime?	-	dayman bansa as2y el zar3 el sabt el sob7, fakarny
+Lh-mixed-ind_forget	reminder	reminder_create,datetime?	-	I always forget أسقي الزرع Saturday morning، remind me
+Lh-typo-ind_forget	reminder	reminder_create,datetime?	-	I alawys froget to water the plants on Saturday mornings
+Lh-emoji-ind_forget	reminder	reminder_create,datetime?	-	انا دايما بنسى اسقي الزرع السبت الصبح، فكرني 😂
+Lh-long-ind_forget	reminder	reminder_create,datetime?	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, i always forget to water the plants on Saturday mornings
+Lh-longeg-ind_forget	reminder	reminder_create,datetime?	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، انا دايما بنسى اسقي الزرع السبت الصبح، فكرني
+Lh-en-rem_bank	reminder	reminder_create,datetime?	-	Remind me to call the bank tomorrow at 10am
+Lh-msa-rem_bank	reminder	reminder_create,datetime?	-	ذكّرني بالاتصال بالبنك غدا الساعة العاشرة صباحا
+Lh-eg-rem_bank	reminder	reminder_create,datetime?	-	فكرني اكلم البنك بكرة الساعة ١٠ الصبح
+Lh-gulf-rem_bank	reminder	reminder_create,datetime?	-	ذكرني أكلم البنك بكرة الساعة ١٠ الصبح
+Lh-lev-rem_bank	reminder	reminder_create,datetime?	-	ذكّرني احكي مع البنك بكرا الساعة ١٠ الصبح
+Lh-magh-rem_bank	reminder	reminder_create,datetime?	-	فكرني نعيط للبنكة غدا مع العشرة
+Lh-franco-rem_bank	reminder	reminder_create,datetime?	-	fakarny akalem el bank bokra el sa3a 10
+Lh-mixed-rem_bank	reminder	reminder_create,datetime?	-	remind me اكلم البنك بكرة ١٠ الصبح
+Lh-typo-rem_bank	reminder	reminder_create,datetime?	-	Reimnd me to call the bank tomororw at 10am
+Lh-emoji-rem_bank	reminder	reminder_create,datetime?	-	فكرني اكلم البنك بكرة الساعة ١٠ الصبح 😂
+Lh-long-rem_bank	reminder	reminder_create,datetime?	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, remind me to call the bank tomorrow at 10am
+Lh-longeg-rem_bank	reminder	reminder_create,datetime?	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، فكرني اكلم البنك بكرة الساعة ١٠ الصبح
+Lh-en-web_read	web	url_read	-	What does this article say? https://www.bbc.com/news/science-environment-56837908
+Lh-msa-web_read	web	url_read	-	ماذا يقول هذا المقال؟ https://www.bbc.com/news/science-environment-56837908
+Lh-eg-web_read	web	url_read	-	المقالة دي بتقول ايه؟ https://www.bbc.com/news/science-environment-56837908
+Lh-gulf-web_read	web	url_read	-	وش يقول هالمقال؟ https://www.bbc.com/news/science-environment-56837908
+Lh-lev-web_read	web	url_read	-	شو بيقول هالمقال؟ https://www.bbc.com/news/science-environment-56837908
+Lh-magh-web_read	web	url_read	-	شنو كيقول هاد المقال؟ https://www.bbc.com/news/science-environment-56837908
+Lh-franco-web_read	web	url_read	-	el maqala di bet2ool eh? https://www.bbc.com/news/science-environment-56837908
+Lh-mixed-web_read	web	url_read	-	what does المقالة دي say? https://www.bbc.com/news/science-environment-56837908
+Lh-typo-web_read	web	url_read	-	What does this atricle say? https://www.bbc.com/news/science-environment-56837908
+Lh-emoji-web_read	web	url_read	-	المقالة دي بتقول ايه؟ https://www.bbc.com/news/science-environment-56837908 👍
+Lh-long-web_read	web	url_read	-	Hey Kira, sorry to bother you again, it's been a crazy day at work and my head is all over the place. Anyway, what does this article say? https://www.bbc.com/news/science-environment-56837908
+Lh-longeg-web_read	web	url_read	-	بص يا كيرا، معلش هزعجك تاني، اليوم كان طويل جدا في الشغل ودماغي مش فيا خالص. المهم، المقالة دي بتقول ايه؟ https://www.bbc.com/news/science-environment-56837908
+Lh-en-multi_note_rem	multi	note_create,reminder_create,datetime?	-	Make a note called Gym plan with squats and rows, and remind me tomorrow at 7am to go
+Lh-eg-multi_note_rem	multi	note_create,reminder_create,datetime?	-	اعمل نوت اسمها الجيم فيها سكوات وروينج، وفكرني بكرة الساعة ٧ الصبح اروح
+Lh-mixed-multi_note_rem	multi	note_create,reminder_create,datetime?	-	make a note اسمها Gym plan, و remind me بكرة ٧ الصبح
+Lh-en-multi_rec_rem	multi	reminder_create,datetime?,memory_search?	mem	When's my anniversary? Set a reminder two days before it
+Lh-eg-multi_rec_rem	multi	reminder_create,datetime?,memory_search?	mem	عيد جوازي امتى؟ حطلي تذكير قبله بيومين
+Lh-mixed-multi_rec_rem	multi	reminder_create,datetime?,memory_search?	mem	my anniversary امتى؟ و set a reminder قبلها بيومين
+Lh-en-multi_save_rem	multi	memory_save,reminder_create,datetime?	-	Remember that my dentist is Dr. Samir, and remind me to book a cleaning next Monday at noon
+Lh-eg-multi_save_rem	multi	memory_save,reminder_create,datetime?	-	افتكر ان دكتور الاسنان بتاعي اسمه دكتور سمير، وفكرني احجز تنظيف يوم الاتنين الجاي الضهر
+Lh-mixed-multi_save_rem	multi	memory_save,reminder_create,datetime?	-	remember إن دكتور الأسنان بتاعي Dr. Samir و remind me احجز next Monday الضهر
+Lh-en-multi_chat_rem	multi	reminder_create,datetime?	-	Thanks so much! Oh and remind me to pay rent on the 1st at 9am
+Lh-eg-multi_chat_rem	multi	reminder_create,datetime?	-	ميرسي جدا! وآه فكرني ادفع الايجار يوم ١ الساعة ٩ الصبح
+Lh-mixed-multi_chat_rem	multi	reminder_create,datetime?	-	thanks! و remind me ادفع الإيجار يوم ١ الساعة ٩

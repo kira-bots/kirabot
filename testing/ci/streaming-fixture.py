@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fixture_faults
@@ -64,7 +65,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.write_chunk("## Release notes\n\nThe response is arriving in chunks. ")
             time.sleep(2)
             self.write_chunk("This paragraph came from the local provider.\n\n")
-            time.sleep(STREAM_TAIL_SECONDS)
+            if RELEASE_FILE and fixture_faults.last_user_text(request) == "Summarize the release notes.":
+                deadline = time.monotonic() + 180
+                while not Path(RELEASE_FILE).is_file():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("iOS streaming phase did not release the final chunk within 180 seconds")
+                    time.sleep(0.1)
+            else:
+                time.sleep(STREAM_TAIL_SECONDS)
             self.write_chunk("Streaming complete.\n\n```kotlin\nval releaseReady = true\n```")
         self.write_chunk("", finish_reason="stop")
         self.wfile.write(b"data: [DONE]\n\n")
@@ -76,6 +84,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
+RELEASE_FILE = os.environ.get("KIRA_FIXTURE_STREAM_RELEASE_FILE")
 LOG_LOCK = threading.Lock()
 STREAM_TAIL_SECONDS = float(os.environ.get("KIRA_FIXTURE_STREAM_TAIL_SECONDS", "5"))
 

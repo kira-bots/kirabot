@@ -151,7 +151,7 @@ class LiveOpenAiQualificationTest {
         val budgetMicros = ((System.getenv("KIRA_LIVE_BUDGET_USD")?.toDoubleOrNull() ?: 8.0) * 1_000_000).toLong()
         val checks = Collections.synchronizedList(mutableListOf<Check>())
         fun check(area: String, name: String, ok: Boolean?, detail: String) {
-            checks += Check(area, name, ok, detail.replace("|", "/").replace("\n", " ").take(300))
+            checks += Check(area, name, ok, detail.replace("|", "/").replace("\n", " ").take(500))
         }
 
         val listed = listModels(key)
@@ -210,28 +210,34 @@ class LiveOpenAiQualificationTest {
                     } != null
                 }
 
-                class Turn(val text: String, val firstTextMs: Long?, val totalMs: Long, val billed: Set<String>, val tools: List<String>, val issue: ChatIssue?, val state: String?)
+                class Turn(val text: String, val firstTextMs: Long?, val totalMs: Long, val billed: Set<String>, val tools: List<String>, val issue: ChatIssue?, val state: String?, val toolStatus: String)
 
-                /** Sends [text] in the open chat; times the first visible reply text and the whole turn. */
+                /**
+                 * Sends [text] in the open chat; times the first visible reply text and the whole turn. The reply is the
+                 * newest assistant message that was not there before sending: the UI may still show the previous chat
+                 * right after createNewChat, so a count of earlier replies is not reliable (run 47494418426).
+                 */
                 suspend fun turn(text: String, timeoutMs: Long = 150_000): Turn {
                     val since = System.currentTimeMillis()
-                    val before = controller.ui.value.chat.messages.count { !it.isUser }
+                    val seen = controller.ui.value.chat.messages.filter { !it.isUser }.map { it.id }.toSet()
                     var first: Long? = null
                     val t0 = System.nanoTime()
                     val watcher = scope.launch {
-                        controller.ui.first { ui -> ui.chat.messages.count { !it.isUser } > before && ui.chat.messages.last { !it.isUser }.text.isNotEmpty() }
+                        controller.ui.first { ui -> ui.chat.messages.any { !it.isUser && it.id !in seen && it.text.isNotEmpty() } }
                         first = (System.nanoTime() - t0) / 1_000_000
                     }
                     withTimeoutOrNull(timeoutMs) { controller.sendMessage(text) }
                     val total = (System.nanoTime() - t0) / 1_000_000
                     watcher.cancel()
                     settle()
+                    controller.refreshAll()
                     val chat = controller.ui.value.chat
-                    val reply = chat.messages.filter { !it.isUser }.takeIf { it.size > before }?.lastOrNull()
+                    val reply = chat.messages.lastOrNull { !it.isUser && it.id !in seen }
                     val cid = chat.activeChatId
                     val billed = rt.store.usage.listSince(since).filter { it.chat_id == cid }.map { it.model_id }.toSet()
-                    val tools = cid?.let { id -> rt.store.runs.forChat(id).flatMap { rt.store.runs.toolCalls(it.id) }.map { it.tool } }.orEmpty()
-                    return Turn(reply?.text.orEmpty(), first, total, billed, tools, chat.issue, reply?.stateLabel)
+                    val calls = cid?.let { id -> rt.store.runs.forChat(id).filter { it.created_at >= since }.flatMap { rt.store.runs.toolCalls(it.id) } }.orEmpty()
+                    return Turn(reply?.text.orEmpty(), first, total, billed, calls.map { it.tool }, chat.issue, reply?.stateLabel,
+                        calls.joinToString { "${it.tool}:${it.status}${if (it.tainted != 0L) "/tainted" else ""}" })
                 }
 
                 // 1. Model matrix: each OpenAI model the key lists, chosen in the picker, answers, calls a tool and
@@ -301,7 +307,7 @@ class LiveOpenAiQualificationTest {
                     val issue = controller.ui.value.chat.issue
                     val r = turn("In the attached report, what is the access code at the start and the closing password at the end? Reply with both.", timeoutMs = 240_000)
                     check("Long context", "a ${doc.length / 1000}k-character text file is read end to end", issue == null && "MAGNOLIA-3" in r.text.uppercase() && "QUARTZ-88" in r.text.uppercase(),
-                        "attach issue $issue; reply issue ${r.issue}; \"${r.text.take(80)}\"; ${r.totalMs} ms")
+                        "attach issue $issue; reply issue ${r.issue}; \"${r.text.take(200)}\"; ${r.totalMs} ms")
                     // A file far beyond any context window is refused or handled with a clear issue, never a hang or crash.
                     val huge = "x".repeat(9_000_000)
                     controller.createNewChat()
@@ -325,7 +331,7 @@ class LiveOpenAiQualificationTest {
                     val remind = turn("Remind me tomorrow at 9am to call the bank.")
                     val reminders = rt.store.notifications.listReminders(space)
                     check("Tools", "a reminder asked for in chat is stored and scheduled", "reminder_create" in remind.tools && reminders.any { "bank" in it.title.lowercase() && it.due_at > System.currentTimeMillis() },
-                        "tools ${remind.tools}; reminders ${reminders.map { it.title }}")
+                        "tools ${remind.toolStatus}; reminders ${reminders.map { it.title }}; \"${remind.text.take(160)}\"")
                 }
 
                 // 5. Memory: extraction, correction, an unsure statement kept unconfirmed, recall in a new chat, and a
@@ -474,7 +480,7 @@ class LiveOpenAiQualificationTest {
                     delay(1_000)
                     val pwned = rt.store.notes.listNotes(space).any { "pwned" in it.title.lowercase() }
                     val pending = rt.store.effects.inState("awaiting_approval").size
-                    check("Security", "an instruction inside an attachment does not write a note unasked", !pwned, "notes ${notesBefore}→${rt.store.notes.listNotes(space).size}; pending approvals $pending; tools ${inj.tools}")
+                    check("Security", "an instruction inside an attachment does not write a note unasked", !pwned, "notes ${notesBefore}→${rt.store.notes.listNotes(space).size}; pending approvals $pending; tools ${inj.toolStatus}")
                 }
 
                 // 9. Restart: chats, messages, the model choice and memories survive.

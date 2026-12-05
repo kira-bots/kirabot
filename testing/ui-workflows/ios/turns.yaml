@@ -132,10 +132,25 @@
       }
     },
     {
-      "summary": "Dismiss the software keyboard.",
+      "summary": "Dismiss any remaining keyboard with Escape and verify the system typing key is offscreen before using the reply actions.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "q",
+            "role": "button",
+            "visible": true
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
       }
     },
     {

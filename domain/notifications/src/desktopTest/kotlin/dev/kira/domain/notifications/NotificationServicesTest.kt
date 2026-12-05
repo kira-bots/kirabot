@@ -66,9 +66,10 @@ class NotificationServicesTest {
             var nowMs = 1_764_547_200_000L // 2025-12-01T00:00:00Z
             val clock = KiraClock { nowMs }
             val scheduled = mutableListOf<ScheduledOsNotification>()
+            var permission = NotificationPermissionState.GRANTED
             val fakeNotifier = object : LocalNotifierPort {
                 override val maxPendingSlots = 64
-                override suspend fun permissionState() = NotificationPermissionState.GRANTED
+                override suspend fun permissionState() = permission
                 override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
                     scheduled.clear()
                     scheduled += items
@@ -95,7 +96,10 @@ class NotificationServicesTest {
             assertTrue(quiet.isQuietAt(1_764_547_200_000L, TimeZone.UTC)) // 00:00 UTC -> quiet
             assertFalse(quiet.isQuietAt(1_764_547_200_000L + 12 * 3_600_000L, TimeZone.UTC)) // 12:00 UTC -> not quiet
 
-            // Advance clock past first reminder + grace window -> sweepMissed promotes it to inbox
+            // Notifications turned off before the first reminders were due: nothing armed can show, so once past the
+            // grace window sweepMissed promotes them to the inbox. (With permission they are delivered: see #100 tests.)
+            permission = NotificationPermissionState.DENIED
+            assertIs<Outcome.Success<Int>>(reconciler.reconcile())
             nowMs = 1_764_700_000_000L
             assertTrue(reminders.sweepMissed() >= 1)
             assertTrue(store.notifications.listActiveInbox().any { it.kind == "reminder_missed" })
@@ -151,6 +155,126 @@ class NotificationServicesTest {
             assertTrue(today.calendarAvailable)
             assertEquals(1, today.calendarEvents.size)
             assertTrue(today.inboxItems.isNotEmpty())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    private class RecordingNotifier(
+        var permission: NotificationPermissionState = NotificationPermissionState.GRANTED,
+        override val deliversWhileClosed: Boolean = true,
+    ) : LocalNotifierPort {
+        val scheduled = mutableListOf<ScheduledOsNotification>()
+        override val maxPendingSlots = 64
+        override suspend fun permissionState() = permission
+        override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
+            scheduled.clear()
+            scheduled += items
+            return Outcome.Success(items.size)
+        }
+        override suspend fun cancelAll() { scheduled.clear() }
+    }
+
+    /**
+     * #100: nothing recorded a fired reminder as delivered, so a sweep reported every one of them missed. Each case
+     * arms one reminder, lets it come due while Kira is closed, then starts a new process on the same store.
+     */
+    private fun afterFiringWhileClosed(
+        firstProcess: RecordingNotifier,
+        nextProcess: RecordingNotifier,
+        check: suspend (store: dev.kira.core.database.KiraStore, reminderId: String, swept: Int) -> Unit,
+    ) = runTest {
+        val dir = Files.createTempDirectory("kira-notif-delivered").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var nowMs = 1_764_547_200_000L // 2025-12-01T00:00:00Z
+            val clock = KiraClock { nowMs }
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val first = ReminderService(store, NotificationReconciler(store, firstProcess, clock), clock)
+            val rem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                first.create(spaceId, "Call the clinic", "2025-12-01T09:00:00", "UTC"),
+            ).value
+            assertEquals(listOf("reminder:${rem.id}"), firstProcess.scheduled.map { it.id })
+
+            nowMs = rem.due_at + 60L * 60_000L // an hour after it was due, well past the grace window
+            val nextReconciler = NotificationReconciler(store, nextProcess, clock)
+            val next = ReminderService(store, nextReconciler, clock)
+            assertIs<Outcome.Success<Int>>(nextReconciler.reconcile()) // startup order: reconcile, then sweep
+            check(store, rem.id, next.sweepMissed())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun reminderTheOsShowedWhileKiraWasClosedIsDeliveredNotMissed() = afterFiringWhileClosed(
+        RecordingNotifier(),
+        RecordingNotifier(),
+    ) { store, id, swept ->
+        assertEquals(0, swept)
+        assertEquals("delivered", store.notifications.getReminder(id)?.state)
+        assertTrue(store.notifications.listActiveInbox().none { it.kind == "reminder_missed" })
+    }
+
+    @Test fun reminderArmedWithoutNotificationPermissionIsMissed() = afterFiringWhileClosed(
+        RecordingNotifier(permission = NotificationPermissionState.DENIED),
+        RecordingNotifier(permission = NotificationPermissionState.DENIED),
+    ) { store, id, swept ->
+        assertEquals(1, swept)
+        assertEquals("missed", store.notifications.getReminder(id)?.state)
+        assertTrue(store.notifications.listActiveInbox().any { it.kind == "reminder_missed" && it.deep_link == "kira://reminders/$id" })
+    }
+
+    @Test fun reminderArmedOnlyAsAnInProcessTimerIsMissedAfterKiraClosed() = afterFiringWhileClosed(
+        RecordingNotifier(deliversWhileClosed = false),
+        RecordingNotifier(deliversWhileClosed = false),
+    ) { store, id, swept ->
+        assertEquals(1, swept)
+        assertEquals("missed", store.notifications.getReminder(id)?.state)
+    }
+
+    @Test fun inProcessTimerReminderThatCameDueWhileKiraRanIsDelivered() = runTest {
+        val dir = Files.createTempDirectory("kira-notif-inprocess").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var nowMs = 1_764_547_200_000L
+            val clock = KiraClock { nowMs }
+            val reminders = ReminderService(store, NotificationReconciler(store, RecordingNotifier(deliversWhileClosed = false), clock), clock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val rem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Stretch", "2025-12-01T09:00:00", "UTC"),
+            ).value
+            nowMs = rem.due_at + 60L * 60_000L
+            assertEquals(0, reminders.sweepMissed())
+            assertEquals("delivered", store.notifications.getReminder(rem.id)?.state)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun snoozedReminderIsNotSettledByItsEarlierArmedTime() = runTest {
+        val dir = Files.createTempDirectory("kira-notif-snooze").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var nowMs = 1_764_547_200_000L
+            val clock = KiraClock { nowMs }
+            val notifier = RecordingNotifier()
+            val reminders = ReminderService(store, NotificationReconciler(store, notifier, clock), clock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val rem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Water plants", "2025-12-01T09:00:00", "UTC"),
+            ).value
+            // Snoozed for a day before it fires: the old armed time must not mark the new one delivered.
+            assertIs<Outcome.Success<*>>(reminders.snooze(rem.id, minutes = 24L * 60L))
+            nowMs = rem.due_at + 60L * 60_000L
+            assertEquals(0, reminders.sweepMissed())
+            assertEquals("snoozed", store.notifications.getReminder(rem.id)?.state)
+            assertEquals(listOf("reminder:${rem.id}"), notifier.scheduled.map { it.id })
         } finally {
             store.close()
             dir.deleteRecursively()

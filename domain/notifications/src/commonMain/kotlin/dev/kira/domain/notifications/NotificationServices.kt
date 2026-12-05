@@ -1,6 +1,7 @@
 package dev.kira.domain.notifications
 
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Inbox_item
 import dev.kira.core.database.db.Reminder
@@ -65,6 +66,12 @@ enum class NotificationPermissionState { GRANTED, DENIED, EXACT_ALARM_DENIED, UN
 /** Platform local notification SPI implemented by `platform/notifications` (T-R1-NOTIF-01). */
 interface LocalNotifierPort {
     val maxPendingSlots: Int get() = 64 // iOS UNUserNotificationCenter hard limit
+
+    /**
+     * True when an armed notification fires even if Kira is not running (AlarmManager, UNUserNotificationCenter).
+     * False for in-process timers (desktop): what they armed fires only while this process lives (#100).
+     */
+    val deliversWhileClosed: Boolean get() = true
     suspend fun permissionState(): NotificationPermissionState
     suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int>
     suspend fun cancelAll()
@@ -138,8 +145,36 @@ class NotificationReconciler(
     private val notifier: LocalNotifierPort,
     private val clock: KiraClock = KiraClock.System,
 ) {
+    private val lock = SimpleLock()
+
+    /** `reminderId@dueAt` keys armed by this process; for an in-process notifier only these can have fired. */
+    private val armedThisProcess = mutableSetOf<String>()
+
+    /**
+     * Marks `delivered` each still-pending reminder whose armed due time has passed (#100). It was handed to the OS
+     * (or to a timer in this process) with notification permission, so it fired; without this it stayed `scheduled`
+     * and [ReminderService.sweepMissed] would report it missed. A reminder never armed, armed without permission,
+     * or armed by an in-process timer of an earlier process is left for the sweep. Returns the count marked.
+     */
+    fun settleFired(): Int {
+        val now = clock.nowMillis()
+        val keys = lock.withLock { armedThisProcess.toSet() } + persistedArmed()
+        var settled = 0
+        for (key in keys) {
+            val (id, due) = parseKey(key) ?: continue
+            if (due > now) continue
+            val row = store.notifications.getReminder(id) ?: continue
+            if (row.state !in PENDING_STATES || row.due_at != due) continue
+            store.notifications.setReminderState(id, "delivered")
+            settled++
+        }
+        return settled
+    }
+
     @OptIn(ExperimentalTime::class)
     suspend fun reconcile(policy: QuietHoursPolicy? = null): Outcome<Int> {
+        // Settle before re-arming: the new schedule drops reminders that already fired, and with them their keys.
+        settleFired()
         val effectivePolicy = policy ?: QuietHoursPolicy.loadFrom(store)
         val now = clock.nowMillis()
         // Only rows that may still be due: a reminder that already fired stays `scheduled`, and with a plain
@@ -174,12 +209,36 @@ class NotificationReconciler(
                 highPriority = !quiet,
             )
         }
-        return notifier.replaceScheduled(osItems)
+        val result = notifier.replaceScheduled(osItems)
+        val armedCount = (result as? Outcome.Success)?.value ?: 0
+        // Only what the OS can show counts as armed: with notifications denied, a due reminder is missed.
+        val delivers = notifier.permissionState() in DELIVERING_STATES
+        val armedKeys = if (delivers) upcoming.take(armedCount).map { (rem, _, dueAt) -> key(rem.id, dueAt) } else emptyList()
+        lock.withLock {
+            armedThisProcess.clear()
+            armedThisProcess.addAll(armedKeys)
+        }
+        store.settings.put(KEY_ARMED, if (notifier.deliversWhileClosed) armedKeys.joinToString(",") else "")
+        return result
     }
+
+    private fun persistedArmed(): Set<String> =
+        store.settings.get(KEY_ARMED).orEmpty().split(',').filter { it.isNotBlank() }.toSet()
 
     private companion object {
         /** More than the largest UTC offset change (UTC-12 to UTC+14). */
         const val RECOMPUTE_MARGIN_MILLIS = 27L * 3_600_000L
+        const val KEY_ARMED = "notif.reminders.armed"
+        val PENDING_STATES = setOf("scheduled", "snoozed")
+        val DELIVERING_STATES = setOf(NotificationPermissionState.GRANTED, NotificationPermissionState.EXACT_ALARM_DENIED)
+
+        fun key(id: String, dueAt: Long) = "$id@$dueAt"
+
+        fun parseKey(key: String): Pair<String, Long>? {
+            val at = key.lastIndexOf('@')
+            if (at <= 0) return null
+            return key.substring(0, at) to (key.substring(at + 1).toLongOrNull() ?: return null)
+        }
     }
 }
 
@@ -245,9 +304,12 @@ class ReminderService(
 
     /**
      * Promotes overdue scheduled/snoozed reminders past [graceMillis] to `missed` and posts them to the inbox.
-     * Delivered or just-fired reminders within the grace window are never marked missed (Issue #30).
+     * Delivered or just-fired reminders within the grace window are never marked missed (Issue #30); reminders the
+     * reconciler armed with permission are first settled as delivered (#100).
      */
     fun sweepMissed(graceMillis: Long = MISSED_GRACE_MILLIS): Int {
+        // Reminders the OS already showed are delivered, not missed (#100).
+        reconciler?.settleFired()
         val cutoff = clock.nowMillis() - graceMillis.coerceAtLeast(0L)
         var missed = 0
         for (rem in store.notifications.listScheduled()) {

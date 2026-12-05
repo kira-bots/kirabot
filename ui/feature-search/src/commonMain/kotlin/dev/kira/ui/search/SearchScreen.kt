@@ -14,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
@@ -22,6 +23,7 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.all
@@ -128,18 +130,23 @@ fun SearchScreen(
                 }
             } else {
                 itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
+                    val title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) }
+                    val author = when (hit.roleLabel) {
+                        "user" -> userRoleLabel
+                        "assistant" -> assistantRoleLabel
+                        else -> hit.roleLabel
+                    }
+                    val name = listOf(title, hit.snippet, author).filter { it.isNotBlank() }.joinToString(" · ")
+                    val openHit = { onOpenHit(hit.chatId, hit.messageId) }
                     KiraListRow(
-                        title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
+                        title = title,
                         subtitle = hit.snippet,
                         leadingIcon = KiraIconKind.CHAT,
-                        trailingText = when (hit.roleLabel) {
-                            "user" -> userRoleLabel
-                            "assistant" -> assistantRoleLabel
-                            else -> hit.roleLabel
-                        },
+                        trailingText = author,
                         showChevron = true,
-                        onClick = { onOpenHit(hit.chatId, hit.messageId) },
-                        modifier = Modifier.testTag("search.hit.${hit.messageId}"),
+                        onClick = openHit,
+                        modifier = Modifier.testTag("search.hit.${hit.messageId}")
+                            .kiraActionSemantics(name, Role.Button, onClick = openHit),
                     )
                     if (idx < state.hits.lastIndex) {
                         KiraDivider()

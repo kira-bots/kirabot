@@ -331,7 +331,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "view",
+            "role": "button",
             "label": "ملاحظات اجتماع التصميم · لخّص أهم ملاحظات مراجعة واجهة المستخدم. · أنت",
             "visible": true
           },

@@ -11,7 +11,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import time
 from xml.etree import ElementTree
 
 
@@ -30,8 +32,7 @@ def load_strings():
     }
 
 
-def prepare_ios(stem):
-    """Start on Chat and measure the current language without opening the menu under test."""
+def ios_session():
     sys.path.insert(0, str(Path(os.environ.get("UI_HARNESS", ".ui-harness")).resolve()))
     from agent import Client
     from explore import UI
@@ -43,7 +44,12 @@ def prepare_ios(stem):
     work = runner_temp / "kira-ui"
     client = Client(json.loads(connections[0].read_text(encoding="utf-8")), work / "token")
     client.identify()
-    ui = UI(client)
+    return work, UI(client)
+
+
+def prepare_ios(stem):
+    """Start on Chat and measure the current language without opening the menu under test."""
+    work, ui = ios_session()
     ui.call("app.restart", {"id": APP, "wait_ready": True})
     ui.call("element.wait", {
         "selector": on_screen(tag("chat.composer.input")), "state": "present", "timeout_ms": 15000,
@@ -65,6 +71,40 @@ def prepare_ios(stem):
     print(f"{stem}: bound the starting iOS menu labels for {locale}")
 
 
+def wait_for_files(stem):
+    """Block the continuation until the presented phone picker's Cancel target stops moving."""
+    def expired(_signum, _frame):
+        raise SystemExit("Files Cancel did not produce two identical, fully on-screen frames in 20 seconds")
+
+    # A blocked driver read must respect the same deadline as a moving or missing target.
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(20)
+    try:
+        work, ui = ios_session()
+        report = work / "evidence" / stem / "report.json"
+        if not report.exists() or json.loads(report.read_text())["status"] != "passed":
+            raise SystemExit(f"{stem} did not successfully open the Files picker")
+        previous = None
+        while True:
+            tree = ui.call("tree.snapshot", {"format": "full", "force_refresh": True})
+            matches = [n for n in tree["nodes"] if n.get("label") == "Cancel" and n.get("visible")]
+            current = None
+            if len(matches) == 1 and matches[0].get("enabled"):
+                node = matches[0]
+                bounds = node.get("bounds") or {}
+                # AXe clips bounds to the viewport. A partly visible raw frame cannot qualify.
+                if (bounds == node.get("raw_bounds") and bounds.get("width", 0) > 0
+                        and bounds.get("height", 0) > 0):
+                    current = (node["id"], bounds)
+            if current is not None and current == previous:
+                print(f"{stem}: Files Cancel frame stable across fresh reads: {current[1]}")
+                return
+            previous = current
+            time.sleep(0.4)
+    finally:
+        signal.alarm(0)
+
+
 def tag(value):
     return {"resource_id": value}
 
@@ -80,6 +120,7 @@ class LayoutReview:
         self.ios_phone = target == "ios" and not self.sidebar
         self.locale = "en"
         self.steps = []
+        self.files_resume_at = None
         self.strings = load_strings()
 
     def add(self, summary, action, expected, state="present"):
@@ -220,7 +261,9 @@ class LayoutReview:
                 self.add("Verify the Files popover is gone", None, {"label": "dismiss popup"}, "absent")
                 self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
             else:
-                self.tap("Cancel file selection", cancel, tag("chat.composer.input"))
+                self.files_resume_at = len(self.steps)
+                self.tap("Cancel file selection", cancel, cancel, "absent")
+                self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
         else:
             self.tap("Open the system attachment picker", tag("chat.composer.attach"), {"text": "kira-notes.md"})
             self.command("Cancel file selection", "keyboard.press", {"keys": ["back"]}, tag("chat.composer.input"))
@@ -294,12 +337,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--target", choices=("android", "ios"))
     mode.add_argument("--prepare-ios", metavar="STEM")
+    mode.add_argument("--wait-for-files", metavar="STEM")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--locale", choices=("en", "ar", "both"))
     parser.add_argument("--layout", choices=("phone", "sidebar"), default="phone")
     args = parser.parse_args()
     if args.prepare_ios is not None:
         prepare_ios(args.prepare_ios)
+        return
+    if args.wait_for_files is not None:
+        wait_for_files(args.wait_for_files)
         return
     if args.output is None or args.locale is None:
         parser.error("--target requires --output and --locale")
@@ -308,9 +355,16 @@ def main():
     for locale in locales:
         stem = f"layout-{locale}" if args.locale == "both" else "layout"
         for scale in (1.0, 1.5, 2.0):
-            workflow = LayoutReview(args.target, args.layout).build(scale, locale)
-            output = args.output / f"{stem}-{int(scale * 100)}.yaml"
-            output.write_text(json.dumps(workflow, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            review = LayoutReview(args.target, args.layout)
+            workflow = review.build(scale, locale)
+            flows = {"": workflow}
+            if review.files_resume_at is not None:
+                steps = workflow["steps"]
+                flows[""] = {**workflow, "steps": steps[:review.files_resume_at]}
+                flows["_resume"] = {**workflow, "steps": steps[review.files_resume_at:], "inputs": []}
+            for suffix, flow in flows.items():
+                output = args.output / f"{stem}-{int(scale * 100)}{suffix}.yaml"
+                output.write_text(json.dumps(flow, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

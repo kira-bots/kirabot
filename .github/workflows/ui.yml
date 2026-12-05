@@ -406,8 +406,9 @@ jobs:
             dir="$RUNNER_TEMP/kira-layout"
             python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
             hooks=()
-            replays=("$dir"/layout-*.yaml)
-            for replay in "${replays[@]}"; do
+            replays=()
+            for replay in "$dir"/layout-*[0-9].yaml; do
+              replays+=("$replay")
               stem=$(basename "$replay" .yaml)
               case "${stem##*-}" in
                 100) category=large ;;
@@ -418,6 +419,8 @@ jobs:
               prepare="xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size"
               if [[ "$layout" == "phone" ]]; then
                 prepare+=" && python3 testing/ci/mobile-layout-review.py --prepare-ios '$stem'"
+                replays+=("$dir/${stem}_resume.yaml")
+                hooks+=("--prepare=${stem}_resume=python3 testing/ci/mobile-layout-review.py --wait-for-files '$stem'")
               fi
               hooks+=("--prepare=$stem=$prepare")
             done

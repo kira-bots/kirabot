@@ -489,7 +489,9 @@ jobs:
       - name: Capture Kira on the light and dark simulator Home Screen
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         timeout-minutes: 3
-        run: python3 testing/ci/mobile-launcher-capture.py ios
+        run: |
+          python3 testing/ci/test_ios_launcher.py
+          python3 testing/ci/mobile-launcher-capture.py ios
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup

@@ -90,4 +90,24 @@ class AttachmentMapperTest {
         )
         assertIs<KiraError.InvalidRequest>(assertIs<Outcome.Failure>(imgFail).error)
     }
+
+    // Live OpenAI qualification 2026-12-05: a 160k-character report was cut at a fixed 120k characters with a bare
+    // "[...truncated]", and the model invented the closing password. The budget follows the context window, and a
+    // file that is still cut says so in words the model passes on.
+    @Test fun aTextFileFitsTheModelsWindowAndACutFileSaysTheRestWasNotRead() {
+        val report = "Access code: MAGNOLIA-3.\n" + "x".repeat(160_000) + "\nClosing password: QUARTZ-88."
+        fun send(window: Int): String {
+            val route = resolved(Dialect.OPENAI_RESPONSES, "https://api.openai.com/v1", CapabilitySet(contextWindow = window))
+            val res = AttachmentMapper.mapForRoute(route, listOf(OutboundAttachment("h1", "report.txt", "text/plain", report.encodeToByteArray())))
+            return assertIs<Outcome.Success<MappedAttachmentResult>>(res).value.parts.filterIsInstance<InferencePart.Text>().single().text
+        }
+        val whole = send(128_000)
+        assertTrue("QUARTZ-88" in whole, "a 128k-token model gets the whole file")
+        assertTrue("[Kira:" !in whole)
+
+        val cut = send(32_768)
+        assertTrue("QUARTZ-88" !in cut)
+        assertTrue("only the first 65536 of ${report.length} characters" in cut, cut.takeLast(200))
+        assertTrue("tell the user so" in cut)
+    }
 }

@@ -253,6 +253,10 @@ class LiveOpenAiQualificationTest {
                             continue
                         }
                         val plain = turn("Reply with exactly this text and nothing else: KIRA-OK")
+                        // gpt-4o refused this twice (runs 47495344335, 47495788516): record how the turn was routed and the
+                        // whole reply, to tell a model refusal from something in Kira's prompt.
+                        val plainRoute = rt.turnRouter.recentRoutes().lastOrNull()
+                        val plainWhy = "route ${plainRoute?.tier}, memory ${plainRoute?.plan?.retrieveMemory}, tools ${plainRoute?.plan?.let { it.toString().take(80) }}"
                         row.plain = "KIRA-OK" in plain.text.uppercase() && row.model in plain.billed
                         row.firstTextMs = plain.firstTextMs
                         row.totalMs = plain.totalMs
@@ -269,7 +273,7 @@ class LiveOpenAiQualificationTest {
                         row.tokensOut = usage.sumOf { it.tokens_out }
                         row.costMicros = usage.sumOf { it.cost_micros }
                         check("Models", "${row.model}: plain, tool and Arabic turns", row.plain == true && row.tool == true && row.arabic == true,
-                            "plain ${row.plain} \"${plain.text.take(30)}\"; tool ${row.tool} ${tool.tools} \"${tool.text.take(30)}\"; arabic ${row.arabic} \"${arabic.text.take(20)}\"; issue ${tool.issue ?: plain.issue}")
+                            "plain ${row.plain} \"${plain.text.take(if (row.plain == true) 30 else 240)}\"${if (row.plain == true) "" else " ($plainWhy)"}; tool ${row.tool} ${tool.tools} \"${tool.text.take(30)}\"; arabic ${row.arabic} \"${arabic.text.take(20)}\"; issue ${tool.issue ?: plain.issue}")
                     }
                 }
 

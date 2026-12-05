@@ -1,0 +1,597 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Restart and find the Live Voice entry in the empty composer.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Live Voice.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.start",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Start with no saved voice route and wait for the setup action.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.setup",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Follow the setup action to Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.setup",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring provider setup into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the default OpenAI form.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The default provider offers a credential field.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.key",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "OpenAI uses its own endpoint.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "OpenAI offers a separate transcription model.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.transcription"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.transcription",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find the OpenAI chat model input.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Enter a model ID without entering a credential.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "text": "review-model",
+          "replace": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "review-model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard and keep the model draft.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "review-model"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Find Save on the incomplete OpenAI form.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.save"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "An OpenAI model ID alone cannot enable Save.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "enabled": false,
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to the provider control.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider choices.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.gemini",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Select Gemini and wait for its chat model field.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.gemini",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Switching providers discards the previous model ID.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "review-model"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Gemini exposes a live voice model field.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.voice"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Gemini takes audio directly and has no dedicated transcription model field.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.transcription"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to the provider selector to choose a custom endpoint.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider menu again.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.compatible",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Choose the compatible provider and require its URL field.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.compatible",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "A compatible endpoint has no native live voice model field.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.voice"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The compatible provider offers a separate transcription model.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.transcription"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.transcription",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring Cancel into view without submitting any provider.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "model.cancel"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.cancel",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Cancel and return to Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "model.cancel",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The provider form is dismissed.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Restart after cancellation.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.voice",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Reopen Live Voice after the restart.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.voice",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.start",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The cancelled forms left no usable live route.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.start",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.setup",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Return to Chat.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    }
+  ]
+}

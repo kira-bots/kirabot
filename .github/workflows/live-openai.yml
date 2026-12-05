@@ -68,7 +68,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # ui-test-actions v4.5.6
+  UI_HARNESS_REF: 5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # ui-test-actions v4.5.7
 
 jobs:
   smoke:
@@ -297,7 +297,7 @@ jobs:
         id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/live.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
         with:
           target: android
           device: emulator-5554
@@ -456,7 +456,7 @@ jobs:
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}

@@ -68,10 +68,10 @@ class MemoryRetrievalEvalTest {
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
-        if (set != "dev" && set != "heldout" && set != "final") fail("unknown KIRA_MEMORY_SET $set")
+        if (set !in setOf("dev", "heldout", "final", "final2")) fail("unknown KIRA_MEMORY_SET $set")
         if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
         // The fresh final set (written after the held-out set was consumed) is run once, live, as AT-AMEM-04's evidence.
-        if (set == "final" && !live) fail("the final set runs only live, once")
+        if (set.startsWith("final") && !live) fail("the final sets run only live, once")
         val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-retrieval-$set.json")).readText()).jsonObject
         fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
         val facts = data["facts"]!!.jsonArray.map { it.jsonObject }.map { Fact(it.s("id"), it.s("concept"), it.s("space"), it.s("lang"), it.s("turn")) }

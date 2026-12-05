@@ -210,6 +210,22 @@ class KiraModulesTest {
         controller.shutdown()
     }
 
+    // Full iOS replay 47540113713: a seeded reminder due 45 minutes ahead fired mid-run and its banner took a later flow's
+    // tap. Seeded reminders are due only after any UI job has ended.
+    @Test fun seededRemindersAreDueOnlyAfterAnyUiJobEnds() = runTest {
+        val controller = KiraAppController(isolatedKira(platform()).koin, backgroundScope)
+        val rt = assertNotNull(controller.start(seedPopulated = true))
+        val space = rt.store.spaces.list().first().id
+        var reminders = rt.store.notifications.listReminders(space)
+        while (reminders.isEmpty()) {
+            kotlinx.coroutines.delay(10)
+            reminders = rt.store.notifications.listReminders(space)
+        }
+        val now = rt.clock.nowMillis()
+        assertTrue(reminders.all { it.due_at >= now + 6 * 3_600_000L }, "due ${reminders.map { (it.due_at - now) / 60_000 }} minutes ahead")
+        controller.shutdown()
+    }
+
     @Test fun lostKeyIsReportedWithoutTouchingTheStore() = runTest {
         val first = isolatedKira(platform()).koin.get<StoreSession>()
         assertIs<StoreSession.State.Ready>(first.open())

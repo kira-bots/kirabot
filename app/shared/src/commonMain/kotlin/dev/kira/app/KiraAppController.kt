@@ -755,8 +755,11 @@ class KiraAppController(
 
             if (rt.store.notifications.listReminders(sid.value).isEmpty()) {
                 val tz = TimeZone.currentSystemDefault()
-                val due1 = now + 45 * 60_000L
-                val due2 = now + 3 * 3_600_000L
+                // Due well after any UI job ends (GitHub stops a job at 6 h). A seeded reminder due in 45 minutes fired as a
+                // real notification in the middle of the full iOS replay (47540113713): its banner covered the next
+                // flow's tap target and the tap opened the Inbox instead.
+                val due1 = now + SEEDED_REMINDER_LEAD_MILLIS
+                val due2 = now + SEEDED_REMINDER_LEAD_MILLIS + 2 * 3_600_000L
                 @OptIn(ExperimentalTime::class)
                 val iso1 = Instant.fromEpochMilliseconds(due1).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
                 @OptIn(ExperimentalTime::class)
@@ -2353,3 +2356,6 @@ internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
     val main = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value?.account
     return eligible.firstOrNull { it.id == main?.id } ?: eligible.firstOrNull()
 }
+
+/** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
+internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L

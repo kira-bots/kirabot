@@ -152,17 +152,24 @@ class OrchestrationOverheadTest {
                 val gcBefore = gc()
                 var order = 0
                 val slow = mutableListOf<String>()
+                val checkpoints = mutableListOf<Int>()
                 val measured = tools.associate { tool ->
                     tool.first to (1..12).map {
+                        // The store's write-ahead log, in KiB, around the call: a log that shrank was checkpointed
+                        // into the database during it (#182).
+                        fun walKib() = dir.walk().filter { f -> f.isFile && f.name.endsWith("-wal") }.sumOf { f -> f.length() } / 1024
+                        val walBefore = walKib()
                         val ms = overhead(tool, "Use ${tool.first} for this, number $it, please")
+                        val walAfter = walKib()
                         order++
-                        if (ms > 20) slow += "#$order ${tool.first} $ms"
+                        if (walAfter < walBefore) checkpoints += order
+                        if (ms > 20) slow += "#$order ${tool.first} $ms (WAL $walBefore→$walAfter KiB)"
                         ms
                     }
                 }
                 val gcAfter = gc()
                 val jvm = "slow calls (>20 ms) ${slow.ifEmpty { listOf("none") }}; GC during measurement " +
-                    "${gcAfter.first - gcBefore.first} collections, ${gcAfter.second - gcBefore.second} ms"
+                    "${gcAfter.first - gcBefore.first} collections, ${gcAfter.second - gcBefore.second} ms; WAL shrank during calls ${checkpoints.ifEmpty { listOf("none") }}"
                 fixture.toolCall = null
 
                 val calls = measured.values.flatten().sorted()

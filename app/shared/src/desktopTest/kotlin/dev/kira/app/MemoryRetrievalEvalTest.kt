@@ -200,7 +200,7 @@ class MemoryRetrievalEvalTest {
                                             rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
                                         }.sortedByDescending { it.rrfScore }.distinctBy { it.item.id }.take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
                                         val rank = hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
-                                        ProductScored(q, rank, decision.queries.isNotEmpty(), decision.memory)
+                                        ProductScored(q, rank, decision.queries.any { it.trim() != q.query.trim() }, decision.memory)
                                     }
                                 }.map { it.await() }
                             }
@@ -267,7 +267,7 @@ class MemoryRetrievalEvalTest {
                     append("| $label | $n | ${pct(r1, n)} | ${pct(r5, n)} | ${"%.3f".format(mrr)} | ${ci(r5, n)} |\n")
                 }
                 append("\n### Product path: routing, planner queries and the user's words (what a chat turn retrieves)\n\n")
-                append("- Planner ran (T1 queries added): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}.\n\n")
+                append("- Queries beyond the user's own words (from T1): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}.\n\n")
                 append("| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
                 pline("**all**", product)
                 pline("arabic questions (msa, eg, gulf, lev, magh)", product.filter { it.q.variant in ARABIC })

@@ -155,21 +155,23 @@ class OrchestrationOverheadTest {
                 val checkpoints = mutableListOf<Int>()
                 val measured = tools.associate { tool ->
                     tool.first to (1..12).map {
-                        // The store's write-ahead log, in KiB, around the call: a log that shrank was checkpointed
-                        // into the database during it (#182).
+                        // The write-ahead log's checkpoint sequence (header bytes 12–15, big-endian) changes when the
+                        // log restarts after a checkpoint; its size does not shrink, since SQLite reuses the file (#182).
+                        fun walSeq(): Long = dir.walk().firstOrNull { f -> f.isFile && f.name.endsWith("-wal") && f.length() >= 32 }
+                            ?.let { f -> f.inputStream().use { input -> val h = input.readNBytes(16); ((h[12].toLong() and 0xff) shl 24) or ((h[13].toLong() and 0xff) shl 16) or ((h[14].toLong() and 0xff) shl 8) or (h[15].toLong() and 0xff) } } ?: -1
                         fun walKib() = dir.walk().filter { f -> f.isFile && f.name.endsWith("-wal") }.sumOf { f -> f.length() } / 1024
-                        val walBefore = walKib()
+                        val seqBefore = walSeq()
                         val ms = overhead(tool, "Use ${tool.first} for this, number $it, please")
-                        val walAfter = walKib()
+                        val seqAfter = walSeq()
                         order++
-                        if (walAfter < walBefore) checkpoints += order
-                        if (ms > 20) slow += "#$order ${tool.first} $ms (WAL $walBefore→$walAfter KiB)"
+                        if (seqAfter != seqBefore) checkpoints += order
+                        if (ms > 20) slow += "#$order ${tool.first} $ms (WAL seq $seqBefore→$seqAfter, ${walKib()} KiB)"
                         ms
                     }
                 }
                 val gcAfter = gc()
                 val jvm = "slow calls (>20 ms) ${slow.ifEmpty { listOf("none") }}; GC during measurement " +
-                    "${gcAfter.first - gcBefore.first} collections, ${gcAfter.second - gcBefore.second} ms; WAL shrank during calls ${checkpoints.ifEmpty { listOf("none") }}"
+                    "${gcAfter.first - gcBefore.first} collections, ${gcAfter.second - gcBefore.second} ms; WAL restarted during calls ${checkpoints.ifEmpty { listOf("none") }}"
                 fixture.toolCall = null
 
                 val calls = measured.values.flatten().sorted()

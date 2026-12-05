@@ -1,0 +1,643 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "The compact shell shows the native tab bar, so the starting tab does not depend on which destination the previous flow left open. Select Chats explicitly to establish the originating screen for the repeated tab round trips.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Chats",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      },
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Chats",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Chats",
+            "properties": {
+              "checked": true
+            },
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The Chats destination is the originating screen. The active conversation is loaded before the first departure.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The original conversation shows its seeded message. The empty Chat placeholder is absent while a conversation is open.",
+      "before": {
+        "element": {
+          "selector": {
+            "label": "لخّص أهم ملاحظات مراجعة واجهة المستخدم."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Record the active Space that must survive both tab round trips. Open Memory from the native tab bar.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Personal",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Memory is the selected native tab. Chats left the screen, so the tab switch replaced the destination instead of layering over it.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Memory",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Inbox from the native tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Inbox is the selected native tab. Memory left the screen.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Inbox",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Agents from the native tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Agents",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Agents is the selected native tab. Inbox left the screen.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Agents",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to the originating Chats tab after the first round trip.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Chats",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Chats is selected again. Agents left the screen.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Chats",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The same conversation is still open after the first round trip. The original conversation shows its seeded message.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "لخّص أهم ملاحظات مراجعة واجهة المستخدم."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The Chats screen still shows the conversation rather than the empty placeholder. The same Space is still active after the first round trip.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Personal",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Start the second round trip in the reverse direction: Inbox.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Inbox",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Inbox is the selected native tab on the second pass. Chats left the screen on the second pass.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Inbox",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the app menu from Inbox to reach a secondary screen.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings from Inbox.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Inbox left the screen behind Settings. Back returns to Inbox, the screen that opened Settings, not to Chats.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      },
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Inbox is still the selected native tab after Settings closes. Settings closed.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Inbox",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Chats did not take over when Settings closed. Open Agents on the second pass.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      },
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Agents",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Agents is the selected native tab on the second pass. Inbox left the screen on the second pass.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Agents",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "inbox.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory on the second pass.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Memory is the selected native tab on the second pass. Agents left the screen on the second pass.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Memory",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to the originating Chats tab after the second round trip.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Chats",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Chats is selected again after the second round trip. Memory left the screen after the second return.",
+      "before": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Chats",
+            "properties": {
+              "checked": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The same conversation is still open after both round trips. The original conversation shows its seeded message.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.messages"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "لخّص أهم ملاحظات مراجعة واجهة المستخدم."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "The Chats screen still shows the conversation rather than the empty placeholder after both round trips. The same Space is still active after both round trips, leaving the workspace as it was found.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Personal",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture the restored Chats origin after repeated native tab navigation.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

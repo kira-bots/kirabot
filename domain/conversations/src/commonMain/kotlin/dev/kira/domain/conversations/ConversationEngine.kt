@@ -842,5 +842,7 @@ internal fun currentTimeLine(nowMillis: Long, tz: TimeZone): String {
     val hh = local.hour.toString().padStart(2, '0')
     val mm = local.minute.toString().padStart(2, '0')
     return "## Current Time\nThe user's local date and time is $day ${local.date}, $hh:$mm (timezone ${tz.id}). " +
-        "Use this date for relative times such as \"tomorrow at 9\"."
+        "Use this date for relative times such as \"tomorrow at 9\". It is not a reason to compute by hand: for days " +
+        "until a date or a date's weekday, call the datetime tool with that date; do other arithmetic with the calculator, " +
+        "when they are offered."
 }

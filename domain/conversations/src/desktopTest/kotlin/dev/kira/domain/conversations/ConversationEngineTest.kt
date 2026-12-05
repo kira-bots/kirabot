@@ -171,6 +171,38 @@ class ConversationEngineTest {
         }
     }
 
+    // Live qualification 47505050978: with no memory found, the model said "as I remember, Laila teaches English"
+    // when the saved memory said pharmacist. A recall claim with no citation is kept but marked.
+    @Test fun aReplyThatClaimsToRememberWithoutACitedMemoryIsMarked() = runTest {
+        val replies = ArrayDeque(
+            listOf(
+                "حسب ما أتذكر، أختك ليلى بتشتغل مدرسة إنجليزي.",
+                "As I remember, your sister teaches English.",
+                "If you prefer, I can remember her job when you tell me.",
+            ),
+        )
+        withEnv(
+            onStream = {
+                val text = replies.removeFirst()
+                flow {
+                    emit(InferenceEvent.TextDelta(text))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val saved = mutableListOf<String>()
+            for (question in listOf("اختي ليلى بتشتغل ايه؟", "What does my sister do?", "Do you know her job?")) {
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, question))
+                engine.awaitTurn(chatId)
+                val reply = store.messages.list(chatId.value).last()
+                saved += store.messages.parts(reply.id).first { it.kind == "text" }.body
+            }
+            assertEquals("حسب ما أتذكر، أختك ليلى بتشتغل مدرسة إنجليزي.\n\n(ملاحظة من Kira: لا توجد ذكرى محفوظة تؤكد هذا الكلام، فتحقق منه.)", saved[0])
+            assertEquals("As I remember, your sister teaches English.\n\n(Note from Kira: no saved memory supports this, so please check it.)", saved[1])
+            assertEquals("If you prefer, I can remember her job when you tell me.", saved[2], "an offer is not a recall claim")
+        }
+    }
+
     // Memory eval 46876784713: the planner's English keywords alone missed an Arabic fact the question itself finds.
     @Test fun aPlannedSearchAlsoUsesTheUsersOwnWords() = runTest {
         var systemPrompt: String? = null

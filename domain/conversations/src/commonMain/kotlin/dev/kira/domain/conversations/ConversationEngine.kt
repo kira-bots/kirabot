@@ -767,6 +767,10 @@ class ConversationEngine(
                         textBuf.append(kept)
                     }
                 }
+                // A reply that says it remembers something without citing a memory is marked, never passed off as recall.
+                if (terminalState == MessageState.COMPLETE && GroundingChecker.hasUngroundedRecallClaim(textBuf.toString())) {
+                    textBuf.append(GroundingChecker.ungroundedRecallNotice(textBuf.toString()))
+                }
                 flushParts()
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
                 recordTerminalUsage()

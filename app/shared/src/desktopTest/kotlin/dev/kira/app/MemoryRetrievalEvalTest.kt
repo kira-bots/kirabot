@@ -39,7 +39,8 @@ import kotlin.test.fail
  * Franco-Arabic, code-switched), plus off-topic controls that should retrieve nothing.
  *
  * Sets (testing/evals/memory_retrieval_*.py): `dev` may be tuned against; `heldout` is frozen and is run once on the
- * final code of a change, never tuned on. A hit is scored by provenance: a retrieved memory counts when it was made
+ * final code of a change, never tuned on; `final` (memory_retrieval_final.py) replaced the held-out set as the
+ * independent check once that set had been run twice, and runs once, live only. A hit is scored by provenance: a retrieved memory counts when it was made
  * from the fact's own message, whatever language its display text is in.
  *
  * Modes:
@@ -59,7 +60,7 @@ class MemoryRetrievalEvalTest {
     private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
 
     /** The app's own retrieval for a question: T0/T1 routing, the planner's queries and the user's words, merged. */
-    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null)
+    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null, val rescued: Boolean = false, val route: String = "")
 
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
@@ -67,8 +68,10 @@ class MemoryRetrievalEvalTest {
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
-        if (set != "dev" && set != "heldout") fail("unknown KIRA_MEMORY_SET $set")
+        if (set !in setOf("dev", "heldout", "final", "final2", "final3")) fail("unknown KIRA_MEMORY_SET $set")
         if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
+        // The fresh final set (written after the held-out set was consumed) is run once, live, as AT-AMEM-04's evidence.
+        if (set.startsWith("final") && !live) fail("the final sets run only live, once")
         val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-retrieval-$set.json")).readText()).jsonObject
         fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
         val facts = data["facts"]!!.jsonArray.map { it.jsonObject }.map { Fact(it.s("id"), it.s("concept"), it.s("space"), it.s("lang"), it.s("turn")) }
@@ -124,7 +127,8 @@ class MemoryRetrievalEvalTest {
                                 val messageId = rt.store.messages.list(chat.value).lastOrNull { it.role == "user" }?.id ?: continue
                                 factMessage[fact.id] = messageId
                                 withTimeoutOrNull(180_000) { while (!extracted(chat)) delay(250) } ?: notes.add("${fact.id}: extraction never read the turn")
-                                outcomeByFact[fact.id] = controller.memoryExtractionOutcomes ?: "none"
+                                outcomeByFact[fact.id] = (controller.memoryExtractionOutcomes ?: "none") +
+                                    controller.memoryExtractionRejections.joinToString("") { "; $it" }
                             }
                         }
                         rt.syncMemoryEmbeddings()
@@ -157,8 +161,20 @@ class MemoryRetrievalEvalTest {
                                 rt.store.memories.listVisible(space, true, status.wire)
                                     .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }
                                     .map { m ->
-                                        val why = rt.store.memories.history(m.id).firstOrNull()?.reason ?: "-"
-                                        "${status.wire} (${m.origin}, reason $why, confidence ${m.confidence}): ${m.display_text.take(60)}"
+                                        val first = rt.store.memories.history(m.id).firstOrNull()
+                                        val why = first?.reason ?: "-"
+                                        // Which memory it was held against or replaced by, with both keys, so a false
+                                        // conflict shows which subject and predicate matched.
+                                        fun keyOf(id: String?) = id?.let { rt.store.memories.get(it) }
+                                            ?.let { o -> " [${o.subject} | ${o.predicate}: ${o.display_text.take(40)}]" } ?: ""
+                                        val replaces = first?.after_json?.let { Regex("\"replaces\":\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+                                        val other = when {
+                                            replaces != null -> " vs" + keyOf(replaces)
+                                            m.superseded_by != null -> " by" + keyOf(m.superseded_by)
+                                            else -> ""
+                                        }
+                                        "${status.wire} (${m.origin}, reason $why, confidence ${m.confidence}) " +
+                                            "[${m.subject} | ${m.predicate}]$other: ${m.display_text.take(60)}"
                                     }
                             }
                             unstored += "${f.id} \"${f.turn}\" [extraction: ${outcomeByFact[f.id] ?: "-"}] → " + fromTurn.ifEmpty { listOf("no memory from this turn") }.joinToString("; ")
@@ -187,26 +203,43 @@ class MemoryRetrievalEvalTest {
                     // The product path, as ConversationEngine.retrieveFor runs it: the router decides whether the turn
                     // searches memory and, when the planner runs, adds its queries to the user's own words.
                     if (live) {
-                        val planChats = spaces.associateWith { ChatId(rt.store.chats.create(spaceId(it).value, "plan").id) }
+                        // One chat per question, so each decision's route (tier, planner fallback) can be read back.
+                        val planChats = questions.associate { q -> q.id to ChatId(rt.store.chats.create(spaceId(q.space).value, "plan").id) }
                         for (batch in questions.chunked(8)) {
                             product += kotlinx.coroutines.coroutineScope {
                                 batch.map { q ->
                                     async {
                                         val fact = facts.first { it.space == q.space && it.concept == q.concept }
                                         val space = spaceId(q.space)
-                                        val decision = rt.turnRouter.decide(space, planChats.getValue(q.space), q.query)
+                                        val decision = rt.turnRouter.decide(space, planChats.getValue(q.id), q.query)
                                         val queries = if (decision.memory) (decision.queries + q.query).map { it.trim() }.filter { it.isNotEmpty() }.distinct() else emptyList()
                                         val perQuery = queries.map { query ->
                                             rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
                                         }
                                         // As the engine merges today (each memory's best score from any one query), and
                                         // fused (scores added across queries), to compare the two on the dev set.
-                                        val best = perQuery.flatten().sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
+                                        val first = perQuery.flatten().sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
                                             .take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        // As ConversationEngine.rescue: when a turn that needs memory found none, the
+                                        // planner model rewrites the question once and those queries are searched.
+                                        var rescued = false
+                                        val best = if (first.isNotEmpty() || !decision.memory || !decision.rewriteAllowed) first else {
+                                            val extra = kotlinx.coroutines.withTimeoutOrNull(dev.kira.domain.conversations.ConversationEngine.RESCUE_BUDGET_MILLIS) {
+                                                rt.contextPlanner.rewrite(planChats.getValue(q.id), q.query)
+                                            }.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in queries }.distinct()
+                                                .take(dev.kira.domain.conversations.ConversationEngine.MAX_RESCUE_QUERIES)
+                                            rescued = extra.isNotEmpty()
+                                            extra.flatMap { query ->
+                                                rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
+                                            }.sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
+                                                .take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        }
                                         val fused = dev.kira.domain.memory.HybridRetriever.fuse(perQuery)
                                         fun rankIn(hits: List<dev.kira.domain.memory.RetrievedMemory>) =
                                             hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
-                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused))
+                                        val route = rt.turnRouter.recentRoutes().lastOrNull { it.chatId == planChats.getValue(q.id) }
+                                            ?.let { r -> "${r.tier}${r.fallbackReason?.let { "/$it" }.orEmpty()}${if (r.plannerRequired) " (T1 required)" else ""}" }.orEmpty()
+                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused), rescued, route)
                                     }
                                 }.map { it.await() }
                             }
@@ -273,7 +306,7 @@ class MemoryRetrievalEvalTest {
                     append("| $label | $n | ${pct(r1, n)} | ${pct(r5, n)} | ${"%.3f".format(mrr)} | ${ci(r5, n)} |\n")
                 }
                 append("\n### Product path: routing, planner queries and the user's words (what a chat turn retrieves)\n\n")
-                append("- Queries beyond the user's own words (from T1): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}.\n\n")
+                append("- Queries beyond the user's own words (from T1): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}; rewritten after finding nothing: ${product.count { it.rescued }} (found the fact then: ${product.count { it.rescued && it.rank != null }}).\n\n")
                 append("| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
                 pline("**all**", product)
                 pline("arabic questions (msa, eg, gulf, lev, magh)", product.filter { it.q.variant in ARABIC })
@@ -287,6 +320,21 @@ class MemoryRetrievalEvalTest {
                 pline("arabic questions (msa, eg, gulf, lev, magh)", fused.filter { it.q.variant in ARABIC })
                 for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) pline("question: $v", fused.filter { it.q.variant == v })
                 pline("given the fact was stored", fused.filter { it.q.id in storedConcepts })
+                // Which chat-path misses never searched memory, and how the router decided each (tier/planner fallback).
+                val unsearched = product.filter { !it.searched }
+                if (unsearched.isNotEmpty()) {
+                    append("\n<details><summary>Memory not searched (${unsearched.size}), by route</summary>\n\n")
+                    unsearched.groupBy { it.route }.toSortedMap().forEach { (route, rows) -> append("- $route: ${rows.size}\n") }
+                    append("\n")
+                    unsearched.forEach { append("- ${it.q.id} \"${it.q.query}\": ${it.route}\n") }
+                    append("\n</details>\n")
+                }
+                val productMisses = product.filter { it.searched && (it.rank ?: 99) > 5 }
+                if (productMisses.isNotEmpty()) {
+                    append("\n<details><summary>Searched but missed on the chat path (${productMisses.size}), by route</summary>\n\n")
+                    productMisses.groupBy { it.route }.toSortedMap().forEach { (route, rows) -> append("- $route: ${rows.size}\n") }
+                    append("\n</details>\n")
+                }
             }
             append("\n- Off-topic controls that retrieved a memory: ${controlHits.size} of ${controls.size} (${pct(controlHits.size, controls.size)}).\n")
             append("- Retrieval time per question: mean ${"%.2f".format(scored.map { it.millis }.average())} ms, p95 ${"%.2f".format(p95(scored.map { it.millis }))} ms (runner, indicative).\n")

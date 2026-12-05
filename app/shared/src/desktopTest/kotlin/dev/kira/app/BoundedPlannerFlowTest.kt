@@ -81,9 +81,15 @@ class BoundedPlannerFlowTest {
                 // No machines are paired, so no T3 tool is offered whatever the planner might have said.
                 assertFalse("t3_" in reply.body, "the fallback offers no tools beyond T0's plan and what is paired")
 
-                // 2. A recall question nothing in memory answers: the model is told not to guess.
+                // 2. A recall question nothing in memory answers: the model is told not to guess. The planner only missed
+                // its budget, so its route is asked once to rewrite the question (Arabic memory option 2, hard cases);
+                // that call is bounded too, and the reply does not wait for the slow planner's answer.
                 controller.sendMessage("Did I ever mention my sister's name?")
-                assertEquals(2 * hedge, fixture.plannerRequests.size)
+                assertEquals(2 * hedge + 1, fixture.plannerRequests.size, "the T1 calls and one rewrite")
+                val rewrite = fixture.plannerRequests.maxBy { it.atNanos }
+                assertTrue("keyword queries" in rewrite.body, "the last planner-route call is the rewrite")
+                val rewriteWaitMs = (fixture.replyRequests[1].atNanos - rewrite.atNanos) / 1_000_000
+                assertTrue(rewriteWaitMs < PLANNER_DELAY_MS, "the reply went out after $rewriteWaitMs ms, at the rewrite's bound, not the planner's answer")
                 assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE.lines().last().take(40) in fixture.replyRequests[1].body)
                 assertFalse("Dr Haddad" in fixture.replyRequests[1].body)
 
@@ -91,13 +97,13 @@ class BoundedPlannerFlowTest {
                 // every Arabic and Egyptian Arabic memory need). Past its budget, the turn keeps T0's plan, which
                 // searches nothing here, so no memory note is added either.
                 controller.sendMessage("Write a short haiku about autumn leaves falling in the park")
-                assertEquals(3 * hedge, fixture.plannerRequests.size)
+                assertEquals(3 * hedge + 1, fixture.plannerRequests.size)
                 assertEquals(PlannerFallbackReason.TIMEOUT, rt.turnRouter.recentRoutes().last().fallbackReason)
                 assertFalse("## Memory Note" in fixture.replyRequests[2].body)
 
                 // 4. Short small talk needs no planning: no planner call, no memory note, T0's route.
                 controller.sendMessage("thanks!")
-                assertEquals(3 * hedge, fixture.plannerRequests.size, "no planner call for small talk")
+                assertEquals(3 * hedge + 1, fixture.plannerRequests.size, "no planner call for small talk")
                 assertEquals(RouteTier.DETERMINISTIC, rt.turnRouter.recentRoutes().last().tier)
                 assertFalse("## Memory Note" in fixture.replyRequests[3].body)
             }

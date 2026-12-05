@@ -212,6 +212,8 @@ object PredicateCanonicalizer {
         "location" to "location",
         "resides in" to "location",
         "based in" to "location",
+        "moved to" to "location",
+        "relocated to" to "location",
         // Where someone grew up is not where they live: "I grew up in Beni Suef" must not replace "I live in Cairo"
         // (live memory eval 47508190179 held hometowns as conflicts with the current city).
         "from" to "origin",
@@ -237,6 +239,17 @@ object PredicateCanonicalizer {
         "employer" to "employer",
         "company" to "employer",
         "job" to "occupation",
+        // The model's own phrasings of a job (memory eval 47538406528 filed "Works at Vodafone" under "works as" and
+        // replaced the pharmacist job with it, since no rule knew "works as" was an occupation).
+        "works as" to "occupation",
+        "work as" to "occupation",
+        "works as a" to "occupation",
+        "works as an" to "occupation",
+        "profession" to "occupation",
+        "employment" to "occupation",
+        "يعمل ك" to "occupation",
+        "مهنة" to "occupation",
+        "المهنة" to "occupation",
         "occupation" to "occupation",
         "role" to "occupation",
         "يعمل في" to "employer",
@@ -263,6 +276,55 @@ object PredicateCanonicalizer {
     fun canonicalSubject(raw: String): String {
         val norm = ArabicNormalizer.normalizeText(raw).trim()
         return if (norm in USER_ALIASES) "user" else norm.ifEmpty { "user" }
+    }
+
+    /** Words of a relation that can hold many people at once, and words that only decorate it. */
+    private val RELATIONS = setOf(
+        "sibling", "siblings", "brother", "brothers", "sister", "sisters", "child", "children", "kid", "kids", "son", "sons",
+        "daughter", "daughters", "friend", "friends", "cousin", "cousins", "uncle", "aunt", "relative", "relatives", "pet", "pets",
+        "اخ", "اخي", "اخت", "اختي", "اخوات", "اخواتي", "اخوه", "اخوتي", "ابن", "ابني", "بنت", "بنتي", "ابناء", "اولاد", "اولادي",
+        "صديق", "صديقي", "صديقه", "اصدقاء", "اصحاب", "قريب", "اقارب",
+    )
+    private val RELATION_FILLER = setOf(
+        "has", "have", "is", "are", "named", "name", "names", "younger", "older", "elder", "little", "big", "eldest", "youngest",
+        "my", "the", "of", "user", "users", "a", "an", "لدي", "عندي", "اسم", "الاكبر", "الاصغر", "الكبير", "الصغير",
+    )
+
+    /** A predicate that names only such a relation ("sibling", "younger sister", "has children"). */
+    fun isMultiValued(canonPredicate: String): Boolean {
+        val words = ArabicNormalizer.normalizeText(canonPredicate).lowercase().split(Regex("""[\s_'’]+""")).filter { it.isNotBlank() }
+        val kept = words.filter { it !in RELATION_FILLER && it != "s" }
+        return kept.isNotEmpty() && kept.all { it in RELATIONS }
+    }
+
+    /** A value that is itself a workplace ("بنك مصر", "Acme Company"). */
+    private val WORKPLACE_VALUE = Regex("""\b(company|bank|corp|corporation|inc|ltd|group)\b|شركه|شركة|بنك|مصرف""", RegexOption.IGNORE_CASE)
+
+    /** A sentence that says where, not what: "Works at Aramco", "يعمل في بنك مصر"; never "works as an accountant". */
+    private val WORKS_AT = Regex(
+        """^\s*(the\s+)?(user\s+)?(works|is employed|is working)\s+(at|for)\b|^\s*(المستخدم\s+)?(يعمل|تعمل|بيشتغل|بتشتغل|شغال|شغالة)\s+(في|لدى|لدي|عند)\s""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** A sentence about where someone comes from or grew up, not where they live now. */
+    private val ORIGIN_CUE = Regex(
+        """\b(is from|comes from|grew up|was raised|raised in|born in|hometown|originally)\b|متربي|اتربي|تربي|نشا|نشأ|ولد في|مواليد|اصله|أصله|اصلي|أصلي""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * The model's predicate, made precise where it lumps two attributes together (memory evals 47532482842 and
+     * 47534615257): an occupation that names a workplace is the employer ("Works at Aramco" beside "works as an
+     * architect"), and a location the user comes from or grew up in is their origin ("User is from بني سويف" beside
+     * "lives in الزقازيق"). Each was otherwise held as a conflict with the other attribute.
+     */
+    fun refinedPredicate(raw: String, value: String, displayText: String?): String {
+        val display = displayText.orEmpty()
+        return when (canonicalPredicate(raw)) {
+            "occupation" -> if (WORKPLACE_VALUE.containsMatchIn(value) || WORKS_AT.containsMatchIn(display)) "employer" else raw
+            "location" -> if (ORIGIN_CUE.containsMatchIn(display)) "origin" else raw
+            else -> raw
+        }
     }
 
     fun canonicalPredicate(raw: String): String {
@@ -380,7 +442,9 @@ class MemoryExtractionProcessor(
         val cleanQuote = ArabicNormalizer.normalizeText(quote).trim()
         val valueTokens = meaningfulTokens(value)
         if (valueTokens.isEmpty()) return null
-        val overlap = valueTokens.count { token -> token in cleanQuote }
+        // A number must appear as a whole number: "6" is grounded by "at 6 every morning", not by "16".
+        val quoteNumbers = Regex("""\d+""").findAll(cleanQuote).map { it.value }.toSet()
+        val overlap = valueTokens.count { token -> if (token.all(Char::isDigit)) token in quoteNumbers else token in cleanQuote }
         // Require at least half of meaningful value tokens (rounded up) to appear inside the exact quote
         val required = (valueTokens.size + 1) / 2
         if (overlap < required) return null
@@ -399,7 +463,15 @@ class MemoryExtractionProcessor(
         val scope = if (isolated) MemoryScopeKind.SPACE else MemoryScopeKind.PERSONAL
         val results = mutableListOf<ExtractionOutcome>()
 
-        for (c in candidates) {
+        for (given in candidates) {
+            // A yes/no value ("is vegetarian": "true", "شجع": "نعم") says nothing a quote can ground or a search can
+            // find, so the fact's own sentence is its value; it is grounded against the quote like any value (memory
+            // eval 47538406528 rejected "I am vegetarian." and "أنا بشجع الإسماعيلي." for those values).
+            val c = if (ArabicNormalizer.normalizeText(given.value).trim().lowercase() in YES_VALUES) {
+                given.copy(value = given.displayText?.takeIf { it.isNotBlank() } ?: given.predicate)
+            } else {
+                given
+            }
             val op = runCatching { ExtractionOp.valueOf(c.op.uppercase()) }.getOrNull()
             if (op == ExtractionOp.NOOP) continue
             if (op == null) {
@@ -447,10 +519,19 @@ class MemoryExtractionProcessor(
             val needsConfirmation = sensitivity == MemorySensitivity.SENSITIVE || policy.askBeforeSavingAnything ||
                 op == ExtractionOp.ASK || uncertain
             val canonSubject = PredicateCanonicalizer.canonicalSubject(c.subject)
-            val canonPred = PredicateCanonicalizer.canonicalPredicate(c.predicate)
+            val predicate = PredicateCanonicalizer.refinedPredicate(c.predicate.trim(), c.value, c.displayText)
+            val canonPred = PredicateCanonicalizer.canonicalPredicate(predicate)
             val display = c.displayText?.takeIf { it.isNotBlank() } ?: "${c.subject} ${c.predicate}: ${c.value}"
 
-            val existing = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), c.predicate.trim(), canonSubject, canonPred)
+            val matching = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), predicate, canonSubject, canonPred)
+            // Someone has many siblings, children or friends: a second one is another memory, not a change to the first
+            // (memory eval 47532482842 held "my brother Khaled is a dentist" against "my younger sister is Salma"). Only
+            // the same value, or an explicit SUPERSEDE of a named memory, touches an existing one.
+            val existing = if (PredicateCanonicalizer.isMultiValued(canonPred) && !(op == ExtractionOp.SUPERSEDE && c.targetMemoryId != null)) {
+                findSameValue(spaceId, canonSubject, canonPred, c.value)
+            } else {
+                matching
+            }
 
             // The model's own memory_save copy of the statement may already be waiting (live Android run 46803336826:
             // "allergic to penicillin" waited once from the tool; extraction would have queued it a second time).
@@ -467,7 +548,7 @@ class MemoryExtractionProcessor(
                         scope = scope.wire,
                         type = type.wire,
                         subject = canonSubject,
-                        predicate = c.predicate.trim(),
+                        predicate = predicate,
                         valueText = c.value.trim(),
                         displayText = display.trim(),
                         language = c.language,
@@ -549,7 +630,7 @@ class MemoryExtractionProcessor(
                         scope = scope.wire,
                         type = type.wire,
                         subject = canonSubject,
-                        predicate = c.predicate.trim(),
+                        predicate = predicate,
                         valueText = c.value.trim(),
                         displayText = display.trim(),
                         language = c.language,
@@ -612,6 +693,16 @@ class MemoryExtractionProcessor(
             }
     }
 
+    /** An active memory of this Space with the same subject, relation and value, among however many it holds. */
+    private fun findSameValue(spaceId: SpaceId, canonSubject: String, canonPredicate: String, value: String): Memory_item? {
+        val wanted = ArabicNormalizer.normalizeText(value)
+        return store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire).firstOrNull { row ->
+            PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject &&
+                PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate &&
+                ArabicNormalizer.normalizeText(row.value_text) == wanted
+        }
+    }
+
     private fun findMatchingActive(
         spaceId: SpaceId,
         targetMemoryId: String?,
@@ -624,7 +715,14 @@ class MemoryExtractionProcessor(
         // memories: a match found outside it, or a target id the model named, must never be changed from here (#94).
         val visible = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
         val newestFirst = visible.sortedByDescending { it.updated_at }
-        return targetMemoryId?.let { id -> visible.firstOrNull { it.id == id } }
+        // A memory the model names counts only for the same subject and attribute: it named the pharmacist job as the
+        // target of "Works at Vodafone" and replaced it (memory eval 47538406528).
+        return targetMemoryId?.let { id ->
+            visible.firstOrNull {
+                it.id == id && PredicateCanonicalizer.canonicalSubject(it.subject) == canonSubject &&
+                    PredicateCanonicalizer.canonicalPredicate(it.predicate) == canonPredicate
+            }
+        }
             ?: newestFirst.firstOrNull { it.subject == rawSubject && it.predicate == rawPredicate }
             ?: newestFirst.firstOrNull { it.subject == canonSubject && it.predicate == rawPredicate }
             ?: visible.firstOrNull { row ->
@@ -642,22 +740,31 @@ class MemoryExtractionProcessor(
                 cur.append(ch)
             } else if (cur.isNotEmpty()) {
                 val tok = cur.toString()
-                if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+                if (meaningful(tok)) out += tok
                 cur.clear()
             }
         }
         if (cur.isNotEmpty()) {
             val tok = cur.toString()
-            if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+            if (meaningful(tok)) out += tok
         }
         return out
     }
 
+    // A one-digit number is meaningful ("wakes up at 6"); a time unit the model adds to it ("6 AM") is not, since the
+    // user rarely says it (live memory eval 47530387823 rejected "I wake up at 6 every morning" for value "6 AM").
+    private fun meaningful(tok: String) =
+        (tok.length >= 2 || tok.all(Char::isDigit)) && tok !in STOPWORDS && tok !in TIME_UNITS
+
+    private val TIME_UNITS = setOf("am", "pm", "oclock", "صباحا", "مساء", "مساءا")
+
     companion object {
         const val MIN_QUOTE_CHARS: Int = 8
+        private val YES_VALUES = setOf("true", "yes", "y", "نعم", "ايوه", "ايوا", "اه", "صح", "اكيد")
         private val STOPWORDS = setOf(
             "the", "and", "for", "with", "that", "this", "from", "have", "has", "was", "were", "are",
-            "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use",
+            "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use", "is", "am",
+            "المستخدم",
             "في", "من", "على", "الى", "عن", "انا", "هو", "هي", "كان", "مع",
         )
     }

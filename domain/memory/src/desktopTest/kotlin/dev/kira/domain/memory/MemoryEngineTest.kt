@@ -32,6 +32,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Memory store, space isolation, transactional forget, extraction anti-invention, int8 vectors and hybrid RRF (T-R1-MEM-01..04). */
@@ -95,6 +96,93 @@ class MemoryEngineTest {
     }
 
     /** #94: extraction in an isolated Space replaced a personal fact and made the new value visible everywhere. */
+    @Test fun aOneDigitNumberGroundsAValueAndATimeUnitDoesNotHaveToBeQuoted() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val processor = MemoryExtractionProcessor(store, MemoryService(store))
+            val turns = listOf(UserTurnSample("m1", "I wake up at 6 every morning."))
+            assertNotNull(processor.verifyQuote("I wake up at 6 every morning", "6 AM", turns))
+            assertNotNull(processor.verifyQuote("I wake up at 6 every morning", "6", turns))
+            // A number the user did not say, or only inside a larger one, still grounds nothing.
+            assertNull(processor.verifyQuote("I wake up at 6 every morning", "7 AM", turns))
+            val sixteen = listOf(UserTurnSample("m2", "My son is in grade 16 of the club"))
+            assertNull(processor.verifyQuote("in grade 16 of the club", "6", sixteen))
+            assertNull(processor.verifyQuote("I wake up at 6 every morning", "AM", turns))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aSecondSiblingOrAnEmployerIsANewMemoryButACityStillConflicts() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val turns = listOf(
+                UserTurnSample("m1", "My younger sister is called Salma."),
+                UserTurnSample("m2", "My brother Khaled works as a dentist."),
+                UserTurnSample("m3", "I work as an architect."),
+                UserTurnSample("m4", "I work at Aramco."),
+                UserTurnSample("m5", "I live in Cairo."),
+                UserTurnSample("m6", "I live in Giza."),
+            )
+            fun add(predicate: String, value: String, quote: String, display: String) = processor.processCandidates(
+                spaceId, turns, listOf(ExtractionCandidate("ADD", "fact", "user", predicate, value, displayText = display, quote = quote, confidence = 0.9)),
+            )
+            add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
+            add("sibling", "Khaled, dentist", "My brother Khaled works as a dentist", "User's brother Khaled works as a dentist.")
+            add("occupation", "architect", "I work as an architect", "User works as an architect.")
+            add("occupation", "Aramco", "I work at Aramco", "Works at Aramco.")
+            add("lives in", "Cairo", "I live in Cairo", "User lives in Cairo.")
+            add("lives in", "Giza", "I live in Giza", "User lives in Giza.")
+
+            val active = service.listActive(spaceId)
+            assertEquals(setOf("Salma", "Khaled, dentist", "architect", "Aramco", "Cairo"), active.map { it.valueText }.toSet())
+            assertEquals("employer", active.single { it.valueText == "Aramco" }.predicate)
+            // A different value for a single-valued fact is still held for the user to confirm, never kept beside it.
+            val pending = service.listPendingConfirmation(spaceId)
+            assertEquals(listOf("Giza"), pending.map { it.valueText })
+            // A job "in a company" stays the occupation; where someone grew up is their origin, not where they live.
+            assertEquals("employer", PredicateCanonicalizer.refinedPredicate("occupation", "بنك مصر", "Works at بنك مصر."))
+            assertEquals("occupation", PredicateCanonicalizer.refinedPredicate("occupation", "accountant", "Works as an accountant in a company."))
+            assertEquals("employer", PredicateCanonicalizer.refinedPredicate("job", "Aramco", "يعمل في شركة أرامكو"))
+            assertEquals("origin", PredicateCanonicalizer.refinedPredicate("location", "بني سويف", "User is from بني سويف."))
+            assertEquals("origin", PredicateCanonicalizer.refinedPredicate("lives in", "بني سويف", "المستخدم متربي في بني سويف"))
+            assertEquals("lives in", PredicateCanonicalizer.refinedPredicate("lives in", "Giza", "User lives in Giza."))
+            // A yes/no value takes the fact's sentence, grounded in the quote like any value.
+            val yes = listOf(UserTurnSample("y1", "I am vegetarian."), UserTurnSample("y2", "أنا بشجع الإسماعيلي."))
+            val diet = processor.processCandidates(spaceId, yes, listOf(
+                ExtractionCandidate("ADD", "fact", "Dietary Preference", "is vegetarian", "true", displayText = "User is vegetarian.", quote = "I am vegetarian.", confidence = 0.9),
+                ExtractionCandidate("ADD", "preference", "فريق كرة القدم المفضل", "شجع", "نعم", displayText = "المستخدم يشجع الإسماعيلي.", quote = "أنا بشجع الإسماعيلي.", confidence = 0.9),
+                // A sentence the quote does not ground is still rejected.
+                ExtractionCandidate("ADD", "fact", "user", "owns", "yes", displayText = "User owns a sailing boat.", quote = "I am vegetarian.", confidence = 0.9),
+            ))
+            assertEquals(2, diet.filterIsInstance<ExtractionOutcome.Applied>().size)
+            assertEquals("unverified_quote", diet.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            // A job filed under "works as" that names a workplace is the employer, and the model's target of the job it
+            // would replace is not honoured across attributes.
+            val job = turns.first { it.messageId == "m3" }
+            val architect = service.listActive(spaceId).single { it.valueText == "architect" }
+            processor.processCandidates(spaceId, listOf(job, UserTurnSample("m7", "I work at Vodafone.")), listOf(
+                ExtractionCandidate("SUPERSEDE", "fact", "user", "works as", "Vodafone", displayText = "Works at Vodafone.", quote = "I work at Vodafone", confidence = 0.95, targetMemoryId = architect.id),
+            ))
+            assertEquals(MemoryStatus.ACTIVE.wire, store.memories.get(architect.id)!!.status)
+            assertTrue(service.listActive(spaceId).any { it.valueText == "Vodafone" && it.predicate == "employer" })
+            // The same sibling stated again confirms the memory instead of adding a copy.
+            add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
+            assertEquals(1, service.listActive(spaceId).count { it.valueText == "Salma" })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun extractionInAnIsolatedSpaceNeverChangesAPersonalMemory() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-extract").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

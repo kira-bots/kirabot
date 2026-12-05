@@ -264,6 +264,10 @@ class KiraAppController(
     internal val memoryExtractionOutcomes: String?
         get() = memoryExtraction?.lastOutcomes
 
+    /** The last extraction window's rejected candidates as reason, quote and value, for the memory eval. */
+    internal val memoryExtractionRejections: List<String>
+        get() = memoryExtraction?.lastRejected.orEmpty().map { "${it.reason}: quote \"${it.candidate.quote}\", value \"${it.candidate.value}\"" }
+
     /**
      * Opens the encrypted store via [StoreSession], wires [KiraRuntime], and starts observing store commits.
      * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later

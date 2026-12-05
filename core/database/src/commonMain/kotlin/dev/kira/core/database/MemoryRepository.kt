@@ -333,7 +333,10 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             if (terms.isEmpty()) return emptyList()
             // FTS keeps whole words with no stemming, so a longer term also matches its longer forms ("diet" finds
             // "dietary"); the live bench missed an active diet memory without this.
-            terms.joinToString(" OR ") { if (it.length >= MIN_PREFIX_TERM_LENGTH) "\"$it\"*" else "\"$it\"" }
+            // A consonant skeleton matches only itself: as a prefix, "مع" would reach every skeleton that starts with it.
+            terms.joinToString(" OR ") {
+                if (it.length >= MIN_PREFIX_TERM_LENGTH && !MultilingualTerms.isSkeleton(it)) "\"$it\"*" else "\"$it\""
+            }
         } else {
             val tokens = SearchService.tokens(query)
             if (tokens.isEmpty()) return emptyList()

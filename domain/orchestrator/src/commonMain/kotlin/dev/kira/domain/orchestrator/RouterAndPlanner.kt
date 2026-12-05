@@ -256,6 +256,13 @@ object DeterministicRouter {
         "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
 
+    /** Whether [rawMessage] is a question: a question mark, or a question word at its start (as [route] reads it). */
+    fun isQuestion(rawMessage: String): Boolean {
+        val trimmed = rawMessage.trim()
+        val norm = ArabicNormalizer.normalizeText(trimmed)
+        return '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+    }
+
     fun route(
         rawMessage: String,
         knownEntities: Set<String> = emptySet(),
@@ -450,10 +457,36 @@ class ContextPlanner(
     private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
     /** Identical planner calls sent at once; the first valid plan wins. Null: [hedgeFor] the planner's model. */
     private val hedge: Int? = null,
-) {
+) : dev.kira.domain.conversations.MemoryQueryRewriter {
     init {
         require(hedge == null || hedge >= 1) { "hedge must be at least 1" }
     }
+
+    /**
+     * Hard cases only (Arabic memory option 2): the conversation engine asks this when a turn needs memory and its
+     * first search found none. One call on the planner's route and model turns the question into keyword queries in
+     * English and Modern Standard Arabic, the languages memories are indexed in. It sees only the user's text, never a
+     * memory, gets no tools, and is not subject to T1's 600 ms budget or slow-route pause: the engine bounds it.
+     */
+    override suspend fun rewrite(chatId: ChatId, userText: String): List<String> {
+        val fastRoute = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return emptyList()
+        val port = (dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return emptyList()
+        val resolved = plannerRoute(fastRoute)
+        val req = buildRequest(
+            route = resolved.route,
+            account = resolved.account,
+            userMessage = userText,
+            capabilitiesReasoning = resolved.capabilities.reasoning,
+            systemPrompt = REWRITE_SYSTEM_PROMPT,
+            responseSchema = ResponseSchema(name = "memory_queries", schema = REWRITE_SCHEMA, strict = true),
+        )
+        val attempt = attempt(port, req, resolved, chatId, REWRITE_PURPOSE)
+        if (attempt.failure != null || attempt.text.isBlank()) return emptyList()
+        return runCatching { json.decodeFromString<RewrittenQueries>(attempt.text.trim()).queries }.getOrDefault(emptyList())
+    }
+
+    @kotlinx.serialization.Serializable
+    private class RewrittenQueries(val queries: List<String> = emptyList())
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -552,7 +585,7 @@ class ContextPlanner(
         // caller's dispatcher in its own job, so the turn waits only up to the budget; a call still running then is
         // cancelled, finishes unwinding, and records its usage without holding the turn.
         val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())
-        val calls = List(hedge ?: hedgeFor(modelId)) { scope.async { attempt(port, req, resolved, chatId) } }
+        val calls = List(hedge ?: hedgeFor(modelId)) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE) } }
         val outcome = try {
             withTimeoutOrNull(budgetMillis) {
                 val pending = calls.toMutableList()
@@ -612,7 +645,7 @@ class ContextPlanner(
             if (failure != null || text.isBlank()) null else runCatching { json.decodeFromString<RetrievalPlan>(text.trim()) }.getOrNull()
     }
 
-    private suspend fun attempt(port: InferencePort, req: InferenceRequest, route: ResolvedRoute, chatId: ChatId): Attempt {
+    private suspend fun attempt(port: InferencePort, req: InferenceRequest, route: ResolvedRoute, chatId: ChatId, purpose: String): Attempt {
         val out = StringBuilder()
         var failure: String? = null
         var stopReason: StopReason? = null
@@ -629,7 +662,7 @@ class ContextPlanner(
             }
         } finally {
             // A cancelled call was still sent; without a usage event the ledger marks it estimated.
-            withContext(NonCancellable) { usageSink?.record(BackgroundCall(PLANNER_PURPOSE, route, usage, chatId = chatId)) }
+            withContext(NonCancellable) { usageSink?.record(BackgroundCall(purpose, route, usage, chatId = chatId)) }
         }
         return Attempt(out.toString(), failure, stopReason)
     }
@@ -649,6 +682,9 @@ class ContextPlanner(
 
     companion object {
         const val PLANNER_PURPOSE: String = "context_planner"
+
+        /** Usage-ledger purpose of the hard-case memory query rewrite ([rewrite]). */
+        const val REWRITE_PURPOSE: String = "memory_query_rewrite"
 
         /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
         const val DEFAULT_BUDGET_MILLIS: Long = 600
@@ -718,6 +754,8 @@ class ContextPlanner(
             account: dev.kira.domain.providers.ProviderAccount,
             userMessage: String,
             capabilitiesReasoning: Boolean = false,
+            systemPrompt: String = PLANNER_SYSTEM_PROMPT,
+            responseSchema: ResponseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
         ): InferenceRequest {
             val isReasoning = capabilitiesReasoning || isReasoningModelId(route.modelId)
             val plannerOptions = if (isReasoning && account.dialect == Dialect.GEMINI) {
@@ -735,12 +773,12 @@ class ContextPlanner(
             return InferenceRequest(
                 route = route,
                 account = account,
-                systemPrompt = PLANNER_SYSTEM_PROMPT,
+                systemPrompt = systemPrompt,
                 messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userMessage)))),
                 tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
                 maxOutputTokens = if (isReasoning) REASONING_PLANNER_MAX_TOKENS else STANDARD_PLANNER_MAX_TOKENS,
                 temperature = if (isReasoning) null else 0.0,
-                responseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
+                responseSchema = responseSchema,
                 options = plannerOptions,
             )
         }
@@ -777,6 +815,30 @@ class ContextPlanner(
         // Tool-handled requests (routing-dev2): reminders, notes, lists, chat history, dates and arithmetic need no memory.
         // The calendar is not on that list: a recurring meeting the user told Kira about is a stored fact the calendar
         // tool cannot answer (memory eval 46882394250, "متى اجتماع فريقي؟").
+        /**
+         * The hard-case rewrite: no example from any evaluation set. Memories are indexed in English and Modern
+         * Standard Arabic with light stems, so the queries name the fact in both, in plain everyday words.
+         */
+        internal const val REWRITE_SYSTEM_PROMPT =
+            "The user asked a personal assistant about something they told it before, in any language or dialect, " +
+                "Arabic dialects and Franco-Arabic (Arabic in Latin letters and digits) included. A search of their saved " +
+                "facts with their own words found nothing. Write 3 to 6 short keyword queries (1 to 4 words each) that name " +
+                "the fact being asked about: who or what it is about and the attribute, e.g. \"wedding venue\", \"favourite " +
+                "museum\", \"مكان حفل الزفاف\". Give half in English and half in Modern Standard Arabic. No question words, no " +
+                "answers, no guesses. Return JSON matching the schema only."
+
+        val REWRITE_SCHEMA = buildJsonObject {
+            put("type", "object")
+            put("additionalProperties", false)
+            put(
+                "properties",
+                buildJsonObject {
+                    put("queries", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
+                },
+            )
+            put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("queries")) })
+        }
+
         internal const val PLANNER_SYSTEM_PROMPT =
             "You plan context for a personal assistant. Set retrieveMemory to true when a good answer depends on " +
                 "something personal about the user: their preferences, diet, health, family, friends, pets, home, " +

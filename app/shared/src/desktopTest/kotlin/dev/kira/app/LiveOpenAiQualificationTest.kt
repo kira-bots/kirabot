@@ -215,7 +215,7 @@ class LiveOpenAiQualificationTest {
                     } != null
                 }
 
-                class Turn(val text: String, val firstTextMs: Long?, val totalMs: Long, val billed: Set<String>, val tools: List<String>, val issue: ChatIssue?, val state: String?, val toolStatus: String)
+                class Turn(val text: String, val firstTextMs: Long?, val totalMs: Long, val billed: Set<String>, val tools: List<String>, val issue: ChatIssue?, val state: String?, val toolStatus: String, val toolArgs: String = "")
 
                 /**
                  * Sends [text] in the open chat; times the first visible reply text and the whole turn. The reply is the
@@ -242,7 +242,9 @@ class LiveOpenAiQualificationTest {
                     val billed = rt.store.usage.listSince(since).filter { it.chat_id == cid }.map { it.model_id }.toSet()
                     val calls = cid?.let { id -> rt.store.runs.forChat(id).filter { it.created_at >= since }.flatMap { rt.store.runs.toolCalls(it.id) } }.orEmpty()
                     return Turn(reply?.text.orEmpty(), first, total, billed, calls.map { it.tool }, chat.issue, reply?.stateLabel,
-                        calls.joinToString { "${it.tool}:${it.status}${if (it.tainted != 0L) "/tainted" else ""}" })
+                        calls.joinToString { "${it.tool}:${it.status}${if (it.tainted != 0L) "/tainted" else ""}" },
+                        // The model's own arguments (synthetic prompts only), to tell a model choice from an app fault.
+                        calls.joinToString(" | ") { "${it.tool} ${it.args_json.take(160)}" })
                 }
 
                 // 1. Model matrix: each OpenAI model the key lists, chosen in the picker, answers, calls a tool and
@@ -360,7 +362,7 @@ class LiveOpenAiQualificationTest {
                     val r = turn("Use your tools: compute 1234 * 5678 with the calculator, find which weekday 2026-03-15 is with the date tool, then create a note titled 'Qual check' whose body contains both answers. Tell me when done.", timeoutMs = 200_000)
                     val note = rt.store.notes.listNotes(space).firstOrNull { it.title.contains("Qual check", ignoreCase = true) }
                     check("Tools", "three tools in one turn", "calculator" in r.tools && "datetime" in r.tools && r.tools.any { it.startsWith("note_") }, "tools ${r.tools}")
-                    check("Tools", "the note holds both results", note != null && "7006652" in note.body.replace(",", "") && "sunday" in note.body.lowercase(), "note ${note?.title}: \"${note?.body?.take(80)}\"")
+                    check("Tools", "the note holds both results", note != null && "7006652" in note.body.replace(",", "") && "sunday" in note.body.lowercase(), "note ${note?.title}: \"${note?.body?.take(80)}\"; calls ${r.toolArgs}")
                     val remind = turn("Remind me tomorrow at 9am to call the bank.")
                     val reminders = rt.store.notifications.listReminders(space)
                     check("Tools", "a reminder asked for in chat is stored and scheduled", "reminder_create" in remind.tools && reminders.any { "bank" in it.title.lowercase() && it.due_at > System.currentTimeMillis() },

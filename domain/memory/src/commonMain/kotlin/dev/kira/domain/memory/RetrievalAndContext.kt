@@ -163,7 +163,12 @@ object ContextAssembler {
             "When referring to a remembered user fact, cite its memory ID in brackets like [m:<id>]. " +
             "Never invent memories you do not have: a fact about the user or the people in their life may come only " +
             "from the User Profile, the Retrieved Memories or this conversation. If it is in none of them, say you do " +
-            "not have it saved and offer to remember it; never guess it or present a guess as something you remember."
+            "not have it saved and offer to remember it; never guess it or present a guess as something you remember. " +
+            // Live OpenAI qualification 47529920884: calculator, datetime and note_create in one step, so the note got
+            // a guessed product (700665 for 7006652) before the calculator answered.
+            "When a tool needs another tool's result (a computed value or a date to save in a note, list or reminder), " +
+            "call the first tool, wait for its result, and only then call the next; never write a value you have not " +
+            "received."
 
     fun assemble(
         spaceInstructions: String?,

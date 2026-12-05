@@ -52,7 +52,7 @@ env:
   LAYOUT_LOCALE: ${{ inputs.layout_locale || 'off' }}
   LAYOUT_DEVICE: ${{ inputs.layout_device || 'compact' }}
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # ui-test-actions v4.5.6
+  UI_HARNESS_REF: 5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # ui-test-actions v4.5.7
 
 jobs:
   android:
@@ -211,7 +211,7 @@ jobs:
             testing/ci/ui-session.sh observe testing/ui-workflows/android/audit-00-a-first-launch.yaml testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/navigation-repeat.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
           fi
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
         with:
           target: android
           device: emulator-5554
@@ -426,7 +426,7 @@ jobs:
             testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/navigation-repeat.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml testing/ui-workflows/ios/adaptive.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
           fi
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
         with:
           target: ios
           device: ${{ env.UI_DEVICE }}
@@ -623,7 +623,7 @@ jobs:
           for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@218dfdb2aab8e3e3c45cfdc3766c9b761c1448f2 # v4.5.6
+        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
         env:
           # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
           UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}

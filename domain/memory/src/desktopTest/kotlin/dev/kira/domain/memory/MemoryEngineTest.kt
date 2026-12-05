@@ -116,6 +116,47 @@ class MemoryEngineTest {
         }
     }
 
+    @Test fun aSecondSiblingOrAnEmployerIsANewMemoryButACityStillConflicts() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val turns = listOf(
+                UserTurnSample("m1", "My younger sister is called Salma."),
+                UserTurnSample("m2", "My brother Khaled works as a dentist."),
+                UserTurnSample("m3", "I work as an architect."),
+                UserTurnSample("m4", "I work at Aramco."),
+                UserTurnSample("m5", "I live in Cairo."),
+                UserTurnSample("m6", "I live in Giza."),
+            )
+            fun add(predicate: String, value: String, quote: String, display: String) = processor.processCandidates(
+                spaceId, turns, listOf(ExtractionCandidate("ADD", "fact", "user", predicate, value, displayText = display, quote = quote, confidence = 0.9)),
+            )
+            add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
+            add("sibling", "Khaled, dentist", "My brother Khaled works as a dentist", "User's brother Khaled works as a dentist.")
+            add("occupation", "architect", "I work as an architect", "User works as an architect.")
+            add("occupation", "Aramco", "I work at Aramco", "Works at Aramco.")
+            add("lives in", "Cairo", "I live in Cairo", "User lives in Cairo.")
+            add("lives in", "Giza", "I live in Giza", "User lives in Giza.")
+
+            val active = service.listActive(spaceId)
+            assertEquals(setOf("Salma", "Khaled, dentist", "architect", "Aramco", "Cairo"), active.map { it.valueText }.toSet())
+            assertEquals("employer", active.single { it.valueText == "Aramco" }.predicate)
+            // A different value for a single-valued fact is still held for the user to confirm, never kept beside it.
+            val pending = service.listPendingConfirmation(spaceId)
+            assertEquals(listOf("Giza"), pending.map { it.valueText })
+            // The same sibling stated again confirms the memory instead of adding a copy.
+            add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
+            assertEquals(1, service.listActive(spaceId).count { it.valueText == "Salma" })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun extractionInAnIsolatedSpaceNeverChangesAPersonalMemory() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-extract").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

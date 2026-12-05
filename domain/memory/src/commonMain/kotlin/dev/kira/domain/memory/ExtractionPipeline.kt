@@ -265,6 +265,42 @@ object PredicateCanonicalizer {
         return if (norm in USER_ALIASES) "user" else norm.ifEmpty { "user" }
     }
 
+    /** Words of a relation that can hold many people at once, and words that only decorate it. */
+    private val RELATIONS = setOf(
+        "sibling", "siblings", "brother", "brothers", "sister", "sisters", "child", "children", "kid", "kids", "son", "sons",
+        "daughter", "daughters", "friend", "friends", "cousin", "cousins", "uncle", "aunt", "relative", "relatives", "pet", "pets",
+        "اخ", "اخي", "اخت", "اختي", "اخوات", "اخواتي", "اخوه", "اخوتي", "ابن", "ابني", "بنت", "بنتي", "ابناء", "اولاد", "اولادي",
+        "صديق", "صديقي", "صديقه", "اصدقاء", "اصحاب", "قريب", "اقارب",
+    )
+    private val RELATION_FILLER = setOf(
+        "has", "have", "is", "are", "named", "name", "names", "younger", "older", "elder", "little", "big", "eldest", "youngest",
+        "my", "the", "of", "user", "users", "a", "an", "لدي", "عندي", "اسم", "الاكبر", "الاصغر", "الكبير", "الصغير",
+    )
+
+    /** A predicate that names only such a relation ("sibling", "younger sister", "has children"). */
+    fun isMultiValued(canonPredicate: String): Boolean {
+        val words = ArabicNormalizer.normalizeText(canonPredicate).lowercase().split(Regex("""[\s_'’]+""")).filter { it.isNotBlank() }
+        val kept = words.filter { it !in RELATION_FILLER && it != "s" }
+        return kept.isNotEmpty() && kept.all { it in RELATIONS }
+    }
+
+    private val EMPLOYER_CUE = Regex(
+        """\b(works? at|working at|employed (at|by)|employer|company)\b|شركه|شركة|بنك|يعمل في|اعمل في|أعمل في|بشتغل في|شغال في|شغالة في""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Where someone works is not what they do: the model filed "Works at Aramco" under "occupation" and it was held as a
+     * conflict with "works as an architect" (memory eval 47532482842). An occupation predicate whose value or sentence
+     * names a workplace becomes "employer".
+     */
+    fun refinedPredicate(raw: String, value: String, displayText: String?): String =
+        if (canonicalPredicate(raw) == "occupation" && (EMPLOYER_CUE.containsMatchIn(value) || EMPLOYER_CUE.containsMatchIn(displayText.orEmpty()))) {
+            "employer"
+        } else {
+            raw
+        }
+
     fun canonicalPredicate(raw: String): String {
         val norm = ArabicNormalizer.normalizeText(raw).trim().replace('_', ' ').replace(Regex("""\s+"""), " ")
         return PREDICATE_GROUPS[norm] ?: norm
@@ -449,10 +485,19 @@ class MemoryExtractionProcessor(
             val needsConfirmation = sensitivity == MemorySensitivity.SENSITIVE || policy.askBeforeSavingAnything ||
                 op == ExtractionOp.ASK || uncertain
             val canonSubject = PredicateCanonicalizer.canonicalSubject(c.subject)
-            val canonPred = PredicateCanonicalizer.canonicalPredicate(c.predicate)
+            val predicate = PredicateCanonicalizer.refinedPredicate(c.predicate.trim(), c.value, c.displayText)
+            val canonPred = PredicateCanonicalizer.canonicalPredicate(predicate)
             val display = c.displayText?.takeIf { it.isNotBlank() } ?: "${c.subject} ${c.predicate}: ${c.value}"
 
-            val existing = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), c.predicate.trim(), canonSubject, canonPred)
+            val matching = findMatchingActive(spaceId, c.targetMemoryId, c.subject.trim(), predicate, canonSubject, canonPred)
+            // Someone has many siblings, children or friends: a second one is another memory, not a change to the first
+            // (memory eval 47532482842 held "my brother Khaled is a dentist" against "my younger sister is Salma"). Only
+            // the same value, or an explicit SUPERSEDE of a named memory, touches an existing one.
+            val existing = if (PredicateCanonicalizer.isMultiValued(canonPred) && !(op == ExtractionOp.SUPERSEDE && c.targetMemoryId != null)) {
+                matching?.takeIf { ArabicNormalizer.normalizeText(it.value_text) == ArabicNormalizer.normalizeText(c.value) }
+            } else {
+                matching
+            }
 
             // The model's own memory_save copy of the statement may already be waiting (live Android run 46803336826:
             // "allergic to penicillin" waited once from the tool; extraction would have queued it a second time).
@@ -469,7 +514,7 @@ class MemoryExtractionProcessor(
                         scope = scope.wire,
                         type = type.wire,
                         subject = canonSubject,
-                        predicate = c.predicate.trim(),
+                        predicate = predicate,
                         valueText = c.value.trim(),
                         displayText = display.trim(),
                         language = c.language,
@@ -551,7 +596,7 @@ class MemoryExtractionProcessor(
                         scope = scope.wire,
                         type = type.wire,
                         subject = canonSubject,
-                        predicate = c.predicate.trim(),
+                        predicate = predicate,
                         valueText = c.value.trim(),
                         displayText = display.trim(),
                         language = c.language,

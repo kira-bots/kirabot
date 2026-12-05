@@ -586,6 +586,44 @@
       }
     },
     {
+      "summary": "Send Kira to the background and verify the visible Chats screen has left the accessibility tree.",
+      "action": {
+        "command": "app.background",
+        "params": {
+          "id": "dev.kira.app.uitest"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Bring Kira back to the foreground and verify it resumes the Chats screen.",
+      "action": {
+        "command": "app.foreground",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true,
+          "timeout_ms": 20000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "The same conversation is still open after both round trips. The original conversation shows its seeded message.",
       "before": {
         "element": {

@@ -331,15 +331,9 @@
       "before": {
         "element": {
           "selector": {
-            "role": "text",
-            "text": "أنت",
-            "visible": true,
-            "within": {
-              "role": "button",
-              "has_child": {
-                "text_contains": "لخّص"
-              }
-            }
+            "role": "view",
+            "label": "ملاحظات اجتماع التصميم · لخّص أهم ملاحظات مراجعة واجهة المستخدم. · أنت",
+            "visible": true
           },
           "state": "present"
         },

@@ -184,6 +184,29 @@
       }
     },
     {
+      "summary": "Let the Chat options sheet finish entering before sampling its position.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {"wait_stable_ms": 500, "timeout_ms": 5000, "threshold": 1}
+      },
+      "expect": {
+        "element": {"selector": {"label": "Copy as JSON", "visible": true}, "state": "present"},
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Sample the open sheet with its export button visible.",
+      "action": {"command": "visual.sample", "params": {}},
+      "save_as": "openChatOptions"
+    },
+    {
+      "summary": "Require a stable sheet for half a second before the export tap.",
+      "action": {
+        "command": "visual.wait",
+        "params": {"baseline": "openChatOptions", "condition": "stable", "threshold": 1, "timeout_ms": 5000}
+      }
+    },
+    {
       "summary": "Copy the chat as JSON.",
       "action": {
         "selector": {

@@ -1,0 +1,15 @@
+<resources>
+    <string name="thread_state_idle">خامل</string>
+    <string name="thread_state_preparing">قيد التحضير</string>
+    <string name="thread_state_queued">في قائمة الانتظار</string>
+    <string name="thread_state_starting">جارٍ البدء</string>
+    <string name="thread_state_running">قيد التنفيذ</string>
+    <string name="thread_state_waiting">في انتظار المتابعة</string>
+    <string name="thread_state_completed">مكتمل</string>
+    <string name="thread_state_interrupted">متوقف</string>
+    <string name="thread_state_failed">فشل</string>
+    <string name="thread_state_cancelled">ملغى</string>
+    <string name="thread_state_rolled_back">تم التراجع</string>
+    <string name="thread_state_unknown">حالة غير معروفة</string>
+    <string name="thread_state_unknown_with_token">حالة غير معروفة (%1$s)</string>
+</resources>

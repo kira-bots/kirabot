@@ -494,7 +494,7 @@ class MemoryExtractionProcessor(
             // (memory eval 47532482842 held "my brother Khaled is a dentist" against "my younger sister is Salma"). Only
             // the same value, or an explicit SUPERSEDE of a named memory, touches an existing one.
             val existing = if (PredicateCanonicalizer.isMultiValued(canonPred) && !(op == ExtractionOp.SUPERSEDE && c.targetMemoryId != null)) {
-                matching?.takeIf { ArabicNormalizer.normalizeText(it.value_text) == ArabicNormalizer.normalizeText(c.value) }
+                findSameValue(spaceId, canonSubject, canonPred, c.value)
             } else {
                 matching
             }
@@ -657,6 +657,16 @@ class MemoryExtractionProcessor(
                         (comparableValue.isNotEmpty() && subjectOf(row.subject) == subject && comparableMemoryText(row.value_text) == comparableValue)
                     )
             }
+    }
+
+    /** An active memory of this Space with the same subject, relation and value, among however many it holds. */
+    private fun findSameValue(spaceId: SpaceId, canonSubject: String, canonPredicate: String, value: String): Memory_item? {
+        val wanted = ArabicNormalizer.normalizeText(value)
+        return store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire).firstOrNull { row ->
+            PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject &&
+                PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate &&
+                ArabicNormalizer.normalizeText(row.value_text) == wanted
+        }
     }
 
     private fun findMatchingActive(

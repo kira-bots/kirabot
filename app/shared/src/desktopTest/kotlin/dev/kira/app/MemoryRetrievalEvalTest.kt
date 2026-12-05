@@ -160,8 +160,20 @@ class MemoryRetrievalEvalTest {
                                 rt.store.memories.listVisible(space, true, status.wire)
                                     .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }
                                     .map { m ->
-                                        val why = rt.store.memories.history(m.id).firstOrNull()?.reason ?: "-"
-                                        "${status.wire} (${m.origin}, reason $why, confidence ${m.confidence}): ${m.display_text.take(60)}"
+                                        val first = rt.store.memories.history(m.id).firstOrNull()
+                                        val why = first?.reason ?: "-"
+                                        // Which memory it was held against or replaced by, with both keys, so a false
+                                        // conflict shows which subject and predicate matched.
+                                        fun keyOf(id: String?) = id?.let { rt.store.memories.get(it) }
+                                            ?.let { o -> " [${o.subject} | ${o.predicate}: ${o.display_text.take(40)}]" } ?: ""
+                                        val replaces = first?.after_json?.let { Regex("\"replaces\":\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+                                        val other = when {
+                                            replaces != null -> " vs" + keyOf(replaces)
+                                            m.superseded_by != null -> " by" + keyOf(m.superseded_by)
+                                            else -> ""
+                                        }
+                                        "${status.wire} (${m.origin}, reason $why, confidence ${m.confidence}) " +
+                                            "[${m.subject} | ${m.predicate}]$other: ${m.display_text.take(60)}"
                                     }
                             }
                             unstored += "${f.id} \"${f.turn}\" [extraction: ${outcomeByFact[f.id] ?: "-"}] → " + fromTurn.ifEmpty { listOf("no memory from this turn") }.joinToString("; ")

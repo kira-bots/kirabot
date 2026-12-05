@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.theme.KiraTheme
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -87,6 +89,19 @@ class ComponentGalleryTest {
         onNodeWithTag("gallery.progress.toggle").performClick()
         onNodeWithTag("gallery.progress.indicator").assertDoesNotExist()
         onNodeWithTag("gallery.progress.state").assertTextEquals("Progress: hidden")
+    }
+
+    @Test fun scrollingInRtlKeepsTheViewportBelowBothPinnedLabels() = runComposeUiTest {
+        setContent { KiraTheme(dark = true) { ComponentGallery(onClose = {}) } }
+        onNodeWithTag("gallery.rtl").performClick()
+        val viewport = onNodeWithTag("gallery.root")
+        val bounds = viewport.getUnclippedBoundsInRoot()
+        onNodeWithTag("gallery.timepicker.state").performScrollTo().assertIsDisplayed()
+        assertEquals(bounds, viewport.getUnclippedBoundsInRoot())
+        for ((tag, text) in listOf("layout" to "Layout: rtl", "theme" to "Theme: dark")) {
+            val status = onNodeWithTag("gallery.$tag.state").assertIsDisplayed().assertTextEquals(text)
+            assertTrue(status.getBoundsInRoot().bottom <= bounds.top)
+        }
     }
 
     @Test fun dialogConfirmsAndDismisses() = runComposeUiTest {

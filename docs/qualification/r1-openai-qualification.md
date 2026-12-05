@@ -119,6 +119,7 @@ Routing, T1 planner and memory retrieval evaluations ran against live models wit
 | `final2` | evidence, run once | before skeleton matching (PR #184 at `ec9f4056`) | [47541170747](https://github.com/kira-bots/kirabot/actions/runs/47541170747) | 81.3% (76.5–85.3%) | 75.6% | 23.3% | 66.7% |
 | `final3` | evidence, run once | PR #184 at `2dd38bc4` | [47551587905](https://github.com/kira-bots/kirabot/actions/runs/47551587905) | **75.3% (70.2–79.9%)** | 80.0% | 81.7% | 71.7% |
 | `final3` | baseline comparison | `main` | [47552964543](https://github.com/kira-bots/kirabot/actions/runs/47552964543) | 69.0% | 70.4% | 35.0% | 43.3% |
+| **`final4`** | **evidence, run once** | **`main` after #184** | [47559728002](https://github.com/kira-bots/kirabot/actions/runs/47559728002) | **81.3% (76.5–85.3%)** | 81.7% | 68.3% | 63.3% |
 
 - **Better than `main`, still short of the target.** On the unseen `final3` questions, #184's changes beat `main`: consonant-skeleton matching and the one-shot rewrite for questions that found nothing. Neither reaches 0.85.
 - **The tuning sets overstated the gain.** The same code scored 87.7% Arabic on `final2` once that set was being used for tuning (run 47550334399).
@@ -126,7 +127,7 @@ Routing, T1 planner and memory retrieval evaluations ran against live models wit
 - **Two weak spots:**
   - questions memory was never searched for: 38 of 480, and 36 on `main`;
   - Arabic questions about facts stated in English: 58%.
-- **Follow-up fix, not proven on unseen questions.** On the tuning sets, every question that never searched memory had a planner that timed out or was paused. #184 now searches those questions with their own words. Measuring that on unseen questions needs a new held-out set, because `final3` is spent.
+- **Fallback search, measured on `final4`.** On the tuning sets, every question that never searched memory had a planner that timed out or was paused. #184 now searches those questions with their own words. On the fresh `final4` set, run once on `main` after the merge, only 2 of 480 questions searched no memory, and Arabic recall@5 is 81.3%. That is still under 0.85; the weakest variants are Maghrebi (63.3%) and Franco-Arabic (68.3%).
 
 ## 5. What this does not show
 

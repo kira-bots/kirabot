@@ -87,6 +87,9 @@ class MemoryRetrievalEvalTest {
         val notes = mutableListOf<String>()
         val product = mutableListOf<ProductScored>()
         val unstored = mutableListOf<String>()
+        // The search terms the extractor saved with each fact's memory, shown for missed facts: a dialect word the
+        // question used and no term covers is a save-time gap, not a ranking one.
+        val termsByFact = mutableMapOf<String, List<String>>()
         var spentMicros = 0L
 
         runBlocking {
@@ -155,6 +158,9 @@ class MemoryRetrievalEvalTest {
                     // Why a fact has no active memory: a memory from its turn that waits for confirmation (sensitive or
                     // hedged, by design) or was replaced by a later fact, or no memory from that turn at all.
                     if (live) {
+                        for (f in facts) {
+                            termsByFact[f.id] = activeByFact[f.id].orEmpty().flatMap { rt.store.memories.searchTerms(it) }.distinct()
+                        }
                         for (f in facts.filter { activeByFact[it.id].isNullOrEmpty() }) {
                             val space = spaceId(f.space).value
                             val fromTurn = listOf(MemoryStatus.PENDING_CONFIRMATION, MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED).flatMap { status ->
@@ -351,6 +357,12 @@ class MemoryRetrievalEvalTest {
             append("\n<details><summary>Every miss</summary>\n\n")
             misses.forEach { append("- ${it.q.id} \"${it.q.query}\": rank ${it.rank ?: "-"}, top: ${it.top.ifEmpty { "none" }}\n") }
             append("\n</details>\n")
+            val missedFacts = misses.filter { it.stored }.map { q -> facts.first { it.space == q.q.space && it.concept == q.q.concept }.id }.distinct()
+            if (live && missedFacts.isNotEmpty()) {
+                append("\n<details><summary>Saved search terms of stored facts with a miss (${missedFacts.size})</summary>\n\n")
+                missedFacts.forEach { id -> append("- $id: ${termsByFact[id].orEmpty().joinToString(" · ").ifEmpty { "(none)" }}\n") }
+                append("\n</details>\n")
+            }
             if (controlHits.isNotEmpty()) append("\n<details><summary>Controls that retrieved</summary>\n\n${controlHits.joinToString("\n") { "- $it" }}\n\n</details>\n")
             if (unstored.isNotEmpty()) append("\n<details><summary>Facts with no active memory (${unstored.size})</summary>\n\n${unstored.joinToString("\n") { "- $it" }}\n\n</details>\n")
             if (notes.isNotEmpty()) append("\nNotes: ${notes.joinToString("; ")}\n")

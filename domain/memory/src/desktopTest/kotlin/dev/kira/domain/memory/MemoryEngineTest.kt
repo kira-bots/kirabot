@@ -502,6 +502,34 @@ class MemoryEngineTest {
         }
     }
 
+    @Test fun searchTermsWrittenPerVarietyOrAsOneListAreBothIndexed() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-terms-test").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            fun withTerms(value: String, quote: String, terms: String) = candidate(value, quote).dropLast(1) + ""","searchTerms":$terms}"""
+            // The schema's shape: one list per variety. The Maghrebi list must reach the index like any other.
+            val perVariety = withTerms(
+                "hiking", "I really love hiking on weekends",
+                """{"en":["hiking","trail"],"msa":["المشي"],"egyptian":["أتمشى"],"gulf":["البر"],"levantine":["هايكنغ"],"maghrebi":["نتسارى","التسارية"],"franco":["atmasha"]}""",
+            )
+            // A provider that ignores the schema and writes a flat list.
+            val flat = withTerms("jazz", "jazz is my favourite music", """["jazz","جاز"," ","jazz"]""")
+            val port = ScriptedExtractor(ArrayDeque(listOf("""{"candidates":[$perVariety,$flat]}""" to StopReason.END_TURN)))
+            val turns = listOf(UserTurnSample("m1", "I really love hiking on weekends, and jazz is my favourite music."))
+            assertIs<Outcome.Success<List<ExtractionOutcome>>>(
+                AutomaticMemoryExtractor(port, MemoryExtractionProcessor(store, service), service).extractAfterTurn(spaceId, fastRoute, turns),
+            )
+            val terms = service.listActive(spaceId).associate { it.valueText to store.memories.searchTerms(it.id).toSet() }
+            assertTrue(setOf("نتسارى", "التسارية", "atmasha", "هايكنغ", "trail").all { it in terms.getValue("hiking") }, "hiking terms: ${terms["hiking"]}")
+            assertTrue(setOf("jazz", "جاز").all { it in terms.getValue("jazz") }, "jazz terms: ${terms["jazz"]}")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun theExtractionSchemaIsSentStrict() {
         // A schema OpenAI's strict mode rejects goes out non-strict, and the model may then omit required fields.
         assertTrue(StrictJsonSchema.accepts(AutomaticMemoryExtractor.EXTRACTION_SCHEMA))

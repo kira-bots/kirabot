@@ -511,7 +511,7 @@
       }
     },
     {
-      "summary": "Let the sheet finish shrinking after the delete, so the Archive button has stopped moving.",
+      "summary": "Wait for the sheet to settle after deleting the final trashed chat.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -521,11 +521,28 @@
       }
     },
     {
-      "summary": "Archive the open chat; the sheet closes.",
+      "summary": "Activate Archive through its accessibility action in the resized sheet.",
+      "before": {
+        "element": {
+          "selector": {
+            "text": "Organize evidence",
+            "within": {
+              "resource_id": "chat.actions.sheet"
+            }
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      },
       "action": {
-        "selector": {
-          "resource_id": "chat.actions.archive",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "resource_id": "chat.actions.archive",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -540,6 +557,17 @@
     },
     {
       "summary": "Open the chat options again.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
       "action": {
         "selector": {
           "resource_id": "chat.actions",
@@ -588,6 +616,15 @@
     },
     {
       "summary": "Capture the options after restore.",
+      "before": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
       "action": {
         "command": "screenshot.capture",
         "params": {

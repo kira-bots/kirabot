@@ -870,9 +870,23 @@
       "summary": "Return to the Inbox header and verify that the app menu is visible.",
       "action": {
         "command": "element.scroll_into_view",
-        "params": {"selector": {"resource_id": "inbox.reminder.add"}, "direction": "up"}
+        "params": {
+          "selector": {
+            "resource_id": "inbox.reminder.add"
+          },
+          "direction": "up"
+        }
       },
-      "expect": {"element": {"selector": {"resource_id": "shell.more", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Open the app menu (wrong passphrase).",
@@ -1966,6 +1980,125 @@
       }
     },
     {
+      "summary": "Review the seeded memory that is waiting for confirmation.",
+      "action": {
+        "selector": {
+          "label": "Review",
+          "role": "button",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.status.pending",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Edit the pending sentence and verify the original visible wording.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.edit",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Prefers Arabic summaries for personal notes and reminders."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Replace the pending sentence and read back the input.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Prefers Arabic summaries for personal reminders only.",
+          "selector": {
+            "resource_id": "memory.edit.value"
+          },
+          "replace": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Prefers Arabic summaries for personal reminders only."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before saving the pending sentence.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Save the pending edit and read the revised value.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.edit.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "label": "Prefers Arabic summaries for personal reminders only."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Saving the edit leaves this memory waiting for review.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.status.pending",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Close the pending memory details.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "Restart the app to verify that the revision was persisted.",
       "action": {
         "command": "app.restart",
@@ -2000,6 +2133,57 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "After restart, reopen the pending memory and verify its revised sentence.",
+      "action": {
+        "selector": {
+          "label": "Review",
+          "role": "button",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "label": "Prefers Arabic summaries for personal reminders only."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The revised memory still awaits explicit confirmation after restart.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.status.pending",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Close the pending memory details.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
       }
     },
     {

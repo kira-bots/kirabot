@@ -9,6 +9,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
@@ -220,8 +222,12 @@ class ChatPresentationTest {
                             }
                         }
                     }
-                    for (name in listOf(model, space)) {
-                        val text = onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+                    val description = if (language == KiraLanguage.AR) "النموذج: $model. تغيير النموذج" else "Model: $model. Change model"
+                    onNodeWithTag("chat.model").assertContentDescriptionEquals(description).assertHasClickAction()
+                    val modelText = onNodeWithTag("chat.route", useUnmergedTree = true)
+                    val spaceText = onNodeWithText(space, useUnmergedTree = true)
+                    for ((name, node) in listOf(model to modelText, space to spaceText)) {
+                        val text = node.assertIsDisplayed().fetchSemanticsNode()
                         assertTrue(text.boundsInRoot.width + 1 >= text.size.width, "$language at ${scale}x clipped $name")
                     }
                     onNodeWithTag("chat.actions", useUnmergedTree = true).assertIsDisplayed()

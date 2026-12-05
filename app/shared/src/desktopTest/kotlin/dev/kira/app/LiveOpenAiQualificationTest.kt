@@ -3,7 +3,12 @@ package dev.kira.app
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
+import dev.kira.core.model.MessageRole
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferenceRequest
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
@@ -258,6 +263,27 @@ class LiveOpenAiQualificationTest {
                         val plainRoute = rt.turnRouter.recentRoutes().lastOrNull()
                         val plainWhy = "route ${plainRoute?.tier}, memory ${plainRoute?.plan?.retrieveMemory}, tools ${plainRoute?.plan?.let { it.toString().take(80) }}"
                         row.plain = "KIRA-OK" in plain.text.uppercase() && row.model in plain.billed
+                        // A refusal (gpt-4o: runs 47495344335, 47495788516, 47529920884, 47531710604) is asked again
+                        // straight to the provider, three times bare and three times with only Kira's opening sentence,
+                        // to tell the model's own behaviour from Kira's context. Evidence only: the check still fails.
+                        val refusalProbe = if (row.plain == true) "" else {
+                            val resolved = rt.routeSelector.resolveAll().firstOrNull { it.route.modelId == row.model }
+                            val port = resolved?.let { rt.dialects.port(it.account.dialect) }
+                            if (resolved == null || port == null) " probe: no route" else {
+                                suspend fun ask(system: String?): String = withTimeoutOrNull(30_000) {
+                                    val text = StringBuilder()
+                                    port.stream(InferenceRequest(
+                                        route = resolved.route, account = resolved.account, systemPrompt = system,
+                                        messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Reply with exactly this text and nothing else: KIRA-OK")))),
+                                        maxOutputTokens = 30,
+                                    )).collect { e -> if (e is InferenceEvent.TextDelta) text.append(e.text) }
+                                    if ("KIRA-OK" in text.toString().uppercase()) "ok" else "\"${text.toString().take(40)}\""
+                                } ?: "timeout"
+                                val bare = List(3) { ask(null) }
+                                val persona = List(3) { ask("You are Kira, a private personal assistant. Answer accurately in the user's language (English or Arabic).") }
+                                " probe: bare $bare; persona $persona"
+                            }
+                        }
                         row.firstTextMs = plain.firstTextMs
                         row.totalMs = plain.totalMs
                         controller.createNewChat()
@@ -273,7 +299,7 @@ class LiveOpenAiQualificationTest {
                         row.tokensOut = usage.sumOf { it.tokens_out }
                         row.costMicros = usage.sumOf { it.cost_micros }
                         check("Models", "${row.model}: plain, tool and Arabic turns", row.plain == true && row.tool == true && row.arabic == true,
-                            "plain ${row.plain} \"${plain.text.take(if (row.plain == true) 30 else 240)}\"${if (row.plain == true) "" else " ($plainWhy)"}; tool ${row.tool} ${tool.tools} \"${tool.text.take(30)}\"; arabic ${row.arabic} \"${arabic.text.take(20)}\"; issue ${tool.issue ?: plain.issue}")
+                            "plain ${row.plain} \"${plain.text.take(if (row.plain == true) 30 else 240)}\"${if (row.plain == true) "" else " ($plainWhy)$refusalProbe"}; tool ${row.tool} ${tool.tools} \"${tool.text.take(30)}\"; arabic ${row.arabic} \"${arabic.text.take(20)}\"; issue ${tool.issue ?: plain.issue}")
                     }
                 }
 
@@ -376,7 +402,13 @@ class LiveOpenAiQualificationTest {
 
                 // 6. Stop, regenerate, edit.
                 section("Turn control") {
+                    val previousChat = controller.ui.value.chat.activeChatId
                     controller.createNewChat()
+                    // createNewChat refreshes in the background: counting messages before the new chat is shown counted
+                    // the previous chat's, and a stopped reply in the new one never exceeded that (run 47532105432).
+                    withTimeoutOrNull(10_000) {
+                        controller.ui.first { it.chat.activeChatId != previousChat && it.chat.messages.isEmpty() }
+                    }
                     choose(mainModel)
                     val before = controller.ui.value.chat.messages.size
                     controller.sendMessageAsync("Write a detailed 800-word story about a lighthouse keeper.")

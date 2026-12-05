@@ -57,6 +57,9 @@ class MemoryRetrievalEvalTest {
     private class Control(val id: String, val space: String, val query: String)
     private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
 
+    /** The app's own retrieval for a question: T0/T1 routing, the planner's queries and the user's words, merged. */
+    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean)
+
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
@@ -78,6 +81,7 @@ class MemoryRetrievalEvalTest {
         val controlHits = mutableListOf<String>()
         val endToEnd = mutableListOf<Pair<Question, Boolean>>()
         val notes = mutableListOf<String>()
+        val product = mutableListOf<ProductScored>()
         val unstored = mutableListOf<String>()
         var spentMicros = 0L
 
@@ -178,6 +182,29 @@ class MemoryRetrievalEvalTest {
                         val rank = hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
                         scored += Scored(q, rank, activeByFact[fact.id].orEmpty().isNotEmpty(), ms, hits.take(3).joinToString(" / ") { it.item.displayText.take(40) })
                     }
+
+                    // The product path, as ConversationEngine.retrieveFor runs it: the router decides whether the turn
+                    // searches memory and, when the planner runs, adds its queries to the user's own words.
+                    if (live) {
+                        val planChats = spaces.associateWith { ChatId(rt.store.chats.create(spaceId(it).value, "plan").id) }
+                        for (batch in questions.chunked(8)) {
+                            product += kotlinx.coroutines.coroutineScope {
+                                batch.map { q ->
+                                    kotlinx.coroutines.async {
+                                        val fact = facts.first { it.space == q.space && it.concept == q.concept }
+                                        val space = spaceId(q.space)
+                                        val decision = rt.turnRouter.decide(space, planChats.getValue(q.space), q.query)
+                                        val queries = if (decision.memory) (decision.queries + q.query).map { it.trim() }.filter { it.isNotEmpty() }.distinct() else emptyList()
+                                        val hits = queries.flatMap { query ->
+                                            rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
+                                        }.sortedByDescending { it.rrfScore }.distinctBy { it.item.id }.take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        val rank = hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
+                                        ProductScored(q, rank, decision.queries.isNotEmpty(), decision.memory)
+                                    }
+                                }.map { it.await() }
+                            }
+                        }
+                    }
                     for (c in controls) {
                         val space = spaceId(c.space)
                         val embedding = if (live) rt.memoryEmbeddings.query(c.query, space) else null
@@ -229,6 +256,24 @@ class MemoryRetrievalEvalTest {
             line("cross-language (fact en, Arabic question)", scored.filter { it.q.factLang == "en" && it.q.variant in ARABIC })
             line("cross-language (fact Arabic, English question)", scored.filter { it.q.factLang != "en" && it.q.variant == "en" })
             if (live) line("given the fact was stored", scored.filter { it.stored })
+            if (product.isNotEmpty()) {
+                fun pline(label: String, rows: List<ProductScored>) {
+                    if (rows.isEmpty()) return
+                    val n = rows.size
+                    val r1 = rows.count { it.rank == 1 }
+                    val r5 = rows.count { (it.rank ?: 99) <= 5 }
+                    val mrr = rows.sumOf { r -> r.rank?.let { 1.0 / it } ?: 0.0 } / n
+                    append("| $label | $n | ${pct(r1, n)} | ${pct(r5, n)} | ${"%.3f".format(mrr)} | ${ci(r5, n)} |\n")
+                }
+                append("\n### Product path: routing, planner queries and the user's words (what a chat turn retrieves)\n\n")
+                append("- Planner ran (T1 queries added): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}.\n\n")
+                append("| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
+                pline("**all**", product)
+                pline("arabic questions (msa, eg, gulf, lev, magh)", product.filter { it.q.variant in ARABIC })
+                for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) pline("question: $v", product.filter { it.q.variant == v })
+                val storedConcepts = scored.filter { it.stored }.map { it.q.id }.toSet()
+                pline("given the fact was stored", product.filter { it.q.id in storedConcepts })
+            }
             append("\n- Off-topic controls that retrieved a memory: ${controlHits.size} of ${controls.size} (${pct(controlHits.size, controls.size)}).\n")
             append("- Retrieval time per question: mean ${"%.2f".format(scored.map { it.millis }.average())} ms, p95 ${"%.2f".format(p95(scored.map { it.millis }))} ms (runner, indicative).\n")
             if (endToEnd.isNotEmpty()) {

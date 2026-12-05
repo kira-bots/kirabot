@@ -541,6 +541,15 @@ class MemoryEngineTest {
         for (quote in sensitive) assertTrue(SensitivityClassifier.isSensitive("user", "fact", quote, quote), quote)
     }
 
+    @Test fun distinctAttributesDoNotShareAPredicate() {
+        fun p(raw: String) = PredicateCanonicalizer.canonicalPredicate(raw)
+        assertTrue(p("from") != p("lives in"), "a hometown is not the current city")
+        assertEquals(p("grew up in"), p("hometown"))
+        assertTrue(p("favorite food") != p("diet"), "a favourite dish is not a diet")
+        assertTrue(p("nickname") != p("name"), "a nickname does not replace a name")
+        assertEquals(p("lives in"), p("city"))
+    }
+
     @Test fun extractionDoesNotQueueAStatementThatIsAlreadyWaiting() = runTest {
         val dir = Files.createTempDirectory("kira-mem-waiting").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

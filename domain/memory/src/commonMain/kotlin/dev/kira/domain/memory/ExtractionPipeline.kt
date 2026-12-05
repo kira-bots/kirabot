@@ -178,7 +178,13 @@ object PredicateCanonicalizer {
         "location" to "location",
         "resides in" to "location",
         "based in" to "location",
-        "from" to "location",
+        // Where someone grew up is not where they live: "I grew up in Beni Suef" must not replace "I live in Cairo"
+        // (live memory eval 47508190179 held hometowns as conflicts with the current city).
+        "from" to "origin",
+        "hometown" to "origin",
+        "grew up in" to "origin",
+        "born in" to "origin",
+        "origin" to "origin",
         "يسكن في" to "location",
         "يعيش في" to "location",
         "المدينة" to "location",
@@ -204,16 +210,20 @@ object PredicateCanonicalizer {
         // Name / Language / Diet
         "name" to "name",
         "called" to "name",
-        "nickname" to "name",
+        "nickname" to "nickname",
         "الاسم" to "name",
         "language" to "language",
         "preferred language" to "language",
         "speaks" to "language",
         "اللغة" to "language",
+        // A favourite dish is not a diet: "my favourite food is mulukhiyya" must not replace "I don't eat meat"
+        // (live memory eval 47508190179).
         "diet" to "diet",
-        "food" to "diet",
-        "favorite food" to "diet",
-        "طعام" to "diet",
+        "dietary restriction" to "diet",
+        "food" to "favorite food",
+        "favorite food" to "favorite food",
+        "favourite food" to "favorite food",
+        "طعام" to "favorite food",
     )
 
     fun canonicalSubject(raw: String): String {

@@ -41,6 +41,7 @@ data class SearchHitUi(
     val messageId: String,
     val chatId: String,
     val chatTitle: String,
+    /** A stored message role or a display label supplied by the caller. */
     val roleLabel: String,
     val snippet: String,
 )
@@ -64,6 +65,8 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val userRoleLabel = stringResource(Res.string.chat_role_you)
+    val assistantRoleLabel = stringResource(Res.string.chat_role_kira)
     Box(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
@@ -101,8 +104,8 @@ fun SearchScreen(
             item(key = "search.filters") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
-                    item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                    item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                    item { KiraChip(userRoleLabel, state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                    item { KiraChip(assistantRoleLabel, state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
                     item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
                 }
             }
@@ -129,7 +132,11 @@ fun SearchScreen(
                         title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
                         subtitle = hit.snippet,
                         leadingIcon = KiraIconKind.CHAT,
-                        trailingText = hit.roleLabel,
+                        trailingText = when (hit.roleLabel) {
+                            "user" -> userRoleLabel
+                            "assistant" -> assistantRoleLabel
+                            else -> hit.roleLabel
+                        },
                         showChevron = true,
                         onClick = { onOpenHit(hit.chatId, hit.messageId) },
                         modifier = Modifier.testTag("search.hit.${hit.messageId}"),

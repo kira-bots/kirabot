@@ -320,13 +320,30 @@
       }
     },
     {
-      "summary": "Capture the Arabic search result at 200%.",
+      "summary": "Verify the visible Arabic author label on the result and capture it at 200%.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
           "timeout_ms": 8000
         }
+      },
+      "before": {
+        "element": {
+          "selector": {
+            "role": "text",
+            "text": "أنت",
+            "visible": true,
+            "within": {
+              "role": "button",
+              "has_child": {
+                "text_contains": "لخّص"
+              }
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -470,14 +487,19 @@
       "action": {
         "command": "element.scroll",
         "params": {
-          "selector": {"resource_id": "memory.list"},
+          "selector": {
+            "resource_id": "memory.list"
+          },
           "direction": "up",
           "distance": 0.65
         }
       },
       "expect": {
         "element": {
-          "selector": {"resource_id": "shell.more", "visible": true},
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
           "state": "present"
         },
         "timeout_ms": 10000

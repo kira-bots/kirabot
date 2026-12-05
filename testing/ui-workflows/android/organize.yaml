@@ -521,7 +521,7 @@
       }
     },
     {
-      "summary": "Activate Archive through its accessibility action in the resized sheet.",
+      "summary": "Tap the visible Archive button after deleting the final trashed chat.",
       "before": {
         "element": {
           "selector": {
@@ -535,14 +535,10 @@
         "timeout_ms": 8000
       },
       "action": {
-        "command": "element.perform_action",
-        "params": {
-          "action": "click",
-          "selector": {
-            "resource_id": "chat.actions.archive",
-            "visible": true,
-            "enabled": true
-          }
+        "selector": {
+          "resource_id": "chat.actions.archive",
+          "visible": true,
+          "enabled": true
         }
       },
       "expect": {

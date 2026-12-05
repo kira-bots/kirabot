@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +28,8 @@
       "summary": "Open Settings from the Android app shell.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -246,7 +248,8 @@
       "summary": "Return to Chats and open the new conversation action.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
@@ -264,7 +267,8 @@
       "summary": "Open the Chats overflow menu.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -407,13 +411,32 @@
       }
     },
     {
-      "summary": "Send the request and wait for the partial streamed response.",
+      "summary": "Send the prompt. The same accessibility snapshot must contain the first response paragraph and the live Stop control.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.send",
           "visible": true
         }
       },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.stop",
+            "visible": true,
+            "within": {
+              "role": "application",
+              "has_child": {
+                "text_contains": "The response is arriving in chunks."
+              }
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The first paragraph arrives in the real UI (the text stays on screen after the reply completes, so a slow read still verifies it).",
       "expect": {
         "element": {
           "selector": {
@@ -425,19 +448,7 @@
       }
     },
     {
-      "summary": "Stop is offered while the reply is still streaming (checked before the screenshot; the iOS job streams for 17 s because reading the first chunk alone took 9 s of a 7 s stream on a loaded host, ui 47016068713).",
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "chat.composer.stop"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 3000
-      }
-    },
-    {
-      "summary": "Capture the partial response.",
+      "summary": "Capture the streamed response.",
       "action": {
         "command": "screenshot.capture",
         "params": {

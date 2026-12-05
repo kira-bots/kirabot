@@ -128,7 +128,7 @@ internal fun MemoryDetailSheet(
 
     LaunchedEffect(readAttempt) {
         try {
-            val loaded = readDetail(memoryId)?.takeIf { it.id == memoryId && it.status == "active" }
+            val loaded = readDetail(memoryId)?.takeIf { it.id == memoryId && (it.status == "active" || it.status == "pending_confirmation") }
             currentCoroutineContext().ensureActive()
             detail = loaded
             notice = if (loaded == null) Res.string.memory_detail_unavailable else null
@@ -227,7 +227,8 @@ private fun MemoryValueEditor(
     onCancel: () -> Unit,
     onAccepted: (MemoryEditResult) -> Unit,
 ) {
-    var draft by remember { mutableStateOf(detail.value) }
+    val originalSentence = detail.displayText.ifBlank { detail.value }
+    var draft by remember { mutableStateOf(originalSentence) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<StringResource?>(null) }
     val focus = LocalFocusManager.current
@@ -242,6 +243,9 @@ private fun MemoryValueEditor(
     }
 
     DetailHeading(stringResource(Res.string.memory_edit_title))
+    if (detail.status == "pending_confirmation") {
+        KiraStatusPill(LocalKiraStrings.current.memoryPendingTitle, tone = KiraPillTone.WARNING)
+    }
     KiraTextField(
         value = draft,
         onValueChange = {
@@ -258,6 +262,10 @@ private fun MemoryValueEditor(
             text = stringResource(Res.string.memory_edit_save),
             onClick = {
                 if (!saving) {
+                    if (draft == originalSentence) {
+                        onAccepted(MemoryEditResult.UNCHANGED)
+                        return@KiraButton
+                    }
                     val submitted = draft
                     saving = true
                     error = null
@@ -304,7 +312,11 @@ private fun MemoryDetailContent(detail: MemoryDetailUi, onOpenSource: (String, S
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         KiraStatusPill(memoryTypeLabel(detail.type), tone = KiraPillTone.ACCENT)
-        KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS)
+        if (detail.status == "pending_confirmation") {
+            KiraStatusPill(LocalKiraStrings.current.memoryPendingTitle, tone = KiraPillTone.WARNING)
+        } else {
+            KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS)
+        }
         if (detail.sensitive) KiraStatusPill(stringResource(Res.string.sensitive), tone = KiraPillTone.DANGER)
         if (detail.pinned) KiraStatusPill(stringResource(Res.string.memory_detail_pinned), tone = KiraPillTone.NEUTRAL)
     }

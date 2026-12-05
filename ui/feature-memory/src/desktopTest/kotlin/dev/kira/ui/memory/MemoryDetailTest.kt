@@ -8,6 +8,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -41,10 +43,11 @@ class MemoryDetailTest {
                     changes.add(draft)
                     when {
                         draft.isBlank() -> MemoryEditResult.BLANK
-                        draft == stored.value -> MemoryEditResult.UNCHANGED
+                        draft.trim() == stored.displayText -> MemoryEditResult.UNCHANGED
                         else -> {
                             stored = stored.copy(
                                 value = draft.uppercase(),
+                                displayText = draft.uppercase(),
                                 history = stored.history + MemoryHistoryUi("edited", null, stored.updatedAt, byUser = true),
                             )
                             MemoryEditResult.SAVED
@@ -54,7 +57,7 @@ class MemoryDetailTest {
             )
         }
 
-        onNodeWithTag("memory.details.pending").assertDoesNotExist()
+        onNodeWithTag("memory.details.pending").assertExists()
         onNodeWithTag("memory.confirm.pending").assertExists()
         onNodeWithTag("memory.forget.active").assertExists()
         onNodeWithTag("memory.details.active").performClick()
@@ -63,7 +66,7 @@ class MemoryDetailTest {
         onNodeWithTag("memory.detail.history.created").performScrollTo().assertTextEquals("Created")
 
         onNodeWithTag("memory.detail.edit").performScrollTo().performClick()
-        onNodeWithTag("memory.edit.value").performTextReplacement("Discard this")
+        onNodeWithTag("memory.edit.value").assertTextEquals(savedItem.displayText).performTextReplacement("Discard this")
         onNodeWithTag("memory.edit.cancel").performClick()
         onNodeWithTag("memory.detail.value").assertTextEquals("Blue")
 
@@ -72,9 +75,16 @@ class MemoryDetailTest {
         onNodeWithTag("memory.edit.value").assertDoesNotExist()
         onNodeWithTag("memory.detail.value").assertTextEquals("Blue")
         runOnIdle {
-            assertEquals(listOf("Blue"), changes)
+            assertEquals(emptyList(), changes)
             assertEquals(1, reads)
         }
+
+        // An unchanged result from the controller also closes the editor without a new read.
+        onNodeWithTag("memory.detail.edit").performClick()
+        onNodeWithTag("memory.edit.value").performTextReplacement(savedItem.displayText + " ")
+        onNodeWithTag("memory.edit.save").performClick()
+        onNodeWithTag("memory.detail.value").assertTextEquals("Blue")
+        runOnIdle { assertEquals(1, reads) }
 
         onNodeWithTag("memory.detail.edit").performClick()
         onNodeWithTag("memory.edit.value").performTextReplacement("")
@@ -86,12 +96,46 @@ class MemoryDetailTest {
         onNodeWithTag("memory.detail.value").assertTextEquals("GREEN")
         onNodeWithTag("memory.detail.history.edited").performScrollTo().assertTextEquals("Edited")
         runOnIdle {
-            assertEquals(listOf("Blue", "", "Green"), changes)
+            assertEquals(listOf(savedItem.displayText + " ", "", "Green"), changes)
             assertEquals(2, reads)
         }
 
         onNodeWithTag("memory.detail.close").performScrollTo().performClick()
         onNodeWithTag("memory.detail.sheet").assertDoesNotExist()
+    }
+
+    @Test
+    fun savingAReviewedSentenceKeepsTheMemoryPending() = runDesktopComposeUiTest(width = 390, height = 760) {
+        val original = sampleDetail().copy(id = "pending", status = "pending_confirmation")
+        val updated = "Prefers deep blue."
+        val stored = mutableStateOf(original)
+        var confirmCalls = 0
+        setContent {
+            MemoryFixture(
+                active = emptyList(),
+                pending = listOf(savedItem.copy(id = original.id, status = original.status, displayText = stored.value.displayText)),
+                readDetail = { id -> stored.value.takeIf { it.id == id } },
+                onEdit = { id, sentence ->
+                    assertEquals(original.id, id)
+                    stored.value = stored.value.copy(value = sentence, displayText = sentence)
+                    MemoryEditResult.SAVED
+                },
+                onConfirm = { confirmCalls++ },
+            )
+        }
+        onNodeWithTag("memory.details.pending").performClick()
+        onNode(hasText("Waiting for review") and hasAnyAncestor(hasTestTag("memory.detail.sheet"))).assertIsDisplayed()
+        onNodeWithTag("memory.detail.edit").performClick()
+        onNode(hasText("Waiting for review") and hasAnyAncestor(hasTestTag("memory.detail.sheet"))).assertIsDisplayed()
+        onNodeWithTag("memory.edit.value").assertTextEquals(original.displayText).performTextReplacement(updated)
+        onNodeWithTag("memory.edit.save").performClick()
+        onNodeWithTag("memory.detail.value").assertTextEquals(updated)
+        onNode(hasText("Waiting for review") and hasAnyAncestor(hasTestTag("memory.detail.sheet"))).assertIsDisplayed()
+        onNodeWithTag("memory.detail.close").performScrollTo().performClick()
+        onNodeWithTag("memory.pending.pending").assertExists()
+        onNodeWithTag("memory.confirm.pending").assertExists()
+        onNodeWithTag("memory.item.pending").assertDoesNotExist()
+        runOnIdle { assertEquals(0, confirmCalls) }
     }
 
     @Test
@@ -174,6 +218,8 @@ private fun MemoryFixture(
     readDetail: suspend (String) -> MemoryDetailUi?,
     onEdit: suspend (String, String) -> MemoryEditResult,
     active: List<MemoryItemUi> = listOf(savedItem),
+    pending: List<MemoryItemUi> = listOf(savedItem.copy(id = "pending", status = "pending_confirmation")),
+    onConfirm: (String) -> Unit = {},
     language: KiraLanguage = KiraLanguage.EN,
     onOpenSource: (String, String, String?) -> Unit = { _, _, _ -> },
 ) {
@@ -182,9 +228,9 @@ private fun MemoryFixture(
             MemoryScreen(
                 state = MemoryScreenState(
                     activeMemories = active,
-                    pendingConfirmations = listOf(savedItem.copy(id = "pending", status = "pending_confirmation")),
+                    pendingConfirmations = pending,
                 ),
-                onConfirmMemory = {},
+                onConfirmMemory = onConfirm,
                 onForgetMemory = {},
                 onApproveEffect = {},
                 onApproveEffectAlways = {},

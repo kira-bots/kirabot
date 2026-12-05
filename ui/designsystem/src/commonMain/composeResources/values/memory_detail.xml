@@ -1,4 +1,5 @@
 <resources>
+    <string name="memory_review_action">Review</string>
     <string name="memory_details_action">Details</string>
     <string name="memory_detail_title">Memory details</string>
     <string name="memory_detail_close">Close</string>

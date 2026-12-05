@@ -402,10 +402,10 @@ fun KiraApp(
                                     )
                                     KiraRoute.Memory -> {
                                         val space = ui.chat.activeSpace
-                                        fun memoryIsActive(memoryId: String): Boolean {
+                                        fun memoryIsVisible(memoryId: String): Boolean {
                                             val current = controller?.ui?.value ?: return false
                                             return current.ready && !current.locked && current.chat.activeSpace == space &&
-                                                current.memory.activeMemories.any { it.id == memoryId }
+                                                current.memory.containsMemory(memoryId)
                                         }
                                         key(controller, space, ui.ready) {
                                             MemoryScreen(
@@ -416,8 +416,8 @@ fun KiraApp(
                                                 onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
                                                 onDenyEffect = { controller?.denyEffect(it) },
                                                 readDetail = { id ->
-                                                    if (memoryIsActive(id)) {
-                                                        controller?.memoryDetail(id)?.takeIf { memoryIsActive(id) }
+                                                    if (memoryIsVisible(id)) {
+                                                        controller?.memoryDetail(id)?.takeIf { memoryIsVisible(id) }
                                                     } else {
                                                         null
                                                     }
@@ -425,12 +425,12 @@ fun KiraApp(
                                                 onEditMemory = { id, value ->
                                                     when {
                                                         controller == null -> MemoryEditResult.FAILED
-                                                        !memoryIsActive(id) -> MemoryEditResult.NOT_FOUND
+                                                        !memoryIsVisible(id) -> MemoryEditResult.NOT_FOUND
                                                         else -> controller.editMemory(id, value)
                                                     }
                                                 },
                                                 onOpenSource = { id, chatId, messageId ->
-                                                    if (memoryIsActive(id)) {
+                                                    if (memoryIsVisible(id)) {
                                                         controller?.selectChat(chatId, messageId)
                                                         navigate(KiraRoute.Chat(chatId, focusMessageId = messageId))
                                                     }

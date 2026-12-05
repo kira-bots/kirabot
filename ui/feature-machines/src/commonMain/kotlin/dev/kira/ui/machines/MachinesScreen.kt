@@ -245,18 +245,12 @@ fun MachinesScreen(
                             .padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = t.title.ifBlank { t.threadId },
-                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
-                                color = Kira.colors.onSurface,
-                            )
-                            KiraStatusPill(threadStatusLabel(t.status), tone = KiraPillTone.ACCENT, showDot = true)
-                        }
+                        Text(
+                            text = t.title.ifBlank { t.threadId },
+                            style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                            color = Kira.colors.onSurface,
+                        )
+                        KiraStatusPill(threadStatusLabel(t.status), tone = KiraPillTone.ACCENT, showDot = true)
                         t.citedDeltaBullets.forEach { bullet ->
                             val position = citation.find(bullet)?.groupValues?.get(1)?.toLongOrNull()
                             val readRaw = stringResource(Res.string.thread_read_raw)

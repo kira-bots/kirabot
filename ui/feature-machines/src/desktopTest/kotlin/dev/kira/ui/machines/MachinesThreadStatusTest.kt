@@ -97,7 +97,9 @@ class MachinesThreadStatusTest {
                         .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                     val layout = layouts.single()
                     assertEquals(expected, layout.layoutInput.text.text)
-                    assertFalse(layout.hasVisualOverflow, "Status '$token' clipped in $language")
+                    assertFalse(layout.hasVisualOverflow,
+                        "Status '$token' clipped in $language: box=${layout.size}, " +
+                            "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}, constraints=${layout.layoutInput.constraints}")
                 }
             }
         } finally {

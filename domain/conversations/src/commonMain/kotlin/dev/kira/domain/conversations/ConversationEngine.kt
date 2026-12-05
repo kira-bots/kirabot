@@ -619,6 +619,9 @@ class ConversationEngine(
      * queries; their hits pass the same relevance threshold as any other, so a question with no stored answer still
      * finds nothing. The rewriter never sees memories, only the user's text.
      */
+    private fun hasVisibleMemories(spaceId: SpaceId): Boolean =
+        store.memories.listVisible(spaceId.value, MemoryIsolation.isIsolated(store, spaceId), MemoryStatus.ACTIVE.wire).isNotEmpty()
+
     private suspend fun rescue(spaceId: SpaceId, chatId: ChatId, userText: String, tried: List<String>): List<RetrievedMemory> {
         val retriever = retriever ?: return emptyList()
         val rewriter = queryRewriter ?: return emptyList()
@@ -646,7 +649,12 @@ class ConversationEngine(
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
-        val memories = found.ifEmpty { rescue(spaceId, chatId, userText, queries) }
+        // The rewrite runs on the planner's route, so it is skipped when the planner missed its budget this turn (the
+        // route is slow now; the latency gate's paused route waited 2.5 s per turn) and when the space holds no memory
+        // a rewrite could find (a new user would otherwise pay for a call on every personal question).
+        val memories = found.ifEmpty {
+            if (decision.contextLimited || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, queries)
+        }
         // The turn asked for personal context. When none was found, or the planner that would have searched better
         // did not answer, the model is told so rather than left to fill the gap with a confident guess.
         val note = when {

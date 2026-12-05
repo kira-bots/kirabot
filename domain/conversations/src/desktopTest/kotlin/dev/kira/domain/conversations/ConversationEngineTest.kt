@@ -265,6 +265,33 @@ class ConversationEngineTest {
         }
     }
 
+    // PR #184 latency gate (AT-ORCH-06): the rewrite waited 2.5 s on every memory turn of a space with no memories and
+    // on a planner route already past its budget. It runs only when the planner answered and there is a memory to find.
+    @Test fun noRewriteInASpaceWithoutMemoriesOrWhenThePlannerMissedItsBudget() = runTest {
+        val asked = mutableListOf<String>()
+        withEnv(
+            gate = { _, _, text -> RetrievalDecision(memory = "?" in text, contextLimited = "slow" in text) },
+            rewriter = { _, text -> asked += text; listOf("barbershop") },
+            onStream = { flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) } },
+        ) { store, spaceId, chatId, engine, _ ->
+            suspend fun ask(text: String) {
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, text))
+                engine.awaitTurn(chatId)
+            }
+            ask("Who cuts my hair?")
+            assertEquals(emptyList(), asked, "no memory in the space: nothing a rewrite could find")
+
+            dev.kira.domain.memory.MemoryService(store).saveExplicit(
+                spaceId, dev.kira.domain.memory.MemoryType.CONTEXT, "user", "barber", "Hassan's barbershop", "I go to Hassan's barbershop",
+            )
+            ask("Who cuts my hair, slow planner?")
+            assertEquals(emptyList(), asked, "the planner missed its budget this turn: its route is not asked again")
+
+            ask("Who cuts my hair?")
+            assertEquals(listOf("Who cuts my hair?"), asked)
+        }
+    }
+
     // Live OpenAI qualification 2026-12-05: without today's date the model guessed one for "tomorrow at 9am", the
     // reminder was refused as past twice, and nothing was stored.
     @Test fun everyTurnTellsTheModelTheLocalDateTimeAndTimezone() = runTest {

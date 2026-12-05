@@ -1,0 +1,23 @@
+package dev.kira.ui.designsystem.components
+
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.Modifier
+
+/**
+ * Whether the host presents a sheet in a surface of its own, taller than the sheet content.
+ *
+ * UIKit presents [KiraSheet] as a page sheet whose Compose host covers the whole presentation
+ * (issue #150). Material represents the sheet as a wrap-height panel, so it keeps the default.
+ */
+internal expect val sheetFillsPresentationSurface: Boolean
+
+/**
+ * Sizes the surface [KiraSheet] renders its content on.
+ *
+ * A UIKit page sheet is taller than a short form; wrapping the surface leaves the remainder of the
+ * presentation unpainted. Filling the height only sizes the surface: the content column keeps its
+ * own arrangement, so short content stays at the top. Material sheets keep wrapping their content.
+ */
+internal fun Modifier.kiraSheetSurfaceSizing(
+    fillPresentationSurface: Boolean = sheetFillsPresentationSurface,
+): Modifier = if (fillPresentationSurface) fillMaxHeight() else this

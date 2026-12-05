@@ -312,7 +312,7 @@ class KiraRuntime(
 
         /** Bumped whenever memory indexing changes, so stores re-index their memories once at the next start. */
         internal const val MEMORY_INDEX_VERSION_KEY = "memory.search.index_version"
-        internal const val MEMORY_INDEX_VERSION = "2"
+        internal const val MEMORY_INDEX_VERSION = "3"
 
         @OptIn(ExperimentalEncodingApi::class)
         suspend fun create(

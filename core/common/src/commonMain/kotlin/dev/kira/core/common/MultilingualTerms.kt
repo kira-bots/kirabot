@@ -431,6 +431,7 @@ object MultilingualTerms {
         val base = tokens(text) + extraTerms.flatMap(::tokens)
         val terms = linkedSetOf<String>()
         base.forEach { terms += forms(it) }
+        base.forEach { terms += skeletons(it, franco = hasFrancoDigit(it)) }
         conceptsOf(base, indexing = true).forEach { terms += conceptTerms[it] }
         return terms.joinToString(" ")
     }
@@ -442,8 +443,10 @@ object MultilingualTerms {
     fun queryTerms(query: String): List<String> {
         val all = tokens(query)
         val content = all.filter { it !in QUERY_STOPWORDS }.ifEmpty { all }
+        val franco = isFrancoQuestion(all)
         val terms = linkedSetOf<String>()
         content.forEach { terms += forms(it) }
+        content.forEach { terms += skeletons(it, franco) }
         conceptsOf(content).forEach { terms += conceptTerms[it] }
         return terms.toList()
     }
@@ -455,7 +458,10 @@ object MultilingualTerms {
     fun queryGroups(query: String): List<Set<String>> {
         val all = tokens(query)
         val content = all.filter { it !in QUERY_STOPWORDS }.ifEmpty { all }
-        val groups = content.map { t -> (forms(t) + conceptsOf(listOf(t)).flatMap { conceptTerms[it] }).toMutableSet() }
+        val franco = isFrancoQuestion(all)
+        val groups = content.map { t ->
+            (forms(t) + skeletons(t, franco) + conceptsOf(listOf(t)).flatMap { conceptTerms[it] }).toMutableSet()
+        }
         content.zipWithNext().forEachIndexed { i, (a, b) ->
             conceptsByForm["$a $b"]?.forEach { c -> groups[i] += conceptTerms[c]; groups[i + 1] += conceptTerms[c] }
         }
@@ -476,12 +482,96 @@ object MultilingualTerms {
                 if (' ' in term) {
                     term in indexedText
                 } else {
-                    term in words || (term.length >= MIN_PREFIX && words.any { it.startsWith(term) })
+                    term in words || (term.length >= MIN_PREFIX && !isSkeleton(term) && words.any { it.startsWith(term) })
                 }
             }
         }
         return matched.toDouble() / groups.size
     }
+
+    /**
+     * Consonant skeletons of a word, tagged so they only ever meet other skeletons. Arabic writes few vowels and the
+     * dialects spell the same word many ways (فطار، فطور، كنفطر); Franco-Arabic writes it in Latin letters and digits
+     * ("5alty" for "خالتي", "betshta8al" for "بتشتغل"). Both sides drop vowels and long vowels and fold letters that
+     * the dialects and Franco spellings confuse (س ص ث, ت ط, د ض, ذ ز ظ, ه ح, ق غ), so "5alty" and "خالتي" both give
+     * "خلت". An Arabic word's skeletons come from its light stems; a Franco word is read only when [franco] says the
+     * text is Franco, so English words are never read as Arabic. Skeletons shorter than two letters are dropped.
+     * (Final memory set 2, run 47541170747: 57 of 60 Franco questions and 20 of 60 Maghrebi ones found nothing.)
+     */
+    fun skeletons(token: String, franco: Boolean): Set<String> {
+        val raw = when {
+            token.any { it in '؀'..'ۿ' } -> forms(token).map(::arabicSkeleton)
+            franco && token.any { it in 'a'..'z' } -> francoStems(token).map(::francoSkeleton)
+            else -> emptyList()
+        }
+        return raw.filter { it.length >= MIN_SKELETON }.map { SKELETON_TAG + it }.toSet()
+    }
+
+    /** Whether [term] is a consonant skeleton from [skeletons]. */
+    fun isSkeleton(term: String): Boolean = term.startsWith(SKELETON_TAG) && term.drop(SKELETON_TAG.length).any { it in '؀'..'ۿ' }
+
+    /** A message is Franco-Arabic when a word mixes Latin letters with the digits Franco uses, or uses its common words. */
+    fun isFrancoQuestion(tokens: List<String>): Boolean =
+        tokens.any { hasFrancoDigit(it) } || tokens.count { it in FRANCO_MARKERS } >= 1 && tokens.none { it in ENGLISH_MARKERS }
+
+    private fun hasFrancoDigit(token: String) = token.any { it in 'a'..'z' } && token.any { it in "2356789" }
+
+    private fun arabicSkeleton(word: String): String {
+        val body = word.removeSuffix("ه")
+        return buildString { for (ch in body) foldArabic(ch)?.let(::append) }
+    }
+
+    private fun foldArabic(ch: Char): Char? = when (ch) {
+        'ا', 'و', 'ي', 'ى', 'ء', 'ئ', 'ؤ', 'أ', 'إ', 'آ', 'ة' -> null
+        'ص', 'ث' -> 'س'
+        'ط' -> 'ت'
+        'ض' -> 'د'
+        'ذ', 'ظ' -> 'ز'
+        'ه' -> 'ح'
+        'غ' -> 'ق'
+        else -> ch
+    }
+
+    /** The word and, for a verb, the word without the dialect prefix ("betshta8al" → "shta8al", "kankhdem" → "khdem"). */
+    private fun francoStems(token: String): List<String> {
+        val out = mutableListOf(token)
+        FRANCO_PREFIXES.firstOrNull { token.startsWith(it) && token.length - it.length >= 3 }?.let { out += token.removePrefix(it) }
+        return out
+    }
+
+    private fun francoSkeleton(word: String): String = buildString {
+        var i = 0
+        while (i < word.length) {
+            val pair = if (i + 1 < word.length) word.substring(i, i + 2) else ""
+            val digraph = FRANCO_DIGRAPHS[pair]
+            if (digraph != null) {
+                foldArabic(digraph)?.let(::append)
+                i += 2
+                continue
+            }
+            FRANCO_LETTERS[word[i]]?.let { foldArabic(it)?.let(::append) }
+            i++
+        }
+    }
+
+    private const val SKELETON_TAG = "sk"
+    private const val MIN_SKELETON = 2
+    private val FRANCO_DIGRAPHS = mapOf(
+        "sh" to 'ش', "ch" to 'ش', "kh" to 'خ', "gh" to 'غ', "th" to 'ث', "dh" to 'ذ',
+    )
+    /** Latin letters and Franco digits as Arabic consonants; vowels, w and y (long vowels in Arabic) and 2 (hamza) drop. */
+    private val FRANCO_LETTERS = mapOf(
+        'b' to 'ب', 'p' to 'ب', 't' to 'ت', 'g' to 'ج', 'j' to 'ج', 'd' to 'د', 'r' to 'ر', 'z' to 'ز', 's' to 'س',
+        'c' to 'ك', 'k' to 'ك', 'q' to 'ق', 'f' to 'ف', 'v' to 'ف', 'l' to 'ل', 'm' to 'م', 'n' to 'ن', 'h' to 'ه',
+        'x' to 'ك', '3' to 'ع', '5' to 'خ', '6' to 'ط', '7' to 'ح', '8' to 'غ', '9' to 'ق',
+    )
+    private val FRANCO_PREFIXES = listOf("bet", "bit", "bey", "bt", "by", "ba", "be", "bi", "kan", "kat", "kay", "kn", "ha", "he", "hat", "h", "b", "el", "al")
+    private val FRANCO_MARKERS = setOf(
+        "ana", "enta", "enty", "elly", "ely", "eh", "eih", "ezay", "izay", "fein", "feen", "emta", "imta", "meen", "anhy",
+        "mnein", "3andy", "beta3y", "bta3y", "dyali", "diali", "fel", "ma3", "wala", "keda", "kda", "shu", "sho", "shno",
+        "wesh", "chno", "kifach", "fin", "lih", "leh", "3ala", "3la",
+    )
+    private val ENGLISH_MARKERS = setOf("the", "what", "which", "who", "where", "when", "how", "is", "are", "do", "does", "my", "your")
 
     private const val MIN_STEM = 3
     private const val MIN_PREFIX = 4

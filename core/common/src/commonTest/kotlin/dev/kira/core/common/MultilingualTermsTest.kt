@@ -34,6 +34,23 @@ class MultilingualTermsTest {
         }
     }
 
+    @Test fun francoAndDialectSpellingsMeetTheArabicWordThroughItsConsonants() {
+        val memory = indexed("خالتي بتشتغل مدرسة في مدرسة خاصة")
+        assertEquals(1.0, MultilingualTerms.coverage(MultilingualTerms.queryGroups("5alty betshta8al eh?"), memory))
+        // A Maghrebi verb and an Egyptian noun of the same root share the skeleton فتر.
+        assertEquals(1.0, MultilingualTerms.coverage(MultilingualTerms.queryGroups("شنو كنفطر؟"), indexed("فطاري عادة فول وعيش")))
+        assertTrue("sk" + "خلت" in MultilingualTerms.skeletons("5alty", franco = true))
+        assertTrue("sk" + "خلت" in MultilingualTerms.skeletons("خالتي", franco = false))
+    }
+
+    @Test fun englishIsNeverReadAsFrancoAndSkeletonsAreNeverPrefixes() {
+        assertTrue(MultilingualTerms.queryTerms("What watch do I wear?").none { MultilingualTerms.isSkeleton(it) })
+        assertTrue(MultilingualTerms.queryTerms("my brother شغلته ايه؟").none { it.startsWith("sk") && it.drop(2).all { c -> c in 'a'..'z' } })
+        // "ma3" (مع) must not reach "معلمة" through a prefix.
+        val coverage = MultilingualTerms.coverage(MultilingualTerms.queryGroups("ana ba7eb al3ab eh ma3 sa7aby?"), indexed("عمتي سعاد تعمل معلمة لغة عربية"))
+        assertTrue(coverage < 0.5, "$coverage")
+    }
+
     @Test fun questionWordsAreNotContent() {
         assertEquals(1, MultilingualTerms.queryGroups("Is there anything I don't eat?").size)
         assertEquals(1, MultilingualTerms.queryGroups("أنا بشتغل ايه؟").size)

@@ -40,6 +40,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -325,7 +326,9 @@ fun ChatScreen(
                             Box {
                                 val spaceLabel = localizedSpaceName(state.activeSpace)
                                 Box(
-                                    modifier = Modifier.testTag("chat.space").then(
+                                    // One node carries the tag and the visible name, so a screen reader and a test both
+                                    // read "Work" on the chip itself rather than on an unnamed box around it.
+                                    modifier = Modifier.testTag("chat.space").semantics(mergeDescendants = true) {}.then(
                                         if (spaceMenu) Modifier.kiraClickable(shape = RoundedCornerShape(10.dp), onClick = { showSpaces = true })
                                         else Modifier,
                                     ).heightIn(min = 48.dp).padding(horizontal = 4.dp),

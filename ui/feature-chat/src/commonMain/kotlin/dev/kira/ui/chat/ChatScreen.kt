@@ -328,13 +328,16 @@ fun ChatScreen(
                             ModelChip(picker = modelPicker, onClick = modelActions::open)
                             Box {
                                 val spaceLabel = localizedSpaceName(state.activeSpace)
+                                val openSpaces = { showSpaces = true }
+                                val spaceAction = if (spaceMenu) {
+                                    Modifier.kiraActionSemantics(spaceLabel, Role.Button, onClick = openSpaces)
+                                        .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, onClick = openSpaces)
+                                } else {
+                                    Modifier.clearAndSetSemantics { contentDescription = spaceLabel }
+                                }
                                 Box(
-                                    // One node carries the tag and the visible name, so a screen reader and a test both
-                                    // read "Work" on the chip itself rather than on an unnamed box around it.
-                                    modifier = Modifier.testTag("chat.space").semantics(mergeDescendants = true) {}.then(
-                                        if (spaceMenu) Modifier.kiraClickable(shape = RoundedCornerShape(10.dp), onClick = { showSpaces = true })
-                                        else Modifier,
-                                    ).heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                                    modifier = Modifier.testTag("chat.space").then(spaceAction)
+                                        .heightIn(min = 48.dp).padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(

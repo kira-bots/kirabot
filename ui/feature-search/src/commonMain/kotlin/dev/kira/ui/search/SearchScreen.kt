@@ -14,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
@@ -22,6 +23,7 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.all
@@ -41,6 +43,7 @@ data class SearchHitUi(
     val messageId: String,
     val chatId: String,
     val chatTitle: String,
+    /** A stored message role or a display label supplied by the caller. */
     val roleLabel: String,
     val snippet: String,
 )
@@ -64,6 +67,8 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
+    val userRoleLabel = stringResource(Res.string.chat_role_you)
+    val assistantRoleLabel = stringResource(Res.string.chat_role_kira)
     Box(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
@@ -101,8 +106,8 @@ fun SearchScreen(
             item(key = "search.filters") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
-                    item { KiraChip(stringResource(Res.string.chat_role_you), state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                    item { KiraChip(stringResource(Res.string.chat_role_kira), state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
+                    item { KiraChip(userRoleLabel, state.roleFilter == "user", { onRoleFilterChange("user") }) }
+                    item { KiraChip(assistantRoleLabel, state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
                     item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
                 }
             }
@@ -125,14 +130,23 @@ fun SearchScreen(
                 }
             } else {
                 itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
+                    val title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) }
+                    val author = when (hit.roleLabel) {
+                        "user" -> userRoleLabel
+                        "assistant" -> assistantRoleLabel
+                        else -> hit.roleLabel
+                    }
+                    val name = listOf(title, hit.snippet, author).filter { it.isNotBlank() }.joinToString(" · ")
+                    val openHit = { onOpenHit(hit.chatId, hit.messageId) }
                     KiraListRow(
-                        title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) },
+                        title = title,
                         subtitle = hit.snippet,
                         leadingIcon = KiraIconKind.CHAT,
-                        trailingText = hit.roleLabel,
+                        trailingText = author,
                         showChevron = true,
-                        onClick = { onOpenHit(hit.chatId, hit.messageId) },
-                        modifier = Modifier.testTag("search.hit.${hit.messageId}"),
+                        onClick = openHit,
+                        modifier = Modifier.testTag("search.hit.${hit.messageId}")
+                            .kiraActionSemantics(name, Role.Button, onClick = openHit),
                     )
                     if (idx < state.hits.lastIndex) {
                         KiraDivider()

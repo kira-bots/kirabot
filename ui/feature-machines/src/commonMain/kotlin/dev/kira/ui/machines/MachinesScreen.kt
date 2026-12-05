@@ -5,6 +5,7 @@ package dev.kira.ui.machines
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -70,6 +72,19 @@ import dev.kira.ui.designsystem.resources.thread_citation_missing
 import dev.kira.ui.designsystem.resources.thread_raw_unavailable
 import dev.kira.ui.designsystem.resources.thread_no_raw
 import dev.kira.ui.designsystem.resources.thread_read_raw
+import dev.kira.ui.designsystem.resources.thread_state_cancelled
+import dev.kira.ui.designsystem.resources.thread_state_completed
+import dev.kira.ui.designsystem.resources.thread_state_failed
+import dev.kira.ui.designsystem.resources.thread_state_idle
+import dev.kira.ui.designsystem.resources.thread_state_interrupted
+import dev.kira.ui.designsystem.resources.thread_state_preparing
+import dev.kira.ui.designsystem.resources.thread_state_queued
+import dev.kira.ui.designsystem.resources.thread_state_rolled_back
+import dev.kira.ui.designsystem.resources.thread_state_running
+import dev.kira.ui.designsystem.resources.thread_state_starting
+import dev.kira.ui.designsystem.resources.thread_state_unknown
+import dev.kira.ui.designsystem.resources.thread_state_unknown_with_token
+import dev.kira.ui.designsystem.resources.thread_state_waiting
 import dev.kira.ui.designsystem.resources.active_threads
 import dev.kira.ui.designsystem.resources.connect_a_mac_or_linux_workstation
 import dev.kira.ui.designsystem.resources.machines_connected_count
@@ -242,7 +257,12 @@ fun MachinesScreen(
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
                                 color = Kira.colors.onSurface,
                             )
-                            KiraStatusPill(t.status, tone = KiraPillTone.ACCENT, showDot = true)
+                            KiraStatusPill(
+                                threadStatusLabel(t.status),
+                                tone = KiraPillTone.ACCENT,
+                                showDot = true,
+                                modifier = Modifier.width(IntrinsicSize.Max),
+                            )
                         }
                         t.citedDeltaBullets.forEach { bullet ->
                             val position = citation.find(bullet)?.groupValues?.get(1)?.toLongOrNull()
@@ -378,4 +398,26 @@ private fun machineModeLabel(mode: String): String = when (mode) {
     "supervised" -> stringResource(Res.string.machines_mode_supervised)
     "full_access" -> stringResource(Res.string.machines_mode_full)
     else -> mode
+}
+
+/** T3's thread shell reports `idle` or a run status (OrchestrationV2ShellThreadStatus). */
+@Composable
+private fun threadStatusLabel(status: String): String = when (status) {
+    "idle" -> stringResource(Res.string.thread_state_idle)
+    "preparing" -> stringResource(Res.string.thread_state_preparing)
+    "queued" -> stringResource(Res.string.thread_state_queued)
+    "starting" -> stringResource(Res.string.thread_state_starting)
+    "running" -> stringResource(Res.string.thread_state_running)
+    "waiting" -> stringResource(Res.string.thread_state_waiting)
+    "completed" -> stringResource(Res.string.thread_state_completed)
+    "interrupted" -> stringResource(Res.string.thread_state_interrupted)
+    "failed" -> stringResource(Res.string.thread_state_failed)
+    "cancelled" -> stringResource(Res.string.thread_state_cancelled)
+    "rolled_back" -> stringResource(Res.string.thread_state_rolled_back)
+    else -> if (status.isBlank()) {
+        stringResource(Res.string.thread_state_unknown)
+    } else {
+        // Isolate the protocol token from the surrounding label in either layout direction.
+        stringResource(Res.string.thread_state_unknown_with_token, "\u2068$status\u2069")
+    }
 }

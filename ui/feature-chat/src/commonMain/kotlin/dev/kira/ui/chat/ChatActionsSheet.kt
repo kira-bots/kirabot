@@ -3,6 +3,7 @@
 package dev.kira.ui.chat
 
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +24,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -168,11 +172,17 @@ fun ChatActionsSheet(
         }
     }
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
+        val scroll = rememberScrollState()
+        val density = LocalDensity.current
+        var viewport by remember { mutableStateOf(IntSize.Zero) }
+        var minimumContentHeight by remember(viewport.width, density) { mutableStateOf(0.dp) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .onSizeChanged { viewport = it }
+                .verticalScroll(scroll)
+                .heightIn(min = minimumContentHeight)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -327,7 +337,12 @@ fun ChatActionsSheet(
                             KiraButton(
                                 text = stringResource(Res.string.chat_actions_delete_confirm),
                                 icon = KiraIconKind.DELETE,
-                                onClick = { actions.deleteForever(chat.id); confirmDelete = null },
+                                onClick = {
+                                    // Keep the sheet anchor and current scroll offset when the trash row disappears.
+                                    minimumContentHeight = with(density) { (viewport.height + scroll.value).toDp() }
+                                    actions.deleteForever(chat.id)
+                                    confirmDelete = null
+                                },
                                 style = KiraButtonStyle.Destructive,
                                 modifier = Modifier.testTag("chat.trash.$index.confirm"),
                             )

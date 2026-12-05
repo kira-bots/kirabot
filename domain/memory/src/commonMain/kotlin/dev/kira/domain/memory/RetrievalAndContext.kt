@@ -53,6 +53,7 @@ class HybridRetriever(
         }
 
         val ftsRankById = ftsHits.mapIndexed { idx, h -> h.memoryId to (idx + 1) }.toMap()
+        val ftsCoverageById = ftsHits.associate { it.memoryId to it.coverage }
         val vecRankById = vecHits.mapIndexed { idx, h -> h.ownerId to (idx + 1) }.toMap()
         val vecScoreById = vecHits.associate { it.ownerId to it.score }
 
@@ -65,8 +66,12 @@ class HybridRetriever(
             val vecScore = vecScoreById[id]
 
             // Relevance threshold (memory plan §5): vector cosine >= 0.35 OR FTS top 3. Checked before the row is
-            // decoded, so a broad query does not decode thirty memories to keep three.
-            val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || (ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK)
+            // decoded, so a broad query does not decode thirty memories to keep three. A full-text hit must also
+            // answer at least half of the question's content words: the top 3 of a question nothing answers are
+            // still three memories, and one shared word ("make", "sun") is not an answer.
+            val ftsPasses = ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK &&
+                (ftsCoverageById[id] ?: 0.0) >= MIN_FTS_COVERAGE
+            val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || ftsPasses
             if (!passesThreshold) return@mapNotNull null
             val item = visible[id]?.toDomain() ?: return@mapNotNull null
 
@@ -86,10 +91,29 @@ class HybridRetriever(
     }
 
     companion object {
+        /**
+         * Merges the results of several queries for one turn (the planner's and the user's own words) by adding each
+         * memory's RRF score across the queries, so a memory that several queries find ranks above one only a single
+         * query finds (multi-query reciprocal rank fusion).
+         */
+        fun fuse(perQuery: List<List<RetrievedMemory>>, maxResults: Int = DEFAULT_MAX_RESULTS): List<RetrievedMemory> =
+            perQuery.flatten()
+                .groupBy { it.item.id }
+                .map { (_, hits) ->
+                    hits.maxBy { it.rrfScore }.copy(
+                        rrfScore = hits.sumOf { it.rrfScore },
+                        vectorScore = hits.mapNotNull { it.vectorScore }.maxOrNull(),
+                        ftsRank = hits.mapNotNull { it.ftsRank }.minOrNull(),
+                    )
+                }
+                .sortedByDescending { it.rrfScore }
+                .take(maxResults)
+
         const val RRF_K: Double = 60.0
         const val DEFAULT_MAX_RESULTS: Int = 8
         const val MIN_VECTOR_COSINE: Float = 0.35f
         const val MAX_FTS_FALLBACK_RANK: Int = 3
+        const val MIN_FTS_COVERAGE: Double = 0.5
         const val CONTEXT_HALF_LIFE_DAYS: Double = 90.0
     }
 }
@@ -137,7 +161,14 @@ object ContextAssembler {
     private const val CORE_SYSTEM_PROMPT =
         "You are Kira, a private personal assistant. Answer accurately in the user's language (English or Arabic). " +
             "When referring to a remembered user fact, cite its memory ID in brackets like [m:<id>]. " +
-            "Never invent memories you do not have."
+            "Never invent memories you do not have: a fact about the user or the people in their life may come only " +
+            "from the User Profile, the Retrieved Memories or this conversation. If it is in none of them, say you do " +
+            "not have it saved and offer to remember it; never guess it or present a guess as something you remember. " +
+            // Live OpenAI qualification 47529920884: calculator, datetime and note_create in one step, so the note got
+            // a guessed product (700665 for 7006652) before the calculator answered.
+            "When a tool needs another tool's result (a computed value or a date to save in a note, list or reminder), " +
+            "call the first tool, wait for its result, and only then call the next; never write a value you have not " +
+            "received."
 
     fun assemble(
         spaceInstructions: String?,
@@ -216,10 +247,13 @@ object ContextAssembler {
  * without citing any `[m:<id>]` provenance reference.
  */
 object GroundingChecker {
+    // Phrases that present a statement as remembered. "you prefer" is not one: "if you prefer, I can..." is an offer.
     private val RECALL_CLAIM_PATTERNS = listOf(
-        "you told me", "you said", "you mentioned", "earlier you", "you prefer",
-        "قلت لي", "قلتلي", "ذكرت لي", "اخبرتني",
-    )
+        "you told me", "you said", "you mentioned", "earlier you", "as i remember", "from what i remember",
+        "if i remember", "as far as i remember", "i remember that",
+        "قلت لي", "قلتلي", "ذكرت لي", "اخبرتني", "حسب ما اتذكر", "على ما اتذكر", "حسب ما افتكر", "على ما افتكر",
+        "زي ما فاكر", "اللي فاكره", "حسب ذاكرتي", "كما اتذكر",
+    ).map { ArabicNormalizer.normalizeText(it) }
     private val CITATION_REGEX = Regex("""\[m:[A-Za-z0-9_-]+\]""")
 
     private val CITED_ID = Regex(""" ?\[m:([A-Za-z0-9_-]+)]""")
@@ -288,6 +322,18 @@ object GroundingChecker {
         if (shorter >= 4 && (a.startsWith(b) || b.startsWith(a))) return true
         return shorter >= 5 && a.take(5) == b.take(5)
     }
+
+    /**
+     * The line added under a reply that presents something as remembered without citing a memory (the live
+     * qualification run 47505050978 saw "as I remember, your sister Laila teaches English" when the saved memory said
+     * pharmacist). The reply is kept; the user is told no saved memory backs it.
+     */
+    fun ungroundedRecallNotice(replyText: String): String =
+        if (replyText.any { it in '\u0600'..'\u06FF' }) {
+            "\n\n(ملاحظة من Kira: لا توجد ذكرى محفوظة تؤكد هذا الكلام، فتحقق منه.)"
+        } else {
+            "\n\n(Note from Kira: no saved memory supports this, so please check it.)"
+        }
 
     fun hasUngroundedRecallClaim(replyText: String): Boolean {
         if (CITATION_REGEX.containsMatchIn(replyText)) return false

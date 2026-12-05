@@ -13,7 +13,9 @@ import dev.kira.domain.tools.HtmlReadability
 import dev.kira.domain.tools.SafeCalculator
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -74,18 +76,29 @@ class CalculatorTool : KiraTool {
     }
 }
 
-/** Pure current date/time tool (T-R1-TOOL-01). */
+/**
+ * Pure current date/time tool (T-R1-TOOL-01). With `date`, it also gives that date's weekday and how many days away
+ * it is, so "how many days until October 9?" and "what weekday is March 14?" are computed, not guessed (routing-dev2
+ * d2-20 and d2-21: the model counted by hand or called the calculator, since this tool only knew today).
+ */
 @OptIn(ExperimentalTime::class)
 class DateTimeTool(
     private val clock: KiraClock = KiraClock.System,
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) : KiraTool {
     override val name = "datetime"
-    override val description = "Return the current date, time, epoch milliseconds, and timezone."
+    override val description = "Return the current date, time, epoch milliseconds, and timezone. Give a date to also " +
+        "get its weekday and the number of days from today to it."
     override val effectClass = EffectClass.PURE
     override val scope = ToolScope.BASE
     override val inputSchema = objectSchema(
-        mapOf("timezone" to stringProp("Optional IANA timezone ID (defaults to device timezone)")),
+        mapOf(
+            "timezone" to stringProp("Optional IANA timezone ID (defaults to device timezone)"),
+            "date" to stringProp(
+                "Optional date as YYYY-MM-DD, or MM-DD for its next occurrence (today or later): returns its weekday and " +
+                    "days_from_today (negative when past).",
+            ),
+        ),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
@@ -98,6 +111,9 @@ class DateTimeTool(
         val nowMs = clock.nowMillis()
         val instant = Instant.fromEpochMilliseconds(nowMs)
         val local = instant.toLocalDateTime(tz)
+        val dateArg = args["date"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val target = dateArg?.let { resolveDate(it, local.date) ?: return ToolOutcome.Error("invalid_date", "Use YYYY-MM-DD or MM-DD: $it") }
+        val days = target?.let { local.date.daysUntil(it) }
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("epoch_ms", nowMs)
@@ -105,9 +121,29 @@ class DateTimeTool(
                 put("local_datetime", local.toString())
                 put("timezone", tz.id)
                 put("day_of_week", local.dayOfWeek.name)
+                if (target != null) {
+                    put("date", target.toString())
+                    put("date_day_of_week", target.dayOfWeek.name)
+                    put("days_from_today", days)
+                }
             },
-            displayText = "$local (${tz.id})",
+            displayText = if (target == null) "$local (${tz.id})" else "$target is a ${target.dayOfWeek.name.lowercase()}, $days days from today ($local, ${tz.id})",
         )
+    }
+
+    private fun resolveDate(text: String, today: LocalDate): LocalDate? {
+        Regex("""(\d{4})-(\d{1,2})-(\d{1,2})""").matchEntire(text)?.let { m ->
+            val (y, mo, d) = m.destructured
+            return runCatching { LocalDate(y.toInt(), mo.toInt(), d.toInt()) }.getOrNull()
+        }
+        Regex("""(\d{1,2})-(\d{1,2})""").matchEntire(text)?.let { m ->
+            val (mo, d) = m.destructured
+            // The first year from this one where the date exists (February 29) and is not past.
+            return (0..8).firstNotNullOfOrNull { k ->
+                runCatching { LocalDate(today.year + k, mo.toInt(), d.toInt()) }.getOrNull()?.takeIf { it >= today }
+            }
+        }
+        return null
     }
 }
 
@@ -207,6 +243,11 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
             "value" to stringProp("Value to remember"),
             "display" to stringProp("Human-readable summary sentence"),
             "sensitive" to buildJsonObject { put("type", "boolean") },
+            "search_terms" to buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject { put("type", "string") })
+                put("description", "Words someone could later use to ask about this, in English, Arabic dialects and Franco-Arabic")
+            },
         ),
         required = listOf("type", "subject", "predicate", "value"),
     )
@@ -224,6 +265,8 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
         val display = args["display"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: "$subject $predicate: $value"
         val sensitive = args["sensitive"]?.jsonPrimitive?.booleanOrNull ?: false
+        val searchTerms = (args["search_terms"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
         // In tainted runs, require explicit user approval before even queuing a memory candidate (Issue #17).
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -249,6 +292,7 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
             sensitivity = if (sensitive) MemorySensitivity.SENSITIVE else MemorySensitivity.NORMAL,
             sourceMessageId = ctx.userMessageId,
             quoteText = ctx.userMessageText,
+            searchTerms = searchTerms,
         )) {
             is Outcome.Failure -> ToolOutcome.Error("memory_save_failed", saved.error.detail ?: "failed to save memory")
             is Outcome.Success -> ToolOutcome.Result(

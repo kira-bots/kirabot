@@ -1,0 +1,15 @@
+<resources>
+    <string name="thread_state_idle">Idle</string>
+    <string name="thread_state_preparing">Preparing</string>
+    <string name="thread_state_queued">Queued</string>
+    <string name="thread_state_starting">Starting</string>
+    <string name="thread_state_running">Running</string>
+    <string name="thread_state_waiting">Waiting</string>
+    <string name="thread_state_completed">Completed</string>
+    <string name="thread_state_interrupted">Interrupted</string>
+    <string name="thread_state_failed">Failed</string>
+    <string name="thread_state_cancelled">Cancelled</string>
+    <string name="thread_state_rolled_back">Rolled back</string>
+    <string name="thread_state_unknown">Unknown status</string>
+    <string name="thread_state_unknown_with_token">Unknown status (%1$s)</string>
+</resources>

@@ -23,7 +23,7 @@ class MemoryEmbeddings(
      */
     suspend fun sync(spaceId: SpaceId): Outcome<String?> {
         val items = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
-            .map { it.id to textOf(it.display_text, it.value_text) }
+            .map { it.id to textOf(it.display_text, it.value_text, it.search_terms.split('\n').filter(String::isNotBlank)) }
             .filter { it.second.isNotBlank() }
         var model: String? = null
         for (batch in items.chunked(BATCH)) {
@@ -43,7 +43,13 @@ class MemoryEmbeddings(
         const val OWNER_KIND = "memory"
         private const val BATCH = 64
 
-        /** The display sentence is self-contained ("User's manager is Karim."); the value alone is a fallback. */
-        internal fun textOf(display: String, value: String): String = display.trim().ifEmpty { value.trim() }
+        /**
+         * The display sentence is self-contained ("User's manager is Karim."); the value alone is a fallback. The
+         * extractor's multilingual terms follow it, so a question in another language or dialect lands near it too.
+         */
+        internal fun textOf(display: String, value: String, terms: List<String> = emptyList()): String {
+            val text = display.trim().ifEmpty { value.trim() }
+            return if (terms.isEmpty()) text else "$text (${terms.joinToString(", ")})"
+        }
     }
 }

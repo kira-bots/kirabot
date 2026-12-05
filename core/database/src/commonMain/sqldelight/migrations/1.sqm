@@ -1,0 +1,3 @@
+-- Schema v1 -> v2 (2026-12-05): multilingual memory search terms (Arabic memory option 2).
+-- Existing memories start with none; the app re-indexes every memory once after this migration.
+ALTER TABLE memory_item ADD COLUMN search_terms TEXT NOT NULL DEFAULT '';

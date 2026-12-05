@@ -12,6 +12,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.longClick
@@ -97,6 +98,42 @@ class ChatPresentationTest {
         onNodeWithTag("chat.message.prompt.copy").performClick()
         assertEquals(prompt.text, clipboardText)
     }
+
+    @Test fun deletingTheLastTrashedChatKeepsArchiveAtItsTapLocation() =
+        runDesktopComposeUiTest(width = 420, height = 1000) {
+            val trashed = mutableStateOf(listOf(ChatListItemUi("removed", "Discarded chat", "Personal")))
+            var archived = false
+            val actions = object : ChatActions by ChatActions.None {
+                override fun deleteForever(chatId: String) {
+                    trashed.value = trashed.value.filterNot { it.id == chatId }
+                }
+
+                override fun archive() { archived = true }
+            }
+            setContent {
+                ProvideKiraLocale(KiraLanguage.EN) {
+                    KiraTheme(dark = false) {
+                        ChatActionsSheet(
+                            organize = ChatOrganizeUi(title = "Current chat", trashed = trashed.value),
+                            actions = actions,
+                            streaming = false,
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+            onNodeWithTag("chat.trash.0.delete").performClick()
+            val archive = onNodeWithTag("chat.actions.archive")
+            val sheet = onNodeWithTag("chat.actions.sheet")
+            val archiveBefore = archive.assertIsDisplayed().getBoundsInRoot()
+            val sheetBefore = sheet.getBoundsInRoot()
+            onNodeWithTag("chat.trash.0.confirm").performClick()
+            onNodeWithText("Discarded chat").assertDoesNotExist()
+            assertEquals(sheetBefore, sheet.getBoundsInRoot())
+            assertEquals(archiveBefore, archive.getBoundsInRoot())
+            archive.performTouchInput { click() }
+            runOnIdle { assertTrue(archived) }
+        }
 
     /** A new chat shows the Kira mark large and centred directly above the welcome prompt, on phones and tablets. */
     @Test fun aNewChatShowsALargeCentredLogoAboveTheWelcomePrompt() {

@@ -389,6 +389,26 @@ class OrchestratorAndRouterTest {
         assertTrue(!chitchat.needsPlanner)
     }
 
+    /** A calculation that carries its own numbers or date needs no memory, even when it says "my". New phrasings. */
+    @Test fun aSelfContainedCalculationDoesNotSearchMemory() {
+        fun memory(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).heuristicPlan.retrieveMemory
+        listOf(
+            "How many days until my exam on June 2?", "My salary is 12,000 a month, what is that per year?",
+            "what day of the week is my flight, 2027-01-15?", "مرتبي 8000 في الشهر، يعني كام في السنه؟",
+        ).forEach { assertFalse(memory(it), it) }
+        // Without numbers it is still a question about stored facts.
+        listOf("How many days until my birthday?", "What day is my sister's wedding?").forEach { assertTrue(memory(it), it) }
+    }
+
+    /** A personal question in a dialect or Franco-Arabic searches memory; one that belongs to a tool does not. */
+    @Test fun dialectQuestionsAboutTheUserSearchMemoryButToolQuestionsDoNot() {
+        fun memory(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).heuristicPlan.retrieveMemory
+        listOf("وش أحب أطبخ؟", "شكون الصاحب ديالي لي كيسكن فالرباط؟", "kanskon fin?", "مين دكتورتي؟")
+            .forEach { assertTrue(memory(it), it) }
+        listOf("ما عاصمة أستراليا؟", "ازاي اعمل كيكة؟", "انا فاضي بكره؟", "فكرني بكره الساعه ٩ اكلم ماما؟")
+            .forEach { assertFalse(memory(it), it) }
+    }
+
     /**
      * AT-ORCH-01: social turns stay one plain model call even where the space has memories, whatever their length;
      * a question or request that only opens with thanks still goes to T1. Examples from the routing development set

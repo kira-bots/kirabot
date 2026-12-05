@@ -27,6 +27,7 @@ import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.OutgoingAttachment
 import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
+import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
@@ -82,8 +83,12 @@ import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
+import dev.kira.ui.memory.MemoryDetailUi
+import dev.kira.ui.memory.MemoryEditResult
+import dev.kira.ui.memory.MemoryHistoryUi
 import dev.kira.ui.memory.MemoryItemUi
 import dev.kira.ui.memory.MemoryScreenState
+import dev.kira.ui.memory.MemorySourceUi
 import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
@@ -1515,6 +1520,59 @@ class KiraAppController(
             rt.memoryService.forget(sid, memoryId)
             refreshAll()
         }
+    }
+
+    /**
+     * The memory detail screen's content for [memoryId] (M-07, #151): what Kira keeps, where it came from and how it
+     * changed. Null when the memory is gone, forgotten, or not visible from the active Space, so another Space's
+     * memories never show here.
+     */
+    suspend fun memoryDetail(memoryId: String): MemoryDetailUi? {
+        val rt = runtime ?: return null
+        val sid = conversationSelection.value.spaceId ?: return null
+        val row = rt.store.memories.get(memoryId) ?: return null
+        if (row.status == "retracted" || !rt.memoryService.visibleIn(sid, row.space_id, row.scope)) return null
+        return MemoryDetailUi(
+            id = row.id,
+            type = row.type,
+            displayText = row.display_text,
+            value = row.value_text,
+            status = row.status,
+            sensitive = row.sensitivity == "sensitive",
+            pinned = row.pinned != 0L,
+            spaceName = rt.store.spaces.get(row.space_id)?.name.orEmpty(),
+            recordedAt = row.recorded_at,
+            updatedAt = row.updated_at,
+            sources = rt.store.memories.sources(row.id).map { src ->
+                // A source whose chat was deleted keeps its quote but no longer links to a chat.
+                val message = rt.store.messages.get(src.message_id)
+                MemorySourceUi(src.quote_text, message?.chat_id, message?.id, src.created_at)
+            },
+            history = rt.store.memories.history(row.id).map { h -> MemoryHistoryUi(h.change, h.reason, h.at, h.by_actor == "user") },
+        )
+    }
+
+    /**
+     * Replaces a memory's text with the sentence the user typed in the memory detail screen (M-07, #151). The Space is
+     * the one selected when this is called. Returns after the write, the search index and the embeddings are updated
+     * and the screens are refreshed. A memory waiting for confirmation keeps waiting: editing it does not confirm it.
+     */
+    suspend fun editMemory(memoryId: String, newValue: String): MemoryEditResult {
+        val rt = runtime ?: return MemoryEditResult.FAILED
+        val sid = conversationSelection.value.spaceId ?: return MemoryEditResult.FAILED
+        val result = when (rt.memoryService.edit(sid, memoryId, newValue)) {
+            is MemoryEdit.Saved -> MemoryEditResult.SAVED
+            MemoryEdit.Blank -> MemoryEditResult.BLANK
+            MemoryEdit.Unchanged -> MemoryEditResult.UNCHANGED
+            MemoryEdit.NotFound -> MemoryEditResult.NOT_FOUND
+            MemoryEdit.OutsideSpace -> MemoryEditResult.OUTSIDE_SPACE
+            is MemoryEdit.Failed -> MemoryEditResult.FAILED
+        }
+        if (result == MemoryEditResult.SAVED) {
+            rt.syncMemoryEmbeddings()
+            refreshAll()
+        }
+        return result
     }
 
     fun approveEffect(effectId: String, createStandingRule: Boolean = false) {

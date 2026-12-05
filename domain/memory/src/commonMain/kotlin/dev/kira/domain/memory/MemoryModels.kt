@@ -157,6 +157,7 @@ class MemoryService(
         sourceMessageId: String? = null,
         quoteText: String = "",
         pinned: Boolean = false,
+        searchTerms: List<String> = emptyList(),
     ): Outcome<MemoryItem> = withContext(io) {
         if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
@@ -181,6 +182,7 @@ class MemoryService(
                 pinned = pinned,
                 sourceMessageId = sourceMessageId,
                 quoteText = quoteText,
+                searchTerms = searchTerms,
             )
             Outcome.Success(row.toDomain())
         } catch (e: Exception) {
@@ -204,6 +206,7 @@ class MemoryService(
         sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
         sourceMessageId: String? = null,
         quoteText: String = "",
+        searchTerms: List<String> = emptyList(),
     ): Outcome<MemoryItem> = withContext(io) {
         if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
@@ -231,6 +234,7 @@ class MemoryService(
                 sourceMessageId = sourceMessageId,
                 quoteText = quoteText,
                 quoteEnd = quoteText.length.toLong(),
+                searchTerms = searchTerms,
             )
             Outcome.Success(row.toDomain())
         } catch (e: Exception) {
@@ -286,18 +290,41 @@ class MemoryService(
      */
     suspend fun forget(spaceId: SpaceId, id: String): Outcome<Boolean> = withContext(io) {
         val existing = store.memories.get(id) ?: return@withContext Outcome.Success(false)
-        val isolated = isIsolated(spaceId)
-        val allowed = if (isolated) {
-            existing.scope == MemoryScopeKind.SPACE.wire && existing.space_id == spaceId.value
-        } else {
-            existing.space_id == spaceId.value || existing.scope == MemoryScopeKind.PERSONAL.wire
-        }
-        if (!allowed) {
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
             return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
         }
         runCatching { store.memories.forget(id) }.fold(
             onSuccess = { Outcome.Success(it) },
             onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
+    /** Whether a memory of [memorySpaceId] with [scope] is visible from [spaceId] (isolation, Issue #14). */
+    fun visibleIn(spaceId: SpaceId, memorySpaceId: String, scope: String): Boolean =
+        if (isIsolated(spaceId)) {
+            scope == MemoryScopeKind.SPACE.wire && memorySpaceId == spaceId.value
+        } else {
+            memorySpaceId == spaceId.value || scope == MemoryScopeKind.PERSONAL.wire
+        }
+
+    /**
+     * The user's own edit of a memory's value from the memory detail screen (M-07, #151). The new value replaces the
+     * value and the display sentence, an `edited` history entry by the user records before and after, the search
+     * index is rewritten in the same transaction, and sources stay as they were. The status never changes: a memory
+     * waiting for confirmation still waits. Only active and waiting memories of a Space that can see them are edited.
+     */
+    suspend fun edit(spaceId: SpaceId, id: String, newValue: String): MemoryEdit = withContext(io) {
+        val value = newValue.trim()
+        if (value.isEmpty()) return@withContext MemoryEdit.Blank
+        val existing = store.memories.get(id) ?: return@withContext MemoryEdit.NotFound
+        if (existing.status != MemoryStatus.ACTIVE.wire && existing.status != MemoryStatus.PENDING_CONFIRMATION.wire) {
+            return@withContext MemoryEdit.NotFound
+        }
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) return@withContext MemoryEdit.OutsideSpace
+        if (value == existing.value_text.trim() && value == existing.display_text.trim()) return@withContext MemoryEdit.Unchanged
+        runCatching { store.memories.updateValue(id, value, value, confidence = 1.0, byActor = "user", reason = "edited by the user") }.fold(
+            onSuccess = { MemoryEdit.Saved(it.toDomain()) },
+            onFailure = { MemoryEdit.Failed(it::class.simpleName ?: "error") },
         )
     }
 
@@ -336,3 +363,13 @@ class MemoryService(
 internal fun comparableMemoryText(text: String): String =
     ArabicNormalizer.normalizeText(text).lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
         .split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+
+/** The result of [MemoryService.edit]. */
+sealed interface MemoryEdit {
+    data class Saved(val item: MemoryItem) : MemoryEdit
+    data object Blank : MemoryEdit
+    data object Unchanged : MemoryEdit
+    data object NotFound : MemoryEdit
+    data object OutsideSpace : MemoryEdit
+    data class Failed(val reason: String) : MemoryEdit
+}

@@ -1,6 +1,7 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.common.ArabicNormalizer
+import dev.kira.core.common.SelfReference
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -106,6 +107,20 @@ object DeterministicRouter {
         """\b(remind me (to|in|at|on|tomorrow|tonight|every|about)\b|set (a |an )?reminder|ping me\b)|(فكرني|ذكرني).*(بكره|الساعه|بعد|يوم|النهارده|كل)|حط تذكير""",
     )
     private val REMINDER_WORDS = setOf("remind me", "فكرني", "ذكرني")
+
+    /**
+     * A calculation whose numbers or date the message itself gives ("how many days until my birthday on October 9?",
+     * "my rent is 9,500 a month; what is that for a year?"): its "my" names no stored fact, so it needs no memory.
+     * Matters most when T1 times out and T0's plan is used as is (routing-dev2 run 47518120930: 18 fallbacks, 8 of 44
+     * turns retrieved memory with nothing needed).
+     */
+    private val SELF_CONTAINED_CALCULATION = Regex(
+        """how many (days|weeks|months|years|hours)|how long (until|till|before)|days (until|till|left)|""" +
+            """what day (of the week )?(is|was|will)|day of the week|weekday|what('s| is) (that|it|this) (for|in|per|over)|""" +
+            """\btotal\b|per (year|month|week|day)|in a year|percent|%|\bsum\b|add up|""" +
+            """كام يوم|فاضل كام|باقي كم|كم يوم|يوم ايه|اي يوم|المجموع|في السنه|في الشهر|بالسنه|بالشهر|نسبه|كام في الميه""",
+    )
+    private val DIGIT = Regex("[0-9٠-٩]")
 
     /** An explicit request to save something is handled by `memory_save`; the words alone do not need a search. */
     private val SAVE_REQUEST = Regex("""^(please |can you |could you )?(remember|keep in mind|save (this|that) to memory|note to memory|افتكر|احفظ في الذاكره)""")
@@ -267,17 +282,26 @@ object DeterministicRouter {
         // Memory words, without the ones this turn uses for something else (routing eval, AT-ORCH-02: a search
         // that finds nothing the turn needs still costs prompt tokens and can mislead the model).
         val memoryText = " " + MY_APP_OBJECT.replace(norm, " ").replace("how do i ", " ") + " "
+        val calculation = DIGIT.containsMatchIn(norm) && SELF_CONTAINED_CALCULATION.containsMatchIn(norm)
         val ignored = buildSet {
             if (REMINDER_REQUEST.containsMatchIn(norm)) addAll(REMINDER_WORDS)
             if (wantsCalendar) addAll(SELF_QUESTION_WORDS)
+            if (calculation) { addAll(MEMORY_SIGNALS); add("my"); add("انا ") }
         }
         val words = norm.split(WORD_SPLIT)
         val wordSignals = MEMORY_SIGNALS.filter { it in memoryText } +
             listOfNotNull("انا ".takeIf { norm.startsWith(it) }, "my".takeIf { words.any { w -> w in ARABIC_MY_WORDS } })
-        val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && wordSignals.any { it !in ignored }) || entityHits.isNotEmpty()
+        val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+        // A question about the user in Arabic or Franco-Arabic says "my" and "I" with affixes no word list covers
+        // ("شنو خدمتي؟", "وش أشتغل؟", "ana saken fein?"): the memory retrieval eval's product path searched no memory
+        // for 360 of 672 dev questions, nearly all Gulf, Levantine, Maghrebi and Franco ones. Questions that belong
+        // to a tool (calendar, past chats, T3, reminders) keep their tool.
+        val asksAboutSelf = isQuestion && !wantsCalendar && !wantsHistory && !wantsT3 && !calculation &&
+            !REMINDER_REQUEST.containsMatchIn(norm) && SelfReference.refersToSelf(trimmed)
+        val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && (wordSignals.any { it !in ignored } || asksAboutSelf)) ||
+            entityHits.isNotEmpty()
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
-        val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
         val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 &&
             ((!isQuestion && (isSocial(norm) || hasNoLetters(trimmed))) || isSocialQuestion(norm))

@@ -124,10 +124,9 @@ class LayoutReview:
         self.strings = load_strings()
 
     def add(self, summary, action, expected, state="present"):
-        step = {
-            "summary": summary,
-            "expect": {"element": {"selector": expected, "state": state}, "timeout_ms": 10000},
-        }
+        step = {"summary": summary}
+        if expected is not None:
+            step["expect"] = {"element": {"selector": expected, "state": state}, "timeout_ms": 10000}
         if action is not None:
             step["action"] = action
         self.steps.append(step)
@@ -253,16 +252,22 @@ class LayoutReview:
         # The platform Files interface belongs to the system's English simulator/emulator locale.
         if self.target == "ios":
             cancel = {"label": "Cancel"}
-            self.tap("Open the system attachment picker", tag("chat.composer.attach"), cancel)
             if self.sidebar:
+                self.tap("Open the system attachment picker", tag("chat.composer.attach"), cancel)
                 # On iPad the AX Cancel group spans the Files popover. Its center opens View Options.
                 self.add("Dismiss the iPad Files popover with Escape",
                          {"command": "keyboard.press", "params": {"keys": ["escape"]}}, cancel, "absent")
                 self.add("Verify the Files popover is gone", None, {"label": "dismiss popup"}, "absent")
                 self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
             else:
+                # UIKit can open Files before its Cancel node is published. The continuation's
+                # prepare hook waits for that node and measures its frame before any tap.
+                self.tap("Open the system attachment picker", tag("chat.composer.attach"), None)
                 self.files_resume_at = len(self.steps)
                 self.tap("Cancel file selection", cancel, cancel, "absent")
+                self.steps[-1]["before"] = {
+                    "element": {"selector": on_screen(cancel), "state": "present"}, "timeout_ms": 10000,
+                }
                 self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
         else:
             self.tap("Open the system attachment picker", tag("chat.composer.attach"), {"text": "kira-notes.md"})
@@ -302,6 +307,7 @@ class LayoutReview:
         self.tap("Select T3 Workspaces", tag("agents.tab.0"), tag("machines.root"))
         if self.ios_phone and scale > 1.0:
             # The floating bar can cover the raw activity button while AX still reports it visible.
+            self.scroll_to("Bring the Active threads section into view", self.caption("active_threads"))
             self.scroll_to(
                 "Scroll past the raw activity button",
                 {"label": "Cross-platform UI regression suite"},

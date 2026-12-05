@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 out="$RUNNER_TEMP/kira-ui/evidence/send-timing"
+jq -e '.status == "passed"' "$RUNNER_TEMP/kira-ui/evidence/timing-setup/report.json" >/dev/null
 mkdir -p "$out"
 KIRA_DIAG_PID=$(xcrun simctl spawn "$UI_DEVICE" launchctl list | awk '$3 ~ /^UIKitApplication:dev\.kira\.app\.uitest\[/ {print $1}')
 [[ "$KIRA_DIAG_PID" =~ ^[0-9]+$ ]]

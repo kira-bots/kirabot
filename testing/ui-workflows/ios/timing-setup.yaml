@@ -175,8 +175,12 @@
     {
       "summary": "Dismiss the keyboard to review the connection details.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
       },
       "expect": {
         "element": {
@@ -186,6 +190,20 @@
             "enabled": true
           },
           "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify the system typing key is offscreen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "q",
+            "role": "button",
+            "visible": true
+          },
+          "state": "absent"
         },
         "timeout_ms": 8000
       }
@@ -351,8 +369,12 @@
     {
       "summary": "Dismiss the keyboard before choosing the model.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "escape"
+          ]
+        }
       },
       "expect": {
         "element": {
@@ -363,6 +385,20 @@
             }
           },
           "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify the system typing key is offscreen.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "q",
+            "role": "button",
+            "visible": true
+          },
+          "state": "absent"
         },
         "timeout_ms": 8000
       }

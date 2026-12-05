@@ -480,10 +480,10 @@ jobs:
         if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && !inputs.send_timing && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && !inputs.send_timing && steps.ios_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Collect simulator failure diagnostics
         if: ${{ failure() && env.UI_DEVICE != '' }}

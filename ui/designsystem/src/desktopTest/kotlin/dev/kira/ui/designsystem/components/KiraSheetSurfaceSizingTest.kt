@@ -41,9 +41,9 @@ class KiraSheetSurfaceSizingTest {
         val content = onNodeWithTag("presented.content").getBoundsInRoot()
 
         // Before #150's fix the surface wrapped here (72 dp); it must now cover the presentation host.
-        assertEquals(600f, surface.height.value, 0.5f, "the sheet surface must reach the bottom of the page-sheet host")
-        assertEquals(48f, content.height.value, 0.5f, "filling the surface must not stretch short content")
-        assertEquals(48f, content.width.value, 0.5f, "short content keeps its own width")
+        assertEquals(600f, (surface.bottom - surface.top).value, 0.5f, "the sheet surface must reach the bottom of the page-sheet host")
+        assertEquals(48f, (content.bottom - content.top).value, 0.5f, "filling the surface must not stretch short content")
+        assertEquals(48f, (content.right - content.left).value, 0.5f, "short content keeps its own width")
         assertEquals(12f, content.top.value, 0.5f, "short content stays at the top of the filled surface")
     }
 
@@ -59,8 +59,8 @@ class KiraSheetSurfaceSizingTest {
         val surface = onNodeWithTag("wrapped.surface").getBoundsInRoot()
         val content = onNodeWithTag("wrapped.content").getBoundsInRoot()
 
-        assertEquals(72f, surface.height.value, 0.5f, "a wrap-height sheet stays as tall as its padded content")
-        assertEquals(48f, content.height.value, 0.5f)
+        assertEquals(72f, (surface.bottom - surface.top).value, 0.5f, "a wrap-height sheet stays as tall as its padded content")
+        assertEquals(48f, (content.bottom - content.top).value, 0.5f)
     }
 }
 

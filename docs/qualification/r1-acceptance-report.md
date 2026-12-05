@@ -20,7 +20,7 @@ Rules followed:
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
 - **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 (4/6) does not.** AT-AMEM-04 is still not met for Arabic (0.75–0.88). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
-- **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 21 of 24 cases**, each with a regression test; #100 and #102 are partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
+- **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 22 of 24 cases**, each with a regression test; #102 is partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
 
@@ -301,7 +301,7 @@ Five audits (architecture, security, AI, platform, UI) filed issues #91–#131. 
 | [#131](https://github.com/kira-bots/kirabot/issues/131) | A pending MCP effect could dispatch after its tool policy changed to Deny | 08daf54, 317becb |
 
 Partly fixed or blocked, and left open:
-- [#100](https://github.com/kira-bots/kirabot/issues/100) (128 overdue reminders blocked future ones): the arming window now skips overdue reminders (e802029), but `markDelivered` and `sweepMissed` still have no production caller.
+- [#100](https://github.com/kira-bots/kirabot/issues/100) (128 overdue reminders blocked future ones): the arming window now skips overdue reminders (e802029). Since 2026-12-05 the reconciler also records which reminders it armed with notification permission, settles them as delivered once due, and Kira sweeps reminders that could not fire into the inbox at every start; regression tests passed in [run 47476930071](https://github.com/kira-bots/kirabot/actions/runs/47476930071). Whether the OS actually showed a given notification is inferred from arming with permission, not observed.
 - [#102](https://github.com/kira-bots/kirabot/issues/102) (iOS voice left the audio engine running): the ownership logic is fixed and unit-tested (ee9ba40); the real iOS audio session has not run on a device.
 - [#106](https://github.com/kira-bots/kirabot/issues/106) (mobile T3 pairing needs an HTTPS callback): it needs the static association domain, which needs owner approval.
 
@@ -357,7 +357,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 | T1 within 600 ms on held-out turns | 77–84% from a runner (92–96% on the development set) | The budget stays 600 ms, as asked. The late answers land at 600–720 ms; T0's plan is used for them. Device numbers are pending. |
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
 | AXe repeated keys | twice on a loaded simulator: `127.0..0.1` (46928233871) and a doubled space that iOS turned into a period (46972614143 attempt 2) | AXe `type` has no pacing option. The harness reports it as `text_mismatch`, so it cannot pass silently. |
-| Audit residuals #100, #102, #106 | see §6 | #100 needs production callers for delivery bookkeeping; #102 needs a device; #106 needs the association domain (§8). |
+| Audit residuals #102, #106 | see §6 | #102 needs a device; #106 needs the association domain (§8). |
 | First native iOS menu after a fresh simulator boot ([#146](https://github.com/kira-bots/kirabot/issues/146)) | Until a hardware Return or Escape had reached a focused field, no More options tap opened the redesign's native menu (five runs); afterwards it opened in every Kira process | The iOS flows check the menu after the keyboard flow. Whether a physical iPhone opens it on the first tap after install is not known. |
 | iOS Arabic typing | AXe types ASCII only | Arabic UI steps run on Android only. Arabic search normalization is unit-tested, and Arabic chat through the shared code is covered by the controller suite on Linux (§5), not by the iOS UI. |
 

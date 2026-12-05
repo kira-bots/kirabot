@@ -1977,7 +1977,7 @@
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Prefer short Kotlin examples with links.",
+          "text": "Prefer short answers with links.",
           "selector": {
             "resource_id": "memory.edit.value"
           },
@@ -1989,7 +1989,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.edit.value",
-            "text_contains": "Prefer short Kotlin examples with links."
+            "value": "Prefer short answers with links."
           },
           "state": "present"
         },
@@ -2016,7 +2016,7 @@
           "selector": {
             "resource_id": "memory.detail.value",
             "visible": true,
-            "label": "Prefer short Kotlin examples with links."
+            "label": "Prefer short answers with links."
           },
           "state": "present"
         },
@@ -2098,7 +2098,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Prefer short Kotlin examples with links.",
+            "label_contains": "Prefer short answers with links.",
             "visible": true
           },
           "state": "present"
@@ -2348,7 +2348,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Prefer short Kotlin examples with links.",
+            "label_contains": "Prefer short answers with links.",
             "visible": true
           },
           "state": "present"
@@ -2361,7 +2361,7 @@
       "action": {
         "selector": {
           "role": "button",
-          "label": "Details: Prefer short Kotlin examples with links.",
+          "label": "Details: Prefer short answers with links.",
           "visible": true
         }
       },
@@ -2370,7 +2370,7 @@
           "selector": {
             "resource_id": "memory.detail.value",
             "visible": true,
-            "label": "Prefer short Kotlin examples with links."
+            "label": "Prefer short answers with links."
           },
           "state": "present"
         },

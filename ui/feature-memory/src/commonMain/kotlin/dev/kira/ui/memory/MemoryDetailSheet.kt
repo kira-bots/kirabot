@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -255,6 +256,7 @@ private fun MemoryValueEditor(
         placeholder = stringResource(Res.string.memory_detail_value),
         enabled = !saving,
         inputModifier = Modifier.testTag("memory.edit.value"),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
     )
     error?.let { DetailNotice(it, Modifier.testTag("memory.edit.error"), error = true) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

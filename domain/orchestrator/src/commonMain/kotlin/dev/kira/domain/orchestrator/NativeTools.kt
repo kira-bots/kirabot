@@ -207,6 +207,11 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
             "value" to stringProp("Value to remember"),
             "display" to stringProp("Human-readable summary sentence"),
             "sensitive" to buildJsonObject { put("type", "boolean") },
+            "search_terms" to buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject { put("type", "string") })
+                put("description", "Words someone could later use to ask about this, in English, Arabic dialects and Franco-Arabic")
+            },
         ),
         required = listOf("type", "subject", "predicate", "value"),
     )
@@ -224,6 +229,8 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
         val display = args["display"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: "$subject $predicate: $value"
         val sensitive = args["sensitive"]?.jsonPrimitive?.booleanOrNull ?: false
+        val searchTerms = (args["search_terms"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
         // In tainted runs, require explicit user approval before even queuing a memory candidate (Issue #17).
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -249,6 +256,7 @@ class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
             sensitivity = if (sensitive) MemorySensitivity.SENSITIVE else MemorySensitivity.NORMAL,
             sourceMessageId = ctx.userMessageId,
             quoteText = ctx.userMessageText,
+            searchTerms = searchTerms,
         )) {
             is Outcome.Failure -> ToolOutcome.Error("memory_save_failed", saved.error.detail ?: "failed to save memory")
             is Outcome.Success -> ToolOutcome.Result(

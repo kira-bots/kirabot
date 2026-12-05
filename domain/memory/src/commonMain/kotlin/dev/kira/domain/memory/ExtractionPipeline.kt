@@ -238,6 +238,11 @@ data class ExtractionCandidate(
     val confidence: Double = 0.0,
     val targetMemoryId: String? = null,
     val reason: String? = null,
+    /**
+     * Words and short phrases someone could later use to ask about this memory, across English, Arabic dialects and
+     * Franco-Arabic (option 2). Indexed with the memory; never shown as its text.
+     */
+    val searchTerms: List<String> = emptyList(),
 )
 
 @Serializable
@@ -389,6 +394,7 @@ class MemoryExtractionProcessor(
                         sourceMessageId = matchedTurn.messageId,
                         quoteText = c.quote,
                         extractedByRoute = extractedByRoute,
+                        searchTerms = c.searchTerms,
                         reason = if (uncertain) "uncertain_statement" else c.reason,
                         // A different value for a fact Kira already holds replaces it once confirmed (#96).
                         replacesId = existing?.takeIf {
@@ -410,6 +416,7 @@ class MemoryExtractionProcessor(
                         extractedByRoute = extractedByRoute,
                         reason = c.reason ?: "user_preference_changed",
                         byActor = "auto",
+                        searchTerms = c.searchTerms.ifEmpty { null },
                     ).toDomain()
                     retireSettledPending(spaceId, replaced, earlier = existing)
                     results += ExtractionOutcome.Applied(ExtractionOp.SUPERSEDE, replaced)
@@ -441,6 +448,7 @@ class MemoryExtractionProcessor(
                             sourceMessageId = matchedTurn.messageId,
                             quoteText = c.quote,
                             extractedByRoute = extractedByRoute,
+                        searchTerms = c.searchTerms,
                             reason = "conflict_with_high_confidence_memory",
                             replacesId = existing.id,
                         ).toDomain()
@@ -468,6 +476,7 @@ class MemoryExtractionProcessor(
                         sourceMessageId = matchedTurn.messageId,
                         quoteText = c.quote,
                         extractedByRoute = extractedByRoute,
+                        searchTerms = c.searchTerms,
                         reason = c.reason,
                     ).toDomain()
                     retireSettledPending(spaceId, created, earlier = null)
@@ -627,6 +636,7 @@ class AutomaticMemoryExtractor(
             // Same (subject, predicate) with a new value is treated as a contradiction and held for confirmation, so a
             // fact that only adds to an existing one must not reuse its predicate (memory eval 46876784713, eg-k01).
             appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
+            appendLine("7. searchTerms: 10 to 24 short words or phrases (no sentences, no question words) someone could later use to ask about this memory, in English, Modern Standard Arabic, Egyptian, Gulf, Levantine and Maghrebi Arabic, and Franco-Arabic (Arabizi with digits): the attribute and its everyday synonyms (e.g. job, work, career, وظيفة, عمل, شغل, شغلانة, خدمة, sho8l), the value in both scripts (pharmacist, صيدلي, صيدلانية, saydaly), and every name in both scripts (Laila, ليلى).")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }
@@ -761,13 +771,17 @@ class AutomaticMemoryExtractor(
                             put("confidence", buildJsonObject { put("type", "number") })
                             put("targetMemoryId", nullableString)
                             put("reason", nullableString)
+                            put("searchTerms", buildJsonObject {
+                                put("type", "array")
+                                put("items", buildJsonObject { put("type", "string") })
+                            })
                         })
                         put(
                             "required",
                             JsonArray(
                                 listOf(
                                     "op", "type", "subject", "predicate", "value", "displayText", "quote", "language",
-                                    "sensitivity", "confidence", "targetMemoryId", "reason",
+                                    "sensitivity", "confidence", "targetMemoryId", "reason", "searchTerms",
                                 ).map(::JsonPrimitive),
                             ),
                         )

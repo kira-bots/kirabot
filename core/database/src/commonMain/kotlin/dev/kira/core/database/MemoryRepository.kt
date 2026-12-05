@@ -2,6 +2,7 @@ package dev.kira.core.database
 
 import app.cash.sqldelight.db.QueryResult
 import dev.kira.core.common.ArabicNormalizer
+import dev.kira.core.common.MultilingualTerms
 import dev.kira.core.database.db.Deletion_log
 import dev.kira.core.database.db.Embedding
 import dev.kira.core.database.db.Memory_history
@@ -49,6 +50,8 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         extractedByRoute: String? = null,
         reason: String? = null,
         replacesId: String? = null,
+        /** The extractor's multilingual search terms (option 2): indexed with the memory, never shown as its text. */
+        searchTerms: List<String> = emptyList(),
     ): Memory_item = store.write {
         val id = newId()
         db.memoryQueries.insertMemoryItem(
@@ -101,6 +104,8 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             now = now,
             by_actor = if (origin == "auto") "auto" else "user",
         )
+        val terms = cleanSearchTerms(searchTerms)
+        if (terms.isNotEmpty()) db.memoryQueries.setMemorySearchTerms(terms, id)
         indexSearch(this, id, spaceId, scope, status, subject, predicate, valueText, displayText)
         event(spaceId, "memory_item", id, "create", buildJsonObject {
             put("scope", scope); put("type", type); put("subject", subject); put("predicate", predicate); put("status", status)
@@ -161,6 +166,8 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         extractedByRoute: String? = null,
         reason: String? = null,
         byActor: String = "auto",
+        /** The replacement's search terms; null keeps the old memory's, which name the same attribute. */
+        searchTerms: List<String>? = null,
     ): Memory_item = store.write {
         val old = requireNotNull(db.memoryQueries.getMemoryItem(oldId).executeAsOneOrNull()) { "no memory $oldId" }
         val replacement = create(
@@ -182,6 +189,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             quoteText = quoteText,
             extractedByRoute = extractedByRoute,
             reason = reason,
+            searchTerms = searchTerms ?: old.search_terms.split('\n'),
         )
         db.memoryQueries.updateMemoryStatus("superseded", valid_to = now, superseded_by = replacement.id, now = now, id = oldId)
         db.memoryQueries.insertMemoryHistory(
@@ -317,7 +325,9 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         val match = if (matchAnyTerm) {
             // Conversation retrieval (Issue #35): a natural-language message rarely contains every word of a memory,
             // so any meaningful term may match and bm25 ranks the hits. Very short words are dropped as noise.
-            val terms = SearchService.tokens(query).filter { it.length >= MIN_ANY_TERM_LENGTH }.distinct()
+            // Option 2: question words dropped, stems and the words of the concepts the question names added, so
+            // "شنو خدمتي؟" or "ana bashta8al eh?" finds "I work as a pharmacist" (MultilingualTerms).
+            val terms = MultilingualTerms.queryTerms(query).filter { it.length >= MIN_ANY_TERM_LENGTH }.distinct()
             if (terms.isEmpty()) return emptyList()
             // FTS keeps whole words with no stemming, so a longer term also matches its longer forms ("diet" finds
             // "dietary"); the live bench missed an active diet memory without this.
@@ -384,16 +394,47 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         val quotes = scope.db.memoryQueries.sourcesForMemory(memoryId).executeAsList()
             .joinToString(" ") { it.quote_text }
         val combined = "$displayText $subject $predicate $valueText $quotes"
+        // Option 2: the stems, the extractor's multilingual terms and the words of every concept the memory mentions,
+        // so a question in another language or dialect shares terms with it (MultilingualTerms).
+        val terms = scope.db.memoryQueries.getMemoryItem(memoryId).executeAsOneOrNull()?.search_terms.orEmpty()
+            .split('\n').filter { it.isNotBlank() }
         scope.db.memoryQueries.upsertMemorySearch(
             memory_id = memoryId,
             space_id = spaceId,
             scope = memScope,
             status = status,
-            body_norm = ArabicNormalizer.normalizeText(combined),
+            body_norm = ArabicNormalizer.normalizeText(combined) + " " + MultilingualTerms.indexText(combined, terms),
         )
     }
 
+    /** The search terms of [memoryId], one per entry, as the extractor gave them. */
+    fun searchTerms(memoryId: String): List<String> =
+        get(memoryId)?.search_terms.orEmpty().split('\n').filter { it.isNotBlank() }
+
+    /**
+     * Rewrites every memory's search entry with the current indexing rules. The app runs it once after a store is
+     * migrated to schema v2 or after the rules change, so memories saved before then become findable the same way.
+     */
+    fun reindexAll(): Int = store.write {
+        val rows = db.memoryQueries.listAllMemoryItems().executeAsList()
+        rows.forEach { m ->
+            indexSearch(this, m.id, m.space_id, m.scope, m.status, m.subject, m.predicate, m.value_text, m.display_text)
+        }
+        rows.size
+    }
+
     companion object {
+        private const val MAX_SEARCH_TERMS = 48
+        private const val MAX_SEARCH_TERM_LENGTH = 48
+
+        /** Trimmed, distinct, bounded terms, one per line; a term never spans lines. */
+        internal fun cleanSearchTerms(terms: List<String>): String =
+            terms.map { it.replace('\n', ' ').trim() }
+                .filter { it.isNotEmpty() && it.length <= MAX_SEARCH_TERM_LENGTH }
+                .distinct()
+                .take(MAX_SEARCH_TERMS)
+                .joinToString("\n")
+
         private const val MIN_ANY_TERM_LENGTH = 3
         private const val MIN_PREFIX_TERM_LENGTH = 4
 

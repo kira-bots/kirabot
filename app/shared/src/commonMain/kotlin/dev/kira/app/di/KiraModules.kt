@@ -254,6 +254,13 @@ class KiraRuntime(
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
         syncAllDestinations()
+        // Memories saved before the multilingual search terms (schema v2, option 2) are re-indexed once.
+        runCatching {
+            if (store.settings.get(MEMORY_INDEX_VERSION_KEY) != MEMORY_INDEX_VERSION) {
+                store.memories.reindexAll()
+                store.settings.put(MEMORY_INDEX_VERSION_KEY, MEMORY_INDEX_VERSION)
+            }
+        }
         runCatching { catalog.restorePersisted() }
         runCatching { effectDispatcher.startupSweep() }
         runCatching { notificationReconciler.reconcile() }
@@ -301,6 +308,10 @@ class KiraRuntime(
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** Bumped whenever memory indexing changes, so stores re-index their memories once at the next start. */
+        internal const val MEMORY_INDEX_VERSION_KEY = "memory.search.index_version"
+        internal const val MEMORY_INDEX_VERSION = "2"
 
         @OptIn(ExperimentalEncodingApi::class)
         suspend fun create(

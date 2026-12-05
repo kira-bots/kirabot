@@ -389,6 +389,15 @@ class OrchestratorAndRouterTest {
         assertTrue(!chitchat.needsPlanner)
     }
 
+    /** A personal question in a dialect or Franco-Arabic searches memory; one that belongs to a tool does not. */
+    @Test fun dialectQuestionsAboutTheUserSearchMemoryButToolQuestionsDoNot() {
+        fun memory(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).heuristicPlan.retrieveMemory
+        listOf("وش أحب أطبخ؟", "شكون الصاحب ديالي لي كيسكن فالرباط؟", "kanskon fin?", "مين دكتورتي؟")
+            .forEach { assertTrue(memory(it), it) }
+        listOf("ما عاصمة أستراليا؟", "ازاي اعمل كيكة؟", "انا فاضي بكره؟", "فكرني بكره الساعه ٩ اكلم ماما؟")
+            .forEach { assertFalse(memory(it), it) }
+    }
+
     /**
      * AT-ORCH-01: social turns stay one plain model call even where the space has memories, whatever their length;
      * a question or request that only opens with thanks still goes to T1. Examples from the routing development set

@@ -1,6 +1,7 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.common.ArabicNormalizer
+import dev.kira.core.common.SelfReference
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -274,10 +275,17 @@ object DeterministicRouter {
         val words = norm.split(WORD_SPLIT)
         val wordSignals = MEMORY_SIGNALS.filter { it in memoryText } +
             listOfNotNull("انا ".takeIf { norm.startsWith(it) }, "my".takeIf { words.any { w -> w in ARABIC_MY_WORDS } })
-        val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && wordSignals.any { it !in ignored }) || entityHits.isNotEmpty()
+        val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+        // A question about the user in Arabic or Franco-Arabic says "my" and "I" with affixes no word list covers
+        // ("شنو خدمتي؟", "وش أشتغل؟", "ana saken fein?"): the memory retrieval eval's product path searched no memory
+        // for 360 of 672 dev questions, nearly all Gulf, Levantine, Maghrebi and Franco ones. Questions that belong
+        // to a tool (calendar, past chats, T3, reminders) keep their tool.
+        val asksAboutSelf = isQuestion && !wantsCalendar && !wantsHistory && !wantsT3 &&
+            !REMINDER_REQUEST.containsMatchIn(norm) && SelfReference.refersToSelf(trimmed)
+        val wantsMemory = (!SAVE_REQUEST.containsMatchIn(norm) && (wordSignals.any { it !in ignored } || asksAboutSelf)) ||
+            entityHits.isNotEmpty()
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
-        val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
         val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 &&
             ((!isQuestion && (isSocial(norm) || hasNoLetters(trimmed))) || isSocialQuestion(norm))

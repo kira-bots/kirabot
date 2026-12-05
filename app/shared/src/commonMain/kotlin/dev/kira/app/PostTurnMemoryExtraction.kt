@@ -44,10 +44,11 @@ class PostTurnMemoryExtraction(
     /** What the last successful window did with its candidates, as counts only (for example "applied 2, unverified_quote 3"). */
     @Volatile
     var lastOutcomes: String? = null
+        private set
 
     /** The last window's rejected candidates, kept in memory only, for the memory eval to say why a fact was dropped. */
+    @Volatile
     var lastRejected: List<ExtractionOutcome.Rejected> = emptyList()
-        private set
         private set
 
     /** The last chat whose unread window was skipped after its retry also failed, so its turns were not read. */

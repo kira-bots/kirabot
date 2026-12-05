@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Send the prompt. The same accessibility snapshot must contain the first response paragraph and the live Stop control.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.stop",
+            "visible": true,
+            "within": {
+              "role": "application",
+              "has_child": {
+                "text_contains": "The response is arriving in chunks."
+              }
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The first paragraph arrives in the real UI (the text stays on screen after the reply completes, so a slow read still verifies it).",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "The response is arriving in chunks."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Capture the streamed response.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 200,
+          "timeout_ms": 5000
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,414 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the streaming workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "More options",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Settings from the Android app shell.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Kira's model setup controls.",
+      "action": {
+        "selector": {
+          "label": "Settings"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the new screen finish its entry transition: a click while it slides in hits a target whose bounds have moved (stale_snapshot in ui 46884532646).",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the provider configuration form.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "OpenAI-compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select an OpenAI-compatible local provider.",
+      "action": {
+        "selector": {
+          "label": "OpenAI-compatible"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Set the provider URL to the runner's loopback fixture.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:8765/v1",
+          "replace": false,
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint",
+            "text_contains": "http://127.0.0.1:8765/v1"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Enter the fixture model ID.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-ui-fixture",
+          "replace": false,
+          "selector": {
+            "resource_id": "model.id"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.id",
+            "text_contains": "kira-ui-fixture"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard to review the connection details.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Wait for the Save provider button after the keyboard closes.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Save provider",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Save the provider: the setup form closes.",
+      "action": {
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "role": "button",
+            "label": "Save provider",
+            "visible": true,
+            "enabled": true
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Settings lists the fixture model.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "kira-ui-fixture",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Return to Chats and open the new conversation action.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Chats overflow menu.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "More options",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "New chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Start a fresh conversation.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "New chat",
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the model picker from the chat header.",
+      "action": {
+        "selector": {
+          "label_contains": "Change model"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Search the picker for the streaming fixture's model.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-ui-fixture",
+          "replace": false,
+          "selector": {
+            "resource_id": "picker.search"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "The picker lists it.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "picker.model.kira-ui-fixture",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present",
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before choosing the model.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.model.kira-ui-fixture",
+            "within": {
+              "resource_id": "picker.list"
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose the streaming fixture's model for this chat.",
+      "action": {
+        "selector": {
+          "resource_id": "picker.model.kira-ui-fixture",
+          "within": {
+            "resource_id": "picker.list"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.sheet"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Type a request in the real composer.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Summarize the release notes.",
+          "replace": false,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

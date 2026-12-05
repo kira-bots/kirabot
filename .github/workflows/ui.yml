@@ -10,6 +10,10 @@ on:
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
+      send_timing:
+        description: "One-shot iOS Send timing probe"
+        type: boolean
+        default: false
       audit:
         description: "Run focused UI audit flows"
         type: boolean
@@ -325,6 +329,9 @@ jobs:
       # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and
       # Kira's encrypted store cannot open. Ad-hoc sign with CI-only simulator entitlements (same approach as
       # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
+      - name: Enable debugger attachment for this measurement
+        if: inputs.send_timing
+        run: /usr/libexec/PlistBuddy -c 'Add :get-task-allow bool true' testing/ci/ios-uitest.entitlements
       - name: Build the simulator app (UITest configuration)
         run: |
           # Give the simulator-only app its own Keychain group so the encrypted vault can open.
@@ -379,6 +386,10 @@ jobs:
           tar -xzf "$work/$asset" -C "$work/bin"
           axe=$(find "$work/bin" -name axe -type f -print -quit)
           test -x "$axe"
+          if [[ "${{ inputs.send_timing }}" == "true" ]]; then
+            echo "KIRA_REAL_AXE=$axe" >> "$GITHUB_ENV"
+            axe="$PWD/testing/ci/send-timing/axe-calendar-time.py"
+          fi
           echo "UI_AXE=$axe" >> "$GITHUB_ENV"
       - name: Prepare the session bearer
         id: session
@@ -399,7 +410,13 @@ jobs:
         env:
           AUDIT: ${{ inputs.audit }}
         run: |
-          if [[ "$LAYOUT_LOCALE" != "off" ]]; then
+          if [[ "${{ inputs.send_timing }}" == "true" ]]; then
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/keyboard.yaml \
+              testing/ui-workflows/ios/timing-setup.yaml \
+              '--prepare=timing-send=bash testing/ci/send-timing/arm.sh' testing/ui-workflows/ios/timing-send.yaml \
+              "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/timing-send/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
+              testing/ui-workflows/ios/streaming-completion.yaml
+          elif [[ "$LAYOUT_LOCALE" != "off" ]]; then
             layout=phone
             if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
             dir="$RUNNER_TEMP/kira-layout"

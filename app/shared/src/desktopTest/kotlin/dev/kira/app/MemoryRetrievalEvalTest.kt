@@ -59,7 +59,7 @@ class MemoryRetrievalEvalTest {
     private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
 
     /** The app's own retrieval for a question: T0/T1 routing, the planner's queries and the user's words, merged. */
-    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean)
+    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null)
 
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
@@ -196,11 +196,17 @@ class MemoryRetrievalEvalTest {
                                         val space = spaceId(q.space)
                                         val decision = rt.turnRouter.decide(space, planChats.getValue(q.space), q.query)
                                         val queries = if (decision.memory) (decision.queries + q.query).map { it.trim() }.filter { it.isNotEmpty() }.distinct() else emptyList()
-                                        val hits = queries.flatMap { query ->
+                                        val perQuery = queries.map { query ->
                                             rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
-                                        }.sortedByDescending { it.rrfScore }.distinctBy { it.item.id }.take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
-                                        val rank = hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
-                                        ProductScored(q, rank, decision.queries.any { it.trim() != q.query.trim() }, decision.memory)
+                                        }
+                                        // As the engine merges today (each memory's best score from any one query), and
+                                        // fused (scores added across queries), to compare the two on the dev set.
+                                        val best = perQuery.flatten().sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
+                                            .take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        val fused = dev.kira.domain.memory.HybridRetriever.fuse(perQuery)
+                                        fun rankIn(hits: List<dev.kira.domain.memory.RetrievedMemory>) =
+                                            hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
+                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused))
                                     }
                                 }.map { it.await() }
                             }
@@ -274,6 +280,13 @@ class MemoryRetrievalEvalTest {
                 for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) pline("question: $v", product.filter { it.q.variant == v })
                 val storedConcepts = scored.filter { it.stored }.map { it.q.id }.toSet()
                 pline("given the fact was stored", product.filter { it.q.id in storedConcepts })
+                val fused = product.map { ProductScored(it.q, it.fusedRank, it.planned, it.searched) }
+                append("\n#### Same turns, queries fused (RRF scores added across queries)\n\n")
+                append("| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
+                pline("**all**", fused)
+                pline("arabic questions (msa, eg, gulf, lev, magh)", fused.filter { it.q.variant in ARABIC })
+                for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) pline("question: $v", fused.filter { it.q.variant == v })
+                pline("given the fact was stored", fused.filter { it.q.id in storedConcepts })
             }
             append("\n- Off-topic controls that retrieved a memory: ${controlHits.size} of ${controls.size} (${pct(controlHits.size, controls.size)}).\n")
             append("- Retrieval time per question: mean ${"%.2f".format(scored.map { it.millis }.average())} ms, p95 ${"%.2f".format(p95(scored.map { it.millis }))} ms (runner, indicative).\n")

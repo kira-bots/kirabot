@@ -91,6 +91,24 @@ class HybridRetriever(
     }
 
     companion object {
+        /**
+         * Merges the results of several queries for one turn (the planner's and the user's own words) by adding each
+         * memory's RRF score across the queries, so a memory that several queries find ranks above one only a single
+         * query finds (multi-query reciprocal rank fusion).
+         */
+        fun fuse(perQuery: List<List<RetrievedMemory>>, maxResults: Int = DEFAULT_MAX_RESULTS): List<RetrievedMemory> =
+            perQuery.flatten()
+                .groupBy { it.item.id }
+                .map { (_, hits) ->
+                    hits.maxBy { it.rrfScore }.copy(
+                        rrfScore = hits.sumOf { it.rrfScore },
+                        vectorScore = hits.mapNotNull { it.vectorScore }.maxOrNull(),
+                        ftsRank = hits.mapNotNull { it.ftsRank }.minOrNull(),
+                    )
+                }
+                .sortedByDescending { it.rrfScore }
+                .take(maxResults)
+
         const val RRF_K: Double = 60.0
         const val DEFAULT_MAX_RESULTS: Int = 8
         const val MIN_VECTOR_COSINE: Float = 0.35f

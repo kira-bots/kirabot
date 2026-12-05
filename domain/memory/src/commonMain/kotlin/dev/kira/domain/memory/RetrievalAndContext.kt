@@ -53,6 +53,7 @@ class HybridRetriever(
         }
 
         val ftsRankById = ftsHits.mapIndexed { idx, h -> h.memoryId to (idx + 1) }.toMap()
+        val ftsCoverageById = ftsHits.associate { it.memoryId to it.coverage }
         val vecRankById = vecHits.mapIndexed { idx, h -> h.ownerId to (idx + 1) }.toMap()
         val vecScoreById = vecHits.associate { it.ownerId to it.score }
 
@@ -65,8 +66,12 @@ class HybridRetriever(
             val vecScore = vecScoreById[id]
 
             // Relevance threshold (memory plan §5): vector cosine >= 0.35 OR FTS top 3. Checked before the row is
-            // decoded, so a broad query does not decode thirty memories to keep three.
-            val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || (ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK)
+            // decoded, so a broad query does not decode thirty memories to keep three. A full-text hit must also
+            // answer at least half of the question's content words: the top 3 of a question nothing answers are
+            // still three memories, and one shared word ("make", "sun") is not an answer.
+            val ftsPasses = ftsRank != null && ftsRank <= MAX_FTS_FALLBACK_RANK &&
+                (ftsCoverageById[id] ?: 0.0) >= MIN_FTS_COVERAGE
+            val passesThreshold = (vecScore != null && vecScore >= MIN_VECTOR_COSINE) || ftsPasses
             if (!passesThreshold) return@mapNotNull null
             val item = visible[id]?.toDomain() ?: return@mapNotNull null
 
@@ -90,6 +95,7 @@ class HybridRetriever(
         const val DEFAULT_MAX_RESULTS: Int = 8
         const val MIN_VECTOR_COSINE: Float = 0.35f
         const val MAX_FTS_FALLBACK_RANK: Int = 3
+        const val MIN_FTS_COVERAGE: Double = 0.5
         const val CONTEXT_HALF_LIFE_DAYS: Double = 90.0
     }
 }

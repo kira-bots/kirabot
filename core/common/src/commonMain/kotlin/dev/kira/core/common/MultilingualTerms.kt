@@ -55,7 +55,8 @@ object MultilingualTerms {
         listOf(
             "hometown", "grew", "origin", "originally", "born",
             "اصلي", "اصلا", "اصل", "منين", "مولود", "مولوده", "اتولدت", "ولدت", "تربيت", "اتربيت", "مسقط", "راسي",
-            "asly", "aslan", "mnin", "menin", "mawlood", "et3allemt",
+            "grow", "grow up", "grew up", "raised", "upbringing", "نشات", "نشأت", "ترعرعت", "متربي", "متربيه", "ربيت", "اتربي",
+            "asly", "aslan", "mnin", "menin", "mawlood", "metrabby", "metrabbi", "rabbet", "et3allemt",
         ),
         listOf(
             "apartment", "flat", "floor", "storey", "building",
@@ -109,6 +110,7 @@ object MultilingualTerms {
         listOf(
             "anniversary", "wedding", "engagement",
             "ذكرى", "فرح", "فرحي", "عرس", "زفاف", "خطوبه", "كتب الكتاب",
+            "زواج", "زواجنا", "جواز", "جوازنا", "gawaz", "gawazna", "zawag",
             "zekra", "fara7", "farah", "3ors",
         ),
         // Education
@@ -133,11 +135,13 @@ object MultilingualTerms {
         listOf(
             "food", "eat", "eating", "dish", "meal", "cuisine",
             "اكل", "اكلي", "اكله", "اكلتي", "طعام", "وجبه", "باكل", "ناكل", "اكلات", "بحب اكل",
-            "akl", "akla", "bakol",
+            "meat", "لحمه", "لحم", "لحوم", "اللحوم", "باكلش", "مباكلش", "مبكلش", "ماكله", "الماكله",
+            "akl", "akla", "aklety", "bakol", "la7ma", "lahma",
         ),
         listOf(
             "diet", "vegetarian", "vegan", "gluten",
             "دايت", "رجيم", "نباتي", "نباتيه", "حميه",
+            "غذائي", "الغذائي", "نظام غذائي",
             "dayet", "regeem", "nabaty",
         ),
         listOf(
@@ -185,9 +189,15 @@ object MultilingualTerms {
         // Leisure
         listOf(
             "sport", "sports", "gym", "exercise", "workout", "football", "soccer", "basketball", "tennis",
-            "swimming", "running", "team", "club",
-            "رياضه", "رياضتي", "جيم", "تمرين", "بتمرن", "نادي", "كوره", "فريق", "فريقي", "سباحه", "جري",
-            "ryada", "riyada", "kora", "nady", "fari2",
+            "swimming", "running",
+            "رياضه", "رياضتي", "جيم", "تمرين", "بتمرن", "كوره", "سباحه", "جري",
+            "work out", "works out", "fitness", "صاله", "الصاله", "صاله رياضيه",
+            "ryada", "riyada", "kora",
+        ),
+        listOf(
+            "support", "supporter", "fan", "club", "team", "football club",
+            "اشجع", "بشجع", "يشجع", "مشجع", "نادي", "فريق", "فريقي", "كنشجع",
+            "bashagga3", "bashaga3", "ashagga3", "nady", "fari2",
         ),
         listOf(
             "music", "song", "songs", "singer", "band", "artist",
@@ -249,26 +259,52 @@ object MultilingualTerms {
         ),
     )
 
+    /**
+     * Words that name a concept without being one of the words people ask with. A memory that says "I am a
+     * pharmacist" is about work, so it gains the work words; but a question about a doctor or a latte is not a
+     * question about work or coffee in general, so these never expand a question. Keyed by a word of the concept.
+     */
+    private val INDEX_ONLY: Map<String, List<String>> = mapOf(
+        "job" to listOf(
+            "engineer", "teacher", "pharmacist", "accountant", "lawyer", "nurse", "programmer", "developer",
+            "designer", "officer", "architect", "consultant", "analyst", "student", "professor",
+            "researcher", "journalist", "pilot", "chef", "driver", "freelancer", "retired",
+            "مهندس", "مهندسه", "مدرس", "معلم", "معلمه", "صيدلي", "صيدلانيه",
+            "محاسب", "محاسبه", "محامي", "محاميه", "ممرض", "ممرضه", "مبرمج", "مبرمجه", "مطور", "مصمم", "مصممه", "ظابط",
+            "ضابط", "معماري", "مستشار", "محلل", "طالب", "طالبه", "استاذ", "باحث", "صحفي", "طيار", "شيف", "سواق", "سائق",
+            "فريلانسر", "متقاعد", "موظف", "موظفه",
+            "mohandes", "modares", "saydaly", "mo7aseb", "mo7amy", "mobarmeg", "zabet",
+        ),
+        "coffee" to listOf(
+            "flat white", "latte", "espresso", "cappuccino", "americano", "mocha", "macchiato", "cortado",
+            "هيل", "بالهيل", "سكر", "اسبريسو", "لاتيه", "كابتشينو", "نسكافيه",
+        ),
+    )
+
     /** Question and filler words: "what", "ايه", "وش", "شنو", "eh"... A question without them keeps its content words. */
     private val QUERY_STOPWORDS: Set<String> = setOf(
         "what", "whats", "which", "who", "whom", "whose", "where", "when", "how", "why", "is", "are", "am", "was", "were",
         "do", "does", "did", "my", "me", "mine", "i", "im", "the", "a", "an", "of", "to", "in", "on", "at", "for", "and",
         "or", "you", "your", "remember", "know", "tell", "about", "can", "could", "would", "please", "again", "now",
         "currently", "still", "that", "this", "it", "its", "with", "from", "be", "have", "has", "had", "any", "some",
-        "kind", "type", "ever", "told", "say", "said", "mentioned",
+        "kind", "type", "ever", "told", "say", "said", "mentioned", "anything", "something", "don", "dont", "t", "s",
+        "up", "there", "not", "no", "exactly", "usually", "every", "best", "way",
         "ما", "ماذا", "ماهو", "ماهي", "هو", "هي", "ايه", "ايش", "وش", "شو", "شنو", "شنهو", "اش", "واش", "فين", "وين", "اين",
         "منين", "امتى", "متى", "كم", "كام", "قديش", "هل", "انا", "انت", "انتي", "لي", "ليا", "عن", "في", "من", "على", "علي",
         "اللي", "الذي", "التي", "دي", "ده", "هذا", "هذه", "يا", "تعرف", "تعرفي", "فاكر", "فاكره", "تفتكر", "عارف", "تتذكر",
         "تذكر", "قلتلك", "قولتلك", "قولي", "قلي", "قل", "اخبرني", "بتاعي", "بتاعتي", "تبعي", "ديالي", "متاعي", "حالي",
         "حاليا", "دلوقتي", "الان", "هلق", "هلا", "توا", "كان", "كانت", "عندي", "عندك", "بقى", "طيب", "بس",
+        "ازاي", "كيف", "كيفاش", "شلون", "ولا", "لا", "مش", "ما", "بالظبط", "بالضبط", "بالزبط", "امتي", "ايمتى", "فوقاش",
+        "وقتاش", "انهي", "اي", "اية", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص",
         "eh", "ah", "ana", "enta", "enty", "fein", "feen", "fen", "emta", "kam", "howa", "heya", "el", "ely", "elly",
         "da", "di", "dah", "deh", "eih", "esh", "shu", "shou", "sho", "shno", "wesh", "wach", "fin", "wein", "mnein",
-        "bta3y", "beta3y", "ta3y", "dyali", "3andy", "3ndy", "momken", "ya", "ba2a",
+        "bta3y", "beta3y", "ta3y", "dyali", "3andy", "3ndy", "momken", "ya", "ba2a", "ezay", "ezzay", "walla", "la2",
+        "anhy", "meen", "min", "emta", "bezabt",
     )
 
     private val ARABIC_CLITIC_PREFIXES = listOf("وبال", "وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ل", "ك")
     private val ARABIC_VERB_PREFIXES = listOf("بت", "بي", "بن", "با", "هت", "هي", "هن", "ها", "حت", "حي", "حن", "كن", "كت", "كي", "ب", "ه", "ح", "ت", "ي", "ن", "ا")
-    private val ARABIC_SUFFIXES = listOf("هما", "كما", "تها", "تهم", "تنا", "تكم", "كم", "هم", "هن", "نا", "ها", "ني", "ين", "ون", "ات", "وا", "يه", "تي", "ته", "ه", "ي", "ك", "ت")
+    private val ARABIC_SUFFIXES = listOf("هما", "كما", "تها", "تهم", "تنا", "تكم", "كم", "هم", "هن", "نا", "ها", "ني", "ين", "ون", "ات", "وا", "يه", "تي", "ته", "ه", "ي", "ك", "ت", "ا")
     private val ENGLISH_SUFFIXES = listOf("ings", "ing", "ied", "ies", "ed", "es", "s")
 
     /** Concept index: every stem of every word (and each multi-word phrase as written) points at its concepts. */
@@ -281,6 +317,23 @@ object MultilingualTerms {
                     forms(tokens.single()).forEach { map.getOrPut(it) { mutableSetOf() }.add(index) }
                 } else if (tokens.isNotEmpty()) {
                     map.getOrPut(tokens.joinToString(" ")) { mutableSetOf() }.add(index)
+                }
+            }
+        }
+        map
+    }
+
+    /** Index-only triggers: every form of every trigger word (or a phrase as written) points at its concept. */
+    private val indexOnlyByForm: Map<String, Set<Int>> by lazy {
+        val map = mutableMapOf<String, MutableSet<Int>>()
+        INDEX_ONLY.forEach { (anchor, words) ->
+            val concepts = conceptsByForm[tokens(anchor).single()] ?: error("no concept has the word $anchor")
+            for (word in words) {
+                val tokens = tokens(word)
+                if (tokens.size == 1) {
+                    forms(tokens.single()).forEach { map.getOrPut(it) { mutableSetOf() }.addAll(concepts) }
+                } else if (tokens.isNotEmpty()) {
+                    map.getOrPut(tokens.joinToString(" ")) { mutableSetOf() }.addAll(concepts)
                 }
             }
         }
@@ -344,10 +397,13 @@ object MultilingualTerms {
     }
 
     /** The concepts [tokens] mention, by single words and by two-word phrases. */
-    private fun conceptsOf(tokens: List<String>): Set<Int> {
+    private fun conceptsOf(tokens: List<String>, indexing: Boolean = false): Set<Int> {
         val found = mutableSetOf<Int>()
-        tokens.forEach { t -> forms(t).forEach { f -> conceptsByForm[f]?.let(found::addAll) } }
-        tokens.zipWithNext { a, b -> conceptsByForm["$a $b"]?.let(found::addAll) }
+        val maps = if (indexing) listOf(conceptsByForm, indexOnlyByForm) else listOf(conceptsByForm)
+        for (map in maps) {
+            tokens.forEach { t -> forms(t).forEach { f -> map[f]?.let(found::addAll) } }
+            tokens.zipWithNext { a, b -> map["$a $b"]?.let(found::addAll) }
+        }
         return found
     }
 
@@ -359,7 +415,7 @@ object MultilingualTerms {
         val base = tokens(text) + extraTerms.flatMap(::tokens)
         val terms = linkedSetOf<String>()
         base.forEach { terms += forms(it) }
-        conceptsOf(base).forEach { terms += conceptTerms[it] }
+        conceptsOf(base, indexing = true).forEach { terms += conceptTerms[it] }
         return terms.joinToString(" ")
     }
 
@@ -376,5 +432,41 @@ object MultilingualTerms {
         return terms.toList()
     }
 
+    /**
+     * The question's content words, each with every term that would match it: its own stems and the words of the
+     * concepts it names. A two-word phrase that names a concept ("years old") counts for both its words.
+     */
+    fun queryGroups(query: String): List<Set<String>> {
+        val all = tokens(query)
+        val content = all.filter { it !in QUERY_STOPWORDS }.ifEmpty { all }
+        val groups = content.map { t -> (forms(t) + conceptsOf(listOf(t)).flatMap { conceptTerms[it] }).toMutableSet() }
+        content.zipWithNext().forEachIndexed { i, (a, b) ->
+            conceptsByForm["$a $b"]?.forEach { c -> groups[i] += conceptTerms[c]; groups[i + 1] += conceptTerms[c] }
+        }
+        return groups
+    }
+
+    /**
+     * The share of a question's content words that a memory's indexed text answers, from 0 to 1. A memory that
+     * shares one word with a long question ("make" in "how do I make béchamel pasta") is not about it; full-text
+     * rank alone cannot tell, because rank orders matches and does not say whether any is good. A term of four
+     * letters or more also matches the longer words it starts, as the full-text query does.
+     */
+    fun coverage(groups: List<Set<String>>, indexedText: String): Double {
+        if (groups.isEmpty()) return 0.0
+        val words = tokens(indexedText).toSet()
+        val matched = groups.count { group ->
+            group.any { term ->
+                if (' ' in term) {
+                    term in indexedText
+                } else {
+                    term in words || (term.length >= MIN_PREFIX && words.any { it.startsWith(term) })
+                }
+            }
+        }
+        return matched.toDouble() / groups.size
+    }
+
     private const val MIN_STEM = 3
+    private const val MIN_PREFIX = 4
 }

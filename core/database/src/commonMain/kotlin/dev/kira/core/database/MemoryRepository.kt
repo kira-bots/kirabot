@@ -18,6 +18,8 @@ import kotlinx.serialization.json.put
 data class MemoryFtsHit(
     val memoryId: String,
     val rank: Double,
+    /** The share of the question's content words this memory answers (MultilingualTerms.coverage); 1 for exact search. */
+    val coverage: Double = 1.0,
 )
 
 /**
@@ -337,6 +339,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             if (tokens.isEmpty()) return emptyList()
             tokens.mapIndexed { i, t -> "\"$t\"" + if (i == tokens.lastIndex) "*" else "" }.joinToString(" ")
         }
+        val groups = if (matchAnyTerm) MultilingualTerms.queryGroups(query) else null
         val sql = if (isolatedSpace) SEARCH_ISOLATED_SQL else SEARCH_SHARED_SQL
         return store.read {
             store.rawDriver().executeQuery(
@@ -345,9 +348,12 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
                 mapper = { cursor ->
                     val out = mutableListOf<MemoryFtsHit>()
                     while (cursor.next().value) {
-                        out += MemoryFtsHit(cursor.getString(0)!!, cursor.getDouble(1)!!)
+                        val body = cursor.getString(2).orEmpty()
+                        val coverage = groups?.let { MultilingualTerms.coverage(it, body) } ?: 1.0
+                        out += MemoryFtsHit(cursor.getString(0)!!, cursor.getDouble(1)!!, coverage)
                     }
-                    QueryResult.Value(out)
+                    // A memory that answers more of the question ranks first; bm25 orders memories that answer as much.
+                    QueryResult.Value(if (groups == null) out else out.sortedWith(compareByDescending<MemoryFtsHit> { it.coverage }.thenBy { it.rank }))
                 },
                 parameters = 4,
             ) {
@@ -439,7 +445,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         private const val MIN_PREFIX_TERM_LENGTH = 4
 
         private val SEARCH_SHARED_SQL = """
-            SELECT s.memory_id, bm25(memory_fts) AS score
+            SELECT s.memory_id, bm25(memory_fts) AS score, s.body_norm
             FROM memory_fts
             JOIN memory_search s ON s.doc_id = memory_fts.rowid
             WHERE memory_fts MATCH ?
@@ -450,7 +456,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         """.trimIndent()
 
         private val SEARCH_ISOLATED_SQL = """
-            SELECT s.memory_id, bm25(memory_fts) AS score
+            SELECT s.memory_id, bm25(memory_fts) AS score, s.body_norm
             FROM memory_fts
             JOIN memory_search s ON s.doc_id = memory_fts.rowid
             WHERE memory_fts MATCH ?

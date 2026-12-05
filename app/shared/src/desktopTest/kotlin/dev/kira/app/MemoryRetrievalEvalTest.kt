@@ -78,6 +78,7 @@ class MemoryRetrievalEvalTest {
         val controlHits = mutableListOf<String>()
         val endToEnd = mutableListOf<Pair<Question, Boolean>>()
         val notes = mutableListOf<String>()
+        val unstored = mutableListOf<String>()
         var spentMicros = 0L
 
         runBlocking {
@@ -137,6 +138,28 @@ class MemoryRetrievalEvalTest {
                         val space = spaceId(f.space)
                         f.id to rt.store.memories.listVisible(space.value, true, MemoryStatus.ACTIVE.wire)
                             .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }.map { it.id }.toSet()
+                    }
+
+                    // Why a fact has no active memory: a memory from its turn that waits for confirmation (sensitive or
+                    // hedged, by design) or was replaced by a later fact, or no memory from that turn at all.
+                    if (live) {
+                        for (f in facts.filter { activeByFact[it.id].isNullOrEmpty() }) {
+                            val space = spaceId(f.space).value
+                            val fromTurn = listOf(MemoryStatus.PENDING_CONFIRMATION, MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED).flatMap { status ->
+                                rt.store.memories.listVisible(space, true, status.wire)
+                                    .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }
+                                    .map { "${status.wire}: ${it.display_text.take(60)}" }
+                            }
+                            unstored += "${f.id} \"${f.turn}\" → " + fromTurn.ifEmpty { listOf("no memory from this turn") }.joinToString("; ")
+                        }
+                        // Active memories that cite none of the facts' turns: a fact stored against the wrong message
+                        // would show here, and would be wrongly counted as not stored above.
+                        val factTurns = factMessage.values.toSet()
+                        for (space in spaces) {
+                            rt.store.memories.listVisible(spaceId(space).value, true, MemoryStatus.ACTIVE.wire)
+                                .filter { m -> rt.store.memories.sources(m.id).none { it.message_id in factTurns } }
+                                .forEach { unstored += "($space) active, cites no fact turn: ${it.display_text.take(60)}" }
+                        }
                     }
 
                     for (q in questions) {
@@ -216,6 +239,7 @@ class MemoryRetrievalEvalTest {
             misses.forEach { append("- ${it.q.id} \"${it.q.query}\": rank ${it.rank ?: "-"}, top: ${it.top.ifEmpty { "none" }}\n") }
             append("\n</details>\n")
             if (controlHits.isNotEmpty()) append("\n<details><summary>Controls that retrieved</summary>\n\n${controlHits.joinToString("\n") { "- $it" }}\n\n</details>\n")
+            if (unstored.isNotEmpty()) append("\n<details><summary>Facts with no active memory (${unstored.size})</summary>\n\n${unstored.joinToString("\n") { "- $it" }}\n\n</details>\n")
             if (notes.isNotEmpty()) append("\nNotes: ${notes.joinToString("; ")}\n")
         }
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }

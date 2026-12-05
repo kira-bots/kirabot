@@ -266,11 +266,11 @@ class ConversationEngineTest {
     }
 
     // PR #184 latency gate (AT-ORCH-06): the rewrite waited 2.5 s on every memory turn of a space with no memories and
-    // on a planner route already past its budget. It runs only when the planner answered and there is a memory to find.
-    @Test fun noRewriteInASpaceWithoutMemoriesOrWhenThePlannerMissedItsBudget() = runTest {
+    // on a paused planner route. It runs only when the planner's route is usable and there is a memory to find.
+    @Test fun noRewriteInASpaceWithoutMemoriesOrOnAPausedPlannerRoute() = runTest {
         val asked = mutableListOf<String>()
         withEnv(
-            gate = { _, _, text -> RetrievalDecision(memory = "?" in text, contextLimited = "slow" in text) },
+            gate = { _, _, text -> RetrievalDecision(memory = "?" in text, contextLimited = "slow" in text, rewriteAllowed = "slow" !in text) },
             rewriter = { _, text -> asked += text; listOf("barbershop") },
             onStream = { flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) } },
         ) { store, spaceId, chatId, engine, _ ->
@@ -285,7 +285,7 @@ class ConversationEngineTest {
                 spaceId, dev.kira.domain.memory.MemoryType.CONTEXT, "user", "barber", "Hassan's barbershop", "I go to Hassan's barbershop",
             )
             ask("Who cuts my hair, slow planner?")
-            assertEquals(emptyList(), asked, "the planner missed its budget this turn: its route is not asked again")
+            assertEquals(emptyList(), asked, "the planner route is paused or failed: it is not asked again")
 
             ask("Who cuts my hair?")
             assertEquals(listOf("Who cuts my hair?"), asked)

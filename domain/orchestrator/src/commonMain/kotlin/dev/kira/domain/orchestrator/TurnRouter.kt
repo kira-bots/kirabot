@@ -48,7 +48,14 @@ class TurnRouter(
         // the engine tells the model that memory was searched with the user's words only.
         val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK && planned.route.plannerRequired &&
             planned.route.fallbackReason != PlannerFallbackReason.DISABLED
-        return RetrievalDecision(memory = planned.plan.retrieveMemory, queries = planned.plan.memoryQueries, contextLimited = limited)
+        // The hard-case rewrite uses the planner's route: not when that route is paused, failed, missing or turned off.
+        val rewriteAllowed = planned.route.fallbackReason !in REWRITE_BLOCKED
+        return RetrievalDecision(
+            memory = planned.plan.retrieveMemory,
+            queries = planned.plan.memoryQueries,
+            contextLimited = limited,
+            rewriteAllowed = rewriteAllowed,
+        )
     }
 
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
@@ -106,6 +113,15 @@ class TurnRouter(
 
     private companion object {
         const val MAX_ROUTES = 200
+
+        /** Planner fallbacks after which the hard-case rewrite is not asked: its route is paused, broken or off. */
+        val REWRITE_BLOCKED = setOf(
+            PlannerFallbackReason.SLOW_ROUTE,
+            PlannerFallbackReason.STREAM_FAILED,
+            PlannerFallbackReason.NO_FAST_ROUTE,
+            PlannerFallbackReason.NO_DIALECT_PORT,
+            PlannerFallbackReason.DISABLED,
+        )
     }
 }
 

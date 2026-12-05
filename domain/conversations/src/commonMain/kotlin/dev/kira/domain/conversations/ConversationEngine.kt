@@ -174,7 +174,18 @@ fun interface TurnExecutor {
  * Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5).
  * [contextLimited] means the planner was needed but did not answer, so memory was searched with the user's words only.
  */
-data class RetrievalDecision(val memory: Boolean, val queries: List<String> = emptyList(), val contextLimited: Boolean = false)
+data class RetrievalDecision(
+    val memory: Boolean,
+    val queries: List<String> = emptyList(),
+    val contextLimited: Boolean = false,
+    /**
+     * Whether a hard-case rewrite ([MemoryQueryRewriter]) may run on this turn: false when the planner's route is paused
+     * for being slow, failed, is missing, or is turned off. A planner that only missed its budget stays allowed; that is
+     * where the hard questions are (final2, run 47549059173: the rewrite ran on 1 question of 480 when it was skipped
+     * after any missed budget, against 54 before).
+     */
+    val rewriteAllowed: Boolean = true,
+)
 
 /**
  * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner (T-R1-ORCH-02, architecture
@@ -649,11 +660,11 @@ class ConversationEngine(
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
-        // The rewrite runs on the planner's route, so it is skipped when the planner missed its budget this turn (the
-        // route is slow now; the latency gate's paused route waited 2.5 s per turn) and when the space holds no memory
-        // a rewrite could find (a new user would otherwise pay for a call on every personal question).
+        // The rewrite runs on the planner's route, so it is skipped when that route is paused, failed or off (the
+        // latency gate's paused route waited 2.5 s per turn) and when the space holds no memory a rewrite could find
+        // (a new user would otherwise pay for a call on every personal question).
         val memories = found.ifEmpty {
-            if (decision.contextLimited || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, queries)
+            if (!decision.rewriteAllowed || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, queries)
         }
         // The turn asked for personal context. When none was found, or the planner that would have searched better
         // did not answer, the model is told so rather than left to fill the gap with a confident guess.

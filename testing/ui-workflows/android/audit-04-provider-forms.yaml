@@ -229,20 +229,11 @@
       }
     },
     {
-      "summary": "Find Save on the incomplete OpenAI form.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "resource_id": "model.save"
-          },
-          "direction": "down"
-        }
-      },
+      "summary": "Read the visible Save provider label after the keyboard closes.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "label": "Save provider",
             "visible": true
           },
           "state": "present"
@@ -255,7 +246,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "label": "Save provider",
             "enabled": false,
             "visible": true
           },

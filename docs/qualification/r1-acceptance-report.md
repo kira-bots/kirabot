@@ -19,7 +19,7 @@ Rules followed:
 - **Real OpenAI and Gemini pass end to end through the UI on Android and iOS.** The live Android flow passed 135/135 steps; live iOS passed 121/121 steps with 23 relay calls, all HTTP 200 (live [47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041), §2.2, §2.3). iOS got there once the simulator's push service stopped flooding the logs (§2.3) and two harness bugs were fixed (ui-test-actions v4.5.5, v4.5.6).
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
-- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 (4/6) does not.** AT-AMEM-04 is still not met for Arabic (0.75–0.88). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
+- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 is still not met for Arabic (0.75–0.88). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
 - **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 22 of 24 cases**, each with a regression test; #102 is partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
@@ -34,7 +34,7 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: a r
 | Live voice | OpenAI Realtime and transcription; Gemini Live English, Egyptian Arabic and barge-in (protocol, not the app's audio) | | | | | Pass | §5 |
 | T1 planner | Within 600 ms, recall@5 and memory decisions, development and held-out sets | | | | | 92–96% dev; 77–84% held-out (Fail) | §3 |
 | Routing | Held-out 2: tool selection, outside labels, needless memory searches | | | | | Pass | §4 |
-| Routing | AT-ORCH-01 chit-chat with one call, held-out 2 | | | | | Fail (4/6) | §4 |
+| Routing | AT-ORCH-01 chit-chat with one call, held-out 2; held-out 3 after the 2026-12-05 change | | | | | Fail (4/6; 34/38) | §4.1 |
 | Memory | AT-AMEM-01, -02, -03, -06 | | | | | Pass | §4 |
 | Memory | AT-AMEM-04 recall@5, Arabic | | | | | Fail (0.75–0.88) | §4 |
 | Chat | A sent turn is brought into view (bug 17) | Pass (fixed) | shared code | shared code | shared code | unit test | §6 |
@@ -215,6 +215,42 @@ What the held-out run shows:
 - AT-ORCH-01 is not met. "صباح الفل يا كيرا" (an Egyptian greeting the social list lacks) and "ugh, Mondays..." (venting) each took three planner calls before a plain reply. The answers were correct; the cost is latency and planner tokens. The rule was not changed after this run, because the held-out set found it.
 - The four mis-selected turns are model choices: a salary sum answered without the calculator, a date answered with extra calculator calls, a meeting question with no tool call, and a URL read without the note save.
 
+### 4.1 AT-ORCH-01 follow-up (2026-12-05)
+
+**Method.**
+- `routing-heldout3.tsv` (56 turns: 38 chit-chat in English, Egyptian and other Arabic, mixed and Franco-Arabic; 18 controls that open socially but ask for something) was committed first, in c2d5813, before any router change.
+- No offline test reads held-out 3. It was run once, on the final code (5c23957).
+- The change was designed on a new development slice, `routing-dev3.tsv` (48 turns, written after held-out 3 was frozen). Its phrases do not repeat held-out 3, and the offline test checks that dev3 repeats no earlier set.
+- Limit: the same author wrote both sets and the change, so held-out 3 is less independent than a set written by someone else.
+
+**Change** (`DeterministicRouter`, [PR #149](https://github.com/kira-bots/kirabot/pull/149)):
+- Social turns are also recognised by their form:
+  - open greeting formulas ("صباح <anything>", "مساء <anything>", "happy <x>");
+  - laughter;
+  - interjections;
+  - emoji-only turns.
+- A statement of up to four words is small talk when it has no request word, no memory, history or T3 signal, and no calendar noun.
+- A bare day or time word in such a turn no longer offers the calendar.
+- The offline eval now counts T1 wherever it would run in a Space with memories, as the live eval does. Before, a short social turn that T1 would see still passed offline.
+
+| Set | Run | Chit-chat with 1 call (AT-ORCH-01) | Tool selection (≥ 90%) | Outside labels (≤ 10%) | Memory searched for nothing (≤ 15%) | Memory found where needed | Planner fallbacks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dev3 | [47486341565](https://github.com/kira-bots/kirabot/actions/runs/47486341565) | 34/34 | 100% | 0.0% | 0.0% | 3/3 | 1 |
+| dev (regression check) | [47487073102](https://github.com/kira-bots/kirabot/actions/runs/47487073102) | 40/40 | 99.6% | 0.0% | 2.8% | 21/22 | 42 |
+| dev2 (regression check) | [47486353839](https://github.com/kira-bots/kirabot/actions/runs/47486353839) | 2/2 | 95.5% | 2.3% | 6.8% | 6/9 | 5 |
+| **held-out 3** (once, final code) | [47488206496](https://github.com/kira-bots/kirabot/actions/runs/47488206496) | **34/38 (not met)** | **100%** | **0.0%** | **1.8%** | **5/5** | 0 |
+
+What held-out 3 shows:
+- 34 of 38 unseen chit-chat turns took one plain call. On held-out 2 the same measure was 4/6, with only six chit-chat turns.
+- Every control that opened socially kept its tool and its memory search (18/18).
+- AT-ORCH-01 is still not met. Four turns each took the planner before a plain reply:
+  - "what a week": an exclamation that starts with a question word;
+  - "my bad, ignore that" and "you made my day": "my" is a memory signal;
+  - "كيفك اليوم؟": a greeting question with a time word that the social-question list lacks.
+- The rule was not changed after this run, so held-out 3 stays clean.
+- Planner fallbacks on the dev run (42) are T1 timeouts and slow-route pauses, the same budget behaviour as §3. They are not caused by this change.
+- Memory found on dev2 was 6/9, against 7/9 before. The change only affects turns of up to four words without a request, and dev2 has none, so this is run-to-run variation.
+
 **Memory eval** (AT-AMEM gate set; four runs of the same eval while fixing):
 
 | Run | Extraction recall / precision | Update and keep cases (AT-AMEM-03) | Recall@5 confirmed, English | Recall@5 confirmed, Arabic (AT-AMEM-04, ≥ 0.85) | As deployed, Arabic | Answer used the fact, Arabic |
@@ -352,7 +388,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 
 | Gap | Measured | Why it is not fixed here |
 | --- | --- | --- |
-| AT-ORCH-01 on held-out turns | 4/6 chit-chat turns with one call (held-out 2, [46893320013](https://github.com/kira-bots/kirabot/actions/runs/46893320013)) | The held-out set found it. Changing the social-phrase rule for these turns and then citing the same set would not be independent evidence. It needs a new labeled set (§8). |
+| AT-ORCH-01 on held-out turns | 4/6 on held-out 2 ([46893320013](https://github.com/kira-bots/kirabot/actions/runs/46893320013)); 34/38 on held-out 3 after the 2026-12-05 change ([47488206496](https://github.com/kira-bots/kirabot/actions/runs/47488206496)) | Held-out 3 found the last four: exclamations that start with a question word, social phrases with "my", and a greeting question with a time word (§4.1). Fixing them and citing the same set would not be independent evidence; a further change needs another new set. |
 | AT-AMEM-04 Arabic | recall@5 0.75–0.88 over four runs, against ≥ 0.85 | The misses are dialect questions against English or MSA facts below the vector threshold. Tuning the threshold on the gate set would overfit it (§8). |
 | T1 within 600 ms on held-out turns | 77–84% from a runner (92–96% on the development set) | The budget stays 600 ms, as asked. The late answers land at 600–720 ms; T0's plan is used for them. Device numbers are pending. |
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
@@ -364,7 +400,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 ## 8. What needs physical devices, credentials, accounts or an owner decision
 
 **Owner decisions**
-1. **Routing and memory follow-up.** AT-ORCH-01 (Egyptian greetings, venting) and AT-AMEM-04 Arabic each need a new labeled set to fix against, so the current held-out and gate sets stay clean. Arabic retrieval also needs a call on whether to translate or normalize dialect queries before embedding, which adds a model call on some turns.
+1. **Routing and memory follow-up.** AT-ORCH-01 is at 34/38 on held-out 3 (§4.1). Its remaining misses, and AT-AMEM-04 Arabic, each need a new labeled set to fix against, so the current held-out and gate sets stay clean. Arabic retrieval also needs a call on whether to translate or normalize dialect queries before embedding, which adds a model call on some turns.
 2. **Live iOS on a device.** Live iOS now passes on the simulator (§2.3). The same flow on a physical iPhone is still needed for device behaviour.
 3. **Planner budget.** 600 ms is kept. From a runner, 16–23% of held-out turns fall back to T0's plan. Device measurements decide whether that holds on a phone.
 

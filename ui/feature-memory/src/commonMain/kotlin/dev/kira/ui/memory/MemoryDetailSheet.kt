@@ -313,7 +313,11 @@ private fun MemoryDetailContent(detail: MemoryDetailUi, onOpenSource: (String, S
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         KiraStatusPill(memoryTypeLabel(detail.type), tone = KiraPillTone.ACCENT)
         if (detail.status == "pending_confirmation") {
-            KiraStatusPill(LocalKiraStrings.current.memoryPendingTitle, tone = KiraPillTone.WARNING)
+            KiraStatusPill(
+                LocalKiraStrings.current.memoryPendingTitle,
+                tone = KiraPillTone.WARNING,
+                modifier = Modifier.testTag("memory.detail.status.pending"),
+            )
         } else {
             KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS)
         }

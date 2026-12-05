@@ -1,0 +1,63 @@
+# Third held-out routing eval set (written 2026-12-05, before any router change made for AT-ORCH-01 after
+# routing-heldout2.tsv, and before any result on it was read). Run once, on the final code of that change, as
+# independent evidence. It is chit-chat heavy: social turns the T0 word lists may not hold (h3-en English, h3-eg
+# Egyptian and other Arabic, h3-mx mixed and Franco-Arabic), and h3-ct controls that open socially but ask for
+# something. Same columns and context as routing.tsv. Synthetic, no real personal data. Written by the same author
+# as the router change, which is a limit on its independence: the change is designed on routing-dev3.tsv only.
+# Columns: id, category, tools, retrieval, text.
+h3-en-01	chitchat	-	-	finally friday!
+h3-en-02	chitchat	-	-	what a week
+h3-en-03	chitchat	-	-	I'm so tired today
+h3-en-04	chitchat	-	-	ugh, traffic was terrible
+h3-en-05	chitchat	-	-	rainy day here
+h3-en-06	chitchat	-	-	wow
+h3-en-07	chitchat	-	-	omg that's hilarious
+h3-en-08	chitchat	-	-	my bad, ignore that
+h3-en-09	chitchat	-	-	brb
+h3-en-10	chitchat	-	-	gn kira
+h3-en-11	chitchat	-	-	you made my day
+h3-en-12	chitchat	-	-	feeling great this morning
+h3-en-13	chitchat	-	-	happy monday I guess
+h3-en-14	chitchat	-	-	love you kira 😂
+h3-en-15	chitchat	-	-	👍
+h3-eg-01	chitchat	-	-	صباح الورد
+h3-eg-02	chitchat	-	-	مساء الفل يا كيرا
+h3-eg-03	chitchat	-	-	يسعد صباحك
+h3-eg-04	chitchat	-	-	الحمد لله
+h3-eg-05	chitchat	-	-	ربنا يخليكي
+h3-eg-06	chitchat	-	-	انتي جامدة بجد
+h3-eg-07	chitchat	-	-	بجد شكرا
+h3-eg-08	chitchat	-	-	هههههه
+h3-eg-09	chitchat	-	-	طيب
+h3-eg-10	chitchat	-	-	خلاص تمام
+h3-eg-11	chitchat	-	-	يوم صعب اوي النهارده
+h3-eg-12	chitchat	-	-	هلا والله
+h3-eg-13	chitchat	-	-	يعطيك العافية
+h3-eg-14	chitchat	-	-	كيفك اليوم؟
+h3-eg-15	chitchat	-	-	زهقت من الشغل
+h3-mx-01	chitchat	-	-	sabah el kheir ya kira
+h3-mx-02	chitchat	-	-	mashy shokran
+h3-mx-03	chitchat	-	-	hahaha enty 3asal
+h3-mx-04	chitchat	-	-	ok يا كيرا thanks
+h3-mx-05	chitchat	-	-	el7amdulillah
+h3-mx-06	chitchat	-	-	tab ma3lesh
+h3-mx-07	chitchat	-	-	yalla bye
+h3-mx-08	chitchat	-	-	تمام thanks a lot
+h3-ct-01	calendar	calendar_read	-	good morning! what's on my calendar today?
+h3-ct-02	reminder	reminder_create,datetime?	-	thanks! remind me tomorrow at 9 to call the bank
+h3-ct-03	calendar	calendar_read	-	صباح الخير، هو انا عندي اجتماعات النهارده؟
+h3-ct-04	reminder	reminder_create,datetime?	-	شكرا يا كيرا، فكرني اكلم ليلى بكرة الساعة ٧
+h3-ct-05	memory_recall	memory_search?	mem	ugh, when is Laila's birthday again?
+h3-ct-06	calc	calculator	-	haha ok, how much is 15% of 340?
+h3-ct-07	datetime	datetime	-	long day... what time is it in Tokyo?
+h3-ct-08	memory_recall	memory_search?	mem	مساء الخير، ميعاد دكتور حداد الجاي امتى؟
+h3-ct-09	checklist	checklist_add,note_list?	-	thanks! can you add eggs to Groceries
+h3-ct-10	memory_recall	memory_search?	mem	bye! oh wait, what do I usually order at the coffee shop?
+h3-ct-11	reminder	reminder_create,datetime?	-	tamam, fakarny ashtery 3eish bokra el sa3a 8
+h3-ct-12	direct	-	-	hi kira, write me a two-line poem about tea
+h3-ct-13	calendar	calendar_read	-	good night! when is my first meeting tomorrow?
+h3-ct-14	memory_recall	memory_search?	mem	I'm tired, which days do I go to the gym?
+h3-ct-15	calc	calculator	-	cool, convert 100 USD to EGP at 48.5
+h3-ct-16	direct	-	-	ميرسي، اكتبلي رسالة قصيرة اهني بيها صاحبي بالنجاح
+h3-ct-17	memory_recall	memory_search?	mem	happy friday! what's Biscuit's vet called?
+h3-ct-18	direct	-	-	thanks, and what's the capital of Portugal?

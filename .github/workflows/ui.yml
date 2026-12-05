@@ -303,6 +303,9 @@ jobs:
           ref: ${{ env.UI_HARNESS_REF }}
           path: .ui-harness
           persist-credentials: false
+      - name: Trace existing Files picker observations on the diagnostic branch
+        if: github.ref == 'refs/heads/ui/astra-review-21' && inputs.layout_device == 'compact' && inputs.layout_locale == 'both'
+        run: python3 testing/ci/files-picker-probe.py
       - name: Select Xcode
         run: testing/ci/select-xcode.sh
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

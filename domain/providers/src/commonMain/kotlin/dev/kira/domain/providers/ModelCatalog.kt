@@ -61,6 +61,7 @@ object BundledCatalog {
     const val LIVE_MODELS_EVIDENCE_DATE: String = "2026-11-30"
     const val GEMINI_EVIDENCE_DATE: String = "2026-12-01"
     const val PLANNER_EVIDENCE_DATE: String = "2026-12-02"
+    const val QUALIFICATION_EVIDENCE_DATE: String = "2026-12-05"
 
     val default: ModelCatalog = ModelCatalog(
         schemaVersion = ModelCatalog.CURRENT_SCHEMA_VERSION,
@@ -130,6 +131,39 @@ object BundledCatalog {
                     outputMicrosPerMillion = 400_000,
                 ),
                 evidenceDate = LIVE_MODELS_EVIDENCE_DATE,
+            ),
+            // Offered by the model picker; without entries their calls were billed at $0 (live OpenAI qualification
+            // 2026-12-05). Standard-tier prices and limits from developers.openai.com/api/docs/pricing and the model
+            // pages, read QUALIFICATION_EVIDENCE_DATE; OpenAI lists both as deprecated with no shutdown date.
+            CatalogModel(
+                id = "gpt-4o",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-4o",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true, webSearch = true,
+                    promptCaching = true, contextWindow = 128_000, maxOutputTokens = 16_384,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 2_500_000,
+                    cachedInputMicrosPerMillion = 1_250_000,
+                    outputMicrosPerMillion = 10_000_000,
+                ),
+                evidenceDate = QUALIFICATION_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gpt-5-mini",
+                dialect = Dialect.OPENAI_RESPONSES.wire,
+                displayName = "GPT-5 mini",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, jsonSchema = true,
+                    promptCaching = true, contextWindow = 400_000, maxOutputTokens = 128_000,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 250_000,
+                    cachedInputMicrosPerMillion = 25_000,
+                    outputMicrosPerMillion = 2_000_000,
+                ),
+                evidenceDate = QUALIFICATION_EVIDENCE_DATE,
             ),
             // The T1 planner's model on OpenAI accounts (ContextPlanner.PLANNER_MODELS). Standard-tier prices, limits and
             // reasoning efforts (none by default) from developers.openai.com/api/docs/pricing and the model page, read

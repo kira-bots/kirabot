@@ -225,7 +225,8 @@ class ChatPresentationTest {
                     val description = if (language == KiraLanguage.AR) "النموذج: $model. تغيير النموذج" else "Model: $model. Change model"
                     onNodeWithTag("chat.model").assertContentDescriptionEquals(description).assertHasClickAction()
                     val modelText = onNodeWithTag("chat.route", useUnmergedTree = true)
-                    val spaceText = onNodeWithText(space, useUnmergedTree = true)
+                    onNodeWithTag("chat.space").assertContentDescriptionEquals(space).assertHasClickAction()
+                    val spaceText = onNodeWithTag("chat.space.label", useUnmergedTree = true)
                     for ((name, node) in listOf(model to modelText, space to spaceText)) {
                         val text = node.assertIsDisplayed().fetchSemanticsNode()
                         assertTrue(text.boundsInRoot.width + 1 >= text.size.width, "$language at ${scale}x clipped $name")

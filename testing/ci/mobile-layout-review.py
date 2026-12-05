@@ -187,6 +187,9 @@ class LayoutReview:
             # iOS can report the Backup row visible even when its center is below the settings viewport.
             self.scroll_to("Scroll past the clipped Backup row", tag("settings.diagnostics"), step_distance=0.3)
         self.open_and_cancel("backup", "settings.backup", "settings.backup.passphrase", "settings.backup.close", "settings.root", True)
+        if self.ios_phone and scale > 1.0:
+            # Models precedes Setup Guide. Exposing it brings the entire guide row below the pinned bar.
+            self.scroll_to("Scroll back to model settings above Setup Guide", tag("settings.models"), direction="up", step_distance=0.3)
         self.reveal("settings.onboarding")
         self.tap("Resume the setup guide", tag("settings.onboarding"), tag("onboarding.root"))
         self.reveal("onboarding.skip")
@@ -262,6 +265,12 @@ class LayoutReview:
                 step_distance=0.3,
             )
         self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
+        if self.ios_phone and scale > 1.0:
+            self.reveal("machines.add")
+            # The leading edge of Pair Device can be visible behind the tab strip after closing activity.
+            self.command("Scroll the Workspaces header fully into view", "element.scroll",
+                         {"selector": tag("machines.root"), "direction": "up", "distance": 0.6},
+                         on_screen(tag("machines.add")))
         self.open_and_cancel("machine pairing", "machines.add", "machines.pair.name", "machines.pair.cancel", "machines.root", True)
         self.tap("Select MCP Tools", tag("agents.tab.1"), tag("mcp.root"))
         self.open_and_cancel("MCP server setup", "mcp.add", "mcp.add.address", "mcp.add.cancel", "mcp.root", True)

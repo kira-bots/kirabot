@@ -19,7 +19,7 @@ Rules followed:
 - **Real OpenAI and Gemini pass end to end through the UI on Android and iOS.** The live Android flow passed 135/135 steps; live iOS passed 121/121 steps with 23 relay calls, all HTTP 200 (live [47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041), §2.2, §2.3). iOS got there once the simulator's push service stopped flooding the logs (§2.3) and two harness bugs were fixed (ui-test-actions v4.5.5, v4.5.6).
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
-- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 is still not met for Arabic (0.75–0.88). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
+- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 is still not met for Arabic: 0.75–0.88 on the gate set, and 81.3% on the fresh 480-question `final4` set after the 2026-12-05 memory work (#184). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
 - **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 22 of 24 cases**, each with a regression test; #102 is partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
@@ -36,7 +36,7 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: a r
 | Routing | Held-out 2: tool selection, outside labels, needless memory searches | | | | | Pass | §4 |
 | Routing | AT-ORCH-01 chit-chat with one call, held-out 2; held-out 3 after the 2026-12-05 change | | | | | Fail (4/6; 34/38) | §4.1 |
 | Memory | AT-AMEM-01, -02, -03, -06 | | | | | Pass | §4 |
-| Memory | AT-AMEM-04 recall@5, Arabic | | | | | Fail (0.75–0.88) | §4 |
+| Memory | AT-AMEM-04 recall@5, Arabic | | | | | Fail (gate 0.75–0.88; `final4` 0.813) | §4.2 |
 | Chat | A sent turn is brought into view (bug 17) | Pass (fixed) | shared code | shared code | shared code | unit test | §6 |
 
 Desktop columns ran on GitHub's macOS, Windows and Linux runners. The provider, voice, planner, routing and memory rows ran on a Linux runner against the live APIs; their latencies are runner numbers.
@@ -300,6 +300,31 @@ What held-out 3 shows:
 - **AT-AMEM-04 is not met for Arabic.** As specified, it measures the raw question through the hybrid retriever. Arabic ranged 0.75–0.88 over four runs, and the number of confirmed facts itself varies (8–10), because extraction holds different facts for confirmation from run to run. The persistent misses are dialect questions whose fact is stored in English or MSA ("ما هي وظيفتي؟", "بنتي بتدرس إيه؟"), with cosine 0.16–0.27 against the 0.35 vector threshold and no shared keyword. The threshold was not tuned on the gate set.
 - "As deployed" searches what the turn itself searched (the planner's queries plus the user's words, bug 14). On the final code it found 8/8 confirmed Arabic facts. It is reported, not gated, and it is one run.
 
+### 4.2 Arabic memory option 2: large evaluation sets (2026-12-05)
+
+The memory retrieval eval stores facts through the live extractor (`gpt-4o-mini`) and asks about each in eight variants: English, MSA, Egyptian, Gulf, Levantine, Maghrebi, Franco-Arabic and code-switched. Each `final` set has 60 facts in three persona Spaces, 480 questions and 36 off-topic controls. Recall@5 is measured on the chat path, the way a turn retrieves: router, planner queries, the user's words and the hard-case rewrite. Generators are under `testing/evals/`.
+
+The dev set and `final2` (after its one evidence run) were used for tuning. `final3` and `final4` were each written before the code they measure and run once.
+
+| Set | Role | Code | Run | Arabic recall@5 (95% CI) | All | Franco | Maghrebi |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `final2` | evidence, run once | before skeleton matching | [47541170747](https://github.com/kira-bots/kirabot/actions/runs/47541170747) | 81.3% (76.5–85.3%) | 75.6% | 23.3% | 66.7% |
+| `final3` | baseline | `main` before #184 | [47552964543](https://github.com/kira-bots/kirabot/actions/runs/47552964543) | 69.0% | 70.4% | 35.0% | 43.3% |
+| `final3` | evidence, run once | #184 at `2dd38bc4` | [47551587905](https://github.com/kira-bots/kirabot/actions/runs/47551587905) | 75.3% (70.2–79.9%) | 80.0% | 81.7% | 71.7% |
+| **`final4`** | **evidence, run once** | **`main` after #184 (`2348594f`)** | [47559728002](https://github.com/kira-bots/kirabot/actions/runs/47559728002) | **81.3% (76.5–85.3%)** | 81.7% | 68.3% | 63.3% |
+| dev | tuning | #184 at `04129136` | [47556870209](https://github.com/kira-bots/kirabot/actions/runs/47556870209) | 92.1% | — | — | — |
+
+- **On `final4`:**
+  - 57 of 60 facts were stored. 6 of 36 off-topic controls retrieved a memory. Of the misses, 84 were stored facts that weren't retrieved and 24 were facts that weren't stored.
+  - Only 2 of 480 questions searched no memory.
+  - The hard-case rewrite ran on 31 questions that found nothing and found the fact on 22.
+- **The tuning sets overstated the gain every time:** dev reaches 92.1% and `final4` 81.3%. The held-out numbers above are the ones to cite.
+- **What #184 changed:**
+  - consonant-skeleton matching for dialect and Franco-Arabic spellings;
+  - the one-shot rewrite, which only runs when a question finds no memory, bounded at 2.5 s and skipped on a paused, failed or disabled planner;
+  - a memory search with the question's own words when the planner doesn't answer.
+- **Unchanged:** Space isolation and the confirmation rules.
+
 ## 5. OpenAI and Gemini end to end
 
 **Through the app's controller** (providers-app [46928398924](https://github.com/kira-bots/kirabot/actions/runs/46928398924), Linux runner; OpenAI `gpt-4o-mini`, Gemini `gemini-3.5-flash-lite`): **32/32 checks passed.**
@@ -425,7 +450,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 | Gap | Measured | Why it is not fixed here |
 | --- | --- | --- |
 | AT-ORCH-01 on held-out turns | 4/6 on held-out 2 ([46893320013](https://github.com/kira-bots/kirabot/actions/runs/46893320013)); 34/38 on held-out 3 after the 2026-12-05 change ([47488206496](https://github.com/kira-bots/kirabot/actions/runs/47488206496)) | Held-out 3 found the last four: exclamations that start with a question word, social phrases with "my", and a greeting question with a time word (§4.1). Fixing them and citing the same set would not be independent evidence; a further change needs another new set. |
-| AT-AMEM-04 Arabic | recall@5 0.75–0.88 over four runs, against ≥ 0.85 | The misses are dialect questions against English or MSA facts below the vector threshold. Tuning the threshold on the gate set would overfit it (§8). |
+| AT-AMEM-04 Arabic | Gate set: recall@5 0.75–0.88 over four runs. Large fresh sets on the chat path: `final3` 75.3%, `final4` 81.3% (95% CI 76.5–85.3%), against ≥ 0.85 (§4.2) | The weakest variants are Maghrebi (63.3%) and Franco-Arabic (68.3%), and Arabic questions about facts stated in English. A further change needs another fresh set; `final4` is spent. |
 | T1 within 600 ms on held-out turns | 77–84% from a runner (92–96% on the development set) | The budget stays 600 ms, as asked. The late answers land at 600–720 ms; T0's plan is used for them. Device numbers are pending. |
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
 | AXe repeated keys | twice on a loaded simulator: `127.0..0.1` (46928233871) and a doubled space that iOS turned into a period (46972614143 attempt 2) | AXe `type` has no pacing option. The harness reports it as `text_mismatch`, so it cannot pass silently. |
@@ -436,7 +461,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 ## 8. What needs physical devices, credentials, accounts or an owner decision
 
 **Owner decisions**
-1. **Routing and memory follow-up.** AT-ORCH-01 is at 34/38 on held-out 3 (§4.1). Its remaining misses, and AT-AMEM-04 Arabic, each need a new labeled set to fix against, so the current held-out and gate sets stay clean. Arabic retrieval also needs a call on whether to translate or normalize dialect queries before embedding, which adds a model call on some turns.
+1. **Routing and memory follow-up.** AT-ORCH-01 is at 34/38 on held-out 3 (§4.1). Its remaining misses, and AT-AMEM-04 Arabic, each need a new labeled set to fix against, so the current held-out and gate sets stay clean. The 2026-12-05 work added a model call only on questions that found no memory (the hard-case rewrite, as asked); going further, for example rewriting every Maghrebi or Franco-Arabic question, would add a model call to ordinary turns.
 2. **Live iOS on a device.** Live iOS now passes on the simulator (§2.3). The same flow on a physical iPhone is still needed for device behaviour.
 3. **Planner budget.** 600 ms is kept. From a runner, 16–23% of held-out turns fall back to T0's plan. Device measurements decide whether that holds on a phone.
 

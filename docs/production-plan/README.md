@@ -41,6 +41,7 @@ A follow-up instruction made Opus 5.5 (High) the sole owner. All research, plann
 | K. Missing features and risk register | [missing-features-and-risks.md](missing-features-and-risks.md) |
 | L. Final critical self-review | [cross-review.md](cross-review.md) |
 | Implementation progress (after authorization) | [implementation-status.md](implementation-status.md) |
+| R2 preparation plan (proposed draft, not started) | [r2-plan.md](r2-plan.md) |
 | Decisions | [ADR-010 to ADR-021](../decisions/production-phasing.md) |
 
 ## Numbers at a glance

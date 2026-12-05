@@ -15,6 +15,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - the [R1 task graph](production-plan/phase-1-task-graph.md) and its packs: [foundation](production-plan/tasks/foundation.md), [assistant](production-plan/tasks/assistant.md), [integrations and release](production-plan/tasks/integrations-and-release.md)
 - [missing features and risks](production-plan/missing-features-and-risks.md)
 - the [self-review](production-plan/cross-review.md)
+- the [R2 preparation plan](production-plan/r2-plan.md) (proposed draft, not started)
 
 ## Implementation (R1, started 2026-11-28)
 

@@ -184,6 +184,15 @@ fun interface RetrievalGate {
     suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision
 }
 
+/**
+ * Rewrites a personal question whose own words found no memory into search queries that may (Arabic memory option 2,
+ * "selective AI query rewriting for hard cases only"). Asked only when a turn needs memory and its first search
+ * found none, so ordinary turns make no extra model call. The orchestrator layer implements it with the planner model.
+ */
+fun interface MemoryQueryRewriter {
+    suspend fun rewrite(chatId: ChatId, userText: String): List<String>
+}
+
 /** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
 class DirectProviderTurnExecutor(
     private val dialects: DialectRegistry,
@@ -270,6 +279,8 @@ class ConversationEngine(
      * boss" finds "manager"). Null, or a null result, keeps retrieval FTS only.
      */
     private val queryEmbedder: (suspend (query: String, spaceId: SpaceId) -> Pair<String, FloatArray>?)? = null,
+    /** Hard cases only: rewrites a question whose first memory search found nothing (see [MemoryQueryRewriter]). */
+    private val queryRewriter: MemoryQueryRewriter? = null,
     /** The device's timezone: every turn tells the model the local date and time, so "tomorrow at 9" has a date. */
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
@@ -602,6 +613,26 @@ class ConversationEngine(
             .associate { it.id to "${it.subject} ${it.predicate} ${it.valueText} ${it.displayText}" }
     }
 
+    /**
+     * A turn that needs memory found none with its own words and the planner's: the question may use words no memory
+     * shares (a dialect, Franco-Arabic, a synonym). One rewrite call, bounded by [RESCUE_BUDGET_MILLIS], gives new
+     * queries; their hits pass the same relevance threshold as any other, so a question with no stored answer still
+     * finds nothing. The rewriter never sees memories, only the user's text.
+     */
+    private suspend fun rescue(spaceId: SpaceId, chatId: ChatId, userText: String, tried: List<String>): List<RetrievedMemory> {
+        val retriever = retriever ?: return emptyList()
+        val rewriter = queryRewriter ?: return emptyList()
+        val extra = withTimeoutOrNull(RESCUE_BUDGET_MILLIS) { runCatching { rewriter.rewrite(chatId, userText) }.getOrNull() }
+            .orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in tried }.distinct().take(MAX_RESCUE_QUERIES)
+        if (extra.isEmpty()) return emptyList()
+        val embeddings = coroutineScope { extra.map { async { embed(it, spaceId) } }.awaitAll() }
+        return extra.zip(embeddings)
+            .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
+            .sortedByDescending { it.rrfScore }
+            .distinctBy { it.item.id }
+            .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+    }
+
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
         val retriever = retriever ?: return Retrieval(emptyList())
         val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, embed(userText, spaceId), matchAnyTerm = true))
@@ -610,11 +641,12 @@ class ConversationEngine(
         val queries = (decision.queries + userText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         // The query embeddings are fetched together, so an extra query adds no sequential wait.
         val embeddings = coroutineScope { queries.map { async { embed(it, spaceId) } }.awaitAll() }
-        val memories = queries.zip(embeddings)
+        val found = queries.zip(embeddings)
             .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+        val memories = found.ifEmpty { rescue(spaceId, chatId, userText, queries) }
         // The turn asked for personal context. When none was found, or the planner that would have searched better
         // did not answer, the model is told so rather than left to fill the gap with a confident guess.
         val note = when {
@@ -811,6 +843,9 @@ class ConversationEngine(
     }
 
     companion object {
+        /** The most a rewrite may add to a turn that found no memory (it runs only on such turns). */
+        const val RESCUE_BUDGET_MILLIS: Long = 2_500
+        const val MAX_RESCUE_QUERIES: Int = 6
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000
 

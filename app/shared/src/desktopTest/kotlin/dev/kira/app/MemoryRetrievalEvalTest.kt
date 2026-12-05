@@ -67,7 +67,7 @@ class MemoryRetrievalEvalTest {
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
-        if (set != "dev" && set != "heldout") fail("unknown KIRA_MEMORY_SET $set")
+        if (set !in setOf("dev", "heldout", "final3")) fail("unknown KIRA_MEMORY_SET $set")
         if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
         val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-retrieval-$set.json")).readText()).jsonObject
         fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content

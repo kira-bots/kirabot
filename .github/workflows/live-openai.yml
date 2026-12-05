@@ -29,6 +29,10 @@
 # - memory-eval: automatic memory extraction quality (AT-AMEM-01/03/04/06) on a labeled English, Arabic and
 #   Egyptian Arabic set through the app (default gpt-4o-mini): precision, recall, unconfirmed and sensitive facts,
 #   updates, retrieval and space isolation.
+# - memory-retrieval / memory-retrieval-heldout: multilingual memory retrieval (Arabic memory option 2) on the dev or
+#   the frozen held-out set, offline: the deterministic search layer only, no network and no key. The held-out set is
+#   run once on the final code of a change. memory-retrieval-live / memory-retrieval-live-heldout: the same sets through
+#   the app on OpenAI (extraction with its search terms, embeddings on) plus an end-to-end sample.
 # - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
 #   Kira's Realtime transport, using synthesized speech because runners have no microphone.
 # - gemini-voice: one speech-to-speech turn over Kira's Gemini Live transport (default gemini-3.8-live). It needs
@@ -47,7 +51,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, routing-dev3, routing-heldout3, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, openai-qual, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, routing-dev3, routing-heldout3, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, openai-qual, memory-retrieval, memory-retrieval-heldout, memory-retrieval-live, memory-retrieval-live-heldout, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -544,6 +548,47 @@ jobs:
         if: always()
         env:
           REPORT: ${{ runner.temp }}/live-memory-report.md
+        run: |
+          # Synthetic eval texts, counts and cost only; never the key.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+  memory-retrieval:
+    name: Memory retrieval eval (${{ inputs.suite }})
+    if: ${{ startsWith(inputs.suite, 'memory-retrieval') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Require the API key secret
+        if: ${{ contains(inputs.suite, '-live') }}
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the eval
+        env:
+          # Only the live suites receive the key.
+          KIRA_LIVE_OPENAI_KEY: ${{ contains(inputs.suite, '-live') && (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) || '' }}
+          KIRA_MEMORY_LIVE: ${{ contains(inputs.suite, '-live') && '1' || '0' }}
+          KIRA_MEMORY_SET: ${{ endsWith(inputs.suite, '-heldout') && 'heldout' || 'dev' }}
+          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/memory-retrieval-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.MemoryRetrievalEvalTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/memory-retrieval-report.md
         run: |
           # Synthetic eval texts, counts and cost only; never the key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi

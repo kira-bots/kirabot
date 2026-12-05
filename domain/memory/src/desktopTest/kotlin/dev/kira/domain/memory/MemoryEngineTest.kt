@@ -534,6 +534,37 @@ class MemoryEngineTest {
      */
     // Live Android run 46803336826: "Please remember ... I am allergic to penicillin" made Gemini call memory_save, which
     // queued the fact for confirmation; extraction then queued the same sensitive fact again, so the user would be asked twice.
+    // Live memory eval 47506853726: short Arabic facts never reached extraction, and plain facts were held as sensitive.
+    @Test fun shortArabicFactsAreReadAndOrdinaryFactsAreNotSensitive() {
+        for (fact in listOf("لوني المفضل الأزرق.", "موبايلي آيفون.", "مراتي اسمها دينا.", "أتحدث العربية والفرنسية.", "بروح الشغل بالأوبر.", "هوايتي القراءة.")) {
+            assertTrue(CandidateGate.shouldExtract(listOf(fact), chatIncognito = false, memoryPaused = false), fact)
+        }
+        for (chat in listOf("شكرا", "تمام كده", "ok thanks", "في البيت")) {
+            assertFalse(CandidateGate.shouldExtract(listOf(chat), chatIncognito = false, memoryPaused = false), chat)
+        }
+        val ordinary = listOf(
+            "أسكن في مدينة أسيوط." to "city",
+            "أنا شغال في بنك مصر." to "employer",
+            "I work as a pharmacist at a hospital." to "job",
+            "My brother is a nurse, ممرض في مستشفى." to "brother_job",
+        )
+        for ((quote, predicate) in ordinary) assertFalse(SensitivityClassifier.isSensitive("user", predicate, quote, quote), quote)
+        val sensitive = listOf(
+            "عندي حساسية من البيض.", "I was diagnosed with type 2 diabetes.", "My kids go to Futures School.",
+            "عليا ديون كتير.", "راتبي ١٠ آلاف.", "والدي في المستشفى بعد عملية جراحية.",
+        )
+        for (quote in sensitive) assertTrue(SensitivityClassifier.isSensitive("user", "fact", quote, quote), quote)
+    }
+
+    @Test fun distinctAttributesDoNotShareAPredicate() {
+        fun p(raw: String) = PredicateCanonicalizer.canonicalPredicate(raw)
+        assertTrue(p("from") != p("lives in"), "a hometown is not the current city")
+        assertEquals(p("grew up in"), p("hometown"))
+        assertTrue(p("favorite food") != p("diet"), "a favourite dish is not a diet")
+        assertTrue(p("nickname") != p("name"), "a nickname does not replace a name")
+        assertEquals(p("lives in"), p("city"))
+    }
+
     @Test fun extractionDoesNotQueueAStatementThatIsAlreadyWaiting() = runTest {
         val dir = Files.createTempDirectory("kira-mem-waiting").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
@@ -641,7 +672,7 @@ class MemoryEngineTest {
             val service = MemoryService(store)
             val processor = MemoryExtractionProcessor(store, service)
             // A tiny "meaning" space: one dimension per concept, so only the vector path links "boss" to "manager".
-            val concepts = listOf(setOf("boss", "manager", "supervisor"), setOf("vegetarian", "meat", "dinner"), setOf("live", "alexandria", "home"))
+            val concepts = listOf(setOf("chief", "boss", "manager", "supervisor"), setOf("vegetarian", "meat", "dinner"), setOf("live", "alexandria", "home"))
             fun vector(text: String): FloatArray {
                 val words = text.lowercase().split(Regex("[^a-z]+"))
                 return FloatArray(concepts.size + 1) { i -> if (i < concepts.size) words.count { it in concepts[i] }.toFloat() else 0.1f }
@@ -676,11 +707,13 @@ class MemoryEngineTest {
             fun found(query: String, vector: Pair<String, FloatArray>?) =
                 retriever.retrieve(spaceId, query, vector, matchAnyTerm = true).map { it.item.valueText }
 
-            // No embedding route: nothing is sent, and the keyword search cannot link "boss" to "manager".
+            // No embedding route: nothing is sent, and the keyword search cannot link "chief" to "manager". (Since option 2
+            // the multilingual concept terms link everyday synonyms such as "boss" without embeddings.)
             assertEquals(Outcome.Success(null), embeddings.sync(spaceId))
-            assertEquals(null, embeddings.query("boss", spaceId))
+            assertEquals(null, embeddings.query("chief", spaceId))
             assertTrue(embedCalls.isEmpty())
-            assertFalse("Karim" in found("boss", null))
+            assertFalse("Karim" in found("chief", null))
+            assertEquals("Karim", found("Who is my boss?", null).first())
 
             // With the user's embedding route, active memories are embedded once and the query matches by meaning.
             val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k") as Outcome.Success).value
@@ -689,9 +722,9 @@ class MemoryEngineTest {
             assertEquals(setOf("User's manager is Karim.", "User is vegetarian."), embedCalls.single().toSet())
             embeddings.sync(spaceId)
             assertEquals(1, embedCalls.size, "unchanged memories are not embedded again")
-            val query = assertNotNull(embeddings.query("boss", spaceId))
-            assertEquals("Karim", found("boss", query).first())
-            assertFalse("vegetarian" in found("boss", query).take(1))
+            val query = assertNotNull(embeddings.query("chief", spaceId))
+            assertEquals("Karim", found("chief", query).first())
+            assertFalse("vegetarian" in found("chief", query).take(1))
 
             // Each embedding call is billed to the space.
             assertEquals(listOf("memory_embedding", "memory_query_embedding"), billed.map { it.purpose })

@@ -157,6 +157,7 @@ class MemoryService(
         sourceMessageId: String? = null,
         quoteText: String = "",
         pinned: Boolean = false,
+        searchTerms: List<String> = emptyList(),
     ): Outcome<MemoryItem> = withContext(io) {
         if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
@@ -181,6 +182,7 @@ class MemoryService(
                 pinned = pinned,
                 sourceMessageId = sourceMessageId,
                 quoteText = quoteText,
+                searchTerms = searchTerms,
             )
             Outcome.Success(row.toDomain())
         } catch (e: Exception) {
@@ -204,6 +206,7 @@ class MemoryService(
         sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
         sourceMessageId: String? = null,
         quoteText: String = "",
+        searchTerms: List<String> = emptyList(),
     ): Outcome<MemoryItem> = withContext(io) {
         if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
@@ -231,6 +234,7 @@ class MemoryService(
                 sourceMessageId = sourceMessageId,
                 quoteText = quoteText,
                 quoteEnd = quoteText.length.toLong(),
+                searchTerms = searchTerms,
             )
             Outcome.Success(row.toDomain())
         } catch (e: Exception) {

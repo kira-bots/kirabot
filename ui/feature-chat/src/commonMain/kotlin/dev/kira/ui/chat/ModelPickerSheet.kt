@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -53,6 +54,7 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.resources.chat_picker_account_error
 import dev.kira.ui.designsystem.resources.Res
@@ -311,18 +313,18 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
     val label = picker.chipLabel()
     Row(
         modifier = modifier
+            .testTag("chat.model")
+            .kiraActionSemantics(stringResource(Res.string.picker_chip_description, label), Role.Button, onClick = onClick)
             .kiraClickable(
                 shape = shape,
                 role = Role.Button,
-                contentDescriptionText = stringResource(Res.string.picker_chip_description, label),
                 onClick = onClick,
             )
             .heightIn(min = 48.dp)
             .padding(vertical = 6.dp)
             .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant, shape)
             .border(1.dp, if (warn) Kira.colors.warning else Kira.colors.borderSubtle, shape)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-            .testTag("chat.model"),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -331,7 +333,7 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             text = label,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = Kira.colors.onSurface,
-            modifier = Modifier.weight(1f, fill = false).testTag("chat.route"),
+            modifier = Modifier.weight(1f, fill = false).testTag("chat.route").clearAndSetSemantics {},
         )
         KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 12.dp)
     }

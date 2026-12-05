@@ -107,7 +107,7 @@ fun Modifier.kiraClickable(
 enum class KiraButtonStyle { Primary, Secondary, Destructive }
 
 /** Keep identifiers, names, actions and selection on one native accessibility node. */
-internal fun Modifier.kiraActionSemantics(
+fun Modifier.kiraActionSemantics(
     name: String,
     role: Role,
     enabled: Boolean = true,

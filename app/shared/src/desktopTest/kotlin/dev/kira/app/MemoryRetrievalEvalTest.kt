@@ -14,6 +14,7 @@ import dev.kira.ui.settings.ModelSetupInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
@@ -190,7 +191,7 @@ class MemoryRetrievalEvalTest {
                         for (batch in questions.chunked(8)) {
                             product += kotlinx.coroutines.coroutineScope {
                                 batch.map { q ->
-                                    kotlinx.coroutines.async {
+                                    async {
                                         val fact = facts.first { it.space == q.space && it.concept == q.concept }
                                         val space = spaceId(q.space)
                                         val decision = rt.turnRouter.decide(space, planChats.getValue(q.space), q.query)

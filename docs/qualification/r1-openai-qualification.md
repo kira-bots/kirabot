@@ -72,7 +72,26 @@ Earlier campaigns (2026-12-01 to 2026-12-03) are in the [R1 acceptance report](r
 
 ## 2. Voice, attachments through the app, smoke and benchmark
 
-These suites were re-run on `main` on 2026-12-05 so the evidence is current before the key expires. Pending; filled in when the runs finish.
+These suites were re-run on `main` (`dcfeda4e`) on 2026-12-05 so the evidence is current before the key expires.
+
+**Voice, OpenAI** (`openai-voice`, [47545171117](https://github.com/kira-bots/kirabot/actions/runs/47545171117)): **all checks passed.** Runners have no microphone, so the input is 4.2 s of synthesized speech.
+- `gpt-4o-mini-transcribe` returned the spoken request word for word.
+- A Realtime client secret was minted; it is not the API key, and its value is not logged.
+- The Realtime session connected over Kira's transport. Server VAD detected the speech. The assistant answered with 3.3 s of 24 kHz audio and a matching transcript, and usage was reported at the end of the response. There was no transport failure.
+- End of speech to first audio was 4,672 ms on the runner, including semantic VAD's end-of-turn wait. This is indicative only: the device latency target is a hardware row in the [device matrix](r1-device-matrix.md).
+
+**OpenAI and Gemini through the app** (`providers-app`, [47545353891](https://github.com/kira-bots/kirabot/actions/runs/47545353891), OpenAI `gpt-4o-mini`, Gemini `gemini-3.5-flash-lite`): **all 32 checks passed.**
+- Chat: both accounts were added and Auto answered. Each model chosen in the picker answered and was billed as itself. History carried from OpenAI turns to Gemini, the reply label names the model, Gemini streamed, and Gemini answered in Arabic.
+- Attachments: OpenAI read an image. Gemini read an image, a PDF and a text file, and heard an audio file. Audio sent to a model that cannot hear, an unsupported file type and an image over 10 MB were each refused with their own issue.
+- Voice messages: English and Egyptian Arabic recordings were transcribed, kept and played back. The recordings are encrypted at rest. The transcription in this suite goes through Gemini; OpenAI transcription is the voice probe above.
+- Restart: the chat, the answer labels, the chat's model choice and the attachments survived. A bad Gemini key was reported as a settings problem.
+
+**API smoke** (`openai`, [47545614400](https://github.com/kira-bots/kirabot/actions/runs/47545614400)): **all checks passed.** The suite's default `gpt-4.1-nano` is not listed by this key, so it used `gpt-5-nano`.
+- Model listing returned 100 models.
+- Streamed text, a strict tool call and the planner's structured output all worked.
+- The in-chat picker kept a manual choice of `gpt-5-nano` across a store reopen and sent the request through it. With that route disabled, the selector refused with `selected_route_unavailable` instead of quietly falling back to Auto's `gpt-4o-mini`.
+
+**Conversation benchmark** (`openai-bench`, [47545816347](https://github.com/kira-bots/kirabot/actions/runs/47545816347)): running.
 
 ## 3. Evaluations with live OpenAI models
 

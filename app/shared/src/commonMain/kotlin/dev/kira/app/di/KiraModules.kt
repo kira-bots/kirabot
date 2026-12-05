@@ -257,6 +257,8 @@ class KiraRuntime(
         runCatching { catalog.restorePersisted() }
         runCatching { effectDispatcher.startupSweep() }
         runCatching { notificationReconciler.reconcile() }
+        // Reminders that fired while Kira was closed become delivered; ones that could not fire go to the inbox (#100).
+        runCatching { reminderService.sweepMissed() }
         // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
         runCatching { conversationManagement.purgeExpiredTrash() }
     }

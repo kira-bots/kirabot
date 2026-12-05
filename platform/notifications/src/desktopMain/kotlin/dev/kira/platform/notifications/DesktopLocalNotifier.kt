@@ -35,6 +35,9 @@ class DesktopLocalNotifier(
     private val lock = SimpleLock()
     private val jobs = mutableListOf<Job>()
 
+    /** Coroutine timers end with the process, so nothing armed here fires while Kira is closed (#100). */
+    override val deliversWhileClosed: Boolean get() = false
+
     override suspend fun permissionState(): NotificationPermissionState =
         if (!GraphicsEnvironment.isHeadless() && SystemTray.isSupported()) {
             NotificationPermissionState.GRANTED

@@ -1,20 +1,68 @@
 #!/usr/bin/env python3
-"""Generate real mobile layout-review replays for an English, seeded, unlocked Chat workspace.
+"""Generate mobile layout-review replays for a seeded, unlocked Chat workspace.
 
 The observer captures a screenshot after every step. A replay returns to English Chat and discards
 its draft forms. Android also restores 100% type. Use --layout sidebar at widths >= 720 dp.
-The iOS runner sets each replay's Dynamic Type category with a prepare hook.
+The iOS runner sets Dynamic Type and binds the phone's initial menu labels in a prepare hook.
 The pinned driver's numeric font_scale option maps both 1.5 and 2.0 to Accessibility Extra Large.
 """
 
 import argparse
 import json
+import os
 from pathlib import Path
+import sys
 from xml.etree import ElementTree
 
 
 APP = "dev.kira.app.uitest"
 STRINGS = Path(__file__).resolve().parents[2] / "ui/designsystem/src/commonMain/composeResources"
+MENU_INPUTS = {"starting_more": "more_options", "starting_settings": "settings_title"}
+
+
+def load_strings():
+    return {
+        locale: {
+            row.attrib["name"]: row.text
+            for row in ElementTree.parse(STRINGS / directory / "strings.xml").getroot().findall("string")
+        }
+        for locale, directory in (("en", "values"), ("ar", "values-ar"))
+    }
+
+
+def prepare_ios(stem):
+    """Start on Chat and measure the current language without opening the menu under test."""
+    sys.path.insert(0, str(Path(os.environ.get("UI_HARNESS", ".ui-harness")).resolve()))
+    from agent import Client
+    from explore import UI
+
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    connections = list(runner_temp.glob("ui-session-*/connection.json"))
+    if len(connections) != 1:
+        raise ValueError(f"Expected one runner session, found {len(connections)}")
+    work = runner_temp / "kira-ui"
+    client = Client(json.loads(connections[0].read_text(encoding="utf-8")), work / "token")
+    client.identify()
+    ui = UI(client)
+    ui.call("app.restart", {"id": APP, "wait_ready": True})
+    ui.call("element.wait", {
+        "selector": on_screen(tag("chat.composer.input")), "state": "present", "timeout_ms": 15000,
+    })
+    ui.call("ui.settle", {"mode": "normal"})
+    nodes = ui.call("tree.snapshot", {"format": "full", "force_refresh": True})["nodes"]
+    labels = {
+        node["label"] for node in nodes
+        if node.get("role") == "button" and node.get("visible") and node.get("label")
+    }
+    matches = [(locale, strings) for locale, strings in load_strings().items() if strings["more_options"] in labels]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one localized More button on Chat, found {len(matches)} languages")
+    locale, strings = matches[0]
+    inputs = {name: strings[key] for name, key in MENU_INPUTS.items()}
+    (work / "evidence" / f"{stem}.inputs.json").write_text(
+        json.dumps(inputs, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+    )
+    print(f"{stem}: bound the starting iOS menu labels for {locale}")
 
 
 def tag(value):
@@ -29,22 +77,19 @@ class LayoutReview:
     def __init__(self, target, layout):
         self.target = target
         self.sidebar = layout == "sidebar"
+        self.ios_phone = target == "ios" and not self.sidebar
         self.locale = "en"
         self.steps = []
-        self.strings = {
-            locale: {
-                row.attrib["name"]: row.text
-                for row in ElementTree.parse(STRINGS / directory / "strings.xml").getroot().findall("string")
-            }
-            for locale, directory in (("en", "values"), ("ar", "values-ar"))
-        }
+        self.strings = load_strings()
 
     def add(self, summary, action, expected, state="present"):
-        self.steps.append({
+        step = {
             "summary": summary,
-            "action": action,
             "expect": {"element": {"selector": expected, "state": state}, "timeout_ms": 10000},
-        })
+        }
+        if action is not None:
+            step["action"] = action
+        self.steps.append(step)
 
     def command(self, summary, command, params, expected):
         self.add(summary, {"command": command, "params": params}, expected)
@@ -53,7 +98,10 @@ class LayoutReview:
         self.add(summary, {"selector": on_screen(selector)}, expected, state)
 
     def reveal(self, control):
-        self.command("Scroll to " + control, "element.scroll_into_view", {"selector": tag(control)}, on_screen(tag(control)))
+        self.scroll_to("Scroll to " + control, tag(control))
+
+    def scroll_to(self, summary, selector, **options):
+        self.command(summary, "element.scroll_into_view", {"selector": selector, **options}, on_screen(selector))
 
     def open_and_cancel(self, name, control, field, cancel, parent, reveal_control=False):
         if reveal_control:
@@ -63,7 +111,7 @@ class LayoutReview:
         self.tap("Cancel " + name, tag(cancel), tag(parent))
 
     def native(self, key, resource):
-        if self.target == "ios" and not self.sidebar:
+        if self.ios_phone:
             role = "radio" if resource in ("nav.chat", "nav.memory", "nav.machines", "nav.inbox") else "button"
             return {"role": role, "label": self.strings[self.locale][key]}
         return tag(resource)
@@ -76,13 +124,17 @@ class LayoutReview:
             self.reveal(control)
         self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
 
-    def settings(self):
+    def settings(self, bind_starting_labels=False):
         if self.sidebar:
             self.reveal("nav.settings")
             self.tap("Open Settings from the sidebar", tag("nav.settings"), tag("settings.root"))
         else:
+            more = self.native("more_options", "shell.more")
             item = self.caption("settings_title") if self.target == "ios" else tag("nav.settings")
-            self.tap("Open the application menu", self.native("more_options", "shell.more"), item)
+            if bind_starting_labels:
+                more["label"] = {"input": "starting_more"}
+                item["label"] = {"input": "starting_settings"}
+            self.tap("Open the application menu", more, item)
             self.tap("Open Settings", item, tag("settings.root"))
 
     def restart(self):
@@ -121,14 +173,19 @@ class LayoutReview:
         dark = (scale == 1.5) == (locale == "ar")
         if self.target == "android":
             self.configure(scale)
+        elif self.ios_phone:
+            self.add("Verify the restarted Chat workspace", None, tag("chat.root"))
         else:
             self.restart()
-        self.settings()
+        self.settings(bind_starting_labels=self.ios_phone)
         self.language(locale)
         if self.target == "android":
             self.appearance(dark)
         self.reveal("settings.applock")
         self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", True)
+        if self.ios_phone and scale > 1.0:
+            # iOS can report the Backup row visible even when its center is below the settings viewport.
+            self.scroll_to("Scroll past the clipped Backup row", tag("settings.diagnostics"), step_distance=0.3)
         self.open_and_cancel("backup", "settings.backup", "settings.backup.passphrase", "settings.backup.close", "settings.root", True)
         self.reveal("settings.onboarding")
         self.tap("Resume the setup guide", tag("settings.onboarding"), tag("onboarding.root"))
@@ -153,7 +210,14 @@ class LayoutReview:
         if self.target == "ios":
             cancel = {"label": "Cancel"}
             self.tap("Open the system attachment picker", tag("chat.composer.attach"), cancel)
-            self.tap("Cancel file selection", cancel, tag("chat.composer.input"))
+            if self.sidebar:
+                # On iPad the AX Cancel group spans the Files popover. Its center opens View Options.
+                self.add("Dismiss the iPad Files popover with Escape",
+                         {"command": "keyboard.press", "params": {"keys": ["escape"]}}, cancel, "absent")
+                self.add("Verify the Files popover is gone", None, {"label": "dismiss popup"}, "absent")
+                self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
+            else:
+                self.tap("Cancel file selection", cancel, tag("chat.composer.input"))
         else:
             self.tap("Open the system attachment picker", tag("chat.composer.attach"), {"text": "kira-notes.md"})
             self.command("Cancel file selection", "keyboard.press", {"keys": ["back"]}, tag("chat.composer.input"))
@@ -190,6 +254,13 @@ class LayoutReview:
 
         self.tab("tab_machines", "nav.machines", "agents.tab.0")
         self.tap("Select T3 Workspaces", tag("agents.tab.0"), tag("machines.root"))
+        if self.ios_phone and scale > 1.0:
+            # The floating bar can cover the raw activity button while AX still reports it visible.
+            self.scroll_to(
+                "Scroll past the raw activity button",
+                {"label": "Cross-platform UI regression suite"},
+                step_distance=0.3,
+            )
         self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
         self.open_and_cancel("machine pairing", "machines.add", "machines.pair.name", "machines.pair.cancel", "machines.root", True)
         self.tap("Select MCP Tools", tag("agents.tab.1"), tag("mcp.root"))
@@ -206,16 +277,23 @@ class LayoutReview:
             self.restart()
         if self.target == "android" and scale != 1.0:
             self.configure(1.0)
-        return {"version": 1, "target": self.target, "inputs": [], "steps": self.steps}
+        return {"version": 1, "target": self.target, "inputs": list(MENU_INPUTS) if self.ios_phone else [], "steps": self.steps}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, choices=("android", "ios"))
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--locale", required=True, choices=("en", "ar", "both"))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--target", choices=("android", "ios"))
+    mode.add_argument("--prepare-ios", metavar="STEM")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--locale", choices=("en", "ar", "both"))
     parser.add_argument("--layout", choices=("phone", "sidebar"), default="phone")
     args = parser.parse_args()
+    if args.prepare_ios is not None:
+        prepare_ios(args.prepare_ios)
+        return
+    if args.output is None or args.locale is None:
+        parser.error("--target requires --output and --locale")
     args.output.mkdir(parents=True, exist_ok=True)
     locales = ("en", "ar") if args.locale == "both" else (args.locale,)
     for locale in locales:

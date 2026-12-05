@@ -398,14 +398,17 @@ jobs:
         env:
           AUDIT: ${{ inputs.audit }}
         run: |
+          keyboard=()
+          if [[ "$LAYOUT_DEVICE" != "tablet" ]]; then keyboard+=(testing/ui-workflows/ios/keyboard.yaml); fi
           if [[ "$LAYOUT_LOCALE" != "off" ]]; then
             layout=phone
             if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
             dir="$RUNNER_TEMP/kira-layout"
             python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
             hooks=()
-            replays=("$dir"/layout-*.yaml)
-            for replay in "${replays[@]}"; do
+            replays=()
+            for replay in "$dir"/layout-*[0-9].yaml; do
+              replays+=("$replay")
               stem=$(basename "$replay" .yaml)
               case "${stem##*-}" in
                 100) category=large ;;
@@ -413,12 +416,18 @@ jobs:
                 200) category=accessibility-large ;;
                 *) exit 1 ;;
               esac
-              hooks+=("--prepare=$stem=xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size")
+              prepare="xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size"
+              if [[ "$layout" == "phone" ]]; then
+                prepare+=" && python3 testing/ci/mobile-layout-review.py --prepare-ios '$stem'"
+                replays+=("$dir/${stem}_resume.yaml")
+                hooks+=("--prepare=${stem}_resume=python3 testing/ci/mobile-layout-review.py --wait-for-files '$stem'")
+              fi
+              hooks+=("--prepare=$stem=$prepare")
             done
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "${hooks[@]}" "${replays[@]}"
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "${keyboard[@]}" "${hooks[@]}" "${replays[@]}"
           elif [[ "$AUDIT" == "true" ]]; then
             # shellcheck disable=SC2016
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml \
+            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml "${keyboard[@]}" \
               '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py ios' \
               '--prepare=audit-03-recording=xcrun simctl privacy "$UI_DEVICE" grant microphone dev.kira.app.uitest' \
               testing/ui-workflows/ios/audit-*.yaml

@@ -58,13 +58,13 @@ object SensitivityClassifier {
     private val KEYWORDS = listOf(
         // Health / medical (EN + AR)
         "asthma", "diabetes", "cancer", "depression", "anxiety", "adhd", "bipolar", "therapy", "therapist",
-        "medication", "prescription", "diagnosis", "diagnosed", "surgery", "hospital", "allergy", "allergic",
+        "medication", "prescription", "diagnosis", "diagnosed", "surgery", "hospitalized", "hospitalised", "allergy", "allergic",
         "blood pressure", "pregnant", "pregnancy", "medical", "chronic", "insomnia",
-        "ربو", "سكري", "سرطان", "اكتياب", "قلق", "علاج", "دواء", "تشخيص", "مرض", "عملية", "مستشفى", "حساسية", "ضغط الدم",
+        "ربو", "سكري", "سرطان", "اكتياب", "قلق", "علاج", "دواء", "تشخيص", "مرض", "عملية جراحية", "حساسية", "ضغط الدم",
         // Finance (EN + AR)
         "salary", "income", "net worth", "bank account", "iban", "routing number", "mortgage", "debt",
         "credit card", "tax return", "loan", "payroll",
-        "راتب", "دخل", "حساب بنكي", "بنك", "قرض", "دين", "بطاقة ايتمان", "ضرايب",
+        "راتب", "دخلي", "حساب بنكي", "قرض", "ديون", "مديون", "بطاقة ايتمان", "ضرايب",
         // Religion & politics (EN + AR)
         "muslim", "christian", "jewish", "hindu", "buddhist", "atheist", "catholic", "orthodox", "mosque", "church",
         "synagogue", "democrat", "republican", "political party", "voted for", "election",
@@ -89,15 +89,38 @@ object SensitivityClassifier {
         Regex("""\b-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b"""),
     )
 
+    /**
+     * Keywords match whole words, with Arabic clitics before ("ال", "و", "ب"...) and inflections after ("ي", "ها",
+     * "s"...). Plain substrings over-matched: "دين" (debt) inside "مدينة" (city) and "مرض" (illness) inside "ممرض"
+     * (nurse) held "I live in the city of Assiut" for confirmation as sensitive (live memory eval 47506853726). A place
+     * of work ("a hospital", "بنك مصر") is not itself health or finance information, so those words are not keywords.
+     */
     fun isSensitive(subject: String, predicate: String, value: String, quote: String): Boolean {
         val raw = "$subject $predicate $value $quote"
         if (PII_PATTERNS.any { it.containsMatchIn(raw) }) return true
-        val norm = ArabicNormalizer.normalizeText(raw)
-        return KEYWORDS.any { kw ->
-            val nkw = ArabicNormalizer.normalizeText(kw)
-            norm.contains(nkw)
-        }
+        val words = wordsOf(raw)
+        return KEYWORD_WORDS.any { kw -> containsPhrase(words, kw) }
     }
+
+    private val KEYWORD_WORDS: List<List<String>> by lazy { KEYWORDS.map(::wordsOf).filter { it.isNotEmpty() } }
+    private val CLITICS = listOf("", "ال", "و", "ف", "ب", "ل", "ك", "وال", "بال", "فال", "لل", "كال")
+    private val INFLECTIONS = listOf("", "ي", "ك", "ه", "ها", "هم", "نا", "ات", "ين", "ون", "s", "es", "ed")
+
+    private fun wordsOf(text: String): List<String> {
+        val out = mutableListOf<String>()
+        val token = StringBuilder()
+        for (c in ArabicNormalizer.normalizeText(text)) {
+            if (c.isLetterOrDigit()) token.append(c) else if (token.isNotEmpty()) { out += token.toString(); token.setLength(0) }
+        }
+        if (token.isNotEmpty()) out += token.toString()
+        return out
+    }
+
+    private fun sameWord(word: String, keyword: String): Boolean =
+        CLITICS.any { c -> word.startsWith(c) && INFLECTIONS.any { i -> word == c + keyword + i } }
+
+    private fun containsPhrase(words: List<String>, phrase: List<String>): Boolean =
+        (0..words.size - phrase.size).any { start -> phrase.indices.all { k -> sameWord(words[start + k], phrase[k]) } }
 }
 
 /**
@@ -209,7 +232,17 @@ object CandidateGate {
     private val FIRST_PERSON_OR_PREF = listOf(
         "i ", "i'm", "i've", "my ", "we ", "prefer", "always", "never", "remember", "call me", "live in", "work at",
         "انا", "عندي", "افضل", "احب", "اسمي", "تذكر", "اعمل", "اسكن",
+        // First-person verbs of everyday facts, in MSA and the dialects (Arabic says "I" with the verb, not a pronoun).
+        "اتحدث", "بتكلم", "اشجع", "بشجع", "بروح", "اروح", "بصحى", "اصحى", "بشتغل", "اشتغل", "شغال", "ساكن", "بسكن", "متربي",
+        "نشات", "بحب", "كنبغي", "كنخدم", "كنسكن", "بدرس", "ادرس", "عايش",
     )
+
+    // Arabic says "my" with a suffix: "لوني" (my colour), "مراتي" (my wife), "موبايلي" (my phone). A word of four letters
+    // or more ending in it counts, except common words that end the same way.
+    private val NOT_POSSESSIVE = setOf("في", "علي", "الي", "اللي", "يعني", "شوي", "حالي", "ثاني", "تاني", "عادي", "كرسي", "بالي")
+
+    private fun hasArabicPossessive(words: List<String>): Boolean =
+        words.map { raw -> raw.filter { it.isLetterOrDigit() } }.any { w -> w.length >= 4 && w.endsWith("ي") && w.any { it in '\u0600'..'\u06FF' } && w !in NOT_POSSESSIVE }
 
     fun shouldExtract(userMessages: List<String>, chatIncognito: Boolean, memoryPaused: Boolean): Boolean {
         if (chatIncognito || memoryPaused) return false
@@ -218,7 +251,9 @@ object CandidateGate {
         val norm = ArabicNormalizer.normalizeText(combined)
         val words = norm.split(' ').filter { it.isNotBlank() }
         if (words.size >= 4) return true
-        return FIRST_PERSON_OR_PREF.any { it in norm }
+        // Short Arabic facts ("لوني المفضل الأزرق", "موبايلي آيفون") were never read: the live memory eval 47506853726
+        // left 15 of them waiting only on the chat model's tool copy, because nothing here recognised them.
+        return FIRST_PERSON_OR_PREF.any { it in norm } || hasArabicPossessive(words)
     }
 }
 
@@ -630,7 +665,7 @@ class AutomaticMemoryExtractor(
             appendLine("Extract durable personal facts, preferences, commitments, projects, or instructions explicitly stated by the user.")
             appendLine("Rules:")
             appendLine("1. Every candidate MUST include an exact verbatim quote (>= 8 chars) from the USER lines below containing the extracted value; quote the user's whole sentence when it fits.")
-            appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\".")
+            appendLine("2. Never invent facts, never extract credentials/secrets, and mark health/finance/religion/politics/PII as sensitivity=\"sensitive\". PII means identifiers: ID or passport numbers, phone numbers, email addresses, exact street addresses, account or card numbers. A city, country, hometown, job, employer or school is not sensitive on its own.")
             appendLine("3. Use SUPERSEDE with targetMemoryId if the user explicitly changed an existing memory below; use NOOP/empty array if nothing durable was stated.")
             appendLine("4. displayText is one short, self-contained sentence in the user's language that states the fact with its key details (who, what, where, when), e.g. \"Planning a four-day trip to Lisbon in March with their partner\".")
             // Same (subject, predicate) with a new value is treated as a contradiction and held for confirmation, so a

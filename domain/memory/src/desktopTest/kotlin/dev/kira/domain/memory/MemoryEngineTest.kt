@@ -519,6 +519,28 @@ class MemoryEngineTest {
      */
     // Live Android run 46803336826: "Please remember ... I am allergic to penicillin" made Gemini call memory_save, which
     // queued the fact for confirmation; extraction then queued the same sensitive fact again, so the user would be asked twice.
+    // Live memory eval 47506853726: short Arabic facts never reached extraction, and plain facts were held as sensitive.
+    @Test fun shortArabicFactsAreReadAndOrdinaryFactsAreNotSensitive() {
+        for (fact in listOf("لوني المفضل الأزرق.", "موبايلي آيفون.", "مراتي اسمها دينا.", "أتحدث العربية والفرنسية.", "بروح الشغل بالأوبر.", "هوايتي القراءة.")) {
+            assertTrue(CandidateGate.shouldExtract(listOf(fact), chatIncognito = false, memoryPaused = false), fact)
+        }
+        for (chat in listOf("شكرا", "تمام كده", "ok thanks", "في البيت")) {
+            assertFalse(CandidateGate.shouldExtract(listOf(chat), chatIncognito = false, memoryPaused = false), chat)
+        }
+        val ordinary = listOf(
+            "أسكن في مدينة أسيوط." to "city",
+            "أنا شغال في بنك مصر." to "employer",
+            "I work as a pharmacist at a hospital." to "job",
+            "My brother is a nurse, ممرض في مستشفى." to "brother_job",
+        )
+        for ((quote, predicate) in ordinary) assertFalse(SensitivityClassifier.isSensitive("user", predicate, quote, quote), quote)
+        val sensitive = listOf(
+            "عندي حساسية من البيض.", "I was diagnosed with type 2 diabetes.", "My kids go to Futures School.",
+            "عليا ديون كتير.", "راتبي ١٠ آلاف.", "والدي في المستشفى بعد عملية جراحية.",
+        )
+        for (quote in sensitive) assertTrue(SensitivityClassifier.isSensitive("user", "fact", quote, quote), quote)
+    }
+
     @Test fun extractionDoesNotQueueAStatementThatIsAlreadyWaiting() = runTest {
         val dir = Files.createTempDirectory("kira-mem-waiting").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

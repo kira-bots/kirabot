@@ -209,6 +209,25 @@
       "expect": {
         "element": {
           "selector": {
+            "resource_id": "agents.tab.0",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select Workspaces on the first visit to Agents. The preceding tour can leave Tools selected. Verify the Workspaces screen before leaving Agents.",
+      "action": {
+        "selector": {
+          "resource_id": "agents.tab.0",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
             "resource_id": "machines.root"
           },
           "state": "present"

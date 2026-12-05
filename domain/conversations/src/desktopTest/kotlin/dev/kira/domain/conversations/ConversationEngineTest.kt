@@ -243,7 +243,7 @@ class ConversationEngineTest {
                 "the prompt names the local date, weekday, time and zone: ${systemPrompt.orEmpty().takeLast(200)}",
             )
             // Knowing the date must not turn date arithmetic into mental math (routing-dev2 d2-20, 2026-12-05).
-            assertTrue("with the datetime tool" in systemPrompt.orEmpty() && "with the calculator" in systemPrompt.orEmpty())
+            assertTrue("call the datetime tool with that date" in systemPrompt.orEmpty() && "with the calculator" in systemPrompt.orEmpty())
         }
     }
 

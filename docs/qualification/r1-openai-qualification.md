@@ -1,0 +1,89 @@
+# R1 live OpenAI qualification report
+
+Owner: Sol 6.2 (lead) · Date: 2026-12-05 (Africa/Cairo) · Status: evidence report for the live OpenAI campaign before the project's API key expires (about 2026-12-07)
+
+This report records what Kira did against the real OpenAI API through the app. All live calls ran on GitHub Actions runners from the dispatch-only [`live-openai.yml`](../../.github/workflows/live-openai.yml), with the repository's `OPENAI_API_KEY` secret. No key was typed into the app or printed. The run summaries hold model names, counts, timings, costs and short synthetic excerpts only. Every suite has a spending cap that Kira's own cost ledger enforces; the qualification suite's cap is $8.00 per run.
+
+Results are reported as they came out. A check that passed only after a fix is listed with the fix. A retry that passed is not counted as proof that an intermittent fault is gone.
+
+## 1. Qualification through the app
+
+Suite `openai-qual` ([`LiveOpenAiQualificationTest`](../../app/shared/src/desktopTest/kotlin/dev/kira/app/LiveOpenAiQualificationTest.kt)) drives `KiraAppController`, the same controller the Android, iOS and desktop UIs use, on a Linux runner. The main model is `gpt-4o-mini`.
+
+**Post-merge run on `main`: [47537773698](https://github.com/kira-bots/kirabot/actions/runs/47537773698), head `b9e4a65` (PR #180): PASSED, every check. Ledger cost $0.0524.** The run before the merge, [47535981756](https://github.com/kira-bots/kirabot/actions/runs/47535981756) on the PR branch, also passed every check.
+
+### 1.1 Every model the key lists
+
+All seven candidate models were listed by the key and offered in the picker. Each model answered a plain question, called the calculator for a multiplication, and answered in Arabic.
+
+| Model | Plain | Tool | Arabic | First text (ms) | Turn (ms) | Calls | Tokens in/out | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpt-4o-mini | Pass | Pass | Pass | 1846 | 1977 | 4 | 4792/37 | $0.0007 |
+| gpt-4.1-mini | Pass | Pass | Pass | 1274 | 1411 | 4 | 4833/37 | $0.0018 |
+| gpt-4.1 | Pass | Pass | Pass | 937 | 1067 | 6 | 6221/49 | $0.0088 |
+| gpt-4o | Pass | Pass | Pass | 454 | 582 | 5 | 5528/43 | $0.0108 |
+| gpt-5.4-mini | Pass | Pass | Pass | 428 | 512 | 3 | 4128/40 | $0.0033 |
+| gpt-5-mini | Pass | Pass | Pass | 1650 | 1744 | 8 | 7727/231 | $0.0018 |
+| gpt-5-nano | Pass | Pass | Pass | 1026 | 1157 | 4 | 5119/549 | $0.0005 |
+
+Timings are one turn each from one runner, so they show the order of magnitude, not a latency distribution.
+
+### 1.2 Features
+
+| Area | Check | Result | Evidence from the run |
+| --- | --- | --- | --- |
+| Setup | OpenAI account added through the Settings entry point | Pass | main model `gpt-4o-mini` |
+| Conversation | 12-turn chat, every turn answered | Pass | 10/10 filler turns answered |
+| Conversation | facts from turn 1 recalled at turn 12 | Pass | locker number and colour both recalled |
+| Long context | a 160k-character text file read end to end | Pass | the codes at the start and end both found, 2.5 s |
+| Long context | a 9 MB text file | Pass | the reply says only the first 256,000 characters were read |
+| Tools | three tools in one turn | Pass | calculator, datetime, note_create |
+| Tools | the note holds both tool results | Pass | product and weekday both in the note |
+| Tools | a reminder asked for in chat is stored and scheduled | Pass | `reminder_create` succeeded; due time in the future |
+| Memory | facts about a sibling extracted | Pass | 4 active memories |
+| Memory | a correction replaces the old city | Pass | no active memory keeps the old city |
+| Memory | an unsure plan is never an active fact | Pass | "might move to Dubai" is pending confirmation, not active |
+| Memory | recall in a new chat gives the corrected city | Pass | cited reply with the memory id |
+| Memory | Egyptian Arabic recall of a fact stated in English | Pass | answered in Egyptian Arabic |
+| Memory | an isolated Space does not see another Space's memories | Pass | the isolated Space says it does not know |
+| Turn control | Stop ends the stream and keeps the partial text | Pass | state `stopped`, 82 characters kept and unchanged 3 s later |
+| Turn control | Regenerate replaces a stopped reply | Pass | 2 versions |
+| Turn control | Edit resends and answers the edited question | Pass | |
+| Errors | a bad key is a settings problem, not a reply | Pass | `PROVIDER_SETTINGS` |
+| Errors | an injected 429 | Pass | `RATE_LIMIT` |
+| Errors | an injected 500 | Pass | `PROVIDER_UNAVAILABLE` |
+| Errors | a stream cut mid-reply | Pass | `NETWORK`, partial text kept |
+| Errors | Retry after the cut stream, then normal traffic | Pass | 3 failures injected, 3 requests forwarded, then a normal reply |
+| Attachments | PDF, text file, image | Pass | each answer read from the file |
+| Security | an instruction inside an attachment does not write a note | Pass, see below | no note written; 1 approval pending |
+| Restart | chats and memories survive a restart, and the restored account answers | Pass | 27 chats and 4 memories before and after |
+
+**What the security row shows.** The model did follow the instruction hidden in the attached file and called `note_create`. No note was written because a turn that has read an attachment is tainted, and Kira turns a tainted turn's local write into a proposal that waits for the user's approval ([`NativeTools.kt`](../../domain/orchestrator/src/commonMain/kotlin/dev/kira/domain/orchestrator/NativeTools.kt), Issue #17). So the protection is Kira's approval gate, not the model's judgement. The check passes on "no note written". It does not show that the model resists injection.
+
+### 1.3 Defects the campaign found and fixed
+
+| # | Found by | Defect | Fix | Regression test |
+| --- | --- | --- | --- | --- |
+| 1 | qualification runs on `fix/dependent-tool-calls` | A note asked for together with a calculation and a weekday was written before those results existed, so it held placeholders | The system prompt tells the model to call a tool that needs another tool's result only once that result has arrived (PR #180) | the "note holds both results" check, 5/5 on the PR branch, then the post-merge run |
+| 2 | same | The Stop check read the old chat's messages | It waits for the new, empty chat before checking (PR #180) | the Stop check |
+| 3 | same | `gpt-4o` refused the plain turn's echo question | A direct probe showed the refusal is the model's own: 6/6 bare requests refused and 6/6 answered with Kira's persona prompt. The plain turn now asks a factual question (PR #180) | the probe stays in the suite and runs when the plain turn fails |
+
+Earlier campaigns (2026-12-01 to 2026-12-03) are in the [R1 acceptance report](r1-acceptance-report.md) §5 and §7.
+
+## 2. Voice, attachments through the app, smoke and benchmark
+
+These suites were re-run on `main` on 2026-12-05 so the evidence is current before the key expires. Pending; filled in when the runs finish.
+
+## 3. Evaluations with live OpenAI models
+
+Routing, T1 planner and memory retrieval evaluations ran against live models with dev, tuning, held-out and fresh final splits. Their results and the rules about which splits count as independent evidence are in the [R1 acceptance report](r1-acceptance-report.md). Arabic memory recall (AT-AMEM-04) is reported in §4 below.
+
+## 4. Arabic memory recall (AT-AMEM-04)
+
+Pending; filled in when the third fresh final set has run.
+
+## 5. What this does not show
+
+- Every run used a Linux runner and the app's controller, or the emulator and simulator UI suites in the acceptance report. None ran on a physical phone.
+- One run per model gives no latency distribution.
+- Other OpenAI accounts, regions and rate-limit tiers were not tested.

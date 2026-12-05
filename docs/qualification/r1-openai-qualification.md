@@ -91,7 +91,20 @@ These suites were re-run on `main` (`dcfeda4e`) on 2026-12-05 so the evidence is
 - Streamed text, a strict tool call and the planner's structured output all worked.
 - The in-chat picker kept a manual choice of `gpt-5-nano` across a store reopen and sent the request through it. With that route disabled, the selector refused with `selected_route_unavailable` instead of quietly falling back to Auto's `gpt-4o-mini`.
 
-**Conversation benchmark** (`openai-bench`, [47545816347](https://github.com/kira-bots/kirabot/actions/runs/47545816347)): running.
+**Conversation benchmark** (`openai-bench`, [47545816347](https://github.com/kira-bots/kirabot/actions/runs/47545816347), 20 live turns, `gpt-4o-mini` through the app's controller): **every token target met.** Latencies are from a GitHub runner to OpenAI and are indicative only.
+
+| Target | Measured | Met |
+| --- | --- | --- |
+| AT-TOK-01 uncached input at turn ~20, median ≤ 2,500 tokens | 108 (median of turns 18–20) | yes |
+| AT-TOK-01 total input per turn, median ≤ 5,000 tokens | 4,092 | yes |
+| AT-TOK-01 total input per turn, p95 ≤ 9,000 tokens | 6,252 | yes |
+| AT-TOK-02 prompt-cache hit ratio ≥ 60% | 78.5% | yes |
+| AT-TOK-05 cost from the signed catalog | $0.0117 for 35 calls (some estimated) | recorded |
+
+- **Routing:** 16 turns needed no planner, 1 was planned, and 3 fell back after the planner missed its 600 ms budget (602–636 ms).
+- **First reply text:** p50 621 ms and p95 1,544 ms with the planner included. Without the planner, p50 is 566 ms.
+- **Whole turn:** p50 3,957 ms.
+- **Automatic memory:** 7 memories saved or waiting for confirmation. One candidate was dropped because its quote was not in the conversation (`unverified_quote`).
 
 ## 3. Evaluations with live OpenAI models
 

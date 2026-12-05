@@ -230,7 +230,8 @@ def flow(target):
     shot("Capture the isolated space sheet.")
     tap("Create the space.", sel(resource_id="space.new.create", visible=True))
     wait("The sheet closes.", sel(resource_id="space.new.sheet"), 10000, state="absent")
-    step("Kira switched to the new space.", None, present(sel(resource_id="chat.space", text_contains="Work")))
+    # The Space chip is one button node named with the Space (#154): tag, role and name on the same node.
+    step("Kira switched to the new space.", None, present(sel(resource_id="chat.space", role="button", label="Work")))
     type_into("Ask the same question in the isolated space.", "chat.composer.input",
               "What is my favorite color? If you do not know, reply with exactly: UNKNOWN")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))

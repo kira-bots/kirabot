@@ -1955,7 +1955,8 @@
         "element": {
           "selector": {
             "resource_id": "chat.space",
-            "text_contains": "Work"
+            "role": "button",
+            "label": "Work"
           },
           "state": "present"
         },

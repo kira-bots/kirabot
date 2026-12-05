@@ -715,10 +715,12 @@
       }
     },
     {
-      "summary": "Open the picker again.",
+      "summary": "After restart, activate the model button by its exact route and accessible name.",
       "action": {
         "selector": {
-          "label_contains": "Change model"
+          "resource_id": "chat.model",
+          "role": "button",
+          "label": "Model: kira-fixture-beta. Change model"
         }
       },
       "expect": {

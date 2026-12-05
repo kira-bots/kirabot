@@ -290,9 +290,8 @@ jobs:
     name: iOS app (simulator, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_ios }}
     runs-on: macos-15
-    # The session may run 45 minutes; the build, boot and fixtures took up to 21 (ui 46954038808 was cut off at 60
-    # minutes mid-session, before any evidence was uploaded).
-    timeout-minutes: 85
+    # Allow 40 minutes outside the session for building, simulator setup and evidence upload.
+    timeout-minutes: ${{ !inputs.audit && (inputs.layout_locale || 'off') == 'off' && 100 || 85 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -434,7 +433,7 @@ jobs:
           ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: "45"
+          duration-minutes: ${{ !inputs.audit && (inputs.layout_locale || 'off') == 'off' && '60' || '45' }}
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |

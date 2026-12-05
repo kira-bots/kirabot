@@ -32,6 +32,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Memory store, space isolation, transactional forget, extraction anti-invention, int8 vectors and hybrid RRF (T-R1-MEM-01..04). */
@@ -95,6 +96,26 @@ class MemoryEngineTest {
     }
 
     /** #94: extraction in an isolated Space replaced a personal fact and made the new value visible everywhere. */
+    @Test fun aOneDigitNumberGroundsAValueAndATimeUnitDoesNotHaveToBeQuoted() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val processor = MemoryExtractionProcessor(store, MemoryService(store))
+            val turns = listOf(UserTurnSample("m1", "I wake up at 6 every morning."))
+            assertNotNull(processor.verifyQuote("I wake up at 6 every morning", "6 AM", turns))
+            assertNotNull(processor.verifyQuote("I wake up at 6 every morning", "6", turns))
+            // A number the user did not say, or only inside a larger one, still grounds nothing.
+            assertNull(processor.verifyQuote("I wake up at 6 every morning", "7 AM", turns))
+            val sixteen = listOf(UserTurnSample("m2", "My son is in grade 16 of the club"))
+            assertNull(processor.verifyQuote("in grade 16 of the club", "6", sixteen))
+            assertNull(processor.verifyQuote("I wake up at 6 every morning", "AM", turns))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun extractionInAnIsolatedSpaceNeverChangesAPersonalMemory() = runTest {
         val dir = Files.createTempDirectory("kira-mem-iso-extract").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

@@ -380,7 +380,9 @@ class MemoryExtractionProcessor(
         val cleanQuote = ArabicNormalizer.normalizeText(quote).trim()
         val valueTokens = meaningfulTokens(value)
         if (valueTokens.isEmpty()) return null
-        val overlap = valueTokens.count { token -> token in cleanQuote }
+        // A number must appear as a whole number: "6" is grounded by "at 6 every morning", not by "16".
+        val quoteNumbers = Regex("""\d+""").findAll(cleanQuote).map { it.value }.toSet()
+        val overlap = valueTokens.count { token -> if (token.all(Char::isDigit)) token in quoteNumbers else token in cleanQuote }
         // Require at least half of meaningful value tokens (rounded up) to appear inside the exact quote
         val required = (valueTokens.size + 1) / 2
         if (overlap < required) return null
@@ -642,16 +644,23 @@ class MemoryExtractionProcessor(
                 cur.append(ch)
             } else if (cur.isNotEmpty()) {
                 val tok = cur.toString()
-                if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+                if (meaningful(tok)) out += tok
                 cur.clear()
             }
         }
         if (cur.isNotEmpty()) {
             val tok = cur.toString()
-            if (tok.length >= 2 && tok !in STOPWORDS) out += tok
+            if (meaningful(tok)) out += tok
         }
         return out
     }
+
+    // A one-digit number is meaningful ("wakes up at 6"); a time unit the model adds to it ("6 AM") is not, since the
+    // user rarely says it (live memory eval 47530387823 rejected "I wake up at 6 every morning" for value "6 AM").
+    private fun meaningful(tok: String) =
+        (tok.length >= 2 || tok.all(Char::isDigit)) && tok !in STOPWORDS && tok !in TIME_UNITS
+
+    private val TIME_UNITS = setOf("am", "pm", "oclock", "صباحا", "مساء", "مساءا")
 
     companion object {
         const val MIN_QUOTE_CHARS: Int = 8

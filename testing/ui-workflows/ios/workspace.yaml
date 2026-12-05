@@ -1621,6 +1621,666 @@
           "timeout_ms": 10000
         }
       }
+    },
+    {
+      "summary": "Return to Memory after diagnostics.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Show the seeded saved preference.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Prefers concise technical answers"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Details and read the preference's original value.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Details",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "visible": true,
+            "label": "Concise answers with runnable Kotlin examples"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Read the source status for the seeded preference.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.sources.empty",
+            "label_contains": "No source messages available."
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.sources.empty",
+            "label_contains": "No source messages available.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Read the creation entry in memory history.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Confirm the preference has no edit in its history.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Scroll back to the Edit action at the top of Details.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.edit"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.edit",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Edit and verify it is prefilled with the current value.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.edit",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Concise answers with runnable Kotlin examples",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Type a draft and read it back in the editor.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": " temporary draft",
+          "selector": {
+            "resource_id": "memory.edit.value"
+          },
+          "replace": false,
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "temporary draft"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before cancelling the draft.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Cancel Edit and confirm the editor closes.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.edit.cancel",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify that cancelling kept the original value.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "visible": true,
+            "label": "Concise answers with runnable Kotlin examples"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to the creation entry after cancelling.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify that cancelling did not add an edit to history.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Scroll back to the Edit action at the top of Details.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.edit"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.edit",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Reopen Edit and verify it starts with the stored value.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.edit",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Concise answers with runnable Kotlin examples",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify that the cancelled draft was discarded.",
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "temporary draft"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Clear the prefilled value before typing the revision on iOS.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "resource_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Concise answers with runnable Kotlin examples"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "summary": "Enter the replacement preference and read it back.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Prefer short Kotlin examples with links.",
+          "selector": {
+            "resource_id": "memory.edit.value"
+          },
+          "replace": false,
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.edit.value",
+            "text_contains": "Prefer short Kotlin examples with links."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard before saving the preference.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Save the edit and read the revised value in Details.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.edit.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "visible": true,
+            "label": "Prefer short Kotlin examples with links."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Read the new edit entry in memory history.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited",
+            "label": "Edited"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited",
+            "label": "Edited",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll back to the Close action at the top of Details.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.close"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close Details to return to the saved preferences.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Read the revised preference in the list.",
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Prefer short Kotlin examples with links.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Restart the app to verify that the revision was persisted.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Memory"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Memory after restarting.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Filter to Preferences and find the revised row.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.filter.preferences",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Prefer short Kotlin examples with links.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Reopen Details and read the stored revision.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Details",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value",
+            "visible": true,
+            "label": "Prefer short Kotlin examples with links."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify that the original creation entry survives restart.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.created",
+            "label": "Created",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Verify that the edit history survives restart.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited",
+            "label": "Edited"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "down"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.history.edited",
+            "label": "Edited",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll back to the Close action at the top of Details.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.detail.close"
+          },
+          "container_selector": {
+            "resource_id": "memory.detail.scroll"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the preference details.",
+      "action": {
+        "selector": {
+          "resource_id": "memory.detail.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "memory.detail.value"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
     }
   ]
 }

@@ -20,7 +20,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
@@ -63,6 +66,7 @@ import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_sa
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
 import dev.kira.ui.designsystem.resources.facts
 import dev.kira.ui.designsystem.resources.memory_confirm_named
+import dev.kira.ui.designsystem.resources.memory_details_action
 import dev.kira.ui.designsystem.resources.memory_filter_all
 import dev.kira.ui.designsystem.resources.memory_forget_named
 import dev.kira.ui.designsystem.resources.no_matches_in_this_category
@@ -104,6 +108,8 @@ data class MemoryScreenState(
     val pendingApprovals: List<PendingApprovalUi> = emptyList(),
 )
 
+private class MemoryInspection(val memoryId: String)
+
 /** Clean personal Memory & Approvals hub with full English/Arabic localization (T-R1-UI-06). */
 @Composable
 fun MemoryScreen(
@@ -113,11 +119,15 @@ fun MemoryScreen(
     onApproveEffect: (String) -> Unit,
     onApproveEffectAlways: (String) -> Unit,
     onDenyEffect: (String) -> Unit,
+    readDetail: suspend (String) -> MemoryDetailUi?,
+    onEditMemory: suspend (String, String) -> MemoryEditResult,
+    onOpenSource: (memoryId: String, chatId: String, messageId: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
     var categoryFilter by rememberSaveable { mutableStateOf("all") }
     var memoryToForget by remember { mutableStateOf<String?>(null) }
+    var memoryToInspect by remember { mutableStateOf<MemoryInspection?>(null) }
 
     val filteredMemories = state.activeMemories.filter { mem ->
         when (categoryFilter) {
@@ -278,6 +288,12 @@ fun MemoryScreen(
                                 stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal),
                                 tone = KiraPillTone.NEUTRAL,
                             )
+                            KiraButton(
+                                text = stringResource(Res.string.memory_details_action),
+                                onClick = { memoryToInspect = MemoryInspection(mem.id) },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("memory.details.${mem.id}"),
+                            )
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,
@@ -312,10 +328,27 @@ fun MemoryScreen(
             },
         )
     }
+    memoryToInspect?.let { inspection ->
+        val memoryId = inspection.memoryId
+        val dismiss = { if (memoryToInspect === inspection) memoryToInspect = null }
+        if (state.activeMemories.any { it.id == memoryId }) {
+            key(inspection) {
+                MemoryDetailSheet(
+                    memoryId = memoryId,
+                    readDetail = readDetail,
+                    onEditMemory = onEditMemory,
+                    onOpenSource = { chatId, messageId -> onOpenSource(memoryId, chatId, messageId) },
+                    onDismiss = dismiss,
+                )
+            }
+        } else {
+            LaunchedEffect(inspection) { dismiss() }
+        }
+    }
 }
 
 @Composable
-private fun memoryTypeLabel(type: String): String = stringResource(
+internal fun memoryTypeLabel(type: String): String = stringResource(
     when (type) {
         "preference" -> Res.string.memory_type_preference
         "fact" -> Res.string.memory_type_fact

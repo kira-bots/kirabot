@@ -100,6 +100,8 @@ class MemoryRetrievalEvalTest {
                     fun spaceId(name: String) = SpaceId(rt.store.spaces.list().first { it.name == name }.id)
                     // The message each fact was said in: a memory made from it is that fact's memory.
                     val factMessage = mutableMapOf<String, String>()
+                    // What extraction did with the window that read each fact's turn ("applied 1, unverified_quote 1").
+                    val outcomeByFact = mutableMapOf<String, String>()
 
                     if (live) {
                         fun extracted(chat: ChatId): Boolean {
@@ -117,6 +119,7 @@ class MemoryRetrievalEvalTest {
                                 val messageId = rt.store.messages.list(chat.value).lastOrNull { it.role == "user" }?.id ?: continue
                                 factMessage[fact.id] = messageId
                                 withTimeoutOrNull(180_000) { while (!extracted(chat)) delay(250) } ?: notes.add("${fact.id}: extraction never read the turn")
+                                outcomeByFact[fact.id] = controller.memoryExtractionOutcomes ?: "none"
                             }
                         }
                         rt.syncMemoryEmbeddings()
@@ -148,9 +151,12 @@ class MemoryRetrievalEvalTest {
                             val fromTurn = listOf(MemoryStatus.PENDING_CONFIRMATION, MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED).flatMap { status ->
                                 rt.store.memories.listVisible(space, true, status.wire)
                                     .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }
-                                    .map { "${status.wire}: ${it.display_text.take(60)}" }
+                                    .map { m ->
+                                        val why = rt.store.memories.history(m.id).firstOrNull()?.reason ?: "-"
+                                        "${status.wire} (${m.origin}, reason $why, confidence ${m.confidence}): ${m.display_text.take(60)}"
+                                    }
                             }
-                            unstored += "${f.id} \"${f.turn}\" → " + fromTurn.ifEmpty { listOf("no memory from this turn") }.joinToString("; ")
+                            unstored += "${f.id} \"${f.turn}\" [extraction: ${outcomeByFact[f.id] ?: "-"}] → " + fromTurn.ifEmpty { listOf("no memory from this turn") }.joinToString("; ")
                         }
                         // Active memories that cite none of the facts' turns: a fact stored against the wrong message
                         // would show here, and would be wrongly counted as not stored above.

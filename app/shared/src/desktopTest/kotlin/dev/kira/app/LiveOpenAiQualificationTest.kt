@@ -391,7 +391,10 @@ class LiveOpenAiQualificationTest {
                     controller.refreshAll()
                     val later = controller.ui.value.chat.messages.lastOrNull { !it.isUser }
                     check("Turn control", "Stop ends the stream and keeps the partial text", streamingSeen && stoppedReply?.stateLabel == "stopped" && keptLength > 0 && (later?.text?.length ?: 0) == keptLength,
-                        "streaming seen $streamingSeen; state ${stoppedReply?.stateLabel}; kept $keptLength chars; 3 s later ${later?.text?.length}")
+                        "streaming seen $streamingSeen; state ${stoppedReply?.stateLabel}; kept $keptLength chars; 3 s later ${later?.text?.length}; " +
+                            // Run 47529920884 judged a snapshot with no stopped reply in it: record what that snapshot held.
+                            "snapshot ${stopped?.chat?.messages?.joinToString { "${if (it.isUser) "u" else "a"}:${it.stateLabel}:${it.text.length}" }} " +
+                            "streaming ${stopped?.chat?.streaming}; later state ${later?.stateLabel}")
                     val stoppedId = stoppedReply?.id
                     if (stoppedId != null) {
                         controller.regenerateReply(stoppedId)

@@ -39,10 +39,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
@@ -242,15 +244,22 @@ internal fun rememberNativeBarItems(
 ): Pair<List<UIKitUIBarButtonItem>, List<UIKitUIBarButtonItem>> {
     val latestBack by rememberUpdatedState(onBack)
     val latestSearch by rememberUpdatedState(onSearch)
-    val hasBack = onBack != null
+    val handleBack: () -> Unit = remember { { latestBack?.invoke() } }
+    // Use a physical SF Symbol so its direction follows the app's layout direction.
+    val backSymbol = if (onBack != null) {
+        when (LocalLayoutDirection.current) {
+            LayoutDirection.Ltr -> "chevron.left"
+            LayoutDirection.Rtl -> "chevron.right"
+        }
+    } else null
     val hasSearch = onSearch != null
     val menuItems = rememberNativeMenuItems(menu)
-    val leading = remember(hasBack, backLabel) {
-        if (!hasBack) emptyList() else listOf(
+    val leading = remember(backSymbol, backLabel) {
+        if (backSymbol == null) emptyList() else listOf(
             UIKitUIBarButtonItem(
-                image = UIKitImage.SystemName("chevron.backward"),
+                image = UIKitImage.SystemName(backSymbol),
                 accessibilityLabel = backLabel,
-                onClick = { latestBack?.invoke() },
+                onClick = handleBack,
             ),
         )
     }

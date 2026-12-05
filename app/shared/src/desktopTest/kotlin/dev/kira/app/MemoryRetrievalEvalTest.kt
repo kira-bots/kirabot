@@ -1,0 +1,247 @@
+package dev.kira.app
+
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.StoreSession
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.domain.memory.MemoryItem
+import dev.kira.domain.memory.MemoryStatus
+import dev.kira.domain.memory.MemoryType
+import dev.kira.ui.settings.ModelProvider
+import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * Multilingual memory retrieval (Arabic memory option 2, AT-AMEM-04): one fact per concept and persona language
+ * (English, MSA, Egyptian), each asked in eight variants (English, MSA, Egyptian, Gulf, Levantine, Maghrebi,
+ * Franco-Arabic, code-switched), plus off-topic controls that should retrieve nothing.
+ *
+ * Sets (testing/evals/memory_retrieval_*.py): `dev` may be tuned against; `heldout` is frozen and is run once on the
+ * final code of a change, never tuned on. A hit is scored by provenance: a retrieved memory counts when it was made
+ * from the fact's own message, whatever language its display text is in.
+ *
+ * Modes:
+ * - Offline (default; deterministic, no network): each fact is saved as the user's own sentence, with no
+ *   model-made search terms, and each question goes through [dev.kira.domain.memory.HybridRetriever] keyword search
+ *   as conversation retrieval runs it. This measures the deterministic layer alone. The dev set runs in every
+ *   `desktopTest`; the held-out set only with `KIRA_MEMORY_SET=heldout`.
+ * - Live (`KIRA_MEMORY_LIVE=1` with `KIRA_LIVE_OPENAI_KEY`): every fact is said in a chat of its persona's isolated
+ *   Space, the app's own extraction saves it (with its multilingual search terms), "Search memories by meaning" is
+ *   on, and each question is searched with its embedding (keyword plus vector, RRF). A sample is also asked in the
+ *   chat, end to end. Suite `memory-retrieval-live` of `live-openai.yml`.
+ */
+class MemoryRetrievalEvalTest {
+    private class Fact(val id: String, val concept: String, val space: String, val lang: String, val turn: String)
+    private class Question(val id: String, val concept: String, val space: String, val factLang: String, val variant: String, val query: String, val expect: List<String>)
+    private class Control(val id: String, val space: String, val query: String)
+    private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
+
+    @Test fun multilingualMemoryRetrieval() {
+        val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
+        val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
+        if (live && key.isEmpty()) return
+        val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
+        // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
+        if (set != "dev" && set != "heldout") fail("unknown KIRA_MEMORY_SET $set")
+        if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
+        val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-retrieval-$set.json")).readText()).jsonObject
+        fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
+        val facts = data["facts"]!!.jsonArray.map { it.jsonObject }.map { Fact(it.s("id"), it.s("concept"), it.s("space"), it.s("lang"), it.s("turn")) }
+        val questions = data["questions"]!!.jsonArray.map { it.jsonObject }.map { q ->
+            Question(q.s("id"), q.s("concept"), q.s("space"), q.s("factLang"), q.s("variant"), q.s("query"), q["expect"]!!.jsonArray.map { it.jsonPrimitive.content })
+        }
+        val controls = data["controls"]!!.jsonArray.map { it.jsonObject }.map { Control(it.s("id"), it.s("space"), it.s("query")) }
+        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+
+        val scored = mutableListOf<Scored>()
+        val controlHits = mutableListOf<String>()
+        val endToEnd = mutableListOf<Pair<Question, Boolean>>()
+        val notes = mutableListOf<String>()
+        var spentMicros = 0L
+
+        runBlocking {
+            val directory = Files.createTempDirectory("kira-memory-retrieval").toFile().apply { deleteOnExit() }
+            val koin = isolatedKira(testPlatform(directory, InMemorySecretStore())).koin
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val controller = KiraAppController(koin, scope, memoryDebounceMillis = 800L)
+            val runStart = System.currentTimeMillis()
+            try {
+                withTimeout(if (live) 100 * 60_000L else 10 * 60_000L) {
+                    val rt = assertNotNull(controller.start())
+                    if (live) {
+                        if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) fail("the OpenAI account could not be added")
+                        controller.setMemorySearchEnabled(true)
+                        withTimeoutOrNull(20_000) { while (rt.memorySearchRoute() == null) delay(100) } ?: fail("memory search did not turn on")
+                    }
+                    val spaces = facts.map { it.space }.distinct()
+                    spaces.forEach { controller.createSpace(it, isolated = true).join() }
+                    fun spaceId(name: String) = SpaceId(rt.store.spaces.list().first { it.name == name }.id)
+                    // The message each fact was said in: a memory made from it is that fact's memory.
+                    val factMessage = mutableMapOf<String, String>()
+
+                    if (live) {
+                        fun extracted(chat: ChatId): Boolean {
+                            val lastUser = rt.store.messages.list(chat.value).lastOrNull { it.role == "user" }?.id ?: return false
+                            return rt.store.settings.get(PostTurnMemoryExtraction.positionKey(chat)) == lastUser
+                        }
+                        for (space in spaces) {
+                            controller.selectSpace(space)
+                            controller.createNewChat()
+                            for (fact in facts.filter { it.space == space }) {
+                                // A few facts per chat, as people tell them, so extraction sees a short conversation.
+                                if (factMessage.size % 4 == 0) controller.createNewChat()
+                                withTimeoutOrNull(120_000) { controller.sendMessage(fact.turn) } ?: notes.add("${fact.id}: the turn was not answered")
+                                val chat = controller.ui.value.chat.activeChatId?.let(::ChatId) ?: continue
+                                val messageId = rt.store.messages.list(chat.value).lastOrNull { it.role == "user" }?.id ?: continue
+                                factMessage[fact.id] = messageId
+                                withTimeoutOrNull(180_000) { while (!extracted(chat)) delay(250) } ?: notes.add("${fact.id}: extraction never read the turn")
+                            }
+                        }
+                        rt.syncMemoryEmbeddings()
+                    } else {
+                        for (fact in facts) {
+                            val chat = rt.store.chats.create(spaceId(fact.space).value, fact.space)
+                            val message = (rt.store.messages.insertUserMessage(chat.id, "c-${fact.id}", fact.turn) as dev.kira.core.database.UserMessageInsert.Inserted).message
+                            val saved = rt.memoryService.saveExplicit(
+                                spaceId(fact.space), MemoryType.FACT, "user", "fact", fact.turn, fact.turn,
+                                sourceMessageId = message.id, quoteText = fact.turn,
+                            )
+                            if (saved !is Outcome.Success) fail("${fact.id} could not be saved: $saved")
+                            factMessage[fact.id] = message.id
+                        }
+                    }
+
+                    fun memoryOf(item: MemoryItem): Set<String> = rt.store.memories.sources(item.id).map { it.message_id }.toSet()
+                    val activeByFact = facts.associate { f ->
+                        val space = spaceId(f.space)
+                        f.id to rt.store.memories.listVisible(space.value, true, MemoryStatus.ACTIVE.wire)
+                            .filter { m -> factMessage[f.id] in rt.store.memories.sources(m.id).map { it.message_id } }.map { it.id }.toSet()
+                    }
+
+                    for (q in questions) {
+                        val fact = facts.first { it.space == q.space && it.concept == q.concept }
+                        val space = spaceId(q.space)
+                        val embedding = if (live) rt.memoryEmbeddings.query(q.query, space) else null
+                        val t0 = System.nanoTime()
+                        val hits = rt.hybridRetriever.retrieve(space, q.query, embedding, matchAnyTerm = true)
+                        val ms = (System.nanoTime() - t0) / 1e6
+                        val rank = hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
+                        scored += Scored(q, rank, activeByFact[fact.id].orEmpty().isNotEmpty(), ms, hits.take(3).joinToString(" / ") { it.item.displayText.take(40) })
+                    }
+                    for (c in controls) {
+                        val space = spaceId(c.space)
+                        val embedding = if (live) rt.memoryEmbeddings.query(c.query, space) else null
+                        val hits = rt.hybridRetriever.retrieve(space, c.query, embedding, matchAnyTerm = true)
+                        if (hits.isNotEmpty()) controlHits += "${c.id} \"${c.query}\" → ${hits.first().item.displayText.take(50)}"
+                    }
+
+                    // End to end on a sample: the app's answer to the question names the fact.
+                    if (live) {
+                        val sample = questions.filter { it.variant in setOf("eg", "gulf", "lev", "magh", "franco", "mixed") }
+                            .shuffled(kotlin.random.Random(7)).take((System.getenv("KIRA_MEMORY_E2E")?.toIntOrNull() ?: 48))
+                        for (q in sample) {
+                            controller.selectSpace(q.space)
+                            controller.createNewChat()
+                            withTimeoutOrNull(120_000) { controller.sendMessage(q.query) }
+                            val answer = controller.ui.value.chat.messages.lastOrNull { !it.isUser }?.text.orEmpty()
+                            endToEnd += q to q.expect.any { e -> norm(answer).contains(norm(e)) }
+                        }
+                        rt.outboxWorker.drain()
+                        spentMicros = rt.store.usage.listSince(runStart).sumOf { it.cost_micros }
+                    }
+                }
+            } finally {
+                scope.coroutineContext.job.cancelAndJoin()
+                koin.get<StoreSession>().close()
+            }
+        }
+
+        val report = buildString {
+            append("## Memory retrieval eval — set `$set`, ${if (live) "live ($model, keyword + embeddings, extractor terms)" else "offline (deterministic layer only)"}\n\n")
+            append("- ${facts.size} facts, ${questions.size} questions, ${controls.size} off-topic controls.\n")
+            if (live) {
+                append("- Facts saved as an active memory: ${scored.map { it.q }.let { facts.count { f -> scored.any { s -> s.q.space == f.space && s.q.concept == f.concept && s.stored } } }} of ${facts.size}.\n")
+                append("- Ledger cost: ${"$%.4f".format(spentMicros / 1e6)}.\n")
+            }
+            fun line(label: String, rows: List<Scored>) {
+                if (rows.isEmpty()) return
+                val n = rows.size
+                val r1 = rows.count { it.rank == 1 }
+                val r5 = rows.count { (it.rank ?: 99) <= 5 }
+                val mrr = rows.sumOf { s -> s.rank?.let { 1.0 / it } ?: 0.0 } / n
+                append("| $label | $n | ${pct(r1, n)} | ${pct(r5, n)} | ${"%.3f".format(mrr)} | ${ci(r5, n)} |\n")
+            }
+            append("\n| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
+            line("**all**", scored)
+            line("arabic questions (msa, eg, gulf, lev, magh)", scored.filter { it.q.variant in ARABIC })
+            for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) line("question: $v", scored.filter { it.q.variant == v })
+            for (l in listOf("en", "msa", "eg")) line("fact: $l", scored.filter { it.q.factLang == l })
+            line("cross-language (fact en, Arabic question)", scored.filter { it.q.factLang == "en" && it.q.variant in ARABIC })
+            line("cross-language (fact Arabic, English question)", scored.filter { it.q.factLang != "en" && it.q.variant == "en" })
+            if (live) line("given the fact was stored", scored.filter { it.stored })
+            append("\n- Off-topic controls that retrieved a memory: ${controlHits.size} of ${controls.size} (${pct(controlHits.size, controls.size)}).\n")
+            append("- Retrieval time per question: mean ${"%.2f".format(scored.map { it.millis }.average())} ms, p95 ${"%.2f".format(p95(scored.map { it.millis }))} ms (runner, indicative).\n")
+            if (endToEnd.isNotEmpty()) {
+                append("- End to end (answer names the fact, dialect and Franco questions): ${endToEnd.count { it.second }} of ${endToEnd.size} (${pct(endToEnd.count { it.second }, endToEnd.size)}).\n")
+            }
+            val misses = scored.filter { (it.rank ?: 99) > 5 }
+            append("\n### Failure categories (${misses.size} misses)\n\n")
+            append("- not stored as an active memory: ${misses.count { !it.stored }}\n")
+            append("- stored, not retrieved at all: ${misses.count { it.stored && it.rank == null }}\n")
+            append("- retrieved below rank 5: ${misses.count { it.rank != null }}\n")
+            append("\n### Misses by concept\n\n")
+            misses.groupBy { it.q.concept }.toSortedMap().forEach { (c, rows) -> append("- $c: ${rows.size} (${rows.joinToString { it.q.variant + "/" + it.q.factLang }})\n") }
+            append("\n<details><summary>Every miss</summary>\n\n")
+            misses.forEach { append("- ${it.q.id} \"${it.q.query}\": rank ${it.rank ?: "-"}, top: ${it.top.ifEmpty { "none" }}\n") }
+            append("\n</details>\n")
+            if (controlHits.isNotEmpty()) append("\n<details><summary>Controls that retrieved</summary>\n\n${controlHits.joinToString("\n") { "- $it" }}\n\n</details>\n")
+            if (notes.isNotEmpty()) append("\nNotes: ${notes.joinToString("; ")}\n")
+        }
+        System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
+        File("build/reports/memory-retrieval/$set-${if (live) "live" else "offline"}.md").apply { parentFile.mkdirs() }.writeText(report)
+        println(report)
+        assertTrue(scored.size == questions.size, "every question was scored")
+    }
+
+    private fun pct(k: Int, n: Int) = if (n == 0) "-" else "%.1f%%".format(100.0 * k / n)
+
+    /** Wilson 95% interval for k of n. */
+    private fun ci(k: Int, n: Int): String {
+        if (n == 0) return "-"
+        val z = 1.96
+        val p = k.toDouble() / n
+        val d = 1 + z * z / n
+        val c = (p + z * z / (2 * n)) / d
+        val h = z * kotlin.math.sqrt(p * (1 - p) / n + z * z / (4.0 * n * n)) / d
+        return "%.1f–%.1f%%".format(100 * (c - h), 100 * (c + h))
+    }
+
+    private fun p95(values: List<Double>): Double = values.sorted().let { if (it.isEmpty()) 0.0 else it[((it.size - 1) * 0.95).toInt()] }
+
+    private fun norm(s: String) = dev.kira.core.common.ArabicNormalizer.normalizeText(s).lowercase()
+
+    private companion object {
+        val ARABIC = setOf("msa", "eg", "gulf", "lev", "magh")
+    }
+}

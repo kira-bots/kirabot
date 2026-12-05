@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDirection
@@ -40,6 +41,7 @@ import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
@@ -66,6 +68,8 @@ import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_sa
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
 import dev.kira.ui.designsystem.resources.facts
 import dev.kira.ui.designsystem.resources.memory_confirm_named
+import dev.kira.ui.designsystem.resources.memory_details_named
+import dev.kira.ui.designsystem.resources.memory_review_named
 import dev.kira.ui.designsystem.resources.memory_review_action
 import dev.kira.ui.designsystem.resources.memory_details_action
 import dev.kira.ui.designsystem.resources.memory_filter_all
@@ -241,12 +245,7 @@ fun MemoryScreen(
                                     .testTag("memory.confirm.${mem.id}")
                                     .semantics { contentDescription = confirmLabel },
                             )
-                            KiraButton(
-                                text = stringResource(Res.string.memory_review_action),
-                                onClick = { memoryToInspect = MemoryInspection(mem.id) },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier.testTag("memory.details.${mem.id}"),
-                            )
+                            MemoryDetailsButton(mem) { memoryToInspect = MemoryInspection(mem.id) }
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,
                                 contentDescriptionText = forgetLabel,
@@ -298,12 +297,7 @@ fun MemoryScreen(
                                 stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal),
                                 tone = KiraPillTone.NEUTRAL,
                             )
-                            KiraButton(
-                                text = stringResource(Res.string.memory_details_action),
-                                onClick = { memoryToInspect = MemoryInspection(mem.id) },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier.testTag("memory.details.${mem.id}"),
-                            )
+                            MemoryDetailsButton(mem) { memoryToInspect = MemoryInspection(mem.id) }
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,
@@ -355,6 +349,18 @@ fun MemoryScreen(
             LaunchedEffect(inspection) { dismiss() }
         }
     }
+}
+
+@Composable
+private fun MemoryDetailsButton(memory: MemoryItemUi, onClick: () -> Unit) {
+    val pending = memory.status == "pending_confirmation"
+    val label = stringResource(if (pending) Res.string.memory_review_named else Res.string.memory_details_named, memory.displayText)
+    KiraButton(
+        text = stringResource(if (pending) Res.string.memory_review_action else Res.string.memory_details_action),
+        onClick = onClick,
+        style = KiraButtonStyle.Secondary,
+        modifier = Modifier.testTag("memory.details.${memory.id}").kiraActionSemantics(label, Role.Button, onClick = onClick),
+    )
 }
 
 @Composable

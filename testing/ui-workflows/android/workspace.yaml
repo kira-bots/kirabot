@@ -1560,7 +1560,7 @@
       "action": {
         "selector": {
           "role": "button",
-          "label": "Details",
+          "label": "Details: Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
           "visible": true
         }
       },
@@ -1983,7 +1983,7 @@
       "summary": "Review the seeded memory that is waiting for confirmation.",
       "action": {
         "selector": {
-          "label": "Review",
+          "label": "Review: Prefers Arabic summaries for personal notes and reminders.",
           "role": "button",
           "visible": true
         }
@@ -2139,7 +2139,7 @@
       "summary": "After restart, reopen the pending memory and verify its revised sentence.",
       "action": {
         "selector": {
-          "label": "Review",
+          "label": "Review: Prefers Arabic summaries for personal reminders only.",
           "role": "button",
           "visible": true
         }
@@ -2210,7 +2210,7 @@
       "action": {
         "selector": {
           "role": "button",
-          "label": "Details",
+          "label": "Details: Prefer short Kotlin examples with links.",
           "visible": true
         }
       },

@@ -345,7 +345,8 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
     val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { onDismiss() } }
     AdaptiveBottomSheet(
         onDismissRequest = onDismiss,
-        modifier = modifier.kiraWindowSemantics(),
+        // UIKit's page sheet is taller than the form; Material keeps wrapping short content (#150).
+        modifier = modifier.kiraWindowSemantics().kiraSheetSurfaceSizing(),
         adaptiveSheetState = state,
         containerColor = Kira.colors.surfaceElevated,
     ) { content(close) }

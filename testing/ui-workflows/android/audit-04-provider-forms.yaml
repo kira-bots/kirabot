@@ -246,9 +246,13 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Save provider",
             "enabled": false,
-            "visible": true
+            "visible": true,
+            "resource_id": "model.save",
+            "has_child": {
+              "label": "Save provider",
+              "visible": true
+            }
           },
           "state": "present"
         },

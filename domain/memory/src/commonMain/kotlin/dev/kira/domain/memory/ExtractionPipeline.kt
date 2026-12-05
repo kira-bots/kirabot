@@ -284,22 +284,35 @@ object PredicateCanonicalizer {
         return kept.isNotEmpty() && kept.all { it in RELATIONS }
     }
 
-    private val EMPLOYER_CUE = Regex(
-        """\b(works? at|working at|employed (at|by)|employer|company)\b|شركه|شركة|بنك|يعمل في|اعمل في|أعمل في|بشتغل في|شغال في|شغالة في""",
+    /** A value that is itself a workplace ("بنك مصر", "Acme Company"). */
+    private val WORKPLACE_VALUE = Regex("""\b(company|bank|corp|corporation|inc|ltd|group)\b|شركه|شركة|بنك|مصرف""", RegexOption.IGNORE_CASE)
+
+    /** A sentence that says where, not what: "Works at Aramco", "يعمل في بنك مصر"; never "works as an accountant". */
+    private val WORKS_AT = Regex(
+        """^\s*(the\s+)?(user\s+)?(works|is employed|is working)\s+(at|for)\b|^\s*(المستخدم\s+)?(يعمل|تعمل|بيشتغل|بتشتغل|شغال|شغالة)\s+(في|لدى|لدي|عند)\s""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** A sentence about where someone comes from or grew up, not where they live now. */
+    private val ORIGIN_CUE = Regex(
+        """\b(is from|comes from|grew up|was raised|raised in|born in|hometown|originally)\b|متربي|اتربي|تربي|نشا|نشأ|ولد في|مواليد|اصله|أصله|اصلي|أصلي""",
         RegexOption.IGNORE_CASE,
     )
 
     /**
-     * Where someone works is not what they do: the model filed "Works at Aramco" under "occupation" and it was held as a
-     * conflict with "works as an architect" (memory eval 47532482842). An occupation predicate whose value or sentence
-     * names a workplace becomes "employer".
+     * The model's predicate, made precise where it lumps two attributes together (memory evals 47532482842 and
+     * 47534615257): an occupation that names a workplace is the employer ("Works at Aramco" beside "works as an
+     * architect"), and a location the user comes from or grew up in is their origin ("User is from بني سويف" beside
+     * "lives in الزقازيق"). Each was otherwise held as a conflict with the other attribute.
      */
-    fun refinedPredicate(raw: String, value: String, displayText: String?): String =
-        if (canonicalPredicate(raw) == "occupation" && (EMPLOYER_CUE.containsMatchIn(value) || EMPLOYER_CUE.containsMatchIn(displayText.orEmpty()))) {
-            "employer"
-        } else {
-            raw
+    fun refinedPredicate(raw: String, value: String, displayText: String?): String {
+        val display = displayText.orEmpty()
+        return when (canonicalPredicate(raw)) {
+            "occupation" -> if (WORKPLACE_VALUE.containsMatchIn(value) || WORKS_AT.containsMatchIn(display)) "employer" else raw
+            "location" -> if (ORIGIN_CUE.containsMatchIn(display)) "origin" else raw
+            else -> raw
         }
+    }
 
     fun canonicalPredicate(raw: String): String {
         val norm = ArabicNormalizer.normalizeText(raw).trim().replace('_', ' ').replace(Regex("""\s+"""), " ")

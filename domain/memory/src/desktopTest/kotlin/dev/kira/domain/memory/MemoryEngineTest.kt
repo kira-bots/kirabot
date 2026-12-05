@@ -148,6 +148,13 @@ class MemoryEngineTest {
             // A different value for a single-valued fact is still held for the user to confirm, never kept beside it.
             val pending = service.listPendingConfirmation(spaceId)
             assertEquals(listOf("Giza"), pending.map { it.valueText })
+            // A job "in a company" stays the occupation; where someone grew up is their origin, not where they live.
+            assertEquals("employer", PredicateCanonicalizer.refinedPredicate("occupation", "بنك مصر", "Works at بنك مصر."))
+            assertEquals("occupation", PredicateCanonicalizer.refinedPredicate("occupation", "accountant", "Works as an accountant in a company."))
+            assertEquals("employer", PredicateCanonicalizer.refinedPredicate("job", "Aramco", "يعمل في شركة أرامكو"))
+            assertEquals("origin", PredicateCanonicalizer.refinedPredicate("location", "بني سويف", "User is from بني سويف."))
+            assertEquals("origin", PredicateCanonicalizer.refinedPredicate("lives in", "بني سويف", "المستخدم متربي في بني سويف"))
+            assertEquals("lives in", PredicateCanonicalizer.refinedPredicate("lives in", "Giza", "User lives in Giza."))
             // The same sibling stated again confirms the memory instead of adding a copy.
             add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
             assertEquals(1, service.listActive(spaceId).count { it.valueText == "Salma" })

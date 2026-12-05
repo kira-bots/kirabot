@@ -60,7 +60,7 @@ class MemoryRetrievalEvalTest {
     private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
 
     /** The app's own retrieval for a question: T0/T1 routing, the planner's queries and the user's words, merged. */
-    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null, val rescued: Boolean = false)
+    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null, val rescued: Boolean = false, val route: String = "")
 
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
@@ -203,14 +203,15 @@ class MemoryRetrievalEvalTest {
                     // The product path, as ConversationEngine.retrieveFor runs it: the router decides whether the turn
                     // searches memory and, when the planner runs, adds its queries to the user's own words.
                     if (live) {
-                        val planChats = spaces.associateWith { ChatId(rt.store.chats.create(spaceId(it).value, "plan").id) }
+                        // One chat per question, so each decision's route (tier, planner fallback) can be read back.
+                        val planChats = questions.associate { q -> q.id to ChatId(rt.store.chats.create(spaceId(q.space).value, "plan").id) }
                         for (batch in questions.chunked(8)) {
                             product += kotlinx.coroutines.coroutineScope {
                                 batch.map { q ->
                                     async {
                                         val fact = facts.first { it.space == q.space && it.concept == q.concept }
                                         val space = spaceId(q.space)
-                                        val decision = rt.turnRouter.decide(space, planChats.getValue(q.space), q.query)
+                                        val decision = rt.turnRouter.decide(space, planChats.getValue(q.id), q.query)
                                         val queries = if (decision.memory) (decision.queries + q.query).map { it.trim() }.filter { it.isNotEmpty() }.distinct() else emptyList()
                                         val perQuery = queries.map { query ->
                                             rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
@@ -224,7 +225,7 @@ class MemoryRetrievalEvalTest {
                                         var rescued = false
                                         val best = if (first.isNotEmpty() || !decision.memory || !decision.rewriteAllowed) first else {
                                             val extra = kotlinx.coroutines.withTimeoutOrNull(dev.kira.domain.conversations.ConversationEngine.RESCUE_BUDGET_MILLIS) {
-                                                rt.contextPlanner.rewrite(planChats.getValue(q.space), q.query)
+                                                rt.contextPlanner.rewrite(planChats.getValue(q.id), q.query)
                                             }.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in queries }.distinct()
                                                 .take(dev.kira.domain.conversations.ConversationEngine.MAX_RESCUE_QUERIES)
                                             rescued = extra.isNotEmpty()
@@ -236,7 +237,9 @@ class MemoryRetrievalEvalTest {
                                         val fused = dev.kira.domain.memory.HybridRetriever.fuse(perQuery)
                                         fun rankIn(hits: List<dev.kira.domain.memory.RetrievedMemory>) =
                                             hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
-                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused), rescued)
+                                        val route = rt.turnRouter.recentRoutes().lastOrNull { it.chatId == planChats.getValue(q.id) }
+                                            ?.let { r -> "${r.tier}${r.fallbackReason?.let { "/$it" }.orEmpty()}${if (r.plannerRequired) " (T1 required)" else ""}" }.orEmpty()
+                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused), rescued, route)
                                     }
                                 }.map { it.await() }
                             }
@@ -317,6 +320,21 @@ class MemoryRetrievalEvalTest {
                 pline("arabic questions (msa, eg, gulf, lev, magh)", fused.filter { it.q.variant in ARABIC })
                 for (v in listOf("en", "msa", "eg", "gulf", "lev", "magh", "franco", "mixed")) pline("question: $v", fused.filter { it.q.variant == v })
                 pline("given the fact was stored", fused.filter { it.q.id in storedConcepts })
+                // Which chat-path misses never searched memory, and how the router decided each (tier/planner fallback).
+                val unsearched = product.filter { !it.searched }
+                if (unsearched.isNotEmpty()) {
+                    append("\n<details><summary>Memory not searched (${unsearched.size}), by route</summary>\n\n")
+                    unsearched.groupBy { it.route }.toSortedMap().forEach { (route, rows) -> append("- $route: ${rows.size}\n") }
+                    append("\n")
+                    unsearched.forEach { append("- ${it.q.id} \"${it.q.query}\": ${it.route}\n") }
+                    append("\n</details>\n")
+                }
+                val productMisses = product.filter { it.searched && (it.rank ?: 99) > 5 }
+                if (productMisses.isNotEmpty()) {
+                    append("\n<details><summary>Searched but missed on the chat path (${productMisses.size}), by route</summary>\n\n")
+                    productMisses.groupBy { it.route }.toSortedMap().forEach { (route, rows) -> append("- $route: ${rows.size}\n") }
+                    append("\n</details>\n")
+                }
             }
             append("\n- Off-topic controls that retrieved a memory: ${controlHits.size} of ${controls.size} (${pct(controlHits.size, controls.size)}).\n")
             append("- Retrieval time per question: mean ${"%.2f".format(scored.map { it.millis }.average())} ms, p95 ${"%.2f".format(p95(scored.map { it.millis }))} ms (runner, indicative).\n")

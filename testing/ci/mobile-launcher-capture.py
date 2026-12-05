@@ -9,6 +9,8 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+from ios_launcher import unobstructed_icon
+
 
 APP = "dev.kira.app.uitest"
 NAME = "Kira"
@@ -76,39 +78,32 @@ def ios_capture(folder):
     udid = os.environ["UI_DEVICE"]
     axe = os.environ["UI_AXE"]
     output("xcrun", "simctl", "get_app_container", udid, APP, "app")
+    services = output("xcrun", "simctl", "spawn", udid, "launchctl", "list").decode().splitlines()
+    pids = [int(fields[0]) for line in services if len(fields := line.split()) == 3
+            and fields[0].isdigit() and fields[2].casefold() == "com.apple.springboard"]
+    if len(pids) != 1:
+        raise RuntimeError(f"Expected one running SpringBoard service; found {len(pids)}")
+    springboard_pid = pids[0]
+
     def write_failure():
         (folder / f"ios-{appearance}-failed-launch.json").write_text(
             json.dumps(failure, ensure_ascii=False, indent=2) + "\n")
 
-    def read_screen(stage):
+    def read_screen(stage, *, timeout=20, minimal=False):
+        options = ["--minimal-keys"] if minimal else []
         try:
-            return json.loads(output(axe, "describe-ui", "--minimal-keys", "--udid", udid))
+            return json.loads(output(axe, "describe-ui", *options, "--udid", udid, timeout=timeout))
         except (subprocess.SubprocessError, ValueError) as error:
             failure.update(stage=stage, error=str(error))
             write_failure()
             raise
 
+    def hit_test(x, y, timeout):
+        return json.loads(output(axe, "describe-ui", "--point", f"{x},{y}", "--udid", udid, timeout=timeout))
+
     def home():
         output(axe, "button", "home", "--udid", udid)
         time.sleep(1)
-
-    def installed_icon(roots):
-        # SpringBoard changes AX types and role descriptions across releases. Use the installed
-        # name or bundle identifier, a visible frame, and a real launch to identify its icon.
-        screen = roots[0].get("frame") or {}
-        pending = list(roots[0].get("children") or [])
-        while pending:
-            node = pending.pop()
-            pending.extend(node.get("children") or [])
-            label = (node.get("AXLabel") or "").split(",")[0].strip()
-            if label.casefold() != NAME.casefold() and node.get("AXUniqueId") != APP:
-                continue
-            frame = node.get("frame") or {}
-            x = frame.get("x", 0) + frame.get("width", 0) / 2
-            y = frame.get("y", 0) + frame.get("height", 0) / 2
-            if frame.get("width", 0) > 0 and frame.get("height", 0) > 0 and 0 < x < screen["width"] and 0 < y < screen["height"]:
-                return node, x, y
-        return None
 
     for appearance in ("light", "dark"):
         failure = {"expected_app": NAME}
@@ -118,13 +113,22 @@ def ios_capture(folder):
         home()
         for page in range(5):
             roots = read_screen(f"read SpringBoard page {page + 1}")
-            candidate = installed_icon(roots)
+            capture = folder / f"ios-{appearance}-failed-before-tap.png"
+            try:
+                candidate = unobstructed_icon(
+                    roots, NAME, springboard_pid,
+                    lambda timeout: read_screen("refresh SpringBoard icon grid", timeout=timeout),
+                    hit_test,
+                    lambda timeout: output("xcrun", "simctl", "io", udid, "screenshot", str(capture), timeout=timeout),
+                )
+            except (RuntimeError, subprocess.SubprocessError, ValueError) as error:
+                failure.setdefault("stage", "verify SpringBoard icon before tap")
+                failure.setdefault("error", str(error))
+                write_failure()
+                raise
             if candidate is not None:
                 icon, x, y = candidate
                 filename = folder / f"ios-{appearance}"
-                # The success capture is published only after the named app opens.
-                capture = folder / f"ios-{appearance}-failed-before-tap.png"
-                output("xcrun", "simctl", "io", udid, "screenshot", str(capture))
                 failure.update(icon_label=icon.get("AXLabel"), icon_id=icon.get("AXUniqueId"),
                                icon_frame=icon["frame"], tap={"x": round(x), "y": round(y)})
                 try:
@@ -135,7 +139,7 @@ def ios_capture(folder):
                     raise
                 for attempt in range(4):
                     time.sleep(1)
-                    opened = read_screen(f"read foreground after tap, observation {attempt + 1}")
+                    opened = read_screen(f"read foreground after tap, observation {attempt + 1}", minimal=True)
                     failure.update(post_tap_tree=opened, foreground_applications=[
                         {"label": root.get("AXLabel"), "id": root.get("AXUniqueId")}
                         for root in opened if root.get("type") == "Application"
@@ -145,6 +149,7 @@ def ios_capture(folder):
                         filename.with_suffix(".json").write_text(json.dumps({
                             "launcher": "SpringBoard", "package": APP, "label": icon.get("AXLabel"),
                             "type": icon.get("type"), "frame": icon["frame"], "opened_app": NAME,
+                            "owner_pid": springboard_pid, "grid": "Home screen icons", "point_checked": [x, y],
                         }, indent=2) + "\n")
                         break
                 else:

@@ -113,6 +113,7 @@ import dev.kira.ui.machines.MachinesScreen
 import dev.kira.ui.machines.PairMachineSheet
 import dev.kira.ui.mcp.AddMcpServerSheet
 import dev.kira.ui.mcp.McpServersScreen
+import dev.kira.ui.memory.MemoryEditResult
 import dev.kira.ui.memory.MemoryScreen
 import dev.kira.ui.onboarding.OnboardingScreen
 import dev.kira.ui.search.SearchScreen
@@ -399,14 +400,44 @@ fun KiraApp(
                                             navigate(KiraRoute.Chat(cid, focusMessageId = messageId))
                                         },
                                     )
-                                    KiraRoute.Memory -> MemoryScreen(
-                                        state = ui.memory,
-                                        onConfirmMemory = { controller?.confirmMemory(it) },
-                                        onForgetMemory = { controller?.forgetMemory(it) },
-                                        onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
-                                        onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
-                                        onDenyEffect = { controller?.denyEffect(it) },
-                                    )
+                                    KiraRoute.Memory -> {
+                                        val space = ui.chat.activeSpace
+                                        fun memoryIsActive(memoryId: String): Boolean {
+                                            val current = controller?.ui?.value ?: return false
+                                            return current.ready && !current.locked && current.chat.activeSpace == space &&
+                                                current.memory.activeMemories.any { it.id == memoryId }
+                                        }
+                                        key(controller, space, ui.ready) {
+                                            MemoryScreen(
+                                                state = ui.memory,
+                                                onConfirmMemory = { controller?.confirmMemory(it) },
+                                                onForgetMemory = { controller?.forgetMemory(it) },
+                                                onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
+                                                onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
+                                                onDenyEffect = { controller?.denyEffect(it) },
+                                                readDetail = { id ->
+                                                    if (memoryIsActive(id)) {
+                                                        controller?.memoryDetail(id)?.takeIf { memoryIsActive(id) }
+                                                    } else {
+                                                        null
+                                                    }
+                                                },
+                                                onEditMemory = { id, value ->
+                                                    when {
+                                                        controller == null -> MemoryEditResult.FAILED
+                                                        !memoryIsActive(id) -> MemoryEditResult.NOT_FOUND
+                                                        else -> controller.editMemory(id, value)
+                                                    }
+                                                },
+                                                onOpenSource = { id, chatId, messageId ->
+                                                    if (memoryIsActive(id)) {
+                                                        controller?.selectChat(chatId, messageId)
+                                                        navigate(KiraRoute.Chat(chatId, focusMessageId = messageId))
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
                                     is KiraRoute.Machines, KiraRoute.Mcp -> {
                                         val selectedTab = if (route is KiraRoute.Mcp) 1 else agentsSubTab
                                         Column(modifier = Modifier.fillMaxSize()) {

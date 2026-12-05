@@ -531,6 +531,8 @@ class KiraRuntime(
                 retriever = hybridRetriever,
                 retrievalGate = turnRouter,
                 queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
+                // Hard cases only: a turn that needed memory and found none asks the planner model for new queries.
+                queryRewriter = contextPlanner,
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore)

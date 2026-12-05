@@ -16,6 +16,10 @@ class SelfReferenceTest {
             "kanskon fin?", // Maghrebi Franco verb
             "fein beyty?", // Franco possessive
             "ana mawloud emta?",
+            "خالتي ساكنة فين؟", // a family word that carries "my"
+            "teta bt7eb eh?",
+            "شو الأغنية اللي بسمعها كل يوم؟", // a first-person verb after "that", in a longer question
+            "وين السفرة اللي حجزتها؟", // a past verb with an object, after "that"
         ).forEach { assertTrue(SelfReference.refersToSelf(it), it) }
     }
 

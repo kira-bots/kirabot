@@ -60,7 +60,7 @@ class MemoryRetrievalEvalTest {
     private class Scored(val q: Question, val rank: Int?, val stored: Boolean, val millis: Double, val top: String)
 
     /** The app's own retrieval for a question: T0/T1 routing, the planner's queries and the user's words, merged. */
-    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null)
+    private class ProductScored(val q: Question, val rank: Int?, val planned: Boolean, val searched: Boolean, val fusedRank: Int? = null, val rescued: Boolean = false)
 
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
@@ -204,12 +204,26 @@ class MemoryRetrievalEvalTest {
                                         }
                                         // As the engine merges today (each memory's best score from any one query), and
                                         // fused (scores added across queries), to compare the two on the dev set.
-                                        val best = perQuery.flatten().sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
+                                        val first = perQuery.flatten().sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
                                             .take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        // As ConversationEngine.rescue: when a turn that needs memory found none, the
+                                        // planner model rewrites the question once and those queries are searched.
+                                        var rescued = false
+                                        val best = if (first.isNotEmpty() || !decision.memory) first else {
+                                            val extra = kotlinx.coroutines.withTimeoutOrNull(dev.kira.domain.conversations.ConversationEngine.RESCUE_BUDGET_MILLIS) {
+                                                rt.contextPlanner.rewrite(planChats.getValue(q.space), q.query)
+                                            }.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in queries }.distinct()
+                                                .take(dev.kira.domain.conversations.ConversationEngine.MAX_RESCUE_QUERIES)
+                                            rescued = extra.isNotEmpty()
+                                            extra.flatMap { query ->
+                                                rt.hybridRetriever.retrieve(space, query, rt.memoryEmbeddings.query(query, space), matchAnyTerm = true)
+                                            }.sortedByDescending { it.rrfScore }.distinctBy { it.item.id }
+                                                .take(dev.kira.domain.memory.HybridRetriever.DEFAULT_MAX_RESULTS)
+                                        }
                                         val fused = dev.kira.domain.memory.HybridRetriever.fuse(perQuery)
                                         fun rankIn(hits: List<dev.kira.domain.memory.RetrievedMemory>) =
                                             hits.indexOfFirst { factMessage[fact.id] in memoryOf(it.item) }.takeIf { it >= 0 }?.plus(1)
-                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused))
+                                        ProductScored(q, rankIn(best), decision.queries.any { it.trim() != q.query.trim() }, decision.memory, rankIn(fused), rescued)
                                     }
                                 }.map { it.await() }
                             }
@@ -276,7 +290,7 @@ class MemoryRetrievalEvalTest {
                     append("| $label | $n | ${pct(r1, n)} | ${pct(r5, n)} | ${"%.3f".format(mrr)} | ${ci(r5, n)} |\n")
                 }
                 append("\n### Product path: routing, planner queries and the user's words (what a chat turn retrieves)\n\n")
-                append("- Queries beyond the user's own words (from T1): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}.\n\n")
+                append("- Queries beyond the user's own words (from T1): ${product.count { it.planned }} of ${product.size} (${pct(product.count { it.planned }, product.size)}); memory not searched at all: ${product.count { !it.searched }}; rewritten after finding nothing: ${product.count { it.rescued }} (found the fact then: ${product.count { it.rescued && it.rank != null }}).\n\n")
                 append("| Slice | n | Recall@1 | Recall@5 | MRR | Recall@5 95% CI |\n| --- | --- | --- | --- | --- | --- |\n")
                 pline("**all**", product)
                 pline("arabic questions (msa, eg, gulf, lev, magh)", product.filter { it.q.variant in ARABIC })

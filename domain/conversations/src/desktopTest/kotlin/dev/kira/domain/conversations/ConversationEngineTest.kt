@@ -63,6 +63,7 @@ class ConversationEngineTest {
         now: Long = BundledCatalog.GENERATED_AT_MILLIS + 10_000L,
         online: () -> Boolean = { true },
         gate: RetrievalGate? = null,
+        rewriter: MemoryQueryRewriter? = null,
         tz: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.UTC,
         onStream: (InferenceRequest) -> Flow<InferenceEvent>,
         block: suspend (KiraStore, SpaceId, ChatId, ConversationEngine, UsageService) -> Unit,
@@ -101,6 +102,7 @@ class ConversationEngineTest {
                         dev.kira.domain.memory.HybridRetriever(store, memories, dev.kira.domain.memory.VectorIndex(store))
                     },
                     retrievalGate = gate,
+                    queryRewriter = rewriter,
                     timeZoneProvider = { tz },
                 )
                 block(store, spaceId, chatId, engine, usage)
@@ -221,6 +223,45 @@ class ConversationEngineTest {
             // A context memory is not in the always-on profile block: only the search can bring it in.
             assertTrue(systemPrompt.orEmpty().contains("شركة اورنج"), "the user's own words find the Arabic fact")
             assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE !in systemPrompt.orEmpty())
+        }
+    }
+
+    // Arabic memory option 2, hard cases: a question that shares no word with the memory is rewritten once, and only
+    // then; the rewrite's hits pass the same relevance threshold, so a question with no saved answer still finds none.
+    @Test fun aQuestionWhoseWordsFindNoMemoryIsRewrittenOnce() = runTest {
+        val prompts = mutableListOf<String>()
+        val asked = mutableListOf<String>()
+        withEnv(
+            gate = { _, _, text -> RetrievalDecision(memory = "?" in text) },
+            rewriter = { _, text ->
+                asked += text
+                if ("hair" in text) listOf("barbershop", "حلاق") else listOf("unrelated words")
+            },
+            onStream = { request ->
+                prompts += request.systemPrompt.orEmpty()
+                flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            dev.kira.domain.memory.MemoryService(store).saveExplicit(
+                spaceId, dev.kira.domain.memory.MemoryType.CONTEXT, "user", "barber", "Hassan's barbershop", "I go to Hassan's barbershop",
+            )
+            suspend fun ask(text: String) {
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, text))
+                engine.awaitTurn(chatId)
+            }
+            ask("Who cuts my hair?")
+            assertEquals(listOf("Who cuts my hair?"), asked, "no shared word: one rewrite")
+            assertTrue("Hassan's barbershop" in prompts.last(), "the rewritten queries find the memory")
+
+            ask("Where is Hassan's barbershop?")
+            assertEquals(1, asked.size, "a question whose own words find the memory is not rewritten")
+
+            ask("What is my blood type?")
+            assertEquals(2, asked.size)
+            assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE in prompts.last(), "a rewrite that finds nothing relevant adds nothing")
+
+            ask("Thanks, that's all.")
+            assertEquals(2, asked.size, "a turn that needs no memory is never rewritten")
         }
     }
 

@@ -797,6 +797,41 @@ class OrchestratorAndRouterTest {
         }
     }
 
+    /** The hard-case memory rewrite: its own prompt and schema, no tools, billed under its own purpose. */
+    @Test fun theMemoryRewriteAsksThePlannerModelForKeywordQueries() = runTest {
+        val dir = Files.createTempDirectory("kira-rewrite-test").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-5-nano", "GPT-5 Nano", ModelRole.FAST)
+            val selector = RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = KiraClock.System))
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(InferenceEvent.TextDelta("""{"queries":["barber haircut","حلاق"]}"""), InferenceEvent.Completed(StopReason.END_TURN)),
+                    listOf(InferenceEvent.TextDelta("not json"), InferenceEvent.Completed(StopReason.END_TURN)),
+                ),
+            )
+            val billed = mutableListOf<dev.kira.domain.providers.BackgroundCall>()
+            val planner = ContextPlanner(selector, DialectRegistry(listOf(port)), usageSink = { billed += it }, hedge = 1)
+
+            assertEquals(listOf("barber haircut", "حلاق"), planner.rewrite(ChatId("c1"), "ana ba7la2 3and meen?"))
+            val req = port.capturedRequests.single()
+            assertEquals(ContextPlanner.REWRITE_SYSTEM_PROMPT, req.systemPrompt)
+            assertEquals("memory_queries", req.responseSchema?.name)
+            assertTrue(req.tools.isEmpty(), "the rewrite never gets tools")
+            assertEquals("ana ba7la2 3and meen?", (req.messages.single().parts.single() as dev.kira.domain.providers.InferencePart.Text).text)
+
+            assertEquals(emptyList(), planner.rewrite(ChatId("c2"), "شنو خدمتي؟"), "bad output gives no queries")
+            assertEquals(listOf(ContextPlanner.REWRITE_PURPOSE, ContextPlanner.REWRITE_PURPOSE), billed.map { it.purpose })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun contextPlannerUsesMinimalEffortOnReasoningFastRouteAndRecordsFallbackReasons() = runTest {
         val dir = Files.createTempDirectory("kira-planner-reasoning-test").toFile()
         val secrets = InMemorySecretStore()

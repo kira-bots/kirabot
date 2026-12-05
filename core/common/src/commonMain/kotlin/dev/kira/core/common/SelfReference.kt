@@ -19,8 +19,11 @@ object SelfReference {
         "عندي", "عندنا", "لي", "ليا", "نفسي",
         // "my" on a short kinship word, which the length rule below skips
         "اخي", "ختي", "خيي", "امي", "ابي", "بوي", "خويا", "اخويا", "ابويا", "اختي",
+        // Family words that mean "my …" with no suffix, or carry it on a short stem: a question about one is personal.
+        "جدي", "جدو", "جدتي", "تيته", "ستي", "يدتي", "عمي", "عمو", "عمتي", "خالي", "خالو", "خالتي", "ماما", "بابا",
         "ana", "e7na", "ehna", "a7na", "diali", "dyali", "dialna", "beta3y", "beta3i", "beta3ty", "ta3i", "3andy", "3andi",
         "liya", "nafsy", "nafsi", "a5oya", "akhoya", "5oya", "abouya", "aboya",
+        "gedo", "geddo", "geddy", "teta", "tetah", "setty", "sitti", "3amy", "3ammy", "3amo", "5aly", "5alo", "5alty", "mama", "baba",
     )
 
     /** Words that end like a possessive or a first-person verb but are neither. */
@@ -60,12 +63,25 @@ object SelfReference {
         // "How do I …" ("ازاي أعمل …", "ezay a2allel …") asks for instructions, as the router treats it in English;
         // a possessive in the same question ("كيف بحب قهوتي؟") still counts.
         val verbs = tokens.none { it in HOW_WORDS }
+        // "… that I love / that I watched" (اللي بحبه، لي كنبغي، elly ba7ebo): the verb after a relative pronoun is
+        // read as first person whatever the message's length.
+        if (verbs && tokens.zipWithNext().any { (a, b) -> a in RELATIVE && b !in NOT_SELF && relativeSelf(b) }) return true
         return tokens.any { t ->
             t !in NOT_SELF && t !in APP_OBJECTS && (arabicSelf(t, short, verbs) || (franco && francoSelf(t, short, verbs)))
         }
     }
 
     private const val SHORT_MESSAGE = 5
+    private val RELATIVE = setOf("اللي", "الي", "لي", "يلي", "elly", "illi", "eli", "li")
+
+    private fun relativeSelf(t: String): Boolean = if (isArabic(t)) {
+        t.length >= 4 && !t.startsWith("ي") && ((t.startsWith("ب") && t[1] !in "يتن") || t.startsWith("كن") || PAST_WITH_OBJECT.any(t::endsWith))
+    } else {
+        t.length >= 4 && (t.startsWith("ba") || t.startsWith("kan") || t.startsWith("kn"))
+    }
+
+    /** A first-person past verb with an object: زرتها ("I visited it"), حبيته ("I loved him"). */
+    private val PAST_WITH_OBJECT = listOf("تها", "ته", "تهم", "تو")
 
     /** Place names that start like a first-person verb (استراليا، امريكا، اوروبا). */
     private val COUNTRY_ENDINGS = listOf("يا", "كا", "با")
@@ -83,7 +99,8 @@ object SelfReference {
             (t.startsWith("كن") && t.length >= 5) || // Maghrebi first-person present (كنخدم، كنبغي، كنفيق)
                 (short && t.startsWith("ب") && t[1] !in "يتنا") || // Egyptian/Levantine first person (بشتغل، بروح)
                 (short && t.startsWith("ا") && COUNTRY_ENDINGS.none(t::endsWith)) || // first-person imperfect (اشتغل، اروح)
-                (short && t.endsWith("ت") && t.length <= 6) // first-person past (تربيت، درست، قريت، ربيت)
+                (short && t.endsWith("ت") && t.length <= 6) || // first-person past (تربيت، درست، قريت، ربيت)
+                (short && t.length in 5..7 && PAST_WITH_OBJECT.any(t::endsWith)) // with an object (زرتها، حبيته)
             )
         return verb ||
             t.endsWith("ي") || // possessive "my" (شغلي، خدمتي، اختي) and first-person object

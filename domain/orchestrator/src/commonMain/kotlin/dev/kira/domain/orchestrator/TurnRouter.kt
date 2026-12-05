@@ -50,11 +50,18 @@ class TurnRouter(
             planned.route.fallbackReason != PlannerFallbackReason.DISABLED
         // The hard-case rewrite uses the planner's route: not when that route is paused, failed, missing or turned off.
         val rewriteAllowed = planned.route.fallbackReason !in REWRITE_BLOCKED
+        // T1 was asked about a question in a space with memories and did not answer: T0's plan alone searched nothing
+        // for questions it leaves to T1 ("How do I get to work?", "بروح الشغل ازاي؟"). On the dev and final2 sets every
+        // chat-path question that searched no memory was such a fallback (runs 47554089773, 47555624041). The search
+        // is local and its hits pass the relevance threshold; it never triggers the rewrite.
+        val fallbackSearch = planned.route.tier == RouteTier.PLANNER_FALLBACK && !planned.plan.retrieveMemory &&
+            planned.route.fallbackReason != PlannerFallbackReason.DISABLED &&
+            DeterministicRouter.isQuestion(userText) && hasMemories(spaceId)
         return RetrievalDecision(
-            memory = planned.plan.retrieveMemory,
+            memory = planned.plan.retrieveMemory || fallbackSearch,
             queries = planned.plan.memoryQueries,
-            contextLimited = limited,
-            rewriteAllowed = rewriteAllowed,
+            contextLimited = limited || fallbackSearch,
+            rewriteAllowed = rewriteAllowed && !fallbackSearch,
         )
     }
 

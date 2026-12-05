@@ -256,6 +256,13 @@ object DeterministicRouter {
         "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
 
+    /** Whether [rawMessage] is a question: a question mark, or a question word at its start (as [route] reads it). */
+    fun isQuestion(rawMessage: String): Boolean {
+        val trimmed = rawMessage.trim()
+        val norm = ArabicNormalizer.normalizeText(trimmed)
+        return '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
+    }
+
     fun route(
         rawMessage: String,
         knownEntities: Set<String> = emptySet(),

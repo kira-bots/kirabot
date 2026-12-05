@@ -127,6 +127,25 @@ class TurnRouterTest {
         assertTrue(decision.contextLimited, "the model is told memory was searched with the user's words only")
     }
 
+    // Memory eval (dev 47554089773, final2 47555624041): every chat-path question that searched no memory was one T1 was
+    // asked about in a space with memories and did not answer; T0 alone leaves "how do I …" questions to T1.
+    @Test fun aQuestionWhosePlannerDidNotAnswerStillSearchesAFullSpaceWithItsOwnWords() = withPlanner(
+        listOf(InferenceEvent.Failed(KiraError.Network("offline"))),
+    ) { planner, _ ->
+        var memories = true
+        val router = TurnRouter(planner = planner, hasMemories = { memories })
+
+        val asked = router.decide(space, chat, "How do I get to work?")
+        assertTrue(asked.memory, "a question is searched with its own words")
+        assertTrue(asked.contextLimited, "the model is told the search was limited")
+        assertFalse(asked.rewriteAllowed, "a search T0 did not ask for never triggers the rewrite")
+
+        assertFalse(router.decide(space, chat, "Write a short poem about the sea and the harbour lights").memory, "not a question")
+
+        memories = false
+        assertFalse(router.decide(space, chat, "How do I get to work?").memory, "a space with no memory has nothing to search")
+    }
+
     @Test fun aSlowPlannerIsCutAtItsBudgetAndTheTurnKeepsT0sPlan() = withPlanner(
         plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
         delayMillis = 5_000,

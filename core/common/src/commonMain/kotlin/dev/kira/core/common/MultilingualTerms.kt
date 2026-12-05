@@ -28,6 +28,7 @@ object MultilingualTerms {
         listOf(
             "company", "employer", "firm", "workplace", "office", "organisation", "organization",
             "شركه", "شركتي", "مؤسسه", "المكتب", "مكتبي", "مكان العمل",
+            "اداوم", "بداوم", "يداوم", "ادوام",
             "sherka", "shrka", "sharika",
         ),
         listOf(
@@ -84,7 +85,8 @@ object MultilingualTerms {
         listOf(
             "son", "daughter", "kid", "kids", "child", "children", "baby",
             "ابني", "بنتي", "ابنتي", "ولادي", "اولادي", "عيالي", "اطفالي", "ولدي", "ابنائي", "طفلي", "بناتي",
-            "ebny", "ibni", "benty", "bnty", "welady", "3eyaly",
+            "العيال", "عيال", "دراري", "الدراري", "ولاد",
+            "ebny", "ibni", "benty", "bnty", "welady", "3eyaly", "drari", "3eyal",
         ),
         listOf(
             "friend", "friends", "buddy", "best friend",
@@ -94,6 +96,7 @@ object MultilingualTerms {
         listOf(
             "name", "named", "called", "nickname", "nicknamed",
             "اسمي", "اسمه", "اسمها", "اسمك", "لقب", "لقبي", "دلع", "دلعي", "بيدلعوني", "ينادوني", "بينادوني",
+            "اسمو", "سميتو", "سميته", "سميتها", "smito",
             "esm", "esmy", "ismi", "esmo", "esmaha", "dala3",
         ),
         // Dates and age
@@ -118,13 +121,15 @@ object MultilingualTerms {
             "school", "university", "college", "studied", "study", "degree", "major", "graduated", "faculty",
             "مدرسه", "مدرستي", "جامعه", "جامعتي", "كليه", "كليتي", "درست", "دراسه", "دراستي", "تخصص", "تخصصي",
             "اتخرجت", "تخرجت", "خريج", "بدرس",
+            "كنقرا", "يدرس", "بيدرس", "بيدرسوا",
             "madrasa", "game3a", "gam3a", "jam3a", "koleya", "kolleya", "darast",
         ),
         // Health
         listOf(
             "doctor", "physician", "clinic", "hospital", "dentist", "dental",
             "دكتور", "دكتوري", "الدكتور", "دكتوره", "طبيب", "طبيبي", "عياده", "مستشفى", "اسنان", "دكتور الاسنان",
-            "doktor", "doctory", "3eyada", "mostashfa",
+            "سنان", "سناني", "اسناني", "teeth", "tooth",
+            "doktor", "doctory", "3eyada", "mostashfa", "senan", "senany", "asnan",
         ),
         listOf(
             "allergy", "allergic", "allergies",
@@ -141,7 +146,8 @@ object MultilingualTerms {
         listOf(
             "diet", "vegetarian", "vegan", "gluten",
             "دايت", "رجيم", "نباتي", "نباتيه", "حميه",
-            "غذائي", "الغذائي", "نظام غذائي",
+            "غذائي", "الغذائي", "نظام غذائي", "eat", "eating", "meat", "اكل", "باكل", "ناكل", "كناكل", "اكله", "لحمه", "لحم",
+            "لحوم", "اللحوم", "مباكلش", "مبكلش", "باكلش", "كناكلش", "la7ma", "lahma", "bakol",
             "dayet", "regeem", "nabaty",
         ),
         listOf(
@@ -169,7 +175,8 @@ object MultilingualTerms {
         listOf(
             "phone", "mobile", "smartphone", "cellphone",
             "تليفون", "تليفوني", "موبايل", "موبايلي", "جوال", "جوالي", "هاتف", "هاتفي", "تلفون",
-            "telephone", "mobily", "gawal",
+            "تيليفون", "تيليفوني", "التيليفون", "تلفوني",
+            "telephone", "mobily", "mobaily", "mobayly", "gawal",
         ),
         listOf(
             "laptop", "computer", "pc",
@@ -190,7 +197,7 @@ object MultilingualTerms {
         listOf(
             "sport", "sports", "gym", "exercise", "workout", "football", "soccer", "basketball", "tennis",
             "swimming", "running",
-            "رياضه", "رياضتي", "جيم", "تمرين", "بتمرن", "كوره", "سباحه", "جري",
+            "رياضه", "رياضتي", "جيم", "الجيم", "تمرين", "بتمرن", "كوره", "سباحه", "جري", "نادي", "النادي الرياضي",
             "work out", "works out", "fitness", "صاله", "الصاله", "صاله رياضيه",
             "ryada", "riyada", "kora",
         ),
@@ -202,7 +209,8 @@ object MultilingualTerms {
         listOf(
             "music", "song", "songs", "singer", "band", "artist",
             "مزيكا", "موسيقى", "اغاني", "اغنيه", "مغني", "مطرب", "مطربي", "مغنيه", "فنان",
-            "mazzika", "mazika", "aghany", "moghany", "motreb",
+            "listen", "listening", "اسمع", "بسمع", "سمع", "نسمع", "كنسمع", "مطربتي", "مغنيتي", "مطربه",
+            "mazzika", "mazika", "aghany", "moghany", "motreb", "asma3", "basma3", "esma3",
         ),
         listOf(
             "instrument", "guitar", "piano", "oud", "violin", "drums",
@@ -212,7 +220,7 @@ object MultilingualTerms {
         listOf(
             "hobby", "hobbies", "free time", "pastime",
             "هوايه", "هوايتي", "هوايات", "فراغ", "وقت الفراغ", "بحب اعمل",
-            "hewaya", "hiwaya", "fa2a",
+            "hewaya", "hiwaya", "hewayty", "hewayti", "hiwayti", "hewayat", "fa2a",
         ),
         listOf(
             "weekend", "saturday", "friday", "holiday",
@@ -237,18 +245,22 @@ object MultilingualTerms {
         listOf(
             "language", "languages", "speak", "speaks", "fluent",
             "لغه", "لغات", "لغتي", "بتكلم", "اتكلم", "اتحدث", "بحكي",
-            "logha", "loghat", "batkalem",
+            "بتكلمها", "كنهضر", "نهضر", "بحكيها",
+            "logha", "loghat", "lo8a", "lo8at", "lugha", "lughat", "batkalem", "batkallem", "bakallem",
         ),
         listOf("colour", "color", "favourite colour", "لون", "لوني", "الوان", "loon", "lon"),
         // Routine
         listOf(
             "wake", "wakes", "morning", "alarm", "sleep", "bedtime",
             "صحيان", "بصحى", "اصحى", "صحيت", "استيقظ", "نوم", "انام", "بنام", "الصبح", "نوض", "كننوض",
-            "bas7a", "sa7ya", "nom", "banam",
+            "get up", "gets up", "wake up", "اقوم", "بقوم", "قومي", "افيق", "بفيق", "كنفيق", "نفيق", "فيق", "الصباح", "صباحا",
+            "استيقاظ", "استيقظ",
+            "bas7a", "sa7ya", "nom", "banam", "ba2oom", "ba2om", "bafi2",
         ),
         listOf(
             "commute", "transport", "metro", "subway", "bus", "train", "taxi",
             "مواصلات", "مترو", "اتوبيس", "باص", "قطر", "قطار", "تاكسي", "بروح الشغل",
+            "اذهب الى العمل", "بروح عالشغل", "حافله", "بالحافله", "اوبر", "بالاوبر", "uber", "careem",
             "mowaslat", "otobees",
         ),
         // Money
@@ -295,14 +307,17 @@ object MultilingualTerms {
         "تذكر", "قلتلك", "قولتلك", "قولي", "قلي", "قل", "اخبرني", "بتاعي", "بتاعتي", "تبعي", "ديالي", "متاعي", "حالي",
         "حاليا", "دلوقتي", "الان", "هلق", "هلا", "توا", "كان", "كانت", "عندي", "عندك", "بقى", "طيب", "بس",
         "ازاي", "كيف", "كيفاش", "شلون", "ولا", "لا", "مش", "ما", "بالظبط", "بالضبط", "بالزبط", "امتي", "ايمتى", "فوقاش",
-        "وقتاش", "انهي", "اي", "اية", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص",
+        "وقتاش", "انهي", "اي", "اية", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص", "فشمن", "باي", "بأي",
+        "نوع", "نوعو", "نوعه", "نوعها", "مما", "اعاني", "بعاني", "يعاني", "ايام", "يوم", "وقت", "الساعه", "ساعه", "كام",
+        "اروح", "بروح", "روح", "ذهابي", "اذهب", "كنمشي", "بمشي", "امشي", "بتوعي", "بتاعتي", "بحب", "احب", "حب",
         "eh", "ah", "ana", "enta", "enty", "fein", "feen", "fen", "emta", "kam", "howa", "heya", "el", "ely", "elly",
         "da", "di", "dah", "deh", "eih", "esh", "shu", "shou", "sho", "shno", "wesh", "wach", "fin", "wein", "mnein",
         "bta3y", "beta3y", "ta3y", "dyali", "3andy", "3ndy", "momken", "ya", "ba2a", "ezay", "ezzay", "walla", "la2",
-        "anhy", "meen", "min", "emta", "bezabt",
+        "anhy", "meen", "min", "emta", "bezabt", "no3", "no3o", "no3aha", "ba7eb", "ba7ib", "days", "day", "time", "get",
+        "go", "goes", "going", "like", "likes", "favourite", "favorite",
     )
 
-    private val ARABIC_CLITIC_PREFIXES = listOf("وبال", "وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ل", "ك")
+    private val ARABIC_CLITIC_PREFIXES = listOf("وبال", "وال", "فال", "بال", "كال", "عال", "لل", "ال", "و", "ف", "ب", "ل", "ك")
     private val ARABIC_VERB_PREFIXES = listOf("بت", "بي", "بن", "با", "هت", "هي", "هن", "ها", "حت", "حي", "حن", "كن", "كت", "كي", "ب", "ه", "ح", "ت", "ي", "ن", "ا")
     private val ARABIC_SUFFIXES = listOf("هما", "كما", "تها", "تهم", "تنا", "تكم", "كم", "هم", "هن", "نا", "ها", "ني", "ين", "ون", "ات", "وا", "يه", "تي", "ته", "ه", "ي", "ك", "ت", "ا")
     private val ENGLISH_SUFFIXES = listOf("ings", "ing", "ied", "ies", "ed", "es", "s")

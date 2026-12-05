@@ -35,6 +35,28 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class NativeToolsTest {
+    /** Days until a date and a date's weekday are computed by the tool (routing-dev2 d2-20, d2-21). */
+    @Test fun datetimeGivesADatesWeekdayAndDaysFromToday() = runTest {
+        // Saturday 2026-12-05, 10:00 UTC.
+        val tool = DateTimeTool(clock = KiraClock { 1_796_464_800_000L }, timeZoneProvider = { kotlinx.datetime.TimeZone.UTC })
+        val ctx = ToolContext(SpaceId("s"), ChatId("c"), RunId("r"), isTainted = false)
+        suspend fun ask(date: String) = tool.invoke(ctx, buildJsonObject { put("date", date) })
+        fun ToolOutcome.field(k: String) = assertIs<ToolOutcome.Result>(this).data[k]?.jsonPrimitive?.content
+
+        val birthday = ask("10-09") // already past this year: next year's
+        assertEquals("2027-10-09", birthday.field("date"))
+        assertEquals("308", birthday.field("days_from_today"))
+        assertEquals("SUNDAY", ask("2027-03-14").field("date_day_of_week"))
+        assertEquals("TUESDAY", ask("2026-12-01").field("date_day_of_week"))
+        assertEquals("-4", ask("2026-12-01").field("days_from_today"))
+        assertEquals("0", ask("12-05").field("days_from_today"))
+        assertEquals("2028-02-29", ask("02-29").field("date"))
+        assertEquals("451", ask("02-29").field("days_from_today"))
+        assertIs<ToolOutcome.Error>(ask("next friday"))
+        assertIs<ToolOutcome.Error>(ask("2026-13-40"))
+        assertEquals(null, tool.invoke(ctx, buildJsonObject { }).field("days_from_today"))
+    }
+
     @Test fun localToolsAndUrlReadWithTaintAndSsrf() = runTest {
         val dir = Files.createTempDirectory("kira-native-tools").toFile()
         val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")

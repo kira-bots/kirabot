@@ -30,7 +30,10 @@ class KiraSheetSurfaceSizingTest {
     @Test fun shortContentFillsThePresentationSurfaceWithoutStretchingItsContent() = runComposeUiTest {
         setContent {
             KiraTheme(dark = true) {
-                SheetSurfaceHost(tag = "presented", fillPresentationSurface = true)
+                SheetSurfaceHost(
+                    tag = "presented",
+                    surfaceModifier = Modifier.kiraSheetSurfaceSizing(fillPresentationSurface = true),
+                )
             }
         }
 
@@ -48,7 +51,8 @@ class KiraSheetSurfaceSizingTest {
         assertFalse(sheetFillsPresentationSurface, "the Material sheet must not claim the full window")
         setContent {
             KiraTheme(dark = true) {
-                SheetSurfaceHost(tag = "wrapped", fillPresentationSurface = false)
+                // No explicit policy: use the actual KiraSheet default for this platform (Material).
+                SheetSurfaceHost(tag = "wrapped", surfaceModifier = Modifier.kiraSheetSurfaceSizing())
             }
         }
 
@@ -62,11 +66,10 @@ class KiraSheetSurfaceSizingTest {
 
 /** A 360 x 600 dp bounded host, like the iPhone page sheet in the #150 evidence. */
 @Composable
-private fun SheetSurfaceHost(tag: String, fillPresentationSurface: Boolean) {
+private fun SheetSurfaceHost(tag: String, surfaceModifier: Modifier) {
     Box(Modifier.size(width = 360.dp, height = 600.dp).testTag("$tag.host")) {
         Surface(
-            modifier = Modifier
-                .kiraSheetSurfaceSizing(fillPresentationSurface)
+            modifier = surfaceModifier
                 .fillMaxWidth()
                 .testTag("$tag.surface"),
             color = Kira.colors.surfaceElevated,

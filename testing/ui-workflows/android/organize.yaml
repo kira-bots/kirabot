@@ -285,6 +285,32 @@
       }
     },
     {
+      "summary": "Wait for the clipboard preview owned by com.android.systemui to leave after copying Markdown.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "owner_app": "com.android.systemui",
+            "resource_id": "com.android.systemui:id/clipboard_ui",
+            "visible": true
+          },
+          "state": "absent",
+          "timeout_ms": 10000
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "owner_app": "dev.kira.app.uitest",
+            "resource_id": "chat.actions.export.json",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "Copy the chat as JSON.",
       "action": {
         "selector": {

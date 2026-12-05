@@ -127,7 +127,8 @@ class MemoryRetrievalEvalTest {
                                 val messageId = rt.store.messages.list(chat.value).lastOrNull { it.role == "user" }?.id ?: continue
                                 factMessage[fact.id] = messageId
                                 withTimeoutOrNull(180_000) { while (!extracted(chat)) delay(250) } ?: notes.add("${fact.id}: extraction never read the turn")
-                                outcomeByFact[fact.id] = controller.memoryExtractionOutcomes ?: "none"
+                                outcomeByFact[fact.id] = (controller.memoryExtractionOutcomes ?: "none") +
+                                    controller.memoryExtractionRejections.joinToString("") { "; $it" }
                             }
                         }
                         rt.syncMemoryEmbeddings()

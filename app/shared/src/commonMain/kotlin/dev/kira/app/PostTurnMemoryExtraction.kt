@@ -44,6 +44,10 @@ class PostTurnMemoryExtraction(
     /** What the last successful window did with its candidates, as counts only (for example "applied 2, unverified_quote 3"). */
     @Volatile
     var lastOutcomes: String? = null
+
+    /** The last window's rejected candidates, kept in memory only, for the memory eval to say why a fact was dropped. */
+    var lastRejected: List<ExtractionOutcome.Rejected> = emptyList()
+        private set
         private set
 
     /** The last chat whose unread window was skipped after its retry also failed, so its turns were not read. */
@@ -99,6 +103,9 @@ class PostTurnMemoryExtraction(
             }
             is Outcome.Success -> {
                 skipTo(chatId, turns.last().messageId)
+                // A blocked credential or a sensitive fact the user turned off is never held, even here.
+                lastRejected = result.value.filterIsInstance<ExtractionOutcome.Rejected>()
+                    .filter { it.reason != "credential_blocked" && it.reason != "sensitive_disabled" }
                 lastOutcomes = result.value
                     .groupingBy { if (it is ExtractionOutcome.Rejected) it.reason else "applied" }
                     .eachCount().entries.sortedBy { it.key }.joinToString { "${it.key} ${it.value}" }

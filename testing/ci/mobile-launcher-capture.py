@@ -112,7 +112,7 @@ def ios_capture(folder):
             if candidate is not None:
                 icon, x, y = candidate
                 filename = folder / f"ios-{appearance}"
-                # The image is captured before tapping and published only after the named app opens.
+                # The success capture is published only after the named app opens.
                 capture = folder / "ios-pending.png"
                 output("xcrun", "simctl", "io", udid, "screenshot", str(capture))
                 output(axe, "tap", "-x", str(round(x)), "-y", str(round(y)), "--udid", udid)
@@ -127,7 +127,19 @@ def ios_capture(folder):
                         }, indent=2) + "\n")
                         break
                 else:
-                    capture.unlink(missing_ok=True)
+                    capture.replace(folder / f"ios-{appearance}-failed-before-tap.png")
+                    (folder / f"ios-{appearance}-failed-launch.json").write_text(json.dumps({
+                        "expected_app": NAME,
+                        "icon_label": icon.get("AXLabel"),
+                        "icon_id": icon.get("AXUniqueId"),
+                        "icon_frame": icon["frame"],
+                        "tap": {"x": round(x), "y": round(y)},
+                        "foreground_applications": [
+                            {"label": root.get("AXLabel"), "id": root.get("AXUniqueId")}
+                            for root in opened if root.get("type") == "Application"
+                        ],
+                        "post_tap_tree": opened,
+                    }, ensure_ascii=False, indent=2) + "\n")
                     raise RuntimeError(f"The {appearance} SpringBoard target did not open {NAME}")
                 break
             if page < 4:

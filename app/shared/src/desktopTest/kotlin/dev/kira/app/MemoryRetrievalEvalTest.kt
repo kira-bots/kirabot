@@ -39,7 +39,8 @@ import kotlin.test.fail
  * Franco-Arabic, code-switched), plus off-topic controls that should retrieve nothing.
  *
  * Sets (testing/evals/memory_retrieval_*.py): `dev` may be tuned against; `heldout` is frozen and is run once on the
- * final code of a change, never tuned on. A hit is scored by provenance: a retrieved memory counts when it was made
+ * final code of a change, never tuned on; `final` (memory_retrieval_final.py) replaced the held-out set as the
+ * independent check once that set had been run twice, and runs once, live only. A hit is scored by provenance: a retrieved memory counts when it was made
  * from the fact's own message, whatever language its display text is in.
  *
  * Modes:
@@ -67,8 +68,10 @@ class MemoryRetrievalEvalTest {
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
-        if (set != "dev" && set != "heldout") fail("unknown KIRA_MEMORY_SET $set")
+        if (set != "dev" && set != "heldout" && set != "final") fail("unknown KIRA_MEMORY_SET $set")
         if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
+        // The fresh final set (written after the held-out set was consumed) is run once, live, as AT-AMEM-04's evidence.
+        if (set == "final" && !live) fail("the final set runs only live, once")
         val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-retrieval-$set.json")).readText()).jsonObject
         fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
         val facts = data["facts"]!!.jsonArray.map { it.jsonObject }.map { Fact(it.s("id"), it.s("concept"), it.s("space"), it.s("lang"), it.s("turn")) }

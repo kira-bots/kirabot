@@ -26,10 +26,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraDatePicker
@@ -190,7 +192,8 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     .safeDrawingPadding(),
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.m, bottom = KiraSpacing.s),
+                    Modifier.zIndex(1f).fillMaxWidth()
+                        .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.m, bottom = KiraSpacing.s),
                     verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
                 ) {
                     FlowRow(
@@ -212,9 +215,10 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .testTag("gallery.root")
+                        .clipToBounds()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.s, bottom = 80.dp)
-                        .testTag("gallery.root"),
+                        .padding(start = KiraSpacing.l, end = KiraSpacing.l, top = KiraSpacing.s, bottom = 80.dp),
                     verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
                 ) {
                     galleryEntries.forEach { entry ->

@@ -279,8 +279,13 @@ class MemoryRetrievalEvalTest {
             }
         }
 
+        // A run whose provider calls failed measures nothing: run 47573726242 kept going after the key was revoked and
+        // reported 34% recall from a planner that failed on 311 of 480 questions and an extractor that saved half the facts.
+        val streamFailed = product.count { "STREAM_FAILED" in it.route }
+        val invalid = live && streamFailed > questions.size * MAX_STREAM_FAILED_SHARE
         val report = buildString {
             append("## Memory retrieval eval — set `$set`, ${if (live) "live ($model, keyword + embeddings, extractor terms)" else "offline (deterministic layer only)"}\n\n")
+            if (invalid) append("**INVALID RUN: the planner's provider stream failed on $streamFailed of ${questions.size} questions. These numbers measure the failure, not retrieval.**\n\n")
             append("- ${facts.size} facts, ${questions.size} questions, ${controls.size} off-topic controls.\n")
             if (live) {
                 append("- Facts saved as an active memory: ${scored.map { it.q }.let { facts.count { f -> scored.any { s -> s.q.space == f.space && s.q.concept == f.concept && s.stored } } }} of ${facts.size}.\n")
@@ -371,6 +376,7 @@ class MemoryRetrievalEvalTest {
         File("build/reports/memory-retrieval/$set-${if (live) "live" else "offline"}.md").apply { parentFile.mkdirs() }.writeText(report)
         println(report)
         assertTrue(scored.size == questions.size, "every question was scored")
+        if (invalid) fail("invalid run: the planner's provider stream failed on $streamFailed of ${questions.size} questions")
     }
 
     private fun pct(k: Int, n: Int) = if (n == 0) "-" else "%.1f%%".format(100.0 * k / n)
@@ -392,5 +398,8 @@ class MemoryRetrievalEvalTest {
 
     private companion object {
         val ARABIC = setOf("msa", "eg", "gulf", "lev", "magh")
+
+        /** Above this share of questions with a failed planner stream, a live run is reported invalid and fails. */
+        const val MAX_STREAM_FAILED_SHARE = 0.02
     }
 }

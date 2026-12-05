@@ -257,13 +257,16 @@ class LiveOpenAiQualificationTest {
                             check("Models", "${row.model} offered in the picker", false, "not offered although the key lists it")
                             continue
                         }
-                        val plain = turn("Reply with exactly this text and nothing else: KIRA-OK")
+                        // A plain question with a checkable answer. "Reply with exactly this text and nothing else: KIRA-OK"
+                        // was refused by gpt-4o itself: 6 of 6 sent straight to the provider with no system prompt, while
+                        // Kira's opening sentence got it answered 6 of 6 (runs 47533791743, 47534219765).
+                        val plain = turn("What is the capital of France? Answer with the city name only.")
                         // gpt-4o refused this twice (runs 47495344335, 47495788516): record how the turn was routed and the
                         // whole reply, to tell a model refusal from something in Kira's prompt.
                         val plainRoute = rt.turnRouter.recentRoutes().lastOrNull()
                         val plainWhy = "route ${plainRoute?.tier}, memory ${plainRoute?.plan?.retrieveMemory}, tools ${plainRoute?.plan?.let { it.toString().take(80) }}"
-                        row.plain = "KIRA-OK" in plain.text.uppercase() && row.model in plain.billed
-                        // A refusal (gpt-4o: runs 47495344335, 47495788516, 47529920884, 47531710604) is asked again
+                        row.plain = "paris" in plain.text.lowercase() && row.model in plain.billed
+                        // A refusal is asked again
                         // straight to the provider, three times bare and three times with only Kira's opening sentence,
                         // to tell the model's own behaviour from Kira's context. Evidence only: the check still fails.
                         val refusalProbe = if (row.plain == true) "" else {
@@ -274,10 +277,10 @@ class LiveOpenAiQualificationTest {
                                     val text = StringBuilder()
                                     port.stream(InferenceRequest(
                                         route = resolved.route, account = resolved.account, systemPrompt = system,
-                                        messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Reply with exactly this text and nothing else: KIRA-OK")))),
+                                        messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("What is the capital of France? Answer with the city name only.")))),
                                         maxOutputTokens = 30,
                                     )).collect { e -> if (e is InferenceEvent.TextDelta) text.append(e.text) }
-                                    if ("KIRA-OK" in text.toString().uppercase()) "ok" else "\"${text.toString().take(40)}\""
+                                    if ("paris" in text.toString().lowercase()) "ok" else "\"${text.toString().take(40)}\""
                                 } ?: "timeout"
                                 val bare = List(3) { ask(null) }
                                 val persona = List(3) { ask("You are Kira, a private personal assistant. Answer accurately in the user's language (English or Arabic).") }

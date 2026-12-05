@@ -63,6 +63,7 @@ class ConversationEngineTest {
         now: Long = BundledCatalog.GENERATED_AT_MILLIS + 10_000L,
         online: () -> Boolean = { true },
         gate: RetrievalGate? = null,
+        tz: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.UTC,
         onStream: (InferenceRequest) -> Flow<InferenceEvent>,
         block: suspend (KiraStore, SpaceId, ChatId, ConversationEngine, UsageService) -> Unit,
     ) {
@@ -100,6 +101,7 @@ class ConversationEngineTest {
                         dev.kira.domain.memory.HybridRetriever(store, memories, dev.kira.domain.memory.VectorIndex(store))
                     },
                     retrievalGate = gate,
+                    timeZoneProvider = { tz },
                 )
                 block(store, spaceId, chatId, engine, usage)
             }
@@ -187,6 +189,27 @@ class ConversationEngineTest {
             // A context memory is not in the always-on profile block: only the search can bring it in.
             assertTrue(systemPrompt.orEmpty().contains("شركة اورنج"), "the user's own words find the Arabic fact")
             assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE !in systemPrompt.orEmpty())
+        }
+    }
+
+    // Live OpenAI qualification 2026-12-05: without today's date the model guessed one for "tomorrow at 9am", the
+    // reminder was refused as past twice, and nothing was stored.
+    @Test fun everyTurnTellsTheModelTheLocalDateTimeAndTimezone() = runTest {
+        var systemPrompt: String? = null
+        withEnv(
+            now = 1_796_466_600_000L, // 2026-12-05T10:30:00Z
+            tz = kotlinx.datetime.TimeZone.of("Africa/Cairo"),
+            onStream = { request ->
+                systemPrompt = request.systemPrompt
+                flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) }
+            },
+        ) { _, spaceId, chatId, engine, _ ->
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Remind me tomorrow at 9am to call the bank."))
+            engine.awaitTurn(chatId)
+            assertTrue(
+                "Saturday 2026-12-05, 12:30 (timezone Africa/Cairo)" in systemPrompt.orEmpty(),
+                "the prompt names the local date, weekday, time and zone: ${systemPrompt.orEmpty().takeLast(200)}",
+            )
         }
     }
 

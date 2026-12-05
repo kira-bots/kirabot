@@ -38,6 +38,10 @@ import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.failWhenIdle
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import dev.kira.domain.usage.BudgetCheck
 import dev.kira.domain.usage.BudgetGuard
 import dev.kira.domain.usage.CostCalculator
@@ -266,6 +270,8 @@ class ConversationEngine(
      * boss" finds "manager"). Null, or a null result, keeps retrieval FTS only.
      */
     private val queryEmbedder: (suspend (query: String, spaceId: SpaceId) -> Pair<String, FloatArray>?)? = null,
+    /** The device's timezone: every turn tells the model the local date and time, so "tomorrow at 9" has a date. */
+    private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -568,6 +574,10 @@ class ConversationEngine(
                 append("\n\n")
                 append(note)
             }
+            // Last, after the cache-stable prefix: without today's date the model guessed one for "tomorrow at 9am"
+            // and the reminder was refused as past (live OpenAI qualification, 2026-12-05).
+            append("\n\n")
+            append(currentTimeLine(clock.nowMillis(), timeZoneProvider()))
         }
     }
 
@@ -818,4 +828,15 @@ class ConversationEngine(
                 "state, assume or guess any personal fact about the user that is not written in this prompt. If the " +
                 "answer depends on one, say plainly that you don't know it yet and offer to remember it."
     }
+}
+
+/** The per-turn line that tells the model the user's local date, weekday, time and IANA timezone. */
+@OptIn(ExperimentalTime::class)
+internal fun currentTimeLine(nowMillis: Long, tz: TimeZone): String {
+    val local = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(tz)
+    val day = local.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
+    val hh = local.hour.toString().padStart(2, '0')
+    val mm = local.minute.toString().padStart(2, '0')
+    return "## Current Time\nThe user's local date and time is $day ${local.date}, $hh:$mm (timezone ${tz.id}). " +
+        "Use this date for relative times such as \"tomorrow at 9\"."
 }

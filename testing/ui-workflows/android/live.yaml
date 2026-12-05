@@ -4,12 +4,30 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Start the live provider workflow from a fresh app shell.",
+      "summary": "Start the live provider workflow from a fresh app: the first-run guide opens.",
       "action": {
         "command": "app.restart",
         "params": {
           "id": "dev.kira.app.uitest",
           "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "onboarding.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Skip the guide for now.",
+      "action": {
+        "selector": {
+          "resource_id": "onboarding.skip",
+          "visible": true
         }
       },
       "expect": {

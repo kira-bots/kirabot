@@ -49,13 +49,28 @@ object AttachmentMapper {
     const val DEFAULT_MAX_IMAGE_BYTES: Long = 10L * 1024 * 1024
     const val DEFAULT_MAX_PDF_BYTES: Long = 25L * 1024 * 1024
     const val DEFAULT_MAX_TEXT_CHARS: Int = 120_000
+    private const val MIN_TEXT_CHARS = 24_000
+    private const val MAX_TEXT_CHARS = 1_000_000
+
+    /**
+     * How much of a text file goes to the model: about half its context window at roughly four characters a token,
+     * so a 160k-character report fits a 128k-token model whole (live OpenAI qualification 2026-12-05 cut it at a fixed
+     * 120k characters and the model invented the missing end).
+     */
+    fun textBudgetFor(resolved: ResolvedRoute): Int =
+        (resolved.capabilities.contextWindow.toLong() * 2).coerceIn(MIN_TEXT_CHARS.toLong(), MAX_TEXT_CHARS.toLong()).toInt()
+
+    /** Told to the model after a file that was cut, so it says the rest was not read instead of guessing it. */
+    fun truncationNote(sent: Int, total: Int): String =
+        "\n[Kira: only the first $sent of $total characters of this file were sent. The rest was not read: " +
+            "tell the user so, and do not guess what it says.]"
 
     fun mapForRoute(
         resolved: ResolvedRoute,
         attachments: List<OutboundAttachment>,
         maxImageBytes: Long = DEFAULT_MAX_IMAGE_BYTES,
         maxPdfBytes: Long = DEFAULT_MAX_PDF_BYTES,
-        maxTextChars: Int = DEFAULT_MAX_TEXT_CHARS,
+        maxTextChars: Int = textBudgetFor(resolved),
     ): Outcome<MappedAttachmentResult> {
         val caps = resolved.capabilities
         val parts = mutableListOf<InferencePart>()
@@ -97,7 +112,7 @@ object AttachmentMapper {
                     } else if (!att.extractedText.isNullOrBlank()) {
                         modes[att.fileName] = DeliveryMode.EXTRACTED_TEXT_FALLBACK
                         val text = att.extractedText.take(maxTextChars)
-                        val truncatedNote = if (att.extractedText.length > maxTextChars) "\n[...truncated]" else ""
+                        val truncatedNote = if (att.extractedText.length > maxTextChars) truncationNote(text.length, att.extractedText.length) else ""
                         parts += InferencePart.Text(
                             "Attachment PDF (${att.fileName}, ${att.pageCount ?: "?"} pages, extracted text):\n$text$truncatedNote",
                         )
@@ -127,8 +142,10 @@ object AttachmentMapper {
 
                 mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" -> {
                     modes[att.fileName] = DeliveryMode.INLINE_TEXT
-                    val text = att.bytes.decodeToString().take(maxTextChars)
-                    parts += InferencePart.Text("Attachment (${att.fileName}):\n$text")
+                    val full = att.bytes.decodeToString()
+                    val text = full.take(maxTextChars)
+                    val truncatedNote = if (full.length > maxTextChars) truncationNote(text.length, full.length) else ""
+                    parts += InferencePart.Text("Attachment (${att.fileName}):\n$text$truncatedNote")
                 }
 
                 else -> {

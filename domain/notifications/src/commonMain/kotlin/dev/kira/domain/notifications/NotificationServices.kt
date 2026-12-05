@@ -271,7 +271,9 @@ class ReminderService(
         }
         val dueAt = ldt.toInstant(tz).toEpochMilliseconds()
         if (!allowPast && dueAt <= clock.nowMillis()) {
-            return Outcome.Failure(KiraError.InvalidRequest("reminder time is in the past"))
+            // Name the current local time so a model that guessed the date can correct itself on the next step.
+            val nowLocal = Instant.fromEpochMilliseconds(clock.nowMillis()).toLocalDateTime(tz)
+            return Outcome.Failure(KiraError.InvalidRequest("reminder time is in the past: it is now $nowLocal in ${tz.id}"))
         }
         val row = store.notifications.createReminder(spaceId.value, title, notes, dueAt, tz.id, localIso, sourceMemoryId)
         reconciler?.reconcile()

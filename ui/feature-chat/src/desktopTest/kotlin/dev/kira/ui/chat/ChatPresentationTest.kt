@@ -220,6 +220,7 @@ class ChatPresentationTest {
                             }
                         }
                     }
+                    onNodeWithTag("chat.space").assertTextContains(space)
                     for (name in listOf(model, space)) {
                         val text = onNodeWithText(name, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
                         assertTrue(text.boundsInRoot.width + 1 >= text.size.width, "$language at ${scale}x clipped $name")

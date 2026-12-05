@@ -66,6 +66,7 @@ import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_sa
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
 import dev.kira.ui.designsystem.resources.facts
 import dev.kira.ui.designsystem.resources.memory_confirm_named
+import dev.kira.ui.designsystem.resources.memory_review_action
 import dev.kira.ui.designsystem.resources.memory_details_action
 import dev.kira.ui.designsystem.resources.memory_filter_all
 import dev.kira.ui.designsystem.resources.memory_forget_named
@@ -106,7 +107,10 @@ data class MemoryScreenState(
     val activeMemories: List<MemoryItemUi> = emptyList(),
     val pendingConfirmations: List<MemoryItemUi> = emptyList(),
     val pendingApprovals: List<PendingApprovalUi> = emptyList(),
-)
+) {
+    fun containsMemory(id: String): Boolean =
+        activeMemories.any { it.id == id } || pendingConfirmations.any { it.id == id }
+}
 
 private class MemoryInspection(val memoryId: String)
 
@@ -237,6 +241,12 @@ fun MemoryScreen(
                                     .testTag("memory.confirm.${mem.id}")
                                     .semantics { contentDescription = confirmLabel },
                             )
+                            KiraButton(
+                                text = stringResource(Res.string.memory_review_action),
+                                onClick = { memoryToInspect = MemoryInspection(mem.id) },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("memory.details.${mem.id}"),
+                            )
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,
                                 contentDescriptionText = forgetLabel,
@@ -331,7 +341,7 @@ fun MemoryScreen(
     memoryToInspect?.let { inspection ->
         val memoryId = inspection.memoryId
         val dismiss = { if (memoryToInspect === inspection) memoryToInspect = null }
-        if (state.activeMemories.any { it.id == memoryId }) {
+        if (state.containsMemory(memoryId)) {
             key(inspection) {
                 MemoryDetailSheet(
                     memoryId = memoryId,

@@ -1772,7 +1772,7 @@
       }
     },
     {
-      "summary": "Open Edit and verify it is prefilled with the current value.",
+      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row.",
       "action": {
         "selector": {
           "resource_id": "memory.detail.edit",
@@ -1783,7 +1783,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.edit.value",
-            "text_contains": "Concise answers with runnable Kotlin examples",
+            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
             "visible": true
           },
           "state": "present"
@@ -1919,7 +1919,7 @@
       }
     },
     {
-      "summary": "Reopen Edit and verify it starts with the stored value.",
+      "summary": "Reopen Edit and verify it starts with the stored display sentence.",
       "action": {
         "selector": {
           "resource_id": "memory.detail.edit",
@@ -1930,7 +1930,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.edit.value",
-            "text_contains": "Concise answers with runnable Kotlin examples",
+            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
             "visible": true
           },
           "state": "present"
@@ -1965,7 +1965,7 @@
         "element": {
           "selector": {
             "resource_id": "memory.edit.value",
-            "text_contains": "Concise answers with runnable Kotlin examples"
+            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "absent"
         },

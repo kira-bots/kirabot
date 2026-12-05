@@ -155,6 +155,25 @@ class MemoryEngineTest {
             assertEquals("origin", PredicateCanonicalizer.refinedPredicate("location", "بني سويف", "User is from بني سويف."))
             assertEquals("origin", PredicateCanonicalizer.refinedPredicate("lives in", "بني سويف", "المستخدم متربي في بني سويف"))
             assertEquals("lives in", PredicateCanonicalizer.refinedPredicate("lives in", "Giza", "User lives in Giza."))
+            // A yes/no value takes the fact's sentence, grounded in the quote like any value.
+            val yes = listOf(UserTurnSample("y1", "I am vegetarian."), UserTurnSample("y2", "أنا بشجع الإسماعيلي."))
+            val diet = processor.processCandidates(spaceId, yes, listOf(
+                ExtractionCandidate("ADD", "fact", "Dietary Preference", "is vegetarian", "true", displayText = "User is vegetarian.", quote = "I am vegetarian.", confidence = 0.9),
+                ExtractionCandidate("ADD", "preference", "فريق كرة القدم المفضل", "شجع", "نعم", displayText = "المستخدم يشجع الإسماعيلي.", quote = "أنا بشجع الإسماعيلي.", confidence = 0.9),
+                // A sentence the quote does not ground is still rejected.
+                ExtractionCandidate("ADD", "fact", "user", "owns", "yes", displayText = "User owns a sailing boat.", quote = "I am vegetarian.", confidence = 0.9),
+            ))
+            assertEquals(2, diet.filterIsInstance<ExtractionOutcome.Applied>().size)
+            assertEquals("unverified_quote", diet.filterIsInstance<ExtractionOutcome.Rejected>().single().reason)
+            // A job filed under "works as" that names a workplace is the employer, and the model's target of the job it
+            // would replace is not honoured across attributes.
+            val job = turns.first { it.messageId == "m3" }
+            val architect = service.listActive(spaceId).single { it.valueText == "architect" }
+            processor.processCandidates(spaceId, listOf(job, UserTurnSample("m7", "I work at Vodafone.")), listOf(
+                ExtractionCandidate("SUPERSEDE", "fact", "user", "works as", "Vodafone", displayText = "Works at Vodafone.", quote = "I work at Vodafone", confidence = 0.95, targetMemoryId = architect.id),
+            ))
+            assertEquals(MemoryStatus.ACTIVE.wire, store.memories.get(architect.id)!!.status)
+            assertTrue(service.listActive(spaceId).any { it.valueText == "Vodafone" && it.predicate == "employer" })
             // The same sibling stated again confirms the memory instead of adding a copy.
             add("sibling", "Salma", "My younger sister is called Salma", "User's younger sister is named Salma.")
             assertEquals(1, service.listActive(spaceId).count { it.valueText == "Salma" })

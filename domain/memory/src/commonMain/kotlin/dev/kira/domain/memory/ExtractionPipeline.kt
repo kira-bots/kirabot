@@ -212,6 +212,8 @@ object PredicateCanonicalizer {
         "location" to "location",
         "resides in" to "location",
         "based in" to "location",
+        "moved to" to "location",
+        "relocated to" to "location",
         // Where someone grew up is not where they live: "I grew up in Beni Suef" must not replace "I live in Cairo"
         // (live memory eval 47508190179 held hometowns as conflicts with the current city).
         "from" to "origin",
@@ -237,6 +239,17 @@ object PredicateCanonicalizer {
         "employer" to "employer",
         "company" to "employer",
         "job" to "occupation",
+        // The model's own phrasings of a job (memory eval 47538406528 filed "Works at Vodafone" under "works as" and
+        // replaced the pharmacist job with it, since no rule knew "works as" was an occupation).
+        "works as" to "occupation",
+        "work as" to "occupation",
+        "works as a" to "occupation",
+        "works as an" to "occupation",
+        "profession" to "occupation",
+        "employment" to "occupation",
+        "يعمل ك" to "occupation",
+        "مهنة" to "occupation",
+        "المهنة" to "occupation",
         "occupation" to "occupation",
         "role" to "occupation",
         "يعمل في" to "employer",
@@ -450,7 +463,15 @@ class MemoryExtractionProcessor(
         val scope = if (isolated) MemoryScopeKind.SPACE else MemoryScopeKind.PERSONAL
         val results = mutableListOf<ExtractionOutcome>()
 
-        for (c in candidates) {
+        for (given in candidates) {
+            // A yes/no value ("is vegetarian": "true", "شجع": "نعم") says nothing a quote can ground or a search can
+            // find, so the fact's own sentence is its value; it is grounded against the quote like any value (memory
+            // eval 47538406528 rejected "I am vegetarian." and "أنا بشجع الإسماعيلي." for those values).
+            val c = if (ArabicNormalizer.normalizeText(given.value).trim().lowercase() in YES_VALUES) {
+                given.copy(value = given.displayText?.takeIf { it.isNotBlank() } ?: given.predicate)
+            } else {
+                given
+            }
             val op = runCatching { ExtractionOp.valueOf(c.op.uppercase()) }.getOrNull()
             if (op == ExtractionOp.NOOP) continue
             if (op == null) {
@@ -694,7 +715,14 @@ class MemoryExtractionProcessor(
         // memories: a match found outside it, or a target id the model named, must never be changed from here (#94).
         val visible = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
         val newestFirst = visible.sortedByDescending { it.updated_at }
-        return targetMemoryId?.let { id -> visible.firstOrNull { it.id == id } }
+        // A memory the model names counts only for the same subject and attribute: it named the pharmacist job as the
+        // target of "Works at Vodafone" and replaced it (memory eval 47538406528).
+        return targetMemoryId?.let { id ->
+            visible.firstOrNull {
+                it.id == id && PredicateCanonicalizer.canonicalSubject(it.subject) == canonSubject &&
+                    PredicateCanonicalizer.canonicalPredicate(it.predicate) == canonPredicate
+            }
+        }
             ?: newestFirst.firstOrNull { it.subject == rawSubject && it.predicate == rawPredicate }
             ?: newestFirst.firstOrNull { it.subject == canonSubject && it.predicate == rawPredicate }
             ?: visible.firstOrNull { row ->
@@ -732,9 +760,11 @@ class MemoryExtractionProcessor(
 
     companion object {
         const val MIN_QUOTE_CHARS: Int = 8
+        private val YES_VALUES = setOf("true", "yes", "y", "نعم", "ايوه", "ايوا", "اه", "صح", "اكيد")
         private val STOPWORDS = setOf(
             "the", "and", "for", "with", "that", "this", "from", "have", "has", "was", "were", "are",
-            "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use",
+            "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use", "is", "am",
+            "المستخدم",
             "في", "من", "على", "الى", "عن", "انا", "هو", "هي", "كان", "مع",
         )
     }

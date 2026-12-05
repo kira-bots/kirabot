@@ -1,12 +1,18 @@
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.LayoutDirection
 import io.github.apdelrahman1911.kira.ui.dropdown.AdaptiveDropDownItem
 import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
+import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
@@ -18,6 +24,41 @@ import kotlin.test.assertSame
  */
 @OptIn(ExperimentalTestApi::class)
 class NativeMenuItemsTest {
+    @Test
+    fun changingLayoutDirectionUpdatesTheBackItemInTheMountedModel() = runComposeUiTest {
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        val menu = listOf(KiraMenuItem(title = "Settings", onClick = {}))
+        lateinit var barItems: Pair<List<UIKitUIBarButtonItem>, List<UIKitUIBarButtonItem>>
+        setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                val items = rememberNativeBarItems(
+                    backLabel = "Back",
+                    onBack = {},
+                    searchLabel = "Search",
+                    onSearch = {},
+                    moreLabel = "More options",
+                    menu = menu,
+                )
+                SideEffect { barItems = items }
+            }
+        }
+
+        val (ltrLeading, ltrTrailing) = runOnIdle { barItems }
+        val ltrBack = ltrLeading.single()
+        assertEquals(UIKitImage.SystemName("chevron.left"), ltrBack.image)
+
+        runOnIdle { direction = LayoutDirection.Rtl }
+
+        val (rtlLeading, rtlTrailing) = runOnIdle { barItems }
+        val rtlBack = rtlLeading.single()
+        assertEquals(UIKitImage.SystemName("chevron.right"), rtlBack.image)
+        assertEquals("Back", rtlBack.accessibilityLabel)
+        assertSame(ltrBack.onClick, rtlBack.onClick)
+        assertSame(ltrTrailing, rtlTrailing)
+        assertEquals(listOf("More options", "Search"), rtlTrailing.map { it.accessibilityLabel })
+        assertEquals("Settings", rtlTrailing.first().menuItems.single().title)
+    }
+
     @Test
     fun recompositionKeepsTheNativeBarAndMenuItemsAndCallsTheLatestCallbacks() = runComposeUiTest {
         var generation by mutableIntStateOf(0)

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.AfterTest
@@ -144,9 +145,24 @@ class OrchestrationOverheadTest {
 
                 // Warm-up for each tool: class loading, first statements and the JIT are not what is measured.
                 tools.forEach { tool -> repeat(5) { overhead(tool, "Warm-up for ${tool.first}, number $it, write about the river") } }
+                // Which calls were slow, in order, and how much of the measurement the JVM spent collecting garbage:
+                // two runs went over (p95 48 and 64 ms) with slow calls of several tools at once (#182).
+                fun gc() = ManagementFactory.getGarbageCollectorMXBeans().sumOf { it.collectionCount.coerceAtLeast(0) } to
+                    ManagementFactory.getGarbageCollectorMXBeans().sumOf { it.collectionTime.coerceAtLeast(0) }
+                val gcBefore = gc()
+                var order = 0
+                val slow = mutableListOf<String>()
                 val measured = tools.associate { tool ->
-                    tool.first to (1..12).map { overhead(tool, "Use ${tool.first} for this, number $it, please") }
+                    tool.first to (1..12).map {
+                        val ms = overhead(tool, "Use ${tool.first} for this, number $it, please")
+                        order++
+                        if (ms > 20) slow += "#$order ${tool.first} $ms"
+                        ms
+                    }
                 }
+                val gcAfter = gc()
+                val jvm = "slow calls (>20 ms) ${slow.ifEmpty { listOf("none") }}; GC during measurement " +
+                    "${gcAfter.first - gcBefore.first} collections, ${gcAfter.second - gcBefore.second} ms"
                 fixture.toolCall = null
 
                 val calls = measured.values.flatten().sorted()
@@ -154,7 +170,7 @@ class OrchestrationOverheadTest {
                 assertTrue(callRows.count { it.status == "succeeded" } >= calls.size, "every measured call succeeded in the journal")
                 fun p(values: List<Long>, q: Int) = values.sorted()[((q / 100.0) * values.size).toInt().coerceAtMost(values.size - 1)]
                 val summary = "AT-ORCH-06 local tool invocation overhead (ms, ${calls.size} calls): p50 ${p(calls, 50)} p95 ${p(calls, 95)} max ${calls.last()}; " +
-                    measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" }
+                    measured.entries.joinToString("; ") { (name, v) -> "$name p50 ${p(v, 50)} p95 ${p(v, 95)} max ${v.max()}" } + "; " + jvm
                 println(summary)
                 assertTrue(p(calls, 95) <= 50, "local tool overhead p95 > 50 ms. $summary")
             }

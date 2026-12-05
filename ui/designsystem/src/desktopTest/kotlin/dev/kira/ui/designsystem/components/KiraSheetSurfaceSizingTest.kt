@@ -1,0 +1,79 @@
+package dev.kira.ui.designsystem.components
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraTheme
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+
+/**
+ * #150 regression: the iOS page sheet is a 360 x 600 dp presentation host, but KiraSheet's tinted
+ * surface used to wrap its short form, leaving the rest of the presentation black. These tests
+ * measure the surface sizing policy directly; the Material actual must keep wrapping.
+ */
+@OptIn(ExperimentalTestApi::class)
+class KiraSheetSurfaceSizingTest {
+    @Test fun shortContentFillsThePresentationSurfaceWithoutStretchingItsContent() = runComposeUiTest {
+        setContent {
+            KiraTheme(dark = true) {
+                SheetSurfaceHost(tag = "presented", fillPresentationSurface = true)
+            }
+        }
+
+        val surface = onNodeWithTag("presented.surface").getBoundsInRoot()
+        val content = onNodeWithTag("presented.content").getBoundsInRoot()
+
+        // Before #150's fix the surface wrapped here (72 dp); it must now cover the presentation host.
+        assertEquals(600f, surface.height.value, 0.5f, "the sheet surface must reach the bottom of the page-sheet host")
+        assertEquals(48f, content.height.value, 0.5f, "filling the surface must not stretch short content")
+        assertEquals(48f, content.width.value, 0.5f, "short content keeps its own width")
+        assertEquals(12f, content.top.value, 0.5f, "short content stays at the top of the filled surface")
+    }
+
+    @Test fun materialSheetsKeepWrappingShortContent() = runComposeUiTest {
+        assertFalse(sheetFillsPresentationSurface, "the Material sheet must not claim the full window")
+        setContent {
+            KiraTheme(dark = true) {
+                SheetSurfaceHost(tag = "wrapped", fillPresentationSurface = false)
+            }
+        }
+
+        val surface = onNodeWithTag("wrapped.surface").getBoundsInRoot()
+        val content = onNodeWithTag("wrapped.content").getBoundsInRoot()
+
+        assertEquals(72f, surface.height.value, 0.5f, "a wrap-height sheet stays as tall as its padded content")
+        assertEquals(48f, content.height.value, 0.5f)
+    }
+}
+
+/** A 360 x 600 dp bounded host, like the iPhone page sheet in the #150 evidence. */
+@Composable
+private fun SheetSurfaceHost(tag: String, fillPresentationSurface: Boolean) {
+    Box(Modifier.size(width = 360.dp, height = 600.dp).testTag("$tag.host")) {
+        Surface(
+            modifier = Modifier
+                .kiraSheetSurfaceSizing(fillPresentationSurface)
+                .fillMaxWidth()
+                .testTag("$tag.surface"),
+            color = Kira.colors.surfaceElevated,
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Box(Modifier.size(48.dp).testTag("$tag.content"))
+            }
+        }
+    }
+}

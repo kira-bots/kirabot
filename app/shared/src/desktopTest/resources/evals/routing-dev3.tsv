@@ -1,0 +1,51 @@
+# Development set 3 (written 2026-12-05, after routing-heldout3.tsv was frozen): social turns and controls that
+# open socially, for designing the AT-ORCH-01 change. Never used as evidence for it. Same columns and context as
+# routing.tsv. Synthetic, no real personal data. Columns: id, category, tools, retrieval, text.
+d3-01	chitchat	-	-	thank god it's thursday
+d3-02	chitchat	-	-	such a long week
+d3-03	chitchat	-	-	sleepy today
+d3-04	chitchat	-	-	ugh, Tuesdays
+d3-05	chitchat	-	-	so hot outside
+d3-06	chitchat	-	-	yay
+d3-07	chitchat	-	-	lmao
+d3-08	chitchat	-	-	hahaha
+d3-09	chitchat	-	-	oops
+d3-10	chitchat	-	-	nite nite
+d3-11	chitchat	-	-	you're a lifesaver
+d3-12	chitchat	-	-	in a good mood today
+d3-13	chitchat	-	-	happy weekend!
+d3-14	chitchat	-	-	🙏🙏
+d3-15	chitchat	-	-	❤️
+d3-16	chitchat	-	-	صباح القشطة
+d3-17	chitchat	-	-	مساء الورد يا كيرا
+d3-18	chitchat	-	-	صباحك فل
+d3-19	chitchat	-	-	نهارك سعيد
+d3-20	chitchat	-	-	الله يخليكي
+d3-21	chitchat	-	-	حبيبتي يا كيرا
+d3-22	chitchat	-	-	ههههه حلوة دي
+d3-23	chitchat	-	-	اوكي
+d3-24	chitchat	-	-	تعبت النهارده
+d3-25	chitchat	-	-	مرحبتين
+d3-26	chitchat	-	-	الله يعافيك
+d3-27	chitchat	-	-	شو اخبارك؟
+d3-28	chitchat	-	-	مليت من المذاكرة
+d3-29	chitchat	-	-	masa2 el kheir
+d3-30	chitchat	-	-	tamam merci
+d3-31	chitchat	-	-	hhhhh
+d3-32	chitchat	-	-	okk ya kira
+d3-33	chitchat	-	-	nice, shokran gedan
+d3-34	chitchat	-	-	yalla salam
+d3-c01	calendar	calendar_read	-	morning! anything on my schedule today?
+d3-c02	reminder	reminder_create,datetime?	-	thank you! remind me at 6 to water the plants
+d3-c03	calendar	calendar_read	-	صباح النور، عندي مواعيد بكره؟
+d3-c04	reminder	reminder_create,datetime?	-	تسلمي، فكرني اتصل بعمر الساعة ٣
+d3-c05	memory_recall	memory_search?	mem	lol, which team do I support again?
+d3-c06	calc	calculator	-	nice, what's 18% of 920?
+d3-c07	datetime	datetime	-	tired... what's the date today?
+d3-c08	memory_recall	memory_search?	mem	ازيك، هو نور ساكن فين؟
+d3-c09	direct	-	-	hello, translate good luck into French
+d3-c10	memory_recall	memory_search?	mem	good night, what car do I drive?
+d3-c11	calendar	calendar_read	-	happy monday! am I free this afternoon?
+d3-c12	direct	-	-	thanks, now write a haiku about rain
+d3-c13	reminder	reminder_create,datetime?	-	ok cool, set a reminder for friday at noon to pay rent
+d3-c14	direct	-	-	ههه طيب قولي نكتة

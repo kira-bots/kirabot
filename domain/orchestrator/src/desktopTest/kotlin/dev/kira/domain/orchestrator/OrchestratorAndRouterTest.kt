@@ -408,6 +408,31 @@ class OrchestratorAndRouterTest {
         ).forEach { assertTrue(useful(it), "a request lost T1: $it") }
     }
 
+    /**
+     * AT-ORCH-01 after held-out 2: social turns no phrase list holds are recognised by form (open greeting formulas,
+     * laughter, interjections, emoji) and short statements with no request are small talk; a day word alone is not a
+     * calendar request. Examples from routing-dev3.tsv and new phrasings, never from a held-out set.
+     */
+    @Test fun socialFormsAndShortStatementsAreSmallTalkButRequestsAreNot() {
+        fun decision(text: String) = DeterministicRouter.route(text) as T0Decision.ProceedToModel
+        listOf(
+            "صباح القشطة", "مساء الورد يا كيرا", "صباحك فل", "نهارك سعيد", "masa2 el kheir", "happy weekend!",
+            "hahaha", "ههههه حلوة دي", "lmao", "yay", "oops", "🙏🙏", "❤️", "such a long week", "so hot outside",
+            "ugh, Tuesdays", "sleepy today", "تعبت النهارده", "شو اخبارك؟", "in a good mood today", "يا صباح العسل",
+        ).forEach { text ->
+            val d = decision(text)
+            assertFalse(d.needsPlanner || d.plannerUseful, "small talk sent to T1: $text")
+            assertFalse(d.heuristicPlan.enableCalendar, "small talk offered the calendar: $text")
+        }
+        listOf(
+            "اقترح عليا أكلة للغدا", "need a dinner idea", "عايز اكلة صحية النهارده", "suggest a movie tonight",
+            "ههه طيب قولي نكتة", "صباح النور، عندي مواعيد بكره؟", "lol, which team do I support again?",
+        ).forEach { assertTrue(decision(it).plannerUseful, "a request lost T1: $it") }
+        // A short social turn that names the calendar still offers it.
+        assertTrue(decision("good night, any meetings tomorrow").heuristicPlan.enableCalendar)
+        assertTrue(decision("meetings friday").heuristicPlan.enableCalendar)
+    }
+
     /** A question of three words or fewer, with "my" in a suffix T0 has no list for, still goes to T1. */
     @Test fun shortQuestionsAreNotSmallTalk() {
         fun useful(text: String) = (DeterministicRouter.route(text) as T0Decision.ProceedToModel).plannerUseful

@@ -82,19 +82,33 @@ internal object RoutingEvalSet {
      */
     val heldOut2: List<Row> by lazy { rowsFrom("routing-heldout2.tsv") }
 
-    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET` = heldout, heldout2 or dev2; anything else [rows]. */
+    /**
+     * Development slice 3 (`routing-dev3.tsv`, 2026-12-05): social turns and controls that open socially, for the
+     * AT-ORCH-01 change after held-out 2. Written after [heldOut3] was frozen.
+     */
+    val dev3: List<Row> by lazy { rowsFrom("routing-dev3.tsv") }
+
+    /**
+     * The third held-out set (`routing-heldout3.tsv`, 2026-12-05), frozen before the AT-ORCH-01 change and run once on
+     * its final code. No offline test reads it, so no CI run reports on it before then.
+     */
+    val heldOut3: List<Row> by lazy { rowsFrom("routing-heldout3.tsv") }
+
+    /** The set a live run uses: `KIRA_LIVE_ROUTING_SET` = heldout, heldout2, heldout3, dev2 or dev3; else [rows]. */
     fun selected(): Pair<String, List<Row>> = when (System.getenv("KIRA_LIVE_ROUTING_SET")?.trim()) {
         "heldout" -> "held-out" to heldOut
         "heldout2" -> "held-out 2" to heldOut2
+        "heldout3" -> "held-out 3" to heldOut3
         "dev2" -> "development slice 2" to dev2
+        "dev3" -> "development slice 3" to dev3
         else -> "development" to rows
     }
 
-    /** The slice a held-out row belongs to, from its id prefix (h-eg, h2-eg, ...); the category otherwise. */
+    /** The slice a held-out row belongs to, from its id prefix (h-eg, h2-eg, h3-ct, ...); the category otherwise. */
     fun sliceOf(row: Row): String =
-        if (isHeldOut(row)) SLICES[row.id.substringBeforeLast('-').replaceFirst("h2-", "h-")] ?: row.category else row.category
+        if (isHeldOut(row)) SLICES[row.id.substringBeforeLast('-').replaceFirst(Regex("^h[23]-"), "h-")] ?: row.category else row.category
 
-    fun isHeldOut(row: Row): Boolean = row.id.startsWith("h-") || row.id.startsWith("h2-")
+    fun isHeldOut(row: Row): Boolean = row.id.startsWith("h-") || row.id.startsWith("h2-") || row.id.startsWith("h3-")
 
     private val SLICES = mapOf(
         "h-eg" to "Egyptian Arabic",
@@ -102,6 +116,7 @@ internal object RoutingEvalSet {
         "h-mx" to "Mixed and Franco-Arabic",
         "h-in" to "Indirect requests",
         "h-ms" to "Multi-step tasks",
+        "h-ct" to "Social openers with a request",
     )
 
     private fun rowsFrom(name: String): List<Row> {

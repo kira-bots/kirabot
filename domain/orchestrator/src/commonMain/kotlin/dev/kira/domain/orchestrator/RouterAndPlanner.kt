@@ -123,6 +123,7 @@ object DeterministicRouter {
         "love it", "hi", "hello", "hey", "good morning", "good afternoon", "good evening", "good night", "morning",
         "bye", "goodbye", "see you", "see ya", "take care", "ok", "okay", "sure", "got it", "sounds good",
         "no worries", "all good", "lol", "haha", "long day", "rough day", "tired", "exhausted",
+        "good mood", "bad mood", "great mood",
         "that helped", "that helps", "helped a lot", "very helpful", "so helpful", "super helpful",
         "شكرا", "متشكر", "متشكره", "تسلم", "تسلمي", "مرسي", "ميرسي", "الف شكر", "جزاك الله خير", "مرحبا", "اهلا",
         "اهلين", "السلام عليكم", "صباح الخير", "صباح النور", "مساء الخير", "مساء النور", "تصبح على خير",
@@ -144,6 +145,7 @@ object DeterministicRouter {
         "how are you", "how r u", "how are you doing", "how s it going", "how is it going", "what s up", "whats up",
         "sup", "you there", "are you there", "anyone there", "how have you been",
         "ازيك", "ازيكم", "عامل ايه", "عامله ايه", "اخبارك ايه", "اخبارك", "كيفك", "كيف حالك", "كيف الحال", "انت فين",
+        "شو اخبارك", "شو الاخبار", "شلونك",
         "ezayak", "ezayek", "3amel eh", "3amla eh",
     ).map(::socialWords).toSet()
     private val SOCIAL_FILLERS = setOf("kira", "كيرا", "hey", "hi", "hello", "يا", "اهلا", "مرحبا", "so", "and", "today")
@@ -159,8 +161,65 @@ object DeterministicRouter {
         val words = socialWords(norm)
         // Six words: "thank you, that helped a lot" (routing-dev2 d2-41) is still only thanks.
         if (words.isEmpty() || words.split(' ').size > 6) return false
-        return SOCIAL_PHRASES.any { " $words ".contains(" $it ") }
+        return SOCIAL_PHRASES.any { " $words ".contains(" $it ") } || isSocialForm(words.split(' '))
     }
+
+    /**
+     * Social turns no phrase list can hold, recognised by their form (routing-dev3.tsv, AT-ORCH-01): greeting
+     * formulas whose second word is open ("صباح القشطة", "مساء الورد", "happy weekend"; Egyptian Arabic coins new ones
+     * freely), laughter however long ("ههههه", "hahaha", "lmao") and interjections. Up to five words; the caller has
+     * already ruled out questions and every other signal.
+     */
+    private fun isSocialForm(words: List<String>): Boolean {
+        if (words.isEmpty() || words.size > 5) return false
+        val opener = words.firstOrNull { it !in SOCIAL_FILLERS } ?: return true
+        if (opener in GREETING_OPENERS) return true
+        if (words.size <= 2 && opener in GREETING_ADJECTIVES) return true
+        fun light(w: String) = LAUGHTER.matches(w) || w in INTERJECTIONS
+        return words.all { light(it) || it in SOCIAL_FILLERS } || (words.size <= 3 && words.any(::light))
+    }
+
+    /** First words of greeting formulas: "صباح <anything>", "مساء <anything>", "نهارك سعيد", "sabah el kheir". */
+    private val GREETING_OPENERS = setOf(
+        "صباح", "صباحك", "صباحكم", "مساء", "مساك", "مساءك", "مسا", "نهارك", "نهاركم", "ليلتك", "يسعد",
+        "sabah", "saba7", "masa", "masa2", "nharak",
+    ).map(::socialWords).toSet()
+
+    /** "happy weekend", "good luck": two words at most, so "good deal on flights" is not one. */
+    private val GREETING_ADJECTIVES = setOf("happy", "good")
+
+    private val LAUGHTER = Regex("""^(ه{3,}|(ha){2,}h*|h{3,}|(he){2,}|l+o+l+|lmao+|lmfao|rofl|xd+|خخخ+)$""")
+    private val INTERJECTIONS = setOf(
+        "ugh", "wow", "omg", "yay", "oops", "phew", "meh", "yikes", "ouch", "aww", "brb", "gn", "nite", "oh", "ah",
+        "واو", "اوف", "اه",
+    ).map(::socialWords).toSet()
+
+    /** A turn with no letter or digit in any script: emoji, symbols or punctuation only. */
+    private fun hasNoLetters(text: String): Boolean = text.isNotBlank() && text.none { it.isLetterOrDigit() }
+
+    /**
+     * Words that ask Kira to do something or say what the user wants: a short statement with one is a request, not
+     * small talk, and keeps T1 where the space has memories ("اقترح عليا أكلة للغدا" needs the user's diet).
+     */
+    private val REQUEST_WORDS = setOf(
+        "write", "add", "remind", "set", "make", "send", "tell", "show", "find", "search", "convert", "calculate",
+        "translate", "create", "book", "check", "give", "list", "read", "save", "note", "open", "play", "call", "help",
+        "suggest", "recommend", "plan", "explain", "need", "want", "wanna", "please", "can", "could", "would", "let",
+        "اكتب", "اكتبلي", "ضيف", "ضيفلي", "فكرني", "ذكرني", "حط", "حطلي", "اعمل", "اعملي", "ابعت", "ابعتلي", "قول",
+        "قولي", "قوللي", "وريني", "دور", "احسب", "ترجم", "ترجملي", "حول", "احفظ", "افتكر", "شوف", "هات",
+        "اقترح", "اقترحي", "رشح", "رشحلي", "ساعدني", "اشرح", "اشرحلي", "فهمني", "جهز", "جهزلي", "نظم", "رتب",
+        "عايز", "عايزه", "عاوز", "عاوزه", "محتاج", "محتاجه", "ابغى", "ابي", "اريد", "بدي", "ممكن", "لو",
+        "ekteb", "fakarny", "fakarni", "e7seb", "zawed", "3ayez", "3ayza", "3awez", "me7tag", "momken",
+    ).map(::socialWords).toSet()
+
+    /**
+     * Calendar words that name the calendar itself. A bare day or time word ("ugh, Tuesdays", "sleepy today") is how
+     * people talk, not a calendar request, so a short statement needs one of these to count as one.
+     */
+    private val CALENDAR_NOUNS = listOf(
+        "calendar", "schedule", "meeting", "appointment", "event", "free", "busy", "booked",
+        "تقويم", "اجتماع", "مواعيد", "موعد", "ميعاد", "فاضي", "مشغول",
+    )
 
     /** First-person questions that a calendar answers when the turn is about the calendar ("do I have a meeting"). */
     private val SELF_QUESTION_WORDS = setOf("do i ", " am i ", "انا ")
@@ -221,11 +280,16 @@ object DeterministicRouter {
         val isQuestion = '?' in trimmed || '؟' in trimmed || QUESTION_STARTS.any { norm.startsWith(it) }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
         val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 &&
-            ((!isQuestion && isSocial(norm)) || isSocialQuestion(norm))
+            ((!isQuestion && (isSocial(norm) || hasNoLetters(trimmed))) || isSocialQuestion(norm))
         // A short question is not small talk: Arabic says "my" with a suffix T0 has no list for ("ما هي وظيفتي؟",
         // "أين يعيش أخي؟" are three words), so T1 must see it (memory eval 46876784713 sent both straight to the model).
-        val isShortChitChat =
-            (wordCount <= 3 && !isQuestion && !wantsMemory && !wantsHistory && !wantsT3 && !wantsCalendar) || isSocialTurn
+        // A short statement with no request word and no calendar noun is (routing-dev3.tsv: "such a long week" and
+        // "ugh, Tuesdays" each sent T1 a turn it could only answer with "nothing to retrieve").
+        val asksSomething = words.any { socialWords(it) in REQUEST_WORDS }
+        val namesCalendar = CALENDAR_NOUNS.any { it in norm }
+        val isShortChitChat = (
+            wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !namesCalendar
+            ) || isSocialTurn
         val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar).count { it }
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
@@ -233,7 +297,9 @@ object DeterministicRouter {
             memoryQueries = if (wantsMemory) listOf(trimmed) else emptyList(),
             historyQueries = if (wantsHistory) listOf(trimmed) else emptyList(),
             t3Machines = if (wantsT3) listOf("*") else emptyList(),
-            enableCalendar = wantsCalendar,
+            // Small talk that mentions a day ("ugh, Tuesdays") offers no calendar tool the model might call; one that
+            // names the calendar ("good night, any meetings tomorrow") still does.
+            enableCalendar = wantsCalendar && (namesCalendar || !isShortChitChat),
         )
         // T1 is only worth its latency where T0's plan is likely wrong (AT-ORCH-01/06): a recall question, whose raw
         // words are a poor keyword query for the stored memory ("my diet" vs "vegetarian"); a generic T3 word with

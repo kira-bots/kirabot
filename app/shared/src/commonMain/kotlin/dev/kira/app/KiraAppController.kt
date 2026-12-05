@@ -2164,7 +2164,10 @@ class KiraAppController(
         val archivedChats = listItems("archived")
         val trashedChats = listItems("trashed")
 
-        val today = rt.todayBuilder.build(sid)
+        // One read of the reminders for both the list and Today's count, so a published state never shows a reminder
+        // as done while still counting it as upcoming.
+        val reminderRows = rt.store.notifications.listReminders(sid.value)
+        val today = rt.todayBuilder.build(sid, reminderRows = reminderRows)
         val quietPolicy = QuietHoursPolicy.loadFrom(rt.store)
         val keyLock = koin.get<StoreKeyLock>()
         val appLockEnabled = keyLock.isOn()
@@ -2191,7 +2194,7 @@ class KiraAppController(
             }.orEmpty()
             ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
         }
-        val reminders = rt.store.notifications.listReminders(sid.value).map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
+        val reminders = reminderRows.map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
         val backupAvailable = rt.backupVault.hasBackup()
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden

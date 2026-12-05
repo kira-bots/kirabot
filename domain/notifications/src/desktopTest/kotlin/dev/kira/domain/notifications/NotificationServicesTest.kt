@@ -280,4 +280,33 @@ class NotificationServicesTest {
             dir.deleteRecursively()
         }
     }
+
+    /** PR #149: Today's upcoming count comes from the rows the screen lists, not from a second read of the store. */
+    @Test fun todayCountsTheReminderRowsTheCallerRead() = runTest {
+        val dir = Files.createTempDirectory("kira-notif-today").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val nowMs = 1_764_547_200_000L
+            val clock = KiraClock { nowMs }
+            val reminders = ReminderService(store, null, clock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val rem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(
+                reminders.create(spaceId, "Stretch", "2025-12-01T09:00:00", "UTC"),
+            ).value
+            val calendar = object : CalendarPort {
+                override val isSupported = false
+                override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) = Outcome.Success(emptyList<CalendarEventDto>())
+            }
+            val rows = store.notifications.listReminders(spaceId.value)
+            // Done after the screen read its rows: the card agrees with those rows, and a fresh build sees the change.
+            assertIs<Outcome.Success<Unit>>(reminders.markDone(rem.id))
+            val builder = TodayBuilder(store, calendar, clock)
+            assertEquals(listOf(rem.id), builder.build(spaceId, reminderRows = rows).upcomingReminders.map { it.id })
+            assertEquals(emptyList(), builder.build(spaceId).upcomingReminders.map { it.id })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

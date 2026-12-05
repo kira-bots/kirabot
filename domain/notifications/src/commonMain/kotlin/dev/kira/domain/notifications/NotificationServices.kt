@@ -376,10 +376,19 @@ class TodayBuilder(
     private val calendar: CalendarPort,
     private val clock: KiraClock = KiraClock.System,
 ) {
-    suspend fun build(spaceId: SpaceId, horizonMillis: Long = 24L * 60 * 60 * 1000): TodayCard {
+    /**
+     * [reminderRows]: the space's reminders as the caller already read them. A screen that also lists those rows passes
+     * the same read, so its list and its upcoming count cannot disagree when a reminder changes between two reads
+     * (RemindersFlowTest on PR #149: a reminder shown as done was still counted as upcoming).
+     */
+    suspend fun build(
+        spaceId: SpaceId,
+        horizonMillis: Long = 24L * 60 * 60 * 1000,
+        reminderRows: List<Reminder>? = null,
+    ): TodayCard {
         val now = clock.nowMillis()
         val end = now + horizonMillis
-        val reminders = store.notifications.listReminders(spaceId.value)
+        val reminders = (reminderRows ?: store.notifications.listReminders(spaceId.value))
             .filter { it.state in setOf("scheduled", "snoozed") && it.due_at in now..end }
         val calRes = if (calendar.isSupported) calendar.readEvents(now, end) else Outcome.Failure(KiraError.Policy("unavailable"))
         val events = (calRes as? Outcome.Success)?.value.orEmpty()

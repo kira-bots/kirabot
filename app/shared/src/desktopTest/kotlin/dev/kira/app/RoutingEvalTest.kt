@@ -32,6 +32,8 @@ class RoutingEvalTest {
     private data class Decided(
         val row: RoutingEvalSet.Row,
         val planner: Boolean,
+        /** T1 would run in the eval's space, which has memories (TurnRouter: needsPlanner, or plannerUseful). */
+        val plannerInSpace: Boolean,
         val memory: Boolean,
         val history: Boolean,
         val scopes: Set<ToolScope>,
@@ -78,6 +80,24 @@ class RoutingEvalTest {
         System.getenv("KIRA_EVAL_HELDOUT_REPORT")?.takeIf { it.isNotBlank() }?.let { java.io.File(it).apply { parentFile?.mkdirs() }.writeText(s.report) }
     }
 
+    /**
+     * Development slice 3 (AT-ORCH-01 after held-out 2): every chit-chat turn is one plain call, and every control that
+     * opens socially but asks for something keeps its tool and its memory search. It may be tuned against; the
+     * frozen held-out 3 set is never read offline.
+     */
+    @Test fun socialTurnsOfDevelopmentSlice3AreOnePlainCall(): Unit = runBlocking {
+        val rows = RoutingEvalSet.dev3
+        assertEquals(48, rows.size, "development slice 3 has 48 labeled turns")
+        assertEquals(rows.size, rows.map { it.id }.toSet().size, "row IDs are unique")
+        val earlier = (RoutingEvalSet.rows + RoutingEvalSet.dev2 + RoutingEvalSet.heldOut + RoutingEvalSet.heldOut2).map { it.text }.toSet()
+        assertTrue(rows.none { it.text in earlier }, "no slice 3 turn repeats an earlier turn")
+        val s = evaluate(rows, "Routing eval slice 3, router half (T0, no model; ${rows.size} turns)", "Category") { it.category }
+        println(s.report)
+        assertEquals(s.trivial, s.trivialOk, "chit-chat turns must be one plain model call.\n${s.report}")
+        assertEquals(s.needing, s.offeredOk, "every control's required tool must be offered.\n${s.report}")
+        assertTrue(s.unneeded * 100 <= s.total * 15, "more than 15% of slice 3 turns retrieve with nothing needed.\n${s.report}")
+    }
+
     private suspend fun evaluate(
         rows: List<RoutingEvalSet.Row>,
         title: String,
@@ -92,6 +112,7 @@ class RoutingEvalTest {
             Decided(
                 row = row,
                 planner = t0 is T0Decision.ProceedToModel && t0.needsPlanner,
+                plannerInSpace = t0 is T0Decision.ProceedToModel && (t0.needsPlanner || t0.plannerUseful),
                 memory = plan.retrieveMemory,
                 history = plan.retrieveHistory,
                 scopes = router.scopesFor(space, chat, row.text),
@@ -116,7 +137,9 @@ class RoutingEvalTest {
         val needing = decided.filter { it.row.needsTool }
         val offeredOk = needing.count { it.offered }
         val trivial = decided.filter { it.row.isTrivial }
-        fun plain(d: Decided) = !d.planner && !d.retrieves && ToolScope.T3 !in d.scopes && ToolScope.CALENDAR !in d.scopes
+        // plannerInSpace, not planner: the live eval's space has memories, so T1 runs wherever it is useful, and a
+        // chit-chat turn T1 sees is more than one model call (held-out 2, run 46893320013).
+        fun plain(d: Decided) = !d.plannerInSpace && !d.retrieves && ToolScope.T3 !in d.scopes && ToolScope.CALENDAR !in d.scopes
         val trivialOk = trivial.count(::plain)
         val needMemory = decided.filter { it.row.retrieval == "mem" }
         val needHistory = decided.filter { it.row.retrieval == "hist" }

@@ -76,8 +76,17 @@ def ios_capture(folder):
     udid = os.environ["UI_DEVICE"]
     axe = os.environ["UI_AXE"]
     output("xcrun", "simctl", "get_app_container", udid, APP, "app")
-    def read_screen():
-        return json.loads(output(axe, "describe-ui", "--minimal-keys", "--udid", udid))
+    def write_failure():
+        (folder / f"ios-{appearance}-failed-launch.json").write_text(
+            json.dumps(failure, ensure_ascii=False, indent=2) + "\n")
+
+    def read_screen(stage):
+        try:
+            return json.loads(output(axe, "describe-ui", "--minimal-keys", "--udid", udid))
+        except (subprocess.SubprocessError, ValueError) as error:
+            failure.update(stage=stage, error=str(error))
+            write_failure()
+            raise
 
     def home():
         output(axe, "button", "home", "--udid", udid)
@@ -102,23 +111,35 @@ def ios_capture(folder):
         return None
 
     for appearance in ("light", "dark"):
+        failure = {"expected_app": NAME}
         output("xcrun", "simctl", "ui", udid, "appearance", appearance)
         # Termination makes the final launch assertion meaningful, including when a prior test left a sheet open.
         subprocess.run(["xcrun", "simctl", "terminate", udid, APP], capture_output=True, timeout=15)
         home()
         for page in range(5):
-            roots = read_screen()
+            roots = read_screen(f"read SpringBoard page {page + 1}")
             candidate = installed_icon(roots)
             if candidate is not None:
                 icon, x, y = candidate
                 filename = folder / f"ios-{appearance}"
-                # The image is captured before tapping and published only after the named app opens.
-                capture = folder / "ios-pending.png"
+                # The success capture is published only after the named app opens.
+                capture = folder / f"ios-{appearance}-failed-before-tap.png"
                 output("xcrun", "simctl", "io", udid, "screenshot", str(capture))
-                output(axe, "tap", "-x", str(round(x)), "-y", str(round(y)), "--udid", udid)
-                for _ in range(4):
+                failure.update(icon_label=icon.get("AXLabel"), icon_id=icon.get("AXUniqueId"),
+                               icon_frame=icon["frame"], tap={"x": round(x), "y": round(y)})
+                try:
+                    output(axe, "tap", "-x", str(round(x)), "-y", str(round(y)), "--udid", udid)
+                except subprocess.SubprocessError as error:
+                    failure.update(stage="send tap", error=str(error))
+                    write_failure()
+                    raise
+                for attempt in range(4):
                     time.sleep(1)
-                    opened = read_screen()
+                    opened = read_screen(f"read foreground after tap, observation {attempt + 1}")
+                    failure.update(post_tap_tree=opened, foreground_applications=[
+                        {"label": root.get("AXLabel"), "id": root.get("AXUniqueId")}
+                        for root in opened if root.get("type") == "Application"
+                    ])
                     if any(r.get("type") == "Application" and r.get("AXLabel") == NAME for r in opened):
                         capture.replace(filename.with_suffix(".png"))
                         filename.with_suffix(".json").write_text(json.dumps({
@@ -127,7 +148,8 @@ def ios_capture(folder):
                         }, indent=2) + "\n")
                         break
                 else:
-                    capture.unlink(missing_ok=True)
+                    failure.update(stage="verify foreground", error="Kira absent from four foreground observations")
+                    write_failure()
                     raise RuntimeError(f"The {appearance} SpringBoard target did not open {NAME}")
                 break
             if page < 4:

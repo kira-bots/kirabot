@@ -222,7 +222,7 @@ class MemoryRetrievalEvalTest {
                                         // As ConversationEngine.rescue: when a turn that needs memory found none, the
                                         // planner model rewrites the question once and those queries are searched.
                                         var rescued = false
-                                        val best = if (first.isNotEmpty() || !decision.memory) first else {
+                                        val best = if (first.isNotEmpty() || !decision.memory || decision.contextLimited) first else {
                                             val extra = kotlinx.coroutines.withTimeoutOrNull(dev.kira.domain.conversations.ConversationEngine.RESCUE_BUDGET_MILLIS) {
                                                 rt.contextPlanner.rewrite(planChats.getValue(q.space), q.query)
                                             }.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in queries }.distinct()

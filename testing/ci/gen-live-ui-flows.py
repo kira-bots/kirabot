@@ -123,9 +123,13 @@ def flow(target):
         no_error()
 
     # 1. Providers, set up through the real form.
-    step("Start the live provider workflow from a fresh app shell.",
+    # The store is empty, so Kira opens on its first-run guide; skipping it is what a user who sets up providers
+    # themselves would do, and the guide stays reachable from Settings.
+    step("Start the live provider workflow from a fresh app: the first-run guide opens.",
          {"command": "app.restart", "params": {"id": APP, "wait_ready": True}},
-         present(sel(resource_id="shell.more", visible=True)), 10000)
+         present(sel(resource_id="onboarding.root")), 10000)
+    tap("Skip the guide for now.", sel(resource_id="onboarding.skip", visible=True),
+        present(sel(resource_id="shell.more", visible=True)), 10000)
     open_settings()
     add_relay_provider("OpenAI", "openai", OPENAI_MODEL)
     add_relay_provider("Gemini", "gemini", GEMINI_MODEL)

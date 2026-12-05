@@ -144,6 +144,40 @@ object CommitmentClassifier {
         "النهارده", "النهاردة", "اليوم", "الليلة", "دلوقتي", "المرة دي", "هذه المرة",
     ).map(::comparable)
 
+    /**
+     * Requests for the assistant to schedule or write something: the reminder or note holds them, and a memory would
+     * keep "call the bank tomorrow at 9" as a lasting fact after the reminder is done (live OpenAI qualification,
+     * 2026-12-05). "Remember that…" is not here: that asks for a memory.
+     */
+    private val ASSISTANT_REQUESTS = listOf(
+        "remind me", "set a reminder", "set reminder", "add a reminder", "create a reminder", "set an alarm",
+        "set a timer", "make a note", "take a note", "create a note", "write a note", "add a note",
+        "ذكرني", "فكرني", "نبهني", "اعمل تذكير", "اعملي تذكير", "حط تذكير", "ضيف تذكير", "اضف تذكير", "ضع تذكير",
+        "انشئ تذكير", "اعمل ملاحظه", "اكتب ملاحظه", "ضيف ملاحظه",
+    ).map(::comparable)
+    private val POLITE_OPENERS = listOf(
+        "please", "pls", "can you", "could you", "would you", "will you", "kira", "hey kira", "and", "also",
+        "لو سمحت", "من فضلك", "ممكن", "ياريت", "كيرا", "و", "كمان",
+    ).map(::comparable).sortedByDescending { it.length }
+
+    /** The user's sentence holding the quote asks the assistant for a reminder or note ("remind me…", "ذكرني…"). */
+    fun isAssistantRequest(quote: String, userText: String): Boolean {
+        val q = comparable(quote)
+        var sentence = userText.split('.', '!', '?', '؟', '\n').map(::comparable).firstOrNull { q.isNotEmpty() && q in it }
+            ?: q
+        var stripped = true
+        while (stripped) {
+            stripped = false
+            for (opener in POLITE_OPENERS) {
+                if (sentence.startsWith("$opener ")) {
+                    sentence = sentence.removePrefix("$opener ")
+                    stripped = true
+                }
+            }
+        }
+        return ASSISTANT_REQUESTS.any { sentence == it || sentence.startsWith("$it ") }
+    }
+
     /** The quote, or the user's sentence that holds it, hedges: "might", "not sure", "يمكن", "مش متأكد". */
     fun isUncertain(quote: String, userText: String): Boolean = HEDGES.any { has(quote, userText, it) }
 
@@ -401,6 +435,11 @@ class MemoryExtractionProcessor(
             // A preference for this moment only is not a memory, and must not replace a lasting one.
             if (type == MemoryType.PREFERENCE && CommitmentClassifier.isMomentary(c.quote, matchedTurn.text)) {
                 results += ExtractionOutcome.Rejected("momentary", c)
+                continue
+            }
+            // A request for a reminder or note is held by that reminder or note, not by memory.
+            if (CommitmentClassifier.isAssistantRequest(c.quote, matchedTurn.text)) {
+                results += ExtractionOutcome.Rejected("assistant_request", c)
                 continue
             }
             // Something the user hedged is never kept as a fact: it waits for them to confirm it.
@@ -681,6 +720,7 @@ class AutomaticMemoryExtractor(
             // Same (subject, predicate) with a new value is treated as a contradiction and held for confirmation, so a
             // fact that only adds to an existing one must not reuse its predicate (memory eval 46876784713, eg-k01).
             appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
+            appendLine("6. A request for the assistant to do something now (set a reminder, write a note, answer a question) is not a memory: the reminder or note keeps it. Extract only a lasting fact the request also states.")
             appendLine("7. searchTerms: 10 to 24 short words or phrases (no sentences, no question words) someone could later use to ask about this memory, in English, Modern Standard Arabic, Egyptian, Gulf, Levantine and Maghrebi Arabic, and Franco-Arabic (Arabizi with digits): the attribute and its everyday synonyms (e.g. job, work, career, وظيفة, عمل, شغل, شغلانة, خدمة, sho8l), the value in both scripts (pharmacist, صيدلي, صيدلانية, saydaly), and every name in both scripts (Laila, ليلى).")
             appendLine("Existing active memories:")
             appendLine(existingSummary)

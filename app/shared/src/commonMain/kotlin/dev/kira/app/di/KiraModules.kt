@@ -122,6 +122,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -433,6 +434,16 @@ class KiraRuntime(
                 val text = args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (noteId.isBlank() || text.isBlank()) DispatchResult.Failed("missing note_id or text")
                 else DispatchResult.Succeeded(store.notes.addChecklistItem(eff.spaceId.value, noteId, text).id)
+            })
+            effectDispatcher.registerExecutor("local.checklist_toggle", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val itemId = args?.get("item_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val done = args?.get("done")?.jsonPrimitive?.booleanOrNull
+                if (itemId.isBlank() || done == null) DispatchResult.Failed("missing item_id or done")
+                else {
+                    store.notes.setChecklistDone(eff.spaceId.value, itemId, done)
+                    DispatchResult.Succeeded(itemId)
+                }
             })
             effectDispatcher.registerExecutor("local.reminder_create", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject

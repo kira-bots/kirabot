@@ -143,7 +143,9 @@ object ContextAssembler {
     private const val CORE_SYSTEM_PROMPT =
         "You are Kira, a private personal assistant. Answer accurately in the user's language (English or Arabic). " +
             "When referring to a remembered user fact, cite its memory ID in brackets like [m:<id>]. " +
-            "Never invent memories you do not have."
+            "Never invent memories you do not have: a fact about the user or the people in their life may come only " +
+            "from the User Profile, the Retrieved Memories or this conversation. If it is in none of them, say you do " +
+            "not have it saved and offer to remember it; never guess it or present a guess as something you remember."
 
     fun assemble(
         spaceInstructions: String?,
@@ -222,10 +224,13 @@ object ContextAssembler {
  * without citing any `[m:<id>]` provenance reference.
  */
 object GroundingChecker {
+    // Phrases that present a statement as remembered. "you prefer" is not one: "if you prefer, I can..." is an offer.
     private val RECALL_CLAIM_PATTERNS = listOf(
-        "you told me", "you said", "you mentioned", "earlier you", "you prefer",
-        "قلت لي", "قلتلي", "ذكرت لي", "اخبرتني",
-    )
+        "you told me", "you said", "you mentioned", "earlier you", "as i remember", "from what i remember",
+        "if i remember", "as far as i remember", "i remember that",
+        "قلت لي", "قلتلي", "ذكرت لي", "اخبرتني", "حسب ما اتذكر", "على ما اتذكر", "حسب ما افتكر", "على ما افتكر",
+        "زي ما فاكر", "اللي فاكره", "حسب ذاكرتي", "كما اتذكر",
+    ).map { ArabicNormalizer.normalizeText(it) }
     private val CITATION_REGEX = Regex("""\[m:[A-Za-z0-9_-]+\]""")
 
     private val CITED_ID = Regex(""" ?\[m:([A-Za-z0-9_-]+)]""")
@@ -294,6 +299,18 @@ object GroundingChecker {
         if (shorter >= 4 && (a.startsWith(b) || b.startsWith(a))) return true
         return shorter >= 5 && a.take(5) == b.take(5)
     }
+
+    /**
+     * The line added under a reply that presents something as remembered without citing a memory (the live
+     * qualification run 47505050978 saw "as I remember, your sister Laila teaches English" when the saved memory said
+     * pharmacist). The reply is kept; the user is told no saved memory backs it.
+     */
+    fun ungroundedRecallNotice(replyText: String): String =
+        if (replyText.any { it in '\u0600'..'\u06FF' }) {
+            "\n\n(ملاحظة من Kira: لا توجد ذكرى محفوظة تؤكد هذا الكلام، فتحقق منه.)"
+        } else {
+            "\n\n(Note from Kira: no saved memory supports this, so please check it.)"
+        }
 
     fun hasUngroundedRecallClaim(replyText: String): Boolean {
         if (CITATION_REGEX.containsMatchIn(replyText)) return false

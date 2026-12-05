@@ -386,6 +386,12 @@ class ChecklistToggleTool(private val store: KiraStore) : KiraTool {
         val itemId = args["item_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val done = args["done"]?.jsonPrimitive?.booleanOrNull
         if (itemId.isEmpty() || done == null) return ToolOutcome.Error("invalid_args", "item_id and done are required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.checklist_toggle", name, "${ctx.spaceId.value}/$itemId", args),
+                displaySummary = "Mark checklist item ${if (done) "done" else "open"}",
+            )
+        }
         store.notes.setChecklistDone(ctx.spaceId.value, itemId, done)
         return ToolOutcome.Result(
             data = buildJsonObject { put("item_id", itemId); put("done", done) },

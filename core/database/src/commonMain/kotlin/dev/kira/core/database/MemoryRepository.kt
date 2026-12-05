@@ -397,7 +397,12 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
     ) {
         // The user's own words that support the memory are searchable too: an extracted value can drop a detail
         // the user stated ("four days" from "a four-day trip to Lisbon in March"), and the live bench missed it.
-        val quotes = scope.db.memoryQueries.sourcesForMemory(memoryId).executeAsList()
+        // Once the user has rewritten the memory, their words replace the extracted ones: the quote stays as the
+        // record of where it came from, but its words no longer find the memory (an edit from "Alexandria" to
+        // "Cairo" must stop matching "Alexandria").
+        val editedByUser = scope.db.memoryQueries.historyForMemory(memoryId).executeAsList()
+            .any { it.change == "edited" }
+        val quotes = if (editedByUser) "" else scope.db.memoryQueries.sourcesForMemory(memoryId).executeAsList()
             .joinToString(" ") { it.quote_text }
         val combined = "$displayText $subject $predicate $valueText $quotes"
         // Option 2: the stems, the extractor's multilingual terms and the words of every concept the memory mentions,

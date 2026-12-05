@@ -63,6 +63,7 @@ class ConversationEngineTest {
         now: Long = BundledCatalog.GENERATED_AT_MILLIS + 10_000L,
         online: () -> Boolean = { true },
         gate: RetrievalGate? = null,
+        tz: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.UTC,
         onStream: (InferenceRequest) -> Flow<InferenceEvent>,
         block: suspend (KiraStore, SpaceId, ChatId, ConversationEngine, UsageService) -> Unit,
     ) {
@@ -100,6 +101,7 @@ class ConversationEngineTest {
                         dev.kira.domain.memory.HybridRetriever(store, memories, dev.kira.domain.memory.VectorIndex(store))
                     },
                     retrievalGate = gate,
+                    timeZoneProvider = { tz },
                 )
                 block(store, spaceId, chatId, engine, usage)
             }
@@ -169,6 +171,38 @@ class ConversationEngineTest {
         }
     }
 
+    // Live qualification 47505050978: with no memory found, the model said "as I remember, Laila teaches English"
+    // when the saved memory said pharmacist. A recall claim with no citation is kept but marked.
+    @Test fun aReplyThatClaimsToRememberWithoutACitedMemoryIsMarked() = runTest {
+        val replies = ArrayDeque(
+            listOf(
+                "حسب ما أتذكر، أختك ليلى بتشتغل مدرسة إنجليزي.",
+                "As I remember, your sister teaches English.",
+                "If you prefer, I can remember her job when you tell me.",
+            ),
+        )
+        withEnv(
+            onStream = {
+                val text = replies.removeFirst()
+                flow {
+                    emit(InferenceEvent.TextDelta(text))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val saved = mutableListOf<String>()
+            for (question in listOf("اختي ليلى بتشتغل ايه؟", "What does my sister do?", "Do you know her job?")) {
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, question))
+                engine.awaitTurn(chatId)
+                val reply = store.messages.list(chatId.value).last()
+                saved += store.messages.parts(reply.id).first { it.kind == "text" }.body
+            }
+            assertEquals("حسب ما أتذكر، أختك ليلى بتشتغل مدرسة إنجليزي.\n\n(ملاحظة من Kira: لا توجد ذكرى محفوظة تؤكد هذا الكلام، فتحقق منه.)", saved[0])
+            assertEquals("As I remember, your sister teaches English.\n\n(Note from Kira: no saved memory supports this, so please check it.)", saved[1])
+            assertEquals("If you prefer, I can remember her job when you tell me.", saved[2], "an offer is not a recall claim")
+        }
+    }
+
     // Memory eval 46876784713: the planner's English keywords alone missed an Arabic fact the question itself finds.
     @Test fun aPlannedSearchAlsoUsesTheUsersOwnWords() = runTest {
         var systemPrompt: String? = null
@@ -187,6 +221,27 @@ class ConversationEngineTest {
             // A context memory is not in the always-on profile block: only the search can bring it in.
             assertTrue(systemPrompt.orEmpty().contains("شركة اورنج"), "the user's own words find the Arabic fact")
             assertTrue(ConversationEngine.NO_MEMORY_MATCHED_NOTE !in systemPrompt.orEmpty())
+        }
+    }
+
+    // Live OpenAI qualification 2026-12-05: without today's date the model guessed one for "tomorrow at 9am", the
+    // reminder was refused as past twice, and nothing was stored.
+    @Test fun everyTurnTellsTheModelTheLocalDateTimeAndTimezone() = runTest {
+        var systemPrompt: String? = null
+        withEnv(
+            now = 1_796_466_600_000L, // 2026-12-05T10:30:00Z
+            tz = kotlinx.datetime.TimeZone.of("Africa/Cairo"),
+            onStream = { request ->
+                systemPrompt = request.systemPrompt
+                flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) }
+            },
+        ) { _, spaceId, chatId, engine, _ ->
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Remind me tomorrow at 9am to call the bank."))
+            engine.awaitTurn(chatId)
+            assertTrue(
+                "Saturday 2026-12-05, 12:30 (timezone Africa/Cairo)" in systemPrompt.orEmpty(),
+                "the prompt names the local date, weekday, time and zone: ${systemPrompt.orEmpty().takeLast(200)}",
+            )
         }
     }
 

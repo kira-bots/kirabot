@@ -9,6 +9,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Message
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageRole
+import dev.kira.core.model.PartKind
 import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
@@ -134,6 +135,14 @@ class Orchestrator(
                 emit(InferenceEvent.Failed(built.error))
                 return@flow
             }
+        }
+
+        // A file the user attached is someone else's words: an instruction inside it must not write on the file's
+        // say-so. Marking the run tainted sends every local write (note, reminder, memory) to approval, as for web
+        // and MCP content (live OpenAI qualification 2026-12-05: a .txt asking for note_create got one, unasked).
+        // Voice messages are AUDIO parts, the user's own words, and do not taint.
+        if (assembled.historyMessages.any { m -> m.role == MessageRole.USER && m.parts.any { it.kind == PartKind.ATTACHMENT && it.ref != null } }) {
+            taintTracker.mark(runId, TaintSource.ATTACHMENT)
         }
 
         val callCache = mutableMapOf<String, String>()

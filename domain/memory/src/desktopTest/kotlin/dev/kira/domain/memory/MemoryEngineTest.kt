@@ -497,6 +497,21 @@ class MemoryEngineTest {
             add("f3", "ممكن تخلي ردودك قصيرة على طول؟", "preference", "reply length", "قصيرة", "تخلي ردودك قصيرة")
             assertEquals(setOf("nurse", "Kotlin", "قصيرة"), service.listActive(spaceId).map { it.valueText }.toSet())
 
+
+            // A request for a reminder or note is kept by the reminder or note, never as a memory (live OpenAI
+            // qualification 2026-12-05 saved "Reminded to call the bank tomorrow at 9am" as an active fact).
+            val requests = listOf(
+                add("r1", "Remind me tomorrow at 9am to call the bank.", "commitment", "task", "call the bank", "call the bank"),
+                add("r2", "Can you please set a reminder for my dentist appointment on Monday?", "commitment", "appointment", "dentist appointment on Monday", "dentist appointment on Monday"),
+                add("r3", "ذكرني بكرة الساعة ٩ اكلم البنك", "commitment", "task", "اكلم البنك", "اكلم البنك"),
+                add("r4", "لو سمحت فكرني اشتري عيش", "commitment", "task", "اشتري عيش", "اشتري عيش"),
+            )
+            requests.forEach { assertEquals("assistant_request", it.filterIsInstance<ExtractionOutcome.Rejected>().single().reason, "$it") }
+            // "Remember that…" asks for a memory, and a statement that only mentions reminders is a fact.
+            add("r5", "Remember that my bank is CIB.", "fact", "bank", "CIB", "my bank is CIB")
+            add("r6", "My mother reminds me to drink water every day.", "fact", "mother habit", "reminds me to drink water", "reminds me to drink water")
+            assertTrue(service.listActive(spaceId).map { it.valueText }.containsAll(listOf("CIB", "reminds me to drink water")))
+
             // A lasting preference stays when the user only wants something else today.
             add("p1", "I always drink mint tea in the evening.", "preference", "drink", "mint tea", "always drink mint tea")
             val momentary = add("p2", "Tonight I just feel like hot chocolate.", "preference", "drink", "hot chocolate", "just feel like hot chocolate")

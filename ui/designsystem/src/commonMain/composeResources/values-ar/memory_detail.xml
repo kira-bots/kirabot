@@ -42,4 +42,6 @@
     <string name="memory_edit_failed">تعذّر حفظ التغيير.</string>
     <string name="memory_detail_open_chat">فتح المحادثة الأصلية</string>
     <string name="memory_reason_user_edit">عدّلت القيمة.</string>
+    <string name="memory_details_named">التفاصيل: %1$s</string>
+    <string name="memory_review_named">مراجعة: %1$s</string>
 </resources>

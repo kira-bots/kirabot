@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
@@ -123,7 +125,10 @@ class MemoryDetailTest {
                 onConfirm = { confirmCalls++ },
             )
         }
-        onNodeWithTag("memory.details.pending").performClick()
+        onNodeWithTag("memory.details.pending")
+            .assertContentDescriptionEquals("Review: ${original.displayText}")
+            .assertHasClickAction()
+            .performClick()
         onNode(hasText("Waiting for review") and hasAnyAncestor(hasTestTag("memory.detail.sheet"))).assertIsDisplayed()
         onNodeWithTag("memory.detail.edit").performClick()
         onNode(hasText("Waiting for review") and hasAnyAncestor(hasTestTag("memory.detail.sheet"))).assertIsDisplayed()

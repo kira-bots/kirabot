@@ -42,4 +42,6 @@
     <string name="memory_edit_failed">Couldn't save the change</string>
     <string name="memory_detail_open_chat">Open source chat</string>
     <string name="memory_reason_user_edit">You edited the value.</string>
+    <string name="memory_details_named">Details: %1$s</string>
+    <string name="memory_review_named">Review: %1$s</string>
 </resources>

@@ -7,6 +7,8 @@ import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionProfile
+import dev.kira.domain.providers.DecisionProfiles
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
@@ -60,6 +62,7 @@ class AnthropicMessagesAdapter(
     private val credentials: CredentialResolver,
 ) : InferencePort {
     override val dialect: Dialect = Dialect.ANTHROPIC_MESSAGES
+    override val decisionProfile: DecisionProfile = DecisionProfiles.ANTHROPIC_MESSAGES
 
     private val json = Json { ignoreUnknownKeys = true }
 

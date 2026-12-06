@@ -3,11 +3,14 @@ package dev.kira.app
 import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.toModel
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ExtractionOutcome
 import dev.kira.domain.memory.UserTurnSample
+import dev.kira.domain.providers.DecisionProfile
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ResolvedRoute
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,6 +38,8 @@ class PostTurnMemoryExtraction(
 ) {
     private val lock = Mutex()
     private val windows = mutableMapOf<String, Job>()
+    /** (accountId, modelId) pairs whose profile-substituted extraction model was refused; guarded by [lock]. */
+    private val refusedExtractionModels = mutableSetOf<Pair<String, String>>()
 
     /** Why the last extraction call failed (chat id and error), for diagnostics; held in memory only. */
     @Volatile
@@ -89,8 +94,10 @@ class PostTurnMemoryExtraction(
         val turns = unreadUserTurns(chatId)
         if (turns.isEmpty()) return true
         // Without a usable route the position stays put, so these messages are read once one is configured.
-        val route = (runtime.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return true
-        val port = (runtime.dialects.requirePort(route.account.dialect) as? Outcome.Success)?.value ?: return true
+        val fastRoute = (runtime.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return true
+        val port = (runtime.dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return true
+        val route = extractionRoute(fastRoute, port.decisionProfile)
+        val substituted = route.route.modelId != fastRoute.route.modelId
         val result = runtime.automaticExtractor(port).extractAfterTurn(
             spaceId = spaceId,
             route = route,
@@ -99,6 +106,9 @@ class PostTurnMemoryExtraction(
         )
         return when (result) {
             is Outcome.Failure -> {
+                if (substituted && (result.error is KiraError.InvalidRequest || result.error is KiraError.ProviderUnavailable)) {
+                    lock.withLock { refusedExtractionModels += fastRoute.account.id.value to route.route.modelId }
+                }
                 lastFailure = "${chatId.value}: ${result.error.messageKey}" + result.error.detail?.let { " ($it)" }.orEmpty()
                 false
             }
@@ -115,6 +125,18 @@ class PostTurnMemoryExtraction(
                 true
             }
         }
+    }
+
+    /**
+     * Resolves the extraction route using [DecisionProfile.extractionModel] when no explicit [ModelRole.FAST] route
+     * is configured and the substituted model has not been refused on this account.
+     */
+    private suspend fun extractionRoute(fastRoute: ResolvedRoute, profile: DecisionProfile): ResolvedRoute {
+        if (fastRoute.route.role == ModelRole.FAST) return fastRoute
+        val preferred = profile.extractionModel ?: return fastRoute
+        if (preferred == fastRoute.route.modelId) return fastRoute
+        val refused = lock.withLock { (fastRoute.account.id.value to preferred) in refusedExtractionModels }
+        return if (refused) fastRoute else runtime.routeSelector.withModel(fastRoute, preferred)
     }
 
     private fun unreadUserTurns(chatId: ChatId): List<UserTurnSample> {

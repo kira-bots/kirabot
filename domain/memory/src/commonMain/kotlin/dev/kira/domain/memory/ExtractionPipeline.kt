@@ -873,7 +873,8 @@ class AutomaticMemoryExtractor(
             account = route.account,
             systemPrompt = systemPrompt,
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
-            responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true),
+            responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true)
+                .takeIf { inference.decisionProfile.supportsStructuredOutput },
             temperature = if (isReasoning) null else 0.0,
             maxOutputTokens = MAX_OUTPUT_TOKENS,
         )

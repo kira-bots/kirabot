@@ -195,14 +195,44 @@ class AccountRepository(
         runCatchingOutcome { store.providers.markAccountValidated(id.value, validatedAt) }
     }
 
-    /** Deletes the account, its routes, and its keystore secret. */
+    /**
+     * Deletes the account, its routes, and its keystore secret. The secret goes first (Issue #113): the account row
+     * is the only record of where its key lives, so it is deleted only once the secret store confirms the key is gone.
+     * Until then the account is disabled, so it is not used, it is recorded as pending removal, and a failure is
+     * returned. Calling this again, or [finishPendingRemovals] at the next start, finishes the removal. Deleting a key
+     * that is already gone is not an error.
+     */
     suspend fun removeAccount(id: ProviderAccountId): Outcome<Boolean> = withContext(dispatcher) {
         runCatchingOutcome {
-            val existing = store.providers.getAccount(id.value) ?: return@runCatchingOutcome false
-            val deleted = store.providers.deleteAccount(id.value)
-            existing.secret_ref?.let { runCatching { secrets.delete(SecretRef(it)) } }
-            deleted
+            val existing = store.providers.getAccount(id.value)
+            if (existing == null) {
+                setPendingRemovals(pendingRemovals() - id.value)
+                return@runCatchingOutcome false
+            }
+            existing.secret_ref?.let { ref ->
+                setPendingRemovals(pendingRemovals() + id.value)
+                store.providers.setAccountEnabled(id.value, false)
+                secrets.delete(SecretRef(ref))
+            }
+            store.providers.deleteAccount(id.value).also { setPendingRemovals(pendingRemovals() - id.value) }
         }
+    }
+
+    /** Retries removals whose key could not be deleted before (Issue #113). Returns how many finished. */
+    suspend fun finishPendingRemovals(): Int = withContext(dispatcher) { pendingRemovals() }
+        .count { id -> removeAccount(ProviderAccountId(id)) is Outcome.Success }
+
+    private fun pendingRemovals(): Set<String> =
+        store.settings.get(PENDING_REMOVAL_KEY).orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+
+    private fun setPendingRemovals(ids: Set<String>) {
+        if (ids == pendingRemovals()) return
+        if (ids.isEmpty()) store.settings.delete(PENDING_REMOVAL_KEY) else store.settings.put(PENDING_REMOVAL_KEY, ids.joinToString(","))
+    }
+
+    private companion object {
+        /** Accounts whose removal waits for their key to be deleted, comma-separated. */
+        const val PENDING_REMOVAL_KEY = "providers.pending_removal"
     }
 
     /** Builds the [AllowedDestination] entries for all enabled accounts so [DestinationPolicy] stays in sync. */

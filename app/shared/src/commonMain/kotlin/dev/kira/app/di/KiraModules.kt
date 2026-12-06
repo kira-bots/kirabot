@@ -254,6 +254,14 @@ class KiraRuntime(
 
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
+        // Accounts whose key could not be deleted when they were removed are removed now (#113).
+        try {
+            accounts.finishPendingRemovals()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logs.log(LogLevel.WARN, "startup", "provider removals failed: ${e::class.simpleName}")
+        }
         syncAllDestinations()
         // Memories saved before the multilingual search terms (schema v2, option 2) are re-indexed once.
         runCatching {

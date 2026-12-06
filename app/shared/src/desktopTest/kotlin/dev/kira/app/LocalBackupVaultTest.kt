@@ -107,7 +107,8 @@ class LocalBackupVaultTest {
 
             // A limit with room exports; the archive it wrote restores at a limit equal to its size and is refused
             // one byte below it, the same check a picked file goes through.
-            val written = assertIs<Outcome.Success<LocalBackupVault.Exported>>(limited(previous.bytes * 4).export(passphrase)).value
+            val exported = limited(MAX_BACKUP_FILE_BYTES).export(passphrase)
+            val written = assertIs<Outcome.Success<LocalBackupVault.Exported>>(exported, "export under the app's limit: $exported").value
             val archive = assertIs<Outcome.Success<ByteArray>>(rt.backupVault.archive()).value
             assertEquals(written.bytes, archive.size)
             assertTrue(written.bytes > previous.bytes)

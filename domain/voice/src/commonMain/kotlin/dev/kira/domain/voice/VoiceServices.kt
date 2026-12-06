@@ -54,6 +54,11 @@ interface AudioIOPort {
     val micActive: StateFlow<Boolean>
     fun startCapture(sampleRateHz: Int = 24_000): Flow<PcmFrame>
     suspend fun playPcm(frame: PcmFrame)
+    /**
+     * Audible milliseconds consumed by the output device since playback started or the last [stopPlaybackNow],
+     * or `null` when the playback implementation does not track consumed output separately from [playPcm] (#114).
+     */
+    fun playedPlaybackMillis(): Long? = null
     /** Must silence playback within <= 50 ms on barge-in (AT-LIVE-02). */
     fun stopPlaybackNow()
     fun stopCapture()
@@ -389,27 +394,55 @@ class VoiceSessionManager(
     private val _state = MutableStateFlow(LiveVoiceState.IDLE)
     val state: StateFlow<LiveVoiceState> = _state.asStateFlow()
 
+    private data class PlaybackSpan(
+        val itemId: String?,
+        val startPlaybackMs: Long,
+        var queuedDurationMs: Long,
+    ) {
+        val endPlaybackMs: Long get() = startPlaybackMs + queuedDurationMs
+    }
+
     private val stateMutex = Mutex()
     private var turnGeneration: Long = 0L
-    private var currentAssistantItemId: String? = null
-    private var currentAssistantPlayedMs: Long = 0L
+    private val playbackSpans = mutableListOf<PlaybackSpan>()
+    private var totalQueuedPlaybackMs: Long = 0L
 
     suspend fun currentGeneration(): Long = stateMutex.withLock { turnGeneration }
 
+    private fun clearPlaybackTrackingLocked() {
+        playbackSpans.clear()
+        totalQueuedPlaybackMs = 0L
+    }
+
+    private fun resolveTruncateTargetLocked(playedPlaybackMs: Long?): Pair<String, Long>? {
+        if (playbackSpans.isEmpty()) return null
+        if (playedPlaybackMs == null) {
+            val last = playbackSpans.lastOrNull { it.itemId != null } ?: return null
+            return last.itemId!! to last.queuedDurationMs.coerceAtLeast(0L)
+        }
+        val consumed = playedPlaybackMs.coerceAtLeast(0L)
+        val active = playbackSpans.firstOrNull { consumed < it.endPlaybackMs }
+            ?: playbackSpans.lastOrNull { it.itemId != null }
+            ?: return null
+        val itemId = active.itemId ?: return null
+        val itemOffset = (consumed - active.startPlaybackMs).coerceIn(0L, active.queuedDurationMs.coerceAtLeast(0L))
+        return itemId to itemOffset
+    }
+
     /**
-     * Triggered when user speech interrupts assistant playback (AT-LIVE-02):
-     * immediately stops local audio (`<= 50 ms`), bumps turn generation under [stateMutex], and sends server truncation.
+     * Triggered when user speech interrupts assistant playback (AT-LIVE-02, #114):
+     * captures the audible playback position before silencing local audio (`<= 50 ms`), bumps turn generation
+     * under [stateMutex], and truncates the active assistant item at its item-relative consumed offset.
      */
     suspend fun handleBargeIn(transport: VoiceTransport): VoiceEvent.BargeInTruncated {
-        audio.stopPlaybackNow()
         val (item, played, gen) = stateMutex.withLock {
+            val playbackMs = audio.playedPlaybackMillis()
+            audio.stopPlaybackNow()
             turnGeneration++
-            val i = currentAssistantItemId
-            val p = currentAssistantPlayedMs
-            currentAssistantItemId = null
-            currentAssistantPlayedMs = 0L
+            val target = resolveTruncateTargetLocked(playbackMs)
+            clearPlaybackTrackingLocked()
             _state.value = LiveVoiceState.LISTENING
-            Triple(i, p, turnGeneration)
+            Triple(target?.first, target?.second ?: 0L, turnGeneration)
         }
         if (item != null) {
             transport.truncateAssistantItem(item, played)
@@ -422,7 +455,10 @@ class VoiceSessionManager(
         transport.sendAudio(frame)
         val snap = meter.addAudio(inSeconds = frame.durationMillis / 1000.0)
         if (snap.hardCapReached) {
-            audio.stopPlaybackNow()
+            stateMutex.withLock {
+                audio.stopPlaybackNow()
+                clearPlaybackTrackingLocked()
+            }
             audio.stopCapture()
             transport.close()
             _state.value = LiveVoiceState.ENDED
@@ -442,20 +478,39 @@ class VoiceSessionManager(
         pricing: ModelPricing? = null,
     ): Boolean {
         when (event) {
-            is VoiceEvent.Connected -> _state.value = LiveVoiceState.LISTENING
+            is VoiceEvent.Connected -> {
+                stateMutex.withLock {
+                    audio.stopPlaybackNow()
+                    clearPlaybackTrackingLocked()
+                    _state.value = LiveVoiceState.LISTENING
+                }
+            }
             is VoiceEvent.UserSpeechStarted -> {
                 handleBargeIn(transport)
             }
             is VoiceEvent.AssistantAudioChunk -> {
+                val durMs = event.frame.durationMillis.coerceAtLeast(0L)
                 stateMutex.withLock {
                     _state.value = LiveVoiceState.SPEAKING
-                    currentAssistantItemId = event.itemId ?: currentAssistantItemId
-                    currentAssistantPlayedMs += event.frame.durationMillis
+                    val last = playbackSpans.lastOrNull()
+                    if (last != null && (event.itemId == null || event.itemId == last.itemId)) {
+                        last.queuedDurationMs += durMs
+                    } else {
+                        playbackSpans += PlaybackSpan(
+                            itemId = event.itemId,
+                            startPlaybackMs = totalQueuedPlaybackMs,
+                            queuedDurationMs = durMs,
+                        )
+                    }
+                    totalQueuedPlaybackMs += durMs
                 }
                 audio.playPcm(event.frame)
-                val snap = meter.addAudio(outSeconds = event.frame.durationMillis / 1000.0)
+                val snap = meter.addAudio(outSeconds = durMs / 1000.0)
                 if (snap.hardCapReached) {
-                    audio.stopPlaybackNow()
+                    stateMutex.withLock {
+                        audio.stopPlaybackNow()
+                        clearPlaybackTrackingLocked()
+                    }
                     transport.close()
                     _state.value = LiveVoiceState.ENDED
                     return false
@@ -475,7 +530,10 @@ class VoiceSessionManager(
                     usage = event.usage,
                 )
                 if (snap.hardCapReached) {
-                    audio.stopPlaybackNow()
+                    stateMutex.withLock {
+                        audio.stopPlaybackNow()
+                        clearPlaybackTrackingLocked()
+                    }
                     transport.close()
                     _state.value = LiveVoiceState.ENDED
                     return false
@@ -487,7 +545,10 @@ class VoiceSessionManager(
             }
             is VoiceEvent.Reconnecting -> _state.value = LiveVoiceState.RECONNECTING
             is VoiceEvent.Ended, is VoiceEvent.Failed -> {
-                audio.stopPlaybackNow()
+                stateMutex.withLock {
+                    audio.stopPlaybackNow()
+                    clearPlaybackTrackingLocked()
+                }
                 audio.stopCapture()
                 _state.value = LiveVoiceState.ENDED
                 return false

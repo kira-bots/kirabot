@@ -35,6 +35,9 @@ class DesktopAudioIO : AudioIOPort {
     private var captureLine: TargetDataLine? = null
     private var playbackLine: SourceDataLine? = null
     private var playbackRateHz: Int = 0
+    private var completedLineMillis: Long = 0L
+    private var lineBaselineFrames: Long = 0L
+    private var queuedPlaybackMillis: Long = 0L
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
         val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
@@ -68,8 +71,17 @@ class DesktopAudioIO : AudioIOPort {
         if (frame.pcm16Le.isEmpty()) return@withContext
         val line = ensurePlaybackLine(frame.sampleRateHz) ?: return@withContext
         if (!line.isRunning) line.start()
-        runCatching { line.write(frame.pcm16Le, 0, frame.pcm16Le.size) }
+        val written = runCatching { line.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
+        if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0) {
+            val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
+            lock.withLock { queuedPlaybackMillis += durMs }
+        }
         Unit
+    }
+
+    override fun playedPlaybackMillis(): Long = lock.withLock {
+        val currentLineMs = currentLinePlayedMillisLocked()
+        (completedLineMillis + currentLineMs).coerceIn(0L, queuedPlaybackMillis)
     }
 
     override fun stopPlaybackNow() {
@@ -77,8 +89,19 @@ class DesktopAudioIO : AudioIOPort {
             playbackLine?.let { line ->
                 runCatching { line.stop() }
                 runCatching { line.flush() }
+                lineBaselineFrames = runCatching { line.longFramePosition }.getOrDefault(0L)
             }
+            completedLineMillis = 0L
+            queuedPlaybackMillis = 0L
         }
+    }
+
+    private fun currentLinePlayedMillisLocked(): Long {
+        val line = playbackLine ?: return 0L
+        val rate = playbackRateHz
+        if (rate <= 0 || !line.isOpen) return 0L
+        val frames = runCatching { (line.longFramePosition - lineBaselineFrames).coerceAtLeast(0L) }.getOrDefault(0L)
+        return (frames * 1000L) / rate.toLong()
     }
 
     override fun stopCapture() {
@@ -94,6 +117,10 @@ class DesktopAudioIO : AudioIOPort {
     private fun ensurePlaybackLine(sampleRateHz: Int): SourceDataLine? = lock.withLock {
         val existing = playbackLine
         if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) return@withLock existing
+        if (existing != null) {
+            completedLineMillis += currentLinePlayedMillisLocked()
+            lineBaselineFrames = 0L
+        }
         runCatching { existing?.close() }
         val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
         val info = DataLine.Info(SourceDataLine::class.java, format)

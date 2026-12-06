@@ -41,6 +41,7 @@ class IosAudioIO : AudioIOPort {
     private val playerNode = AVAudioPlayerNode()
     private var attached = false
     private var tapInstalled = false
+    private val playbackTracker = BufferedPlaybackTracker()
 
     // When neither capture nor playback is left, the engine stops and the audio session is given back (#102).
     private val owners = AudioOwners {
@@ -127,16 +128,44 @@ class IosAudioIO : AudioIOPort {
             val hi = frame.pcm16Le[i * 2 + 1].toInt()
             dst[i] = ((hi shl 8) or lo).toShort()
         }
-        lock.withLock { owners.playbackStarted() }
+        val durMs = frame.durationMillis
+        val scheduled = lock.withLock {
+            owners.playbackStarted()
+            playbackTracker.onScheduled(durMs)
+        }
+        if (scheduled.resetNodeClock && playerNode.playing) {
+            playerNode.stop()
+        }
         if (!playerNode.playing) playerNode.play()
-        playerNode.scheduleBuffer(buffer, completionHandler = null)
+        playerNode.scheduleBuffer(buffer) {
+            lock.withLock { playbackTracker.onBufferCompleted(scheduled.generation, durMs) }
+        }
+    }
+
+    override fun playedPlaybackMillis(): Long = lock.withLock {
+        val renderedMs = if (playerNode.playing) {
+            val nodeTime = playerNode.lastRenderTime
+            val playerTime = if (nodeTime != null) playerNode.playerTimeForNodeTime(nodeTime) else null
+            if (playerTime != null && playerTime.sampleRate > 0.0) {
+                ((playerTime.sampleTime.coerceAtLeast(0L).toDouble() * 1000.0) / playerTime.sampleRate).toLong()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        playbackTracker.playedMillis(renderedMs)
     }
 
     override fun stopPlaybackNow() {
+        val shouldStop = lock.withLock {
+            playbackTracker.onStopped()
+            playerNode.playing
+        }
+        if (shouldStop) {
+            playerNode.stop()
+        }
         lock.withLock {
-            if (playerNode.playing) {
-                playerNode.stop()
-            }
             owners.playbackStopped()
         }
     }

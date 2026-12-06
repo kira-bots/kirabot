@@ -26,21 +26,30 @@ interface InferencePort {
     suspend fun embed(request: EmbedRequest): Outcome<EmbedResult>
 }
 
+/** Resolves the registered [InferencePort] for a [Dialect]. */
+interface DialectPortResolver {
+    fun port(dialect: Dialect): InferencePort?
+
+    fun requirePort(dialect: Dialect): Outcome<InferencePort>
+
+    val registeredDialects: Set<Dialect>
+}
+
 /** Plugs dialect adapters in through Koin and resolves the matching [InferencePort]. */
-class DialectRegistry(ports: Collection<InferencePort>) {
+class DialectRegistry(ports: Collection<InferencePort>) : DialectPortResolver {
     private val byDialect: Map<Dialect, InferencePort> = ports.associateBy { it.dialect }
 
     init {
         require(byDialect.size == ports.size) { "duplicate InferencePort for a dialect" }
     }
 
-    fun port(dialect: Dialect): InferencePort? = byDialect[dialect]
+    override fun port(dialect: Dialect): InferencePort? = byDialect[dialect]
 
-    fun requirePort(dialect: Dialect): Outcome<InferencePort> =
+    override fun requirePort(dialect: Dialect): Outcome<InferencePort> =
         byDialect[dialect]?.let { Outcome.Success(it) }
             ?: Outcome.Failure(KiraError.InvalidRequest("no adapter registered for ${dialect.wire}"))
 
-    val registeredDialects: Set<Dialect> get() = byDialect.keys
+    override val registeredDialects: Set<Dialect> get() = byDialect.keys
 }
 
 /**

@@ -19,7 +19,7 @@ import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.memory.GroundingChecker
-import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryRetriever
 import dev.kira.domain.memory.MemoryIsolation
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.ProfileBlockBuilder
@@ -27,13 +27,13 @@ import dev.kira.domain.memory.RetrievedMemory
 import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CapabilityRequirements
-import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ResolvedRoute
-import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.RouteResolver
 import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
@@ -43,9 +43,9 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import dev.kira.domain.usage.BudgetCheck
-import dev.kira.domain.usage.BudgetGuard
+import dev.kira.domain.usage.BudgetChecker
 import dev.kira.domain.usage.CostCalculator
-import dev.kira.domain.usage.UsageService
+import dev.kira.domain.usage.UsageRecorder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -213,7 +213,7 @@ fun interface MemoryQueryRewriter {
 
 /** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
 class DirectProviderTurnExecutor(
-    private val dialects: DialectRegistry,
+    private val dialects: DialectPortResolver,
     private val attachments: AttachmentSource? = null,
     /** A reply that sends nothing for this long ends as a network failure, so the user can retry it. */
     private val streamIdleMillis: Long = STREAM_IDLE_MILLIS,
@@ -280,16 +280,16 @@ data class SendResult(
  */
 class ConversationEngine(
     private val store: KiraStore,
-    private val routeSelector: RouteSelector,
+    private val routeSelector: RouteResolver,
     private val turnExecutor: TurnExecutor,
-    private val usageService: UsageService,
-    private val budgetGuard: BudgetGuard,
+    private val usageService: UsageRecorder,
+    private val budgetGuard: BudgetChecker,
     private val scope: CoroutineScope,
     private val clock: KiraClock = KiraClock.System,
     private val checkpointIntervalMillis: Long = DEFAULT_CHECKPOINT_INTERVAL_MS,
     private val io: CoroutineDispatcher = storeDispatcher,
     private val isOnline: () -> Boolean = { true },
-    private val retriever: HybridRetriever? = null,
+    private val retriever: MemoryRetriever? = null,
     /** Skips retrieval on turns that need none, such as small talk; null retrieves for every turn. */
     private val retrievalGate: RetrievalGate? = null,
     /**
@@ -448,7 +448,7 @@ class ConversationEngine(
         Outcome.Success(SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning))
     }
 
-    /** Retries or regenerates a reply for [userMessageId], enforcing [BudgetGuard] and recording `version_of` (Issues #18, #21, #25). */
+    /** Retries or regenerates a reply for [userMessageId], enforcing [BudgetChecker] and recording `version_of` (Issues #18, #21, #25). */
     suspend fun retry(
         spaceId: SpaceId,
         chatId: ChatId,
@@ -657,7 +657,7 @@ class ConversationEngine(
             .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
-            .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+            .take(MemoryRetriever.DEFAULT_MAX_RESULTS)
     }
 
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
@@ -697,7 +697,7 @@ class ConversationEngine(
         val found = (extraFound + prefetchedUserHits.orEmpty())
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
-            .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+            .take(MemoryRetriever.DEFAULT_MAX_RESULTS)
         val triedQueries = (extraQueries + listOfNotNull(trimmedUserText.takeIf { prefetchedUserHits != null })).distinct()
         // The rewrite runs on the planner's route, so it is skipped when that route is paused, failed or off (the
         // latency gate's paused route waited 2.5 s per turn) and when the space holds no memory a rewrite could find

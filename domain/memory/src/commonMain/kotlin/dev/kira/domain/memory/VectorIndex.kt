@@ -9,10 +9,10 @@ import dev.kira.core.model.SpaceId
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.CapabilityRequirements
-import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.ModelRole
-import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.RouteResolver
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -134,8 +134,8 @@ class VectorIndex(private val store: KiraStore) {
 /** Provider-backed embedding service with content-hash caching and 512-dim target (T-R1-MEM-04). */
 class EmbeddingService(
     private val store: KiraStore,
-    private val routeSelector: RouteSelector,
-    private val dialects: DialectRegistry,
+    private val routeSelector: RouteResolver,
+    private val dialects: DialectPortResolver,
     private val targetDimensions: Int = DEFAULT_DIMENSIONS,
     /** Records each embedding call's tokens, so embedding is counted against usage and budgets like any call. */
     private val usageSink: BackgroundUsageSink? = null,

@@ -17,7 +17,7 @@ import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
-import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolRegistrar
 import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectExecutor
@@ -881,9 +881,9 @@ class T3Monitor(
     }
 }
 
-/** Registers T3 read and control tools into [ToolRegistry] (T-R1-T3-04 & T-R1-T3-05, Issue #15). */
+/** Registers T3 read and control tools into [registry] (T-R1-T3-04 & T-R1-T3-05, Issue #15). */
 fun registerT3Tools(
-    registry: ToolRegistry,
+    registry: ToolRegistrar,
     summarizer: T3Summarizer,
     projection: T3Projection,
     machines: MachineService? = null,

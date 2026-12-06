@@ -5,9 +5,9 @@ import dev.kira.core.database.KiraStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker
-import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.MemoryRetriever
 import dev.kira.domain.memory.MemorySensitivity
-import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryToolWriter
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.tools.HtmlReadability
 import dev.kira.domain.tools.SafeCalculator
@@ -188,7 +188,7 @@ class HistorySearchTool(private val store: KiraStore) : KiraTool {
 }
 
 /** Hybrid memory search tool (T-R1-TOOL-01, T-R1-MEM-03). */
-class MemorySearchTool(private val retriever: HybridRetriever) : KiraTool {
+class MemorySearchTool(private val retriever: MemoryRetriever) : KiraTool {
     override val name = "memory_search"
     override val description = "Search the user's saved memories visible in the current space."
     override val effectClass = EffectClass.READ
@@ -230,7 +230,7 @@ class MemorySearchTool(private val retriever: HybridRetriever) : KiraTool {
 }
 
 /** Explicit memory save tool (T-R1-TOOL-01, T-R1-MEM-01). Rejects credentials and respects space isolation. */
-class MemorySaveTool(private val memoryService: MemoryService) : KiraTool {
+class MemorySaveTool(private val memoryService: MemoryToolWriter) : KiraTool {
     override val name = "memory_save"
     override val description = "Save a fact, preference, decision, commitment, or instruction to the user's memory."
     override val effectClass = EffectClass.LOCAL_WRITE
@@ -499,10 +499,10 @@ class UrlReadTool(private val broker: EgressBroker) : KiraTool {
 
 /** Registers the full R1 native tool suite (T-R1-TOOL-01 & T-R1-TOOL-02). */
 fun registerNativeTools(
-    registry: ToolRegistry,
+    registry: ToolRegistrar,
     store: KiraStore,
-    memoryService: MemoryService,
-    retriever: HybridRetriever,
+    memoryService: MemoryToolWriter,
+    retriever: MemoryRetriever,
     egressBroker: EgressBroker,
     clock: KiraClock = KiraClock.System,
 ) {

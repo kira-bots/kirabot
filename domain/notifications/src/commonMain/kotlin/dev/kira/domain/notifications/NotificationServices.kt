@@ -8,13 +8,13 @@ import dev.kira.core.database.db.Reminder
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
-import dev.kira.domain.memory.MemoryService
+import dev.kira.domain.memory.MemoryReader
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
-import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolRegistrar
 import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
@@ -343,7 +343,7 @@ class ReminderService(
  */
 class NudgeService(
     private val store: KiraStore,
-    private val memoryService: MemoryService,
+    private val memoryService: MemoryReader,
 ) {
     suspend fun offerCommitmentNudges(spaceId: SpaceId): Int {
         val commitments = memoryService.listActive(spaceId).filter { it.type == MemoryType.COMMITMENT }
@@ -498,7 +498,7 @@ class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
 }
 
 fun registerNotificationTools(
-    registry: ToolRegistry,
+    registry: ToolRegistrar,
     reminders: ReminderService,
     calendar: CalendarPort,
     clock: KiraClock = KiraClock.System,

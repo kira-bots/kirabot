@@ -42,12 +42,21 @@ interface CatalogPersistence {
     fun save(payloadBytes: ByteArray, signatureBytes: ByteArray)
 }
 
+/** Read-only model pricing and capability lookup for cross-domain consumers. */
+interface ModelCatalogLookup {
+    val current: ModelCatalog
+
+    fun isPriceStale(nowMillis: Long): Boolean
+
+    fun lookup(dialect: Dialect, modelId: String): CatalogModel?
+}
+
 class CatalogService(
     private val pinnedPublicKey: ByteArray?,
     private val clock: KiraClock = KiraClock.System,
     bundled: ModelCatalog = BundledCatalog.default,
     private val persistence: CatalogPersistence? = null,
-) {
+) : ModelCatalogLookup {
     init {
         if (pinnedPublicKey != null) {
             require(pinnedPublicKey.size == Ed25519.PUBLIC_KEY_BYTES) {
@@ -63,14 +72,17 @@ class CatalogService(
     private val _state = MutableStateFlow(makeState(bundled, CatalogSource.BUNDLED))
     val state: StateFlow<CatalogState> = _state.asStateFlow()
 
-    val current: ModelCatalog get() = _state.value.catalog
+    override val current: ModelCatalog get() = _state.value.catalog
+
+    /** True when the active catalog's prices are older than 45 days at the current clock time (architecture §7.3). */
+    fun isPriceStale(): Boolean = isPriceStale(clock.nowMillis())
 
     /** True when the active catalog's prices are older than 45 days (architecture §7.3). */
-    fun isPriceStale(nowMillis: Long = clock.nowMillis()): Boolean =
+    override fun isPriceStale(nowMillis: Long): Boolean =
         nowMillis - _state.value.catalog.generatedAtEpochMillis > ModelCatalog.STALE_AFTER_MILLIS
 
     /** Looks up a model entry by [dialect] and [modelId]. */
-    fun lookup(dialect: Dialect, modelId: String): CatalogModel? =
+    override fun lookup(dialect: Dialect, modelId: String): CatalogModel? =
         _state.value.catalog.models.firstOrNull { it.dialect == dialect.wire && it.id == modelId }
 
     /**

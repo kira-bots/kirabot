@@ -21,7 +21,7 @@ import dev.kira.domain.conversations.TurnExecutor
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CacheBreakpoint
-import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.InferenceMessage
@@ -32,11 +32,11 @@ import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.failWhenIdle
-import dev.kira.domain.tools.effects.EffectBroker
 import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.EffectGateway
 import dev.kira.domain.tools.effects.Proposal
+import dev.kira.domain.tools.effects.RunTaintTracker
 import dev.kira.domain.tools.effects.TaintSource
-import dev.kira.domain.tools.effects.TaintTracker
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -65,15 +65,15 @@ data class OrchestratorLimits(
  * - Records `run` and `tool_call` rows in the encrypted store (activity trail).
  * - Executes independent `PURE`/`READ`/`LOCAL_WRITE`/`EXTERNAL_READ` calls in parallel, deduplicates
  *   identical tool calls within a turn, caps tool output size, wraps untrusted outputs as data, and
- *   propagates taint through [TaintTracker].
- * - Routes every `EXTERNAL_WRITE` through [EffectBroker.proposer] (never bypasses approval).
+ *   propagates taint through [RunTaintTracker].
+ * - Routes every `EXTERNAL_WRITE` through [EffectGateway] (never bypasses approval).
  */
 class Orchestrator(
     private val store: KiraStore,
-    private val dialects: DialectRegistry,
-    private val registry: ToolRegistry,
-    private val effectBroker: EffectBroker,
-    private val taintTracker: TaintTracker,
+    private val dialects: DialectPortResolver,
+    private val registry: ToolLookup,
+    private val effectBroker: EffectGateway,
+    private val taintTracker: RunTaintTracker,
     private val clock: KiraClock = KiraClock.System,
     private val limits: OrchestratorLimits = OrchestratorLimits(),
     /** The tool scopes offered for a turn, from its space, chat and text; production uses [TurnRouter.scopesFor]. */
@@ -445,7 +445,7 @@ class Orchestrator(
                     ToolExecResult(call.callId, call.name, wrapped, isError = false)
                 }
                 is ToolOutcome.ProposedEffect -> {
-                    val proposalOutcome = effectBroker.proposer.propose(outcome.request)
+                    val proposalOutcome = effectBroker.propose(outcome.request)
                     val duration = clock.nowMillis() - t0
                     when (proposalOutcome) {
                         is Outcome.Failure -> {

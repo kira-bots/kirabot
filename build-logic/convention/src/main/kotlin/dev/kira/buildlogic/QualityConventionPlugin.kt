@@ -29,6 +29,7 @@ class QualityConventionPlugin : Plugin<Project> {
         configurations.configureEach { exclude(mapOf("group" to "org.xerial", "module" to "sqlite-jdbc")) }
         // Captured here: inside a task's configure block, `path` would be the task's path.
         val modulePath = path
+        val domainRoot = rootProject.layout.projectDirectory.dir("domain")
 
         val declared = provider {
             val suffixes = listOf("Api", "Implementation", "CompileOnly", "RuntimeOnly")
@@ -72,7 +73,24 @@ class QualityConventionPlugin : Plugin<Project> {
             report.set(layout.buildDirectory.file("reports/kira/crypto-rng.txt"))
         }
 
-        tasks.named("check") { dependsOn(moduleRules, egress, cryptoRng) }
+        val domainBoundary = tasks.register<CheckDomainBoundaryTask>("checkDomainBoundary") {
+            group = "verification"
+            description = "Fails when a domain module depends on a sibling domain module's concrete class (architecture §2, Issue #109)."
+            projectPath.set(modulePath)
+            if (ModuleRules.layerOf(modulePath) == Layer.DOMAIN) {
+                val ownDomainDir = modulePath.removePrefix(":domain:")
+                sources.from(fileTree("src") { include("*Main/**/*.kt") })
+                siblingDomainSources.from(
+                    fileTree(domainRoot) {
+                        include("*/src/*Main/**/*.kt")
+                        exclude("$ownDomainDir/**")
+                    },
+                )
+            }
+            report.set(layout.buildDirectory.file("reports/kira/domain-boundary.txt"))
+        }
+
+        tasks.named("check") { dependsOn(moduleRules, egress, cryptoRng, domainBoundary) }
     }
 }
 
@@ -156,6 +174,43 @@ abstract class CheckCryptoRngTask : DefaultTask() {
         if (violations.isNotEmpty()) {
             throw GradleException(
                 "Non-cryptographic Random usage is forbidden in ${projectPath.get()}. Use SecureRandomSource.random instead:\n" +
+                    violations.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+}
+
+@CacheableTask
+abstract class CheckDomainBoundaryTask : DefaultTask() {
+    @get:Input abstract val projectPath: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val siblingDomainSources: ConfigurableFileCollection
+
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun run() {
+        val violations = if (ModuleRules.layerOf(projectPath.get()) != Layer.DOMAIN) {
+            emptyList()
+        } else {
+            val siblingConcreteTypes = siblingDomainSources.files.sorted()
+                .flatMap { DomainBoundaryRule.findConcreteClasses(it.readText()) }
+                .toSet()
+            sources.files.sorted().flatMap { file ->
+                DomainBoundaryRule.findViolations(file.readText(), siblingConcreteTypes)
+                    .map { v -> "${file.path}:${v.line} references concrete sibling service ${v.concreteType}" }
+            }
+        }
+        report.get().asFile.writeText(violations.joinToString("\n", postfix = if (violations.isEmpty()) "" else "\n"))
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Domain boundary violations in ${projectPath.get()} (architecture §2: depend on sibling domain SPI interfaces, not concrete classes):\n" +
                     violations.joinToString("\n") { "  - $it" },
             )
         }

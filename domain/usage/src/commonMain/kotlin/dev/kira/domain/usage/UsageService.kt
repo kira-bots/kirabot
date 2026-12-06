@@ -12,7 +12,7 @@ import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.domain.providers.CatalogService
+import dev.kira.domain.providers.ModelCatalogLookup
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelPricing
 import dev.kira.domain.providers.TokenUsage
@@ -103,12 +103,17 @@ sealed interface BudgetCheck {
     data class Blocked(val budget: SpendingBudget, val spentMicros: Long, val projectedMicros: Long) : BudgetCheck
 }
 
+/** Evaluates spending budgets before a model call (AT-COST-02). */
+fun interface BudgetChecker {
+    fun evaluate(accountId: ProviderAccountId, estimatedCallMicros: Long): BudgetCheck
+}
+
 /** Evaluates configured spending budgets before each model call (AT-COST-02). */
 class BudgetGuard(
     private val store: KiraStore,
     private val clock: KiraClock = KiraClock.System,
-) {
-    fun evaluate(accountId: ProviderAccountId, estimatedCallMicros: Long): BudgetCheck {
+) : BudgetChecker {
+    override fun evaluate(accountId: ProviderAccountId, estimatedCallMicros: Long): BudgetCheck {
         val now = clock.nowMillis()
         val budgets = store.usage.listBudgets()
             .filter { it.account_id == null || it.account_id == accountId.value }
@@ -168,20 +173,35 @@ data class UsageSummary(
     val hasEstimates: Boolean,
 )
 
+/** Queues provider token/audio usage records without coupling callers to the usage ledger service. */
+interface UsageRecorder {
+    suspend fun enqueueRecord(
+        dedupeKey: String,
+        spaceId: SpaceId,
+        chatId: ChatId?,
+        runId: RunId?,
+        accountId: ProviderAccountId,
+        routeId: RouteId,
+        dialect: Dialect,
+        modelId: String,
+        usage: TokenUsage?,
+    ): Outcome<Boolean>
+}
+
 /**
  * Records provider usage asynchronously via the outbox (`usage.record`) or synchronously,
  * and computes aggregates for settings and cost meters (T-R1-PROV-07, AT-PROV-05, AT-LIVE-05).
  */
 class UsageService(
     private val store: KiraStore,
-    private val catalog: CatalogService,
+    private val catalog: ModelCatalogLookup,
     private val clock: KiraClock = KiraClock.System,
     private val dispatcher: CoroutineDispatcher = storeDispatcher,
-) {
+) : UsageRecorder {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /** Queues an idempotent outbox job so recording stays off the streaming hot path. */
-    suspend fun enqueueRecord(
+    override suspend fun enqueueRecord(
         dedupeKey: String,
         spaceId: SpaceId,
         chatId: ChatId?,

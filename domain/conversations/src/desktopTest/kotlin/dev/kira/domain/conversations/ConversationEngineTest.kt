@@ -64,6 +64,7 @@ class ConversationEngineTest {
         online: () -> Boolean = { true },
         gate: RetrievalGate? = null,
         rewriter: MemoryQueryRewriter? = null,
+        queryEmbedder: (suspend (String, SpaceId) -> Pair<String, FloatArray>?)? = null,
         tz: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.UTC,
         onStream: (InferenceRequest) -> Flow<InferenceEvent>,
         block: suspend (KiraStore, SpaceId, ChatId, ConversationEngine, UsageService) -> Unit,
@@ -102,6 +103,7 @@ class ConversationEngineTest {
                         dev.kira.domain.memory.HybridRetriever(store, memories, dev.kira.domain.memory.VectorIndex(store))
                     },
                     retrievalGate = gate,
+                    queryEmbedder = queryEmbedder,
                     queryRewriter = rewriter,
                     timeZoneProvider = { tz },
                 )
@@ -496,6 +498,56 @@ class ConversationEngineTest {
                 engine.awaitTurn(chatId)
                 assertTrue(chatId !in engine.streamingChats.value, "chat must not stay stuck in streamingChats")
             }
+        }
+    }
+
+    @Test fun fallbackMemorySearchRunsConcurrentlyWithGateAndAvoidsDuplicateUserEmbedding() = runTest {
+        val embeddedQueries = mutableListOf<String>()
+        val capturedPrompts = mutableListOf<String>()
+        val embedStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = object : RetrievalGate {
+            override fun shouldPrefetchFallbackMemory(spaceId: SpaceId, userText: String): Boolean =
+                "diet" in userText.lowercase()
+
+            override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
+                return if ("diet" in userText.lowercase()) {
+                    // Only completes if fallback embedding actually started concurrently while decide() is suspended.
+                    embedStarted.await()
+                    RetrievalDecision(memory = true, queries = listOf(userText), contextLimited = true, rewriteAllowed = false)
+                } else {
+                    RetrievalDecision(memory = false)
+                }
+            }
+        }
+        withEnv(
+            gate = gate,
+            queryEmbedder = { query, _ ->
+                embeddedQueries += query
+                embedStarted.complete(Unit)
+                "text-embedding-3-small" to floatArrayOf(1f, 0f)
+            },
+            onStream = { req ->
+                capturedPrompts += req.systemPrompt.orEmpty()
+                flow {
+                    emit(InferenceEvent.TextDelta("Vegetarian."))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val mem = dev.kira.domain.memory.MemoryService(store)
+            mem.saveExplicit(spaceId, dev.kira.domain.memory.MemoryType.PREFERENCE, "user", "diet", "Vegetarian diet", "User follows a vegetarian diet")
+
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "What is my diet?"))
+            engine.awaitTurn(chatId)
+            assertTrue(embedStarted.isCompleted, "fallback embedding ran concurrently with RetrievalGate.decide")
+            assertEquals(listOf("What is my diet?"), embeddedQueries, "user query embedded exactly once")
+            assertTrue("vegetarian diet" in capturedPrompts.single().lowercase())
+
+            // Non-memory turn with shouldPrefetchFallbackMemory=false never calls queryEmbedder.
+            embeddedQueries.clear()
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Thanks!"))
+            engine.awaitTurn(chatId)
+            assertTrue(embeddedQueries.isEmpty(), "ordinary turn never runs speculative embedding")
         }
     }
 }

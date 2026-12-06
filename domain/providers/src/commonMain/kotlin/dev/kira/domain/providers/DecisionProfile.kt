@@ -28,6 +28,12 @@ data class DecisionProfile(
     val supportsStructuredOutput: Boolean = true,
     /** Pause policy after repeated planner timeouts on a route. */
     val slowRoutePolicy: SlowRoutePolicy = SlowRoutePolicy.DEFAULT,
+    /**
+     * Grace window (ms) after [budgetMillis] to keep one timed-out planner call alive in the background so a
+     * valid plan arriving just past the budget populates the topic cache for follow-up turns without delaying
+     * the current turn. Set to 0 to cancel every call immediately at the budget.
+     */
+    val lateCacheGraceMillis: Long = DEFAULT_LATE_CACHE_GRACE_MILLIS,
     /** Held-out fraction of planner calls that answered within [budgetMillis] (null until measured). */
     val measuredWithinBudgetRate: Double? = null,
     /** CI run ID or reference for [measuredWithinBudgetRate] (null until measured). */
@@ -39,6 +45,7 @@ data class DecisionProfile(
         require(defaultHedge >= 1) { "defaultHedge must be at least 1" }
         require(modelHedges.values.all { it >= 1 }) { "every model hedge must be at least 1" }
         require(budgetMillis > 0) { "budgetMillis must be positive" }
+        require(lateCacheGraceMillis >= 0) { "lateCacheGraceMillis must be non-negative" }
         require(measuredWithinBudgetRate == null || measuredWithinBudgetRate in 0.0..1.0) {
             "measuredWithinBudgetRate must be in 0.0..1.0"
         }
@@ -53,6 +60,12 @@ data class DecisionProfile(
     companion object {
         /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
         const val DEFAULT_BUDGET_MILLIS: Long = 600
+
+        /**
+         * Background grace window after [DEFAULT_BUDGET_MILLIS] for caching a late plan in the topic cache.
+         * Held-out late plans mostly land at 600–720 ms, so 400 ms catches them without holding sockets open.
+         */
+        const val DEFAULT_LATE_CACHE_GRACE_MILLIS: Long = 400
 
         /** Two hedged calls (planner-bench run 46794046103: 92% within budget against 67% for one call). */
         const val DEFAULT_HEDGE: Int = 2

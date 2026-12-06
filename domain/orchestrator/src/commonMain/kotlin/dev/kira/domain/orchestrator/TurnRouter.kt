@@ -42,6 +42,14 @@ class TurnRouter(
     /** How the most recent turns were routed, oldest first (diagnostics and the live benchmark). */
     suspend fun recentRoutes(): List<TurnRoute> = lock.withLock { routes.toList() }
 
+    override fun shouldPrefetchFallbackMemory(spaceId: SpaceId, userText: String): Boolean {
+        if (planner == null || !plannerEnabled(spaceId) || !hasMemories(spaceId)) return false
+        val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
+        return t0 is T0Decision.ProceedToModel &&
+            t0.heuristicPlan.retrieveMemory &&
+            (t0.needsPlanner || t0.plannerUseful)
+    }
+
     override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
         val planned = route(spaceId, chatId, userText)
         // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)

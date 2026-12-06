@@ -146,6 +146,24 @@ class TurnRouterTest {
         assertFalse(router.decide(space, chat, "How do I get to work?").memory, "a space with no memory has nothing to search")
     }
 
+    @Test fun fallbackMemoryPrefetchRunsOnlyWhenT0ExpectsMemoryAndT1WillRun() = withPlanner(
+        plannerAnswer("""{"retrieveMemory":true,"memoryQueries":["diet"],"t3Machines":[],"enableCalendar":false}"""),
+    ) { planner, _ ->
+        var enabled = true
+        var memories = true
+        val router = TurnRouter(planner = planner, plannerEnabled = { enabled }, hasMemories = { memories })
+
+        assertTrue(router.shouldPrefetchFallbackMemory(space, "What is my diet?"))
+        assertFalse(router.shouldPrefetchFallbackMemory(space, "thanks!"), "small talk never prefetches")
+        assertFalse(router.shouldPrefetchFallbackMemory(space, "What is the capital of France?"), "general question never prefetches")
+
+        enabled = false
+        assertFalse(router.shouldPrefetchFallbackMemory(space, "What is my diet?"), "disabled planner needs no prefetch")
+        enabled = true
+        memories = false
+        assertFalse(router.shouldPrefetchFallbackMemory(space, "What is my diet?"), "empty space needs no prefetch")
+    }
+
     @Test fun aSlowPlannerIsCutAtItsBudgetAndTheTurnKeepsT0sPlan() = withPlanner(
         plannerAnswer("""{"retrieveMemory":false,"memoryQueries":[],"t3Machines":[],"enableCalendar":false}"""),
         delayMillis = 5_000,

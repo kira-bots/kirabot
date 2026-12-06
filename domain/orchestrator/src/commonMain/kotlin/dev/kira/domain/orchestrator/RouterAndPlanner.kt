@@ -2,6 +2,7 @@ package dev.kira.domain.orchestrator
 
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.common.SelfReference
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -31,6 +32,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -361,19 +363,21 @@ object DeterministicRouter {
 class TopicHashCache(private val maxTurnsValid: Int = 3) {
     private data class Entry(val topicHash: String, val plan: RetrievalPlan, var turnsRemaining: Int)
 
+    private val lock = SimpleLock()
     private val entries = mutableMapOf<ChatId, Entry>()
 
-    fun lookup(chatId: ChatId, normalizedText: String): RetrievalPlan? {
+    fun lookup(chatId: ChatId, normalizedText: String): RetrievalPlan? = lock.withLock {
         val hash = topicHash(normalizedText)
-        val existing = entries[chatId] ?: return null
-        if (existing.topicHash == hash && existing.turnsRemaining > 0) {
+        val existing = entries[chatId]
+        if (existing != null && existing.topicHash == hash && existing.turnsRemaining > 0) {
             existing.turnsRemaining--
-            return existing.plan
+            existing.plan
+        } else {
+            null
         }
-        return null
     }
 
-    fun put(chatId: ChatId, normalizedText: String, plan: RetrievalPlan) {
+    fun put(chatId: ChatId, normalizedText: String, plan: RetrievalPlan) = lock.withLock {
         entries[chatId] = Entry(topicHash(normalizedText), plan, maxTurnsValid)
     }
 
@@ -614,8 +618,28 @@ class ContextPlanner(
             calls.forEach { it.cancel() }
             throw cancelled
         }
-        calls.forEach { it.cancel() }
         val finished = outcome != null
+        val lateGrace = profile.lateCacheGraceMillis
+        if (!finished && lateGrace > 0L) {
+            // Keep one surviving hedged call briefly so a valid plan arriving just past the budget populates the
+            // topic cache for follow-up turns on the same topic without adding any wait to this turn.
+            val keeper = calls.firstOrNull { !it.isCompleted }
+            calls.forEach { if (it !== keeper) it.cancel() }
+            if (keeper != null) {
+                scope.launch {
+                    val latePlan = try {
+                        withTimeoutOrNull(lateGrace) { keeper.await().plan(json) }
+                    } finally {
+                        keeper.cancel()
+                    }
+                    if (latePlan != null) {
+                        topicCache.put(chatId, norm, latePlan)
+                    }
+                }
+            }
+        } else {
+            calls.forEach { it.cancel() }
+        }
         speedLock.withLock {
             val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
             speed.recentMisses.addLast(!finished)
@@ -672,8 +696,11 @@ class ContextPlanner(
                 }
             }
         } finally {
-            // A cancelled call was still sent; without a usage event the ledger marks it estimated.
-            withContext(NonCancellable) { usageSink?.record(BackgroundCall(purpose, route, usage, chatId = chatId)) }
+            // A cancelled or late call was still sent; without a usage event the ledger marks it estimated.
+            // Ignore post-close store errors if the runtime shut down while a background call unwound.
+            withContext(NonCancellable) {
+                runCatching { usageSink?.record(BackgroundCall(purpose, route, usage, chatId = chatId)) }
+            }
         }
         return Attempt(out.toString(), failure, stopReason)
     }

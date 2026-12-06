@@ -306,4 +306,33 @@ class DecisionProfilePlannerTest {
         assertEquals(fallback, s.planner.plan(ChatId("c1"), "What is my preferred lunch diet?", fallback))
         assertEquals(2, s.port.requests.size)
     }
+
+    @Test fun measuredFastProfilesPauseLaterAndRecoverSoonerThanDefault() = withProfile(
+        dialect = Dialect.OPENAI_RESPONSES,
+        profile = DecisionProfiles.OPENAI_RESPONSES.copy(defaultHedge = 1, modelHedges = emptyMap(), lateCacheGraceMillis = 0L),
+        modelId = "gpt-4.1",
+        role = ModelRole.MAIN,
+        behave = { _, _ -> 1_000L to validPlan("late") },
+    ) { s ->
+        val policy = DecisionProfiles.OPENAI_RESPONSES.slowRoutePolicy
+        assertEquals(SlowRoutePolicy.MEASURED_FAST, policy)
+        val topics = listOf("museum", "library", "pasta", "seafood", "bread", "camera", "luggage", "mattress", "cycling")
+        // Five consecutive misses pause a measured-fast profile (four alone do not).
+        repeat(policy.timeouts) { i ->
+            assertEquals(fallback, s.planner.plan(ChatId("c$i"), "What is my favourite ${topics[i]}?", fallback))
+            assertEquals(PlannerFallbackReason.TIMEOUT, s.fallbacks.last().reason)
+        }
+        assertEquals(policy.timeouts, s.port.requests.size)
+        // Only [policy.skips] (3) turns are skipped before T1 is probed again.
+        repeat(policy.skips) { i ->
+            val idx = policy.timeouts + i
+            assertEquals(fallback, s.planner.plan(ChatId("c$idx"), "What is my favourite ${topics[idx]}?", fallback))
+            assertEquals(PlannerFallbackReason.SLOW_ROUTE, s.fallbacks.last().reason)
+        }
+        assertEquals(policy.timeouts, s.port.requests.size)
+        val probeIdx = policy.timeouts + policy.skips
+        assertEquals(fallback, s.planner.plan(ChatId("c$probeIdx"), "What is my favourite ${topics[probeIdx]}?", fallback))
+        assertEquals(PlannerFallbackReason.TIMEOUT, s.fallbacks.last().reason)
+        assertEquals(policy.timeouts + 1, s.port.requests.size)
+    }
 }

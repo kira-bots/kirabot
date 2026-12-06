@@ -113,6 +113,36 @@ abstract class KiraStoreContract {
         }
     }
 
+    @Test fun onlyTheOwningSpaceCanToggleAChecklistItem() = runTest {
+        // Issue #130: the update matched the item ID alone and logged the event under whichever Space asked.
+        val opened = openStore()
+        val store = opened.store
+        try {
+            val home = store.spaces.list().single()
+            val work = store.spaces.create("Work")
+            val homeItem = store.notes.addChecklistItem(home.id, store.notes.createNote(home.id, "Packing").id, "Passport")
+            val workItem = store.notes.addChecklistItem(work.id, store.notes.createNote(work.id, "Launch").id, "Slides")
+            val before = store.events.count()
+
+            assertFalse(store.notes.setChecklistDone(home.id, workItem.id, true), "another Space's item")
+            assertFalse(store.notes.setChecklistDone(home.id, "no-such-item", true), "an unknown item")
+            assertEquals(before, store.events.count(), "a rejected toggle writes no event")
+            fun done(id: String, noteId: String) = store.notes.listChecklist(noteId).single { it.id == id }.done
+            assertEquals(0L, done(workItem.id, workItem.note_id))
+            assertEquals(0L, done(homeItem.id, homeItem.note_id))
+
+            assertTrue(store.notes.setChecklistDone(work.id, workItem.id, true))
+            assertEquals(1L, done(workItem.id, workItem.note_id))
+            assertEquals(0L, done(homeItem.id, homeItem.note_id))
+            val toggle = store.events.forEntity("checklist_item", workItem.id).last()
+            assertEquals("toggle", toggle.op)
+            assertEquals(work.id, toggle.space_id)
+        } finally {
+            store.close()
+            cleanUp()
+        }
+    }
+
     @Test fun purgedChatLeavesZeroUserContentAcrossAllTables() = runTest {
         val store = openStore().store
         try {

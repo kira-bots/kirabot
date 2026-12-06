@@ -16,6 +16,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - [missing features and risks](production-plan/missing-features-and-risks.md)
 - the [hybrid decision evaluation](production-plan/hybrid-decision-evaluation.md): provider-made decisions on a deterministic baseline
 - the [self-review](production-plan/cross-review.md)
+- the [R2 preparation plan](production-plan/r2-plan.md) (proposed draft, not started)
 
 ## Implementation (R1, started 2026-11-28)
 

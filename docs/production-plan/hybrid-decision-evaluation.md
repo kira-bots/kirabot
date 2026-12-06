@@ -1,6 +1,6 @@
 # Hybrid decisions: provider models on a deterministic baseline
 
-Owner: Sol 6.2 (lead), written by Opus 5.5. Date: 2026-12-06 (Africa/Cairo). Status: evaluation and recommendation, nothing in it is implemented yet.
+Owner: Sol 6.2 (lead), written by Opus 5.5, updated by Gemini 4 Neon. Date: 2026-12-06 (Africa/Cairo). Status: steps 1–3 implemented in [#214](https://github.com/kira-bots/kirabot/pull/214), [#219](https://github.com/kira-bots/kirabot/pull/219), [#222](https://github.com/kira-bots/kirabot/pull/222), and [#223](https://github.com/kira-bots/kirabot/pull/223), and confirmed on fresh unseen `final6` ([47627191139](https://github.com/kira-bots/kirabot/actions/runs/47627191139): Arabic Recall@5 90.7%, 95% CI 86.8–93.5%, every dialect & Franco-Arabic ≥ 85.0%, `SLOW_ROUTE` misses 8/36). The 600 ms AT-ORCH-06 planner budget stays unchanged pending an explicit owner product decision.
 
 **Question.** Kira could keep its deterministic decisions as the baseline and fallback, and let the provider the user configured make its own decisions on top: memory retrieval, memory extraction, tool selection, planning, routing and orchestration. Provider decisions would be validated before they run and would fall back on failure, timeout or invalid output. New providers would plug in without core changes, and providers need not agree with each other. Would that solve the open R1 problems, and what does it cost in accuracy, latency, tokens and reliability?
 

@@ -14,6 +14,14 @@ struct KiraIOSApp: App {
         WindowGroup {
             ComposeRoot()
                 .ignoresSafeArea()
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let url = activity.webpageURL {
+                        _ = MainViewControllerKt.handleOAuthCallbackUrl(url: url.absoluteString)
+                    }
+                }
+                .onOpenURL { url in
+                    _ = MainViewControllerKt.handleOAuthCallbackUrl(url: url.absoluteString)
+                }
         }
     }
 }

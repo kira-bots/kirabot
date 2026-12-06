@@ -9,6 +9,8 @@ android {
         applicationId = "dev.kira.app"
         versionCode = 1
         versionName = "0.1.0"
+        manifestPlaceholders["kiraOAuthCallbackHost"] =
+            providers.gradleProperty("kira.oauth.callbackHost").orElse("links.kira.invalid").get()
     }
     buildTypes {
         release {

@@ -18,9 +18,14 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <meta-data
+            android:name="dev.kira.oauth.CALLBACK_HOST"
+            android:value="${kiraOAuthCallbackHost}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -40,6 +45,20 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <!-- Verified HTTPS App Link callbacks for mobile OAuth sign-in (T-R1-T3-01, #106). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${kiraOAuthCallbackHost}"
+                    android:path="/kira/t3/callback" />
+                <data
+                    android:scheme="https"
+                    android:host="${kiraOAuthCallbackHost}"
+                    android:path="/kira/mcp/callback" />
             </intent-filter>
         </activity>
 

@@ -68,6 +68,10 @@ class MainActivity : FragmentActivity() {
         val appVersion = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
         }.getOrDefault("0.1.0")
+        val oauthCallbackHost = runCatching {
+            packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+                .metaData?.getString(META_OAUTH_CALLBACK_HOST)
+        }.getOrNull()
 
         val koin = startKiraOnce(
             PlatformServices(
@@ -82,11 +86,14 @@ class MainActivity : FragmentActivity() {
                 // (rotation, process restore) replaces the old one.
                 userPresence = AndroidUserPresenceVault(appCtx, activity = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } }),
                 appVersion = appVersion,
-                oauthBrowser = AndroidOAuthBrowser(appCtx),
+                oauthBrowser = AndroidOAuthBrowser(appCtx, httpsCallbackHost = oauthCallbackHost),
             ),
         )
         // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).
-        if (savedInstanceState == null) handleShareIntent(intent, koin.get())
+        if (savedInstanceState == null) {
+            handleShareIntent(intent, koin.get())
+            handleOAuthCallbackIntent(intent, koin.get<PlatformServices>().oauthBrowser)
+        }
         deepLinks.value = deepLinkOf(intent)
 
         setContent {
@@ -228,8 +235,18 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         deepLinkOf(intent)?.let { deepLinks.value = it }
-        val bridge = dev.kira.app.di.currentKiraKoinOrNull()?.get<ShareIntakeBridge>() ?: return
-        handleShareIntent(intent, bridge)
+        val koin = dev.kira.app.di.currentKiraKoinOrNull() ?: return
+        handleOAuthCallbackIntent(intent, koin.get<PlatformServices>().oauthBrowser)
+        handleShareIntent(intent, koin.get<ShareIntakeBridge>())
+    }
+
+    /** Routes a claimed-HTTPS App Link callback into any pending OAuth sign-in (#106). */
+    private fun handleOAuthCallbackIntent(intent: Intent?, browser: dev.kira.platform.oauth.OAuthBrowser) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme.equals("https", ignoreCase = true)) {
+            browser.handleHttpsCallback(uri.toString())
+        }
     }
 
     /** Only Kira's own notifications put a link here (an explicit intent to this activity); the app only navigates. */
@@ -257,6 +274,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private companion object {
+        const val META_OAUTH_CALLBACK_HOST = "dev.kira.oauth.CALLBACK_HOST"
+
         /** The activity that hosts system prompts. Weak, so a destroyed activity is never kept alive. */
         @Volatile var current: WeakReference<MainActivity>? = null
     }

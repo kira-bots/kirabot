@@ -19,7 +19,7 @@ Rules followed:
 - **Real OpenAI and Gemini pass end to end through the UI on Android and iOS.** The live Android flow passed 135/135 steps; live iOS passed 121/121 steps with 23 relay calls, all HTTP 200 (live [47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041), §2.2, §2.3). iOS got there once the simulator's push service stopped flooding the logs (§2.3) and two harness bugs were fixed (ui-test-actions v4.5.5, v4.5.6).
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
-- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 is still not met for Arabic: 0.75–0.88 on the gate set, and 81.3% on the fresh 480-question `final4` set after the 2026-12-05 memory work (#184). Both were left as measured, so the held-out and gate sets stay clean (§4, §7).
+- **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 for Arabic is met on the chat path on the fresh 480-question `final5` set, run once on frozen code with per-dialect search terms (#192): 89.0% (95% CI 85.0–92.1%). The retriever alone, without the planner's queries or the rewrite, reaches 81.3% on the same run, and the older gate set measured 0.75–0.88. Maghrebi (70.0%) and Franco-Arabic (76.7%) remain the weakest (§4.2, §7).
 - **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 22 of 24 cases**, each with a regression test; #102 is partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
@@ -36,7 +36,7 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: a r
 | Routing | Held-out 2: tool selection, outside labels, needless memory searches | | | | | Pass | §4 |
 | Routing | AT-ORCH-01 chit-chat with one call, held-out 2; held-out 3 after the 2026-12-05 change | | | | | Fail (4/6; 34/38) | §4.1 |
 | Memory | AT-AMEM-01, -02, -03, -06 | | | | | Pass | §4 |
-| Memory | AT-AMEM-04 recall@5, Arabic | | | | | Fail (gate 0.75–0.88; `final4` 0.813) | §4.2 |
+| Memory | AT-AMEM-04 recall@5, Arabic | | | | | Pass on the chat path (`final5` 0.890, CI 0.850–0.921); retriever alone 0.813 | §4.2 |
 | Chat | A sent turn is brought into view (bug 17) | Pass (fixed) | shared code | shared code | shared code | unit test | §6 |
 
 Desktop columns ran on GitHub's macOS, Windows and Linux runners. The provider, voice, planner, routing and memory rows ran on a Linux runner against the live APIs; their latencies are runner numbers.
@@ -304,7 +304,7 @@ What held-out 3 shows:
 
 The memory retrieval eval stores facts through the live extractor (`gpt-4o-mini`) and asks about each in eight variants: English, MSA, Egyptian, Gulf, Levantine, Maghrebi, Franco-Arabic and code-switched. Each `final` set has 60 facts in three persona Spaces, 480 questions and 36 off-topic controls. Recall@5 is measured on the chat path, the way a turn retrieves: router, planner queries, the user's words and the hard-case rewrite. Generators are under `testing/evals/`.
 
-The dev set and `final2` (after its one evidence run) were used for tuning. `final3` and `final4` were each written before the code they measure and run once.
+The dev set, `final2` (after its one evidence run) and `final4` (after its one evidence run) were used for tuning. `final3`, `final4` and `final5` were each written before the code they measure and run once as evidence. `final5` was committed with 20 concepts that appear in no earlier set before any result existed, and was run once on #192's frozen head.
 
 | Set | Role | Code | Run | Arabic recall@5 (95% CI) | All | Franco | Maghrebi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -313,12 +313,23 @@ The dev set and `final2` (after its one evidence run) were used for tuning. `fin
 | `final3` | evidence, run once | #184 at `2dd38bc4` | [47551587905](https://github.com/kira-bots/kirabot/actions/runs/47551587905) | 75.3% (70.2–79.9%) | 80.0% | 81.7% | 71.7% |
 | **`final4`** | **evidence, run once** | **`main` after #184 (`2348594f`)** | [47559728002](https://github.com/kira-bots/kirabot/actions/runs/47559728002) | **81.3% (76.5–85.3%)** | 81.7% | 68.3% | 63.3% |
 | dev | tuning | #184 at `04129136` | [47556870209](https://github.com/kira-bots/kirabot/actions/runs/47556870209) | 92.1% | — | — | — |
+| dev | tuning | #192 at `afa536e4` | [47572273080](https://github.com/kira-bots/kirabot/actions/runs/47572273080) | 91.7% | — | — | — |
+| `final4` | tuning (spent) | #192 at `afa536e4` | [47608220249](https://github.com/kira-bots/kirabot/actions/runs/47608220249) | 87.3% (83.1–90.6%) | 87.3% | 71.7% | 70.0% |
+| **`final5`** | **evidence, run once** | **#192 at `afa536e4`** | [47609269928](https://github.com/kira-bots/kirabot/actions/runs/47609269928) | **89.0% (85.0–92.1%)** | 90.2% | 76.7% | 70.0% |
 
 - **On `final4`:**
   - 57 of 60 facts were stored. 6 of 36 off-topic controls retrieved a memory. Of the misses, 84 were stored facts that weren't retrieved and 24 were facts that weren't stored.
   - Only 2 of 480 questions searched no memory.
   - The hard-case rewrite ran on 31 questions that found nothing and found the fact on 22.
 - **The tuning sets overstated the gain every time:** dev reaches 92.1% and `final4` 81.3%. The held-out numbers above are the ones to cite.
+- **On `final5` (#192, evidence):**
+  - All 60 facts were stored, so all 71 misses are retrieval misses. 2 of 36 off-topic controls retrieved a memory; the spent `final4` rerun on the same code had 9 of 36, so the control rate varies by set.
+  - Every question searched memory. The rewrite ran on 24 questions that found nothing and found the fact on 23. Queries beyond the user's words came from T1 on 33 of 480.
+  - The retriever alone, on the raw question, reaches 81.3% Arabic. The chat path adds T1's queries and the rewrite.
+  - The lower bound of the 95% interval is 85.0%, at the target. Maghrebi (70.0%) and Franco-Arabic (76.7%) stay below it, and Arabic questions about facts stated in English reach 78.0% on the retriever alone.
+  - End to end, the answer named the fact for 25 of 48 dialect and Franco questions (52.1%). Retrieval is the gated measure; answer use is reported.
+  - Ledger cost $0.107. The `final4` tuning rerun cost $0.105; the earlier `final4` tuning run 47573726242 is invalid because the key was revoked during it.
+- **What #192 changed:** the extractor writes 2–4 search terms per memory for each of English, MSA, Egyptian, Gulf, Levantine, Maghrebi and Franco-Arabic when it saves the memory, so no model call is added to ordinary turns. Space isolation and the confirmation rules are unchanged.
 - **What #184 changed:**
   - consonant-skeleton matching for dialect and Franco-Arabic spellings;
   - the one-shot rewrite, which only runs when a question finds no memory, bounded at 2.5 s and skipped on a paused, failed or disabled planner;
@@ -450,7 +461,7 @@ These are measured or observed and not fixed. None was hidden by changing a test
 | Gap | Measured | Why it is not fixed here |
 | --- | --- | --- |
 | AT-ORCH-01 on held-out turns | 4/6 on held-out 2 ([46893320013](https://github.com/kira-bots/kirabot/actions/runs/46893320013)); 34/38 on held-out 3 after the 2026-12-05 change ([47488206496](https://github.com/kira-bots/kirabot/actions/runs/47488206496)) | Held-out 3 found the last four: exclamations that start with a question word, social phrases with "my", and a greeting question with a time word (§4.1). Fixing them and citing the same set would not be independent evidence; a further change needs another new set. |
-| AT-AMEM-04 Arabic | Gate set: recall@5 0.75–0.88 over four runs. Large fresh sets on the chat path: `final3` 75.3%, `final4` 81.3% (95% CI 76.5–85.3%), against ≥ 0.85 (§4.2) | The weakest variants are Maghrebi (63.3%) and Franco-Arabic (68.3%), and Arabic questions about facts stated in English. A further change needs another fresh set; `final4` is spent. |
+| AT-AMEM-04 Arabic | Met on the chat path: `final5` 89.0% (95% CI 85.0–92.1%), run once on #192's frozen code. Earlier fresh sets: `final3` 75.3%, `final4` 81.3%. Retriever alone on `final5`: 81.3% (§4.2) | Maghrebi (70.0%) and Franco-Arabic (76.7%) stay below 0.85. `final5` is now spent; a further change needs another fresh set. |
 | T1 within 600 ms on held-out turns | 77–84% from a runner (92–96% on the development set) | The budget stays 600 ms, as asked. The late answers land at 600–720 ms; T0's plan is used for them. Device numbers are pending. |
 | Needless memory searches | 14.3% on held-out 2, against ≤ 15%; 22% of the planner held-out turns that needed none with three calls | Within its target on the routing set, close to the limit. The searches stay inside the active Space. |
 | AXe repeated keys | twice on a loaded simulator: `127.0..0.1` (46928233871) and a doubled space that iOS turned into a period (46972614143 attempt 2) | AXe `type` has no pacing option. The harness reports it as `text_mismatch`, so it cannot pass silently. |

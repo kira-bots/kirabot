@@ -36,7 +36,10 @@
 #   memory-retrieval-live-final: the fresh final set (memory_retrieval_final.py), written after the held-out set was
 #   consumed; run once. memory-retrieval-live-final2: the second fresh set, written after the first final set was
 #   studied for the hard-case rewrite; run once. memory-retrieval-live-final3: the third fresh set, written before
-#   consonant-skeleton matching was measured, after final2 was studied; run once.
+#   consonant-skeleton matching was measured, after final2 was studied; run once. memory-retrieval-live-final4: the
+#   fourth fresh set, written before the fallback memory search was measured on it; run once on main.
+#   memory-retrieval-live-final5: the fifth fresh set, written before the per-variety search terms were measured
+#   on it, after final4 was studied; run once.
 # - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
 #   Kira's Realtime transport, using synthesized speech because runners have no microphone.
 # - gemini-voice: one speech-to-speech turn over Kira's Gemini Live transport (default gemini-3.8-live). It needs
@@ -55,7 +58,7 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, routing-dev3, routing-heldout3, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, openai-qual, memory-retrieval, memory-retrieval-heldout, memory-retrieval-live, memory-retrieval-live-heldout, memory-retrieval-live-final, memory-retrieval-live-final2, memory-retrieval-live-final3, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
+        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, routing-dev3, routing-heldout3, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, openai-qual, memory-retrieval, memory-retrieval-heldout, memory-retrieval-live, memory-retrieval-live-heldout, memory-retrieval-live-final, memory-retrieval-live-final2, memory-retrieval-live-final3, memory-retrieval-live-final4, memory-retrieval-live-final5, gemini-voice, providers-app, t3-agent, anthropic, gemini, openrouter, other-providers]
         default: openai
       model:
         description: "Optional model ID (each suite defaults to a cheap model)"
@@ -585,7 +588,7 @@ jobs:
           # Only the live suites receive the key.
           KIRA_LIVE_OPENAI_KEY: ${{ contains(inputs.suite, '-live') && (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) || '' }}
           KIRA_MEMORY_LIVE: ${{ contains(inputs.suite, '-live') && '1' || '0' }}
-          KIRA_MEMORY_SET: ${{ endsWith(inputs.suite, '-heldout') && 'heldout' || endsWith(inputs.suite, '-final') && 'final' || endsWith(inputs.suite, '-final2') && 'final2' || endsWith(inputs.suite, '-final3') && 'final3' || 'dev' }}
+          KIRA_MEMORY_SET: ${{ endsWith(inputs.suite, '-heldout') && 'heldout' || endsWith(inputs.suite, '-final') && 'final' || endsWith(inputs.suite, '-final2') && 'final2' || endsWith(inputs.suite, '-final3') && 'final3' || endsWith(inputs.suite, '-final4') && 'final4' || endsWith(inputs.suite, '-final5') && 'final5' || 'dev' }}
           KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/memory-retrieval-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.MemoryRetrievalEvalTest' --rerun --no-build-cache

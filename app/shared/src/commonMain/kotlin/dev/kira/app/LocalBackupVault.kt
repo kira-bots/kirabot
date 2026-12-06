@@ -23,13 +23,18 @@ import kotlin.coroutines.cancellation.CancellationException
 const val BACKUP_FILE_NAME: String = "kira-backup.kirabackup"
 const val BACKUP_MIME_TYPE: String = "application/octet-stream"
 
-/** Backup files larger than this are refused before they are read into memory for a restore. */
+/**
+ * The one size contract for backups (Issue #132): export refuses to make an archive larger than this, and a backup
+ * file larger than this is refused before it is read into memory for a restore. So every export restores.
+ */
 const val MAX_BACKUP_FILE_BYTES: Int = 512 * 1024 * 1024
 
 class LocalBackupVault(
     private val blobs: BlobStorage,
     private val service: BackupService,
     private val store: KiraStore,
+    /** [MAX_BACKUP_FILE_BYTES] in the app; tests inject a small limit to reach the boundary. */
+    val maxArchiveBytes: Int = MAX_BACKUP_FILE_BYTES,
 ) {
     data class Exported(val bytes: Int, val chats: Int, val memories: Int, val notes: Int)
     private val operation = Mutex()
@@ -40,6 +45,8 @@ class LocalBackupVault(
         when (val out = service.exportEncryptedWithSummary(store, passphrase)) {
             is Outcome.Success -> {
                 val archive = out.value
+                // Refused before the write, so the previous archive stays as it was.
+                if (archive.bytes.size > maxArchiveBytes) return@runOperation Outcome.Failure(KiraError.Storage(TOO_LARGE))
                 blobs.writeAtomic(PATH, archive.bytes)
                 Outcome.Success(Exported(archive.bytes.size, archive.chats, archive.memories, archive.notes))
             }
@@ -62,6 +69,7 @@ class LocalBackupVault(
      * same decryption and checks as [restore], so a wrong passphrase or a damaged file changes nothing.
      */
     suspend fun restoreFrom(bytes: ByteArray, passphrase: String): Outcome<RestoreReport> = runOperation {
+        if (bytes.size > maxArchiveBytes) return@runOperation Outcome.Failure(KiraError.Storage(TOO_LARGE))
         service.restoreEncrypted(store, bytes, passphrase)
     }
 
@@ -82,5 +90,8 @@ class LocalBackupVault(
 
         /** Detail of the failure [restore] returns when no backup exists. */
         const val NO_BACKUP: String = "no_backup"
+
+        /** Detail of the failure [export] and [restoreFrom] return for an archive over [maxArchiveBytes]. */
+        const val TOO_LARGE: String = "too_large"
     }
 }

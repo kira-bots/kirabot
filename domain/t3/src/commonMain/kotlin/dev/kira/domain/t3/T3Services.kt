@@ -25,6 +25,7 @@ import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.ReconcileResult
 import dev.kira.domain.tools.effects.Reconciler
 import dev.kira.domain.tools.effects.TaintSource
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -450,16 +451,24 @@ class T3Projection(
             is Outcome.Failure -> threads
             is Outcome.Success -> {
                 threads.value.forEach { t ->
+                    // A listed thread is a summary: usually no items. Its title and status update the cached row, but
+                    // the cached transcript and the position it was read through stay, so the next sync continues
+                    // after them (Issue #120). The cursor only advances past items that were actually merged.
                     val existing = store.t3.getThread(machineId, t.threadId)
+                    val cached = existing?.items_json?.let {
+                        runCatching { json.decodeFromString<List<T3ThreadItem>>(it) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    val merged = (cached + t.items).associateBy { it.position }.values.sortedBy { it.position }.takeLast(MAX_CACHED_ITEMS)
+                    val readThrough = maxOf(existing?.last_position ?: NOT_READ, t.items.maxOfOrNull { it.position } ?: NOT_READ)
                     store.t3.upsertThread(
                         machineId = machineId,
                         threadId = t.threadId,
                         projectId = t.projectId,
                         title = t.title,
                         status = t.status,
-                        lastPosition = t.lastPosition,
+                        lastPosition = readThrough,
                         lastSeenPosition = existing?.last_seen_position ?: 0L,
-                        itemsJson = json.encodeToString(t.items.takeLast(MAX_CACHED_ITEMS)),
+                        itemsJson = json.encodeToString(merged),
                     )
                 }
                 Outcome.Success(threads.value)
@@ -523,6 +532,9 @@ class T3Projection(
 
     companion object {
         const val MAX_CACHED_ITEMS: Int = 200
+
+        /** The sync cursor of a thread none of whose items have been read yet: the next sync reads from the start. */
+        private const val NOT_READ: Long = -1L
     }
 }
 
@@ -791,6 +803,8 @@ class T3Monitor(
     private val store: KiraStore,
     private val projection: T3Projection,
     private val clock: KiraClock = KiraClock.System,
+    /** How long one machine's poll may take before the monitor moves on to the next machine (Issue #133). */
+    private val pollDeadlineMillis: Long = POLL_DEADLINE_MILLIS,
 ) {
     fun watch(machineId: String, threadId: String, spaceId: SpaceId) {
         store.t3.upsertWatch(machineId, threadId, spaceId.value)
@@ -818,7 +832,10 @@ class T3Monitor(
         var posted = 0
         for ((machineId, machineWatches) in byMachine) {
             val watchByThread = machineWatches.associateBy { it.thread_id }
-            val polled = projection.pollOnce(machineId)
+            // A machine that accepts the request and never answers would otherwise hold every other machine and every
+            // later tick: the egress client keeps no read deadline, for long inference streams. Only this poll's own
+            // timeout is absorbed here; a cancelled caller still cancels.
+            val polled = withTimeoutOrNull(pollDeadlineMillis) { projection.pollOnce(machineId) } ?: continue
             if (polled !is Outcome.Success) continue
             for (ev in polled.value.events) {
                 val watch = watchByThread[ev.threadId] ?: continue
@@ -858,6 +875,9 @@ class T3Monitor(
 
     companion object {
         private val NOTIFIABLE_MILESTONES = setOf("needs_input", "completed", "failed")
+
+        /** One machine's poll, including a truncation resync, before the monitor gives up on it until the next tick. */
+        const val POLL_DEADLINE_MILLIS: Long = 45_000L
     }
 }
 

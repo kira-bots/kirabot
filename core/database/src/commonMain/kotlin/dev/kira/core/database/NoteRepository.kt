@@ -46,8 +46,14 @@ class NoteRepository internal constructor(private val store: KiraStore) {
     fun listChecklist(noteId: String): List<Checklist_item> =
         store.db.noteQueries.listChecklistForNote(noteId).executeAsList()
 
-    fun setChecklistDone(spaceId: String, itemId: String, done: Boolean) = store.write {
-        db.noteQueries.toggleChecklistItem(if (done) 1L else 0L, now, itemId)
+    /**
+     * Marks [itemId] done or open only when it belongs to [spaceId] (Issue #130). Returns false, with no row changed and
+     * no event written, for an unknown item or one owned by another Space.
+     */
+    fun setChecklistDone(spaceId: String, itemId: String, done: Boolean): Boolean = store.write {
+        db.noteQueries.toggleChecklistItem(if (done) 1L else 0L, now, itemId, spaceId)
+        if (db.metaQueries.rowsChanged().executeAsOne() != 1L) return@write false
         event(spaceId, "checklist_item", itemId, "toggle", buildJsonObject { put("done", done) })
+        true
     }
 }

@@ -456,6 +456,7 @@
     <string name="settings_backup_save_failed">تعذّر حفظ ملف النسخة الاحتياطية. لم تتغيّر النسخة الموجودة على هذا الجهاز.</string>
     <string name="settings_backup_unreadable_file">تعذّرت قراءة هذا الملف. لم يتغيّر شيء.</string>
     <string name="settings_backup_file_too_large">هذا الملف أكبر من أن يكون نسخة احتياطية من Kira. لم يتغيّر شيء.</string>
+    <string name="settings_backup_too_large_to_export">ستكون هذه النسخة الاحتياطية أكبر من 512 ميغابايت، وهذا أكبر من أن تُستعاد لاحقًا. لم تُنشأ نسخة جديدة، واحتُفظ بنسختك السابقة.</string>
     <string name="memory_search_by_meaning">البحث في الذكريات بالمعنى</string>
     <string name="memory_search_by_meaning_detail">يرسل ذكرياتك وعمليات البحث فيها إلى %1$s لتتطابق الكلمات المتقاربة (مثل «مديري» و«رئيسي في العمل»). عند الإيقاف: البحث بالكلمات فقط.</string>
 </resources>

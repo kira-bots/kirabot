@@ -21,6 +21,7 @@ import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.ReconcileResult
 import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -330,6 +331,127 @@ class T3ServicesTest {
             machines.removeMachine(legacyId)
             assertNull(store.t3.getMachine(legacyId))
             assertNull(secrets.get(canonicalRef))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Issue #133: the monitor polled machines one after another with no deadline, so a machine that accepted the
+     * request and never answered held every other machine. Now the stalled poll times out and the next machine's
+     * milestone still reaches the Inbox, on this tick and the next.
+     */
+    @Test fun aStalledMachineDoesNotHoldBackTheOthers() = runTest {
+        val dir = Files.createTempDirectory("kira-t3-stall").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val envByUrl = mapOf("https://stuck.ts.net/mcp" to "env-stuck", "https://ok.ts.net/mcp" to "env-ok")
+            var stalledPolls = 0
+            var okPolls = 0
+            val transport = object : T3TransportPort {
+                override suspend fun readEnvironment(target: T3MachineTarget) =
+                    Outcome.Success(T3EnvironmentInfo(envByUrl.getValue(target.endpointUrl), "Mac", "0.1.13"))
+                override suspend fun listProjects(target: T3MachineTarget) = Outcome.Success(emptyList<T3ProjectDto>())
+                override suspend fun listThreads(target: T3MachineTarget) = Outcome.Success(emptyList<T3ThreadDto>())
+                override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun pollEvents(target: T3MachineTarget, cursor: String?): Outcome<T3PollResult> {
+                    if (target.endpointUrl == "https://stuck.ts.net/mcp") {
+                        stalledPolls++
+                        awaitCancellation()
+                    }
+                    okPolls++
+                    return Outcome.Success(
+                        T3PollResult("cur-$okPolls", truncated = false, events = listOf(T3MilestoneEvent("ev-$okPolls", "t-ok", "completed", "Done $okPolls", 1, 1000L))),
+                    )
+                }
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String, modelSelection: T3ModelSelection?) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun interruptRun(target: T3MachineTarget, threadId: String, runId: String, stop: Boolean, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+            }
+            val machines = MachineService(store, secrets, transport, DestinationPolicy())
+            val stuck = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Stuck", "https://stuck.ts.net/mcp", "env-stuck", "cid-1", "tok-1"),
+            ).value
+            val ok = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Ok", "https://ok.ts.net/mcp", "env-ok", "cid-2", "tok-2"),
+            ).value
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val monitor = T3Monitor(store, T3Projection(store, machines, transport), KiraClock.System, pollDeadlineMillis = 5_000)
+            // The stalled machine is watched first, so it is polled first.
+            monitor.watch(stuck.id, "t-stuck", spaceId)
+            monitor.watch(ok.id, "t-ok", spaceId)
+
+            assertEquals(1, monitor.pollWatchedMachines())
+            assertEquals(1, monitor.pollWatchedMachines(), "the next tick runs too")
+            assertEquals(2, stalledPolls)
+            assertEquals(2, okPolls)
+            assertEquals(2, store.notifications.listActiveInbox().count { "/machines/${ok.id}/" in it.deep_link }, "both of the working machine's milestones reached the Inbox")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Issue #120: a machine refresh lists threads as summaries without items, and it wrote that empty list and the
+     * summary's position over the cached transcript, so the cache lost its messages and the next sync skipped them.
+     */
+    @Test fun refreshingTheMachineListKeepsEachThreadsCachedTranscript() = runTest {
+        val dir = Files.createTempDirectory("kira-t3-refresh").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val readAfter = mutableListOf<Long>()
+            var remote = listOf(T3ThreadItem(1, "user", "Run the tests"), T3ThreadItem(2, "assistant", "All 40 pass"), T3ThreadItem(3, "user", "Ship it"))
+            val transport = object : T3TransportPort {
+                override suspend fun readEnvironment(target: T3MachineTarget) = Outcome.Success(T3EnvironmentInfo("env-1", "Mac", "0.1.13"))
+                override suspend fun listProjects(target: T3MachineTarget) = Outcome.Success(emptyList<T3ProjectDto>())
+                // A summary: title, status and the remote's latest position, never the items.
+                override suspend fun listThreads(target: T3MachineTarget) =
+                    Outcome.Success(listOf(T3ThreadDto("t1", null, "Release", "idle", remote.last().position)))
+                override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long): Outcome<T3ThreadDto> {
+                    readAfter += afterPosition
+                    val items = remote.filter { it.position > afterPosition }
+                    return Outcome.Success(T3ThreadDto(threadId, null, "Release", "idle", remote.last().position, items = items))
+                }
+                override suspend fun pollEvents(target: T3MachineTarget, cursor: String?) = Outcome.Success(T3PollResult(cursor, false, emptyList()))
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String, modelSelection: T3ModelSelection?) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun interruptRun(target: T3MachineTarget, threadId: String, runId: String, stop: Boolean, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+            }
+            val machines = MachineService(store, secrets, transport, DestinationPolicy())
+            val machine = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "tok-1"),
+            ).value
+            val projection = T3Projection(store, machines, transport)
+            fun cachedPositions() = projection.cachedItems(machine.id, "t1").map { it.position }
+
+            // A thread first seen in the list has no transcript yet, so its first sync reads from the start.
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertIs<Outcome.Success<*>>(projection.syncThread(machine.id, "t1"))
+            assertEquals(listOf(-1L), readAfter)
+            assertEquals(listOf(1L, 2L, 3L), cachedPositions())
+
+            // Refreshing the list keeps the transcript and where it was read through.
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertEquals(listOf(1L, 2L, 3L), cachedPositions())
+            assertEquals(3L, store.t3.getThread(machine.id, "t1")!!.last_position)
+
+            // A new remote message: the list moves on, and the next sync reads only what follows the transcript.
+            remote = remote + T3ThreadItem(4, "assistant", "Released 1.2.0")
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertIs<Outcome.Success<*>>(projection.syncThread(machine.id, "t1"))
+            assertEquals(listOf(-1L, 3L), readAfter)
+            assertEquals(listOf(1L, 2L, 3L, 4L), cachedPositions())
         } finally {
             store.close()
             dir.deleteRecursively()

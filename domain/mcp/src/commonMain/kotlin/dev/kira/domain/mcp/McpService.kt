@@ -73,7 +73,7 @@ data class McpServerEndpoint(
 
 /**
  * Hexagonal port implemented by `integrations/mcp-client` (T-R1-MCP-01).
- * Supports Streamable HTTP (`2025-06-18`), raw JSON-RPC extensions (for T3 `events/poll`), and desktop stdio.
+ * Supports Streamable HTTP (`2025-11-25` to `2024-11-05`), raw JSON-RPC extensions (for T3 `events/poll`), and desktop stdio.
  */
 interface McpClientPort {
     /** True only where Kira can start local `stdio` servers: desktop (X-02, AT-MCP-03). */

@@ -254,21 +254,37 @@ class KiraRuntime(
 
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
+        // Accounts whose key could not be deleted when they were removed are removed now (#113).
+        startupStep("provider removals") { accounts.finishPendingRemovals() }
         syncAllDestinations()
         // Memories saved before the multilingual search terms (schema v2, option 2) are re-indexed once.
-        runCatching {
+        startupStep("memory reindex") {
             if (store.settings.get(MEMORY_INDEX_VERSION_KEY) != MEMORY_INDEX_VERSION) {
                 store.memories.reindexAll()
                 store.settings.put(MEMORY_INDEX_VERSION_KEY, MEMORY_INDEX_VERSION)
             }
         }
-        runCatching { catalog.restorePersisted() }
-        runCatching { effectDispatcher.startupSweep() }
-        runCatching { notificationReconciler.reconcile() }
+        startupStep("catalog") { catalog.restorePersisted() }
+        startupStep("effect sweep") { effectDispatcher.startupSweep() }
+        startupStep("notifications") { notificationReconciler.reconcile() }
         // Reminders that fired while Kira was closed become delivered; ones that could not fire go to the inbox (#100).
-        runCatching { reminderService.sweepMissed() }
+        startupStep("missed reminders") { reminderService.sweepMissed() }
         // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
-        runCatching { conversationManagement.purgeExpiredTrash() }
+        startupStep("trash purge") { conversationManagement.purgeExpiredTrash() }
+    }
+
+    /**
+     * One recovery step at start. A failed step is logged and the next one runs. Cancellation is not a failure: it
+     * propagates, so a start that is stopped stops here instead of carrying on (Issue #124).
+     */
+    private suspend fun startupStep(name: String, step: suspend () -> Unit) {
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logs.log(LogLevel.WARN, "startup", "$name failed: ${e::class.simpleName}")
+        }
     }
 
     /**
@@ -440,10 +456,8 @@ class KiraRuntime(
                 val itemId = args?.get("item_id")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val done = args?.get("done")?.jsonPrimitive?.booleanOrNull
                 if (itemId.isBlank() || done == null) DispatchResult.Failed("missing item_id or done")
-                else {
-                    store.notes.setChecklistDone(eff.spaceId.value, itemId, done)
-                    DispatchResult.Succeeded(itemId)
-                }
+                else if (!store.notes.setChecklistDone(eff.spaceId.value, itemId, done)) DispatchResult.Failed("no checklist item $itemId in this Space")
+                else DispatchResult.Succeeded(itemId)
             })
             effectDispatcher.registerExecutor("local.reminder_create", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
@@ -503,6 +517,7 @@ class KiraRuntime(
                 },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
+            val pdfTexts = PdfTextCache()
             val orchestrator = Orchestrator(
                 store = store,
                 dialects = dialects,
@@ -512,11 +527,14 @@ class KiraRuntime(
                 clock = clock,
                 allowedScopesProvider = turnRouter::scopesFor,
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
+                // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
+                // (Issue #134).
                 attachments = AttachmentSource { space, sha256 ->
                     val meta = attachmentStore.getMetadata(sha256, space.value)
                         ?: return@AttachmentSource Outcome.Failure(KiraError.InvalidRequest("attachment not in this space"))
                     attachmentStore.getBytes(sha256, space.value).map { bytes ->
-                        StoredAttachment(mimeType = meta.mime, bytes = bytes, pageCount = meta.pages?.toInt())
+                        val text = if (meta.mime.equals("application/pdf", ignoreCase = true)) pdfTexts.textOf(sha256, bytes) else null
+                        StoredAttachment(mimeType = meta.mime, bytes = bytes, extractedText = text, pageCount = meta.pages?.toInt())
                     }
                 },
             )

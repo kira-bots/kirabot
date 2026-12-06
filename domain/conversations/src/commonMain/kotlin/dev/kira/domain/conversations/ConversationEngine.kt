@@ -524,6 +524,10 @@ class ConversationEngine(
      * Picks the model for a turn. A turn with files needs a model that reads them (vision for images, PDF input). A
      * manual choice is never switched silently, so a chosen model that can't read the file fails with
      * [ATTACHMENT_NOT_SUPPORTED], as does a turn that no configured model can read.
+     *
+     * A PDF is the exception (Issue #134): a model that reads PDFs natively is preferred, and without one a text model
+     * gets the PDF's locally extracted text. A PDF with no readable text is then refused when the request is built,
+     * with the reason, rather than sent empty.
      */
     private fun selectRoute(
         spaceId: SpaceId,
@@ -539,7 +543,9 @@ class ConversationEngine(
             explicitRouteId = explicitRouteId,
             spaceDefaultRouteId = spaceDefault?.let(::RouteId),
         )
-        val chosen = select(requirements)
+        val chosen = select(requirements).let { first ->
+            if (first is Outcome.Failure && requirements.pdf) select(requirements.copy(pdf = false)) else first
+        }
         if (chosen is Outcome.Failure && requirements != CapabilityRequirements() && select(CapabilityRequirements()) is Outcome.Success) {
             return Outcome.Failure(KiraError.InvalidRequest(ATTACHMENT_NOT_SUPPORTED))
         }

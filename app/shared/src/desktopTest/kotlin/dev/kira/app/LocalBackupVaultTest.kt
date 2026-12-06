@@ -75,4 +75,47 @@ class LocalBackupVaultTest {
             backupApp.shutdown()
         }
     }
+
+    /**
+     * Issue #132: export succeeded with an archive the file restore then refused as too large. Export and restore now
+     * share one limit: an archive over it is never written and leaves the previous one intact, and any archive export
+     * wrote restores. Checked with an injected limit just below, at and above a real archive's size.
+     */
+    @Test fun everyArchiveExportWritesFitsTheRestoreLimitAndATooLargeOneKeepsThePreviousArchive() = runTest {
+        val app = isolatedKira(testPlatform(directory, InMemorySecretStore()))
+        val backupApp = KiraAppController(app.koin, backgroundScope)
+        try {
+            val rt = assertNotNull(backupApp.start())
+            val sid = SpaceId(rt.store.spaces.list().first().id)
+            rt.store.memories.create(spaceId = sid.value, scope = "space", type = "fact", subject = "user", predicate = "home_city", valueText = "Cairo", displayText = "Lives in Cairo.")
+            val passphrase = "correct horse battery"
+            val previous = assertIs<Outcome.Success<LocalBackupVault.Exported>>(rt.backupVault.export(passphrase)).value
+            val previousBytes = assertIs<Outcome.Success<ByteArray>>(rt.backupVault.archive()).value
+            fun limited(max: Int) = LocalBackupVault(rt.blobs, rt.backupService, rt.store, maxArchiveBytes = max)
+
+            // More data makes a larger archive. With the limit at the previous archive's size, export refuses it and
+            // the previous archive is still there, byte for byte.
+            repeat(20) { 
+                rt.store.memories.create(
+                    spaceId = sid.value, scope = "space", type = "fact", subject = "user", predicate = "note_$it",
+                    valueText = "value $it", displayText = "A longer remembered detail number $it.",
+                )
+             }
+            val refused = assertIs<Outcome.Failure>(limited(previous.bytes).export(passphrase))
+            assertEquals(LocalBackupVault.TOO_LARGE, refused.error.detail)
+            assertTrue(previousBytes.contentEquals(assertIs<Outcome.Success<ByteArray>>(rt.backupVault.archive()).value), "the previous archive is kept")
+
+            // A limit with room exports; the archive it wrote restores at a limit equal to its size and is refused
+            // one byte below it, the same check a picked file goes through.
+            val exported = limited(MAX_BACKUP_FILE_BYTES).export(passphrase)
+            val written = assertIs<Outcome.Success<LocalBackupVault.Exported>>(exported, "export under the app's limit: $exported").value
+            val archive = assertIs<Outcome.Success<ByteArray>>(rt.backupVault.archive()).value
+            assertEquals(written.bytes, archive.size)
+            assertTrue(written.bytes > previous.bytes)
+            assertEquals(LocalBackupVault.TOO_LARGE, assertIs<Outcome.Failure>(limited(archive.size - 1).restoreFrom(archive, passphrase)).error.detail)
+            assertIs<Outcome.Success<RestoreReport>>(limited(archive.size).restoreFrom(archive, passphrase))
+        } finally {
+            backupApp.shutdown()
+        }
+    }
 }

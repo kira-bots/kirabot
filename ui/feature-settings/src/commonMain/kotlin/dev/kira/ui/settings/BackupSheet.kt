@@ -31,9 +31,6 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
-import dev.kira.ui.designsystem.resources.store_recovery_restore_device
-import dev.kira.ui.designsystem.resources.store_recovery_body
-import dev.kira.ui.designsystem.resources.store_recovery_title
 import dev.kira.ui.designsystem.resources.app_lock_cancelled
 import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
 import dev.kira.ui.designsystem.resources.app_lock_not_verified
@@ -45,20 +42,24 @@ import dev.kira.ui.designsystem.resources.backup_restore
 import dev.kira.ui.designsystem.resources.backup_restore_file
 import dev.kira.ui.designsystem.resources.backup_restore_note
 import dev.kira.ui.designsystem.resources.backup_save_file
-import dev.kira.ui.designsystem.resources.settings_backup_file_too_large
-import dev.kira.ui.designsystem.resources.settings_backup_save_failed
-import dev.kira.ui.designsystem.resources.settings_backup_saved_file
-import dev.kira.ui.designsystem.resources.settings_backup_unreadable_file
 import dev.kira.ui.designsystem.resources.backup_sheet_body
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.settings_backup_exported
 import dev.kira.ui.designsystem.resources.settings_backup_failed
+import dev.kira.ui.designsystem.resources.settings_backup_file_too_large
 import dev.kira.ui.designsystem.resources.settings_backup_none
 import dev.kira.ui.designsystem.resources.settings_backup_restored
+import dev.kira.ui.designsystem.resources.settings_backup_save_failed
+import dev.kira.ui.designsystem.resources.settings_backup_saved_file
 import dev.kira.ui.designsystem.resources.settings_backup_short_passphrase
+import dev.kira.ui.designsystem.resources.settings_backup_too_large_to_export
+import dev.kira.ui.designsystem.resources.settings_backup_unreadable_file
 import dev.kira.ui.designsystem.resources.settings_backup_wrong_passphrase
 import dev.kira.ui.designsystem.resources.settings_diagnostics_failed
 import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
+import dev.kira.ui.designsystem.resources.store_recovery_body
+import dev.kira.ui.designsystem.resources.store_recovery_restore_device
+import dev.kira.ui.designsystem.resources.store_recovery_title
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
@@ -66,7 +67,7 @@ import org.jetbrains.compose.resources.stringResource
 const val MIN_BACKUP_PASSPHRASE: Int = 8
 
 /** Why a backup export or restore did not complete. Each maps to its own localized message. */
-enum class BackupFailure { SHORT_PASSPHRASE, WRONG_PASSPHRASE, NO_BACKUP, FAILED, UNREADABLE_FILE, FILE_TOO_LARGE }
+enum class BackupFailure { SHORT_PASSPHRASE, WRONG_PASSPHRASE, NO_BACKUP, FAILED, UNREADABLE_FILE, FILE_TOO_LARGE, ARCHIVE_TOO_LARGE }
 
 /** The result line for diagnostics, backup and restore. Failures use the danger tone, never the success one. */
 @Composable
@@ -97,6 +98,7 @@ internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Mod
                 BackupFailure.FAILED -> Res.string.settings_backup_failed
                 BackupFailure.UNREADABLE_FILE -> Res.string.settings_backup_unreadable_file
                 BackupFailure.FILE_TOO_LARGE -> Res.string.settings_backup_file_too_large
+                BackupFailure.ARCHIVE_TOO_LARGE -> Res.string.settings_backup_too_large_to_export
             },
         ) to KiraPillTone.DANGER
         SettingsStatus.BackupSavedToFile -> stringResource(Res.string.settings_backup_saved_file) to KiraPillTone.SUCCESS

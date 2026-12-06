@@ -18,11 +18,21 @@ import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /** Deterministic blocker preventing credentials/secrets from ever entering personal memory (memory plan §4, Issue #14). */
@@ -381,10 +391,35 @@ data class ExtractionCandidate(
     val reason: String? = null,
     /**
      * Words and short phrases someone could later use to ask about this memory, across English, Arabic dialects and
-     * Franco-Arabic (option 2). Indexed with the memory; never shown as its text.
+     * Franco-Arabic (option 2). Indexed with the memory; never shown as its text. The extractor writes them as one
+     * list per language variety ([SEARCH_TERM_VARIETIES]) and they are read back as one flat list.
      */
+    @Serializable(with = SearchTermsSerializer::class)
     val searchTerms: List<String> = emptyList(),
 )
+
+/**
+ * Reads search terms written either as one flat list or as one list per language variety. A flat list of 10 to 24
+ * terms left Maghrebi and Franco-Arabic with few or none (memory eval 47559728002: Maghrebi recall@5 63.3%), so the
+ * schema asks for a list per variety; a provider that ignores the schema and writes a flat list still works.
+ */
+internal object SearchTermsSerializer : KSerializer<List<String>> {
+    private val flat = ListSerializer(String.serializer())
+    override val descriptor: SerialDescriptor = flat.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<String>) = flat.serialize(encoder, value)
+
+    override fun deserialize(decoder: Decoder): List<String> {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement() ?: return flat.deserialize(decoder)
+        return strings(element).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun strings(element: JsonElement): List<String> = when (element) {
+        is JsonArray -> element.flatMap(::strings)
+        is JsonObject -> element.values.flatMap(::strings)
+        is JsonPrimitive -> listOfNotNull(element.contentOrNull.takeIf { element.isString })
+    }
+}
 
 @Serializable
 private data class ExtractionEnvelope(
@@ -828,7 +863,7 @@ class AutomaticMemoryExtractor(
             // fact that only adds to an existing one must not reuse its predicate (memory eval 46876784713, eg-k01).
             appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
             appendLine("6. A request for the assistant to do something now (set a reminder, write a note, answer a question) is not a memory: the reminder or note keeps it. Extract only a lasting fact the request also states.")
-            appendLine("7. searchTerms: 10 to 24 short words or phrases (no sentences, no question words) someone could later use to ask about this memory, in English, Modern Standard Arabic, Egyptian, Gulf, Levantine and Maghrebi Arabic, and Franco-Arabic (Arabizi with digits): the attribute and its everyday synonyms (e.g. job, work, career, وظيفة, عمل, شغل, شغلانة, خدمة, sho8l), the value in both scripts (pharmacist, صيدلي, صيدلانية, saydaly), and every name in both scripts (Laila, ليلى).")
+            appendLine("7. searchTerms: short words or phrases (no sentences, no question words) someone could later use to ask about this memory, as one list per variety: en (English), msa (Modern Standard Arabic), egyptian, gulf, levantine, maghrebi (Moroccan, Algerian, Tunisian) and franco (Franco-Arabic, Arabizi with digits). Give 2 to 4 in each list, written the way a speaker of that variety says them: the attribute and its everyday words there, which often differ by country (job: en job, work; msa وظيفة, عمل; egyptian شغل, شغلانة; gulf دوام, شغل; levantine شغل; maghrebi خدمة, الخدمة; franco sho8l, 5edma), and the value (pharmacist: صيدلي, صيدلانية, فرمسيان, saydaly, pharmacien). Write every name in Arabic script and in Latin letters (Laila, ليلى) in the lists where it fits.")
             appendLine("Existing active memories:")
             appendLine(existingSummary)
         }
@@ -927,7 +962,10 @@ class AutomaticMemoryExtractor(
         const val TURNS_PER_CALL: Int = 8
 
         /** Room for one slice's candidates; the bench's 20-turn window once filled 768 and lost every memory. */
-        const val MAX_OUTPUT_TOKENS: Int = 2_048
+        const val MAX_OUTPUT_TOKENS: Int = 3_072
+
+        /** The language varieties the extractor writes search terms for, one list each. */
+        val SEARCH_TERM_VARIETIES: List<String> = listOf("en", "msa", "egyptian", "gulf", "levantine", "maghrebi", "franco")
 
         // OpenAI's strict mode needs every property listed as required; optional ones are nullable instead. A
         // schema strict mode rejects is sent non-strict, and the live bench then saw candidates missing required
@@ -964,8 +1002,17 @@ class AutomaticMemoryExtractor(
                             put("targetMemoryId", nullableString)
                             put("reason", nullableString)
                             put("searchTerms", buildJsonObject {
-                                put("type", "array")
-                                put("items", buildJsonObject { put("type", "string") })
+                                put("type", "object")
+                                put("additionalProperties", false)
+                                put("properties", buildJsonObject {
+                                    SEARCH_TERM_VARIETIES.forEach { variety ->
+                                        put(variety, buildJsonObject {
+                                            put("type", "array")
+                                            put("items", buildJsonObject { put("type", "string") })
+                                        })
+                                    }
+                                })
+                                put("required", JsonArray(SEARCH_TERM_VARIETIES.map(::JsonPrimitive)))
                             })
                         })
                         put(

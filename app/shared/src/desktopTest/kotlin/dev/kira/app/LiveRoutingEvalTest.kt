@@ -142,13 +142,13 @@ class LiveRoutingEvalTest {
             }
         }
 
-        val report = report(model, setName, rows.size, results, failures)
+        val report = report(provider, model, setName, rows.size, results, failures)
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
 
-    private fun report(model: String, setName: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
+    private fun report(provider: ModelProvider, model: String, setName: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
         val out = StringBuilder("## Routing eval, model half (${provider.label} `$model`, $setName set, through the app)\n\n")
         out.append("- Turns: ${results.size} of $planned planned (the $setName set minus the T3 and MCP turns, which need a paired machine or a server).\n")

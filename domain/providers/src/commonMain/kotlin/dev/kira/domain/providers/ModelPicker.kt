@@ -212,9 +212,11 @@ class ModelPickerService(
         val (found, errors) = lock.withLock { discovered.toMap() to discoveryErrors.toMap() }
         return ProviderFamily.entries.map { family ->
             val familyAccounts = allAccounts.filter { ProviderFamily.of(it) == family }
+            val labels = distinctAccountLabels(familyAccounts)
             val models = mutableListOf<PickerModel>()
             val seen = mutableSetOf<String>()
             for (account in familyAccounts) {
+                val displayAccountLabel = labels.getValue(account.id)
                 for (route in allRoutes.filter { it.accountId == account.id && it.role.isChatRole() }) {
                     val entry = catalog.lookup(account.dialect, route.modelId)
                     seen += "${account.id.value}/${route.modelId}"
@@ -224,7 +226,7 @@ class ModelPickerService(
                         modelId = route.modelId,
                         displayName = route.displayName.ifBlank { entry?.displayName ?: route.modelId },
                         accountId = account.id,
-                        accountLabel = account.label,
+                        accountLabel = displayAccountLabel,
                         routeId = route.id,
                         role = route.role,
                         source = ModelSource.ROUTE,
@@ -244,7 +246,7 @@ class ModelPickerService(
                         modelId = remote.id,
                         displayName = entry?.displayName ?: remote.displayName ?: remote.id,
                         accountId = account.id,
-                        accountLabel = account.label,
+                        accountLabel = displayAccountLabel,
                         routeId = null,
                         role = null,
                         source = ModelSource.DISCOVERED,
@@ -258,6 +260,7 @@ class ModelPickerService(
             }
             // Catalog models for this family that no account lists yet: picking one adds it to the first account.
             val catalogAccount = familyAccounts.firstOrNull()
+            val catalogAccountLabel = catalogAccount?.let { labels[it.id] ?: it.label }
             for (entry in catalog.current.models) {
                 val dialect = Dialect.entries.firstOrNull { it.wire == entry.dialect } ?: continue
                 if (ProviderFamily.catalogFamily(dialect) != family || !entry.isChatModel()) continue
@@ -268,7 +271,7 @@ class ModelPickerService(
                     modelId = entry.id,
                     displayName = entry.displayName,
                     accountId = catalogAccount?.id,
-                    accountLabel = catalogAccount?.label,
+                    accountLabel = catalogAccountLabel,
                     routeId = null,
                     role = null,
                     source = ModelSource.CATALOG,
@@ -280,12 +283,12 @@ class ModelPickerService(
                 )
             }
             val accountErrors = familyAccounts.mapNotNull { account ->
-                errors[account.id]?.let { AccountDiscoveryError(account.label, it) }
+                errors[account.id]?.let { AccountDiscoveryError(labels.getValue(account.id), it) }
             }
             PickerSection(
                 family = family,
                 configured = familyAccounts.isNotEmpty(),
-                accountLabels = familyAccounts.map { it.label },
+                accountLabels = familyAccounts.map { labels.getValue(it.id) },
                 models = models.filter { it.matches(query, filters) }
                     .sortedWith(compareBy<PickerModel> { it.source.ordinal }.thenBy { !it.availability.usable }.thenBy { it.displayName.lowercase() }),
                 discoveryError = accountErrors.firstOrNull()?.error,
@@ -389,5 +392,54 @@ class ModelPickerService(
             pricing.rankingScore <= 5_000_000L -> PriceTier.MEDIUM
             else -> PriceTier.HIGH
         }
+
+        /**
+         * Gives every account in a family a distinct, credential-free display label (#125). Accounts whose label is
+         * unique within the family keep it unchanged; accounts sharing a default label (e.g. two "OpenAI-compatible"
+         * servers) append their sanitized host (with `:port` when non-default or needed to distinguish same-host
+         * endpoints), and a 1-based suffix if even the host and port match.
+         */
+        fun distinctAccountLabels(accounts: List<ProviderAccount>): Map<ProviderAccountId, String> {
+            if (accounts.isEmpty()) return emptyMap()
+            val byLabel = accounts.groupBy { it.label.trim().lowercase() }
+            val out = mutableMapOf<ProviderAccountId, String>()
+            for ((_, group) in byLabel) {
+                if (group.size == 1) {
+                    val only = group.single()
+                    out[only.id] = only.label
+                    continue
+                }
+                val origins = group.associate { it.id to Origin.parse(it.baseUrl) }
+                val distinctPortsByHost = origins.values.filterNotNull()
+                    .groupBy({ it.host }, { it.port })
+                    .mapValues { (_, ports) -> ports.toSet().size }
+                val withOrigin = group.map { account ->
+                    val origin = origins[account.id]
+                    val suffix = when {
+                        origin == null -> null
+                        (distinctPortsByHost[origin.host] ?: 0) > 1 || !isDefaultPort(origin) ->
+                            "${if (':' in origin.host) "[${origin.host}]" else origin.host}:${origin.port}"
+                        else -> origin.host
+                    }
+                    account to if (suffix != null) "${account.label} ($suffix)" else account.label
+                }
+                val candidateCounts = withOrigin.groupingBy { it.second.lowercase() }.eachCount()
+                val seen = mutableMapOf<String, Int>()
+                for ((account, candidate) in withOrigin) {
+                    val key = candidate.lowercase()
+                    out[account.id] = if ((candidateCounts[key] ?: 0) > 1) {
+                        val n = (seen[key] ?: 0) + 1
+                        seen[key] = n
+                        "$candidate #$n"
+                    } else {
+                        candidate
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun isDefaultPort(origin: Origin): Boolean =
+            (origin.scheme == "https" && origin.port == 443) || (origin.scheme == "http" && origin.port == 80)
     }
 }

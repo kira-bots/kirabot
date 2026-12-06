@@ -20,7 +20,7 @@ Rules followed:
 - **OpenAI and Gemini work through the app**: chat, model switching, streaming, Arabic, attachments, voice messages and restart passed 32/32. The live voice probes passed for both providers (§5).
 - **The T1 planner now usually answers within 600 ms**, with the budget unchanged: 92–96% of development turns and 77–84% of held-out turns from a runner, up from 0–2% (§3). Held-out memory recall as deployed went from 32% to 56–63%, and Arabic and Egyptian Arabic from none of 10 found to 3–6 of 10.
 - **Routing meets its tool-selection and over-retrieval targets on unseen turns, but AT-ORCH-01 does not:** 4/6 on held-out 2, and 34/38 on held-out 3 after the 2026-12-05 change, which was designed on a new development slice. AT-AMEM-04 for Arabic is met on the chat path on the fresh 480-question `final5` set, run once on frozen code with per-dialect search terms (#192): 89.0% (95% CI 85.0–92.1%). The retriever alone, without the planner's queries or the rewrite, reaches 81.3% on the same run, and the older gate set measured 0.75–0.88. Maghrebi (70.0%) and Franco-Arabic (76.7%) remain the weakest (§4.2, §7).
-- **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's high-severity issues were fixed in 22 of 24 cases**, each with a regression test; #102 is partly fixed and #106 needs an external domain (§6.1). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
+- **17 Kira bugs were found and fixed in the campaign**, each with a regression test or CI check (row 12 of the table is a fault in the routing eval, not in Kira). **The 2026-12-03 audit's issues are closed in CI except the physical-device verification rows**: #102's ownership logic is tested on JVM (device pending), #106's mobile App Link / Universal Link routing and `.well-known` templates landed in [#217](https://github.com/kira-bots/kirabot/pull/217) (physical device + real domain pending), and #109's cross-domain SPI boundary rule landed in [#220](https://github.com/kira-bots/kirabot/pull/220) (§6). 9 harness bugs were fixed upstream and released in ui-test-actions v4.5.2–v4.5.6 (§6).
 
 ## 1. Evidence matrix
 
@@ -35,6 +35,7 @@ Legend: **Pass**: the scenario ran and every check passed. **Pass (fixed)**: a r
 | T1 planner | Within 600 ms, recall@5 and memory decisions, development and held-out sets | | | | | 92–96% dev; 77–84% held-out (Fail) | §3 |
 | Routing | Held-out 2: tool selection, outside labels, needless memory searches | | | | | Pass | §4 |
 | Routing | AT-ORCH-01 chit-chat with one call, held-out 2; held-out 3 after the 2026-12-05 change | | | | | Fail (4/6; 34/38) | §4.1 |
+| Routing (Gemini) | Independent held-out 2 & held-out 3 on `gemini-3.5-flash-lite` | | | | | Held-out 2: Fail (77.1%, 5/6); Held-out 3: AT-ORCH-02 Pass (91.1%), AT-ORCH-01 Fail (32/38) | §4.1 |
 | Memory | AT-AMEM-01, -02, -03, -06 | | | | | Pass | §4 |
 | Memory | AT-AMEM-04 recall@5, Arabic | | | | | Pass on the chat path (`final5` 0.890, CI 0.850–0.921); retriever alone 0.813 | §4.2 |
 | Chat | A sent turn is brought into view (bug 17) | Pass (fixed) | shared code | shared code | shared code | unit test | §6 |
@@ -287,6 +288,16 @@ What held-out 3 shows:
 - Planner fallbacks on the dev run (42) are T1 timeouts and slow-route pauses, the same budget behaviour as §3. They are not caused by this change.
 - Memory found on dev2 was 6/9, against 7/9 before. The change only affects turns of up to four words without a request, and dev2 has none, so this is run-to-run variation.
 
+**Independent Gemini routing runs (2026-12-06, `gemini-3.5-flash-lite`, not used for tuning).** PR [#211](https://github.com/kira-bots/kirabot/pull/211) added `provider=gemini` to `LiveRoutingEvalTest`. All three sets ran against `main` without changing routing rules:
+
+| Set | Run | Chit-chat with 1 call (AT-ORCH-01) | Tool selection (≥ 90%) | Outside labels (≤ 10%) | Memory searched for nothing (≤ 15%) | Memory found where needed | Planner fallbacks | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dev (`routing-eval`, 254 turns) | [47611085193](https://github.com/kira-bots/kirabot/actions/runs/47611085193) | 40/40 | 92.5% | 6.7% | 0.4% | — | 0/204 | — |
+| **held-out 2** (70 turns, unseen) | [47620430668](https://github.com/kira-bots/kirabot/actions/runs/47620430668) | **5/6 (not met)** | **54/70 (77.1%, not met)** | **14/70 (20.0%, not met)** | **12/70 (17.1%, not met)** | 11/13 | **63/64** (23 `TIMEOUT`, 40 `SLOW_ROUTE`) | $0.1187 |
+| **held-out 3** (56 turns, unseen) | [47620875103](https://github.com/kira-bots/kirabot/actions/runs/47620875103) | **32/38 (not met)** | **51/56 (91.1%, met)** | **5/56 (8.9%, met)** | **2/56 (3.6%, met)** | 4/5 | **19/22** (9 `TIMEOUT`, 10 `SLOW_ROUTE`) | $0.0512 |
+
+On held-out 3, Gemini met all three AT-ORCH-02 thresholds (including 15/15 on Egyptian Arabic and 8/8 on Mixed/Franco-Arabic) and missed AT-ORCH-01 on 6/38 social turns (OpenAI missed 4/38). On held-out 2, runner-to-Gemini latency triggered 23 T1 timeouts and 40 subsequent `SLOW_ROUTE` pauses (63/64 planner turns fell back to T0), lifting needless memory searches to 17.1%, while `gemini-3.5-flash-lite` also invoked extra tools (`datetime` on calendar turns, `memory_search` on history turns). Neither held-out set was used to tune Kira.
+
 **Memory eval** (AT-AMEM gate set; four runs of the same eval while fixing):
 
 | Run | Extraction recall / precision | Update and keep cases (AT-AMEM-03) | Recall@5 confirmed, English | Recall@5 confirmed, Arabic (AT-AMEM-04, ≥ 0.85) | As deployed, Arabic | Answer used the fact, Arabic |
@@ -347,7 +358,7 @@ The dev set, `final2` (after its one evidence run) and `final4` (after its one e
 
 **Through the real UI on the Android emulator** (ui-live-android): passed 135/135 steps on the final flow ([46961310612](https://github.com/kira-bots/kirabot/actions/runs/46961310612)), with every call answered by the model the flow chose (§2.2).
 
-**Through the real UI on the iOS simulator** (ui-live-ios): see §2.3. It has not completed.
+**Through the real UI on the iOS simulator** (ui-live-ios): passed 121/121 steps with 23 HTTP 200 relay calls ([47095529041](https://github.com/kira-bots/kirabot/actions/runs/47095529041), §2.3).
 
 **Live voice (protocol probes from a runner, not the app's audio path):**
 - OpenAI ([46933863050](https://github.com/kira-bots/kirabot/actions/runs/46933863050)): `gpt-4o-mini-transcribe` transcribed the spoken request; a Realtime client secret was minted and is not the API key; the Realtime session detected the speech, answered with 4.1 s of audio and a transcript, and reported usage. End of speech to first audio was 3,529 ms, including semantic VAD's end-of-turn wait. All checks passed.
@@ -411,7 +422,15 @@ Five audits (architecture, security, AI, platform, UI) filed issues #91–#131. 
 Partly fixed or blocked, and left open:
 - [#100](https://github.com/kira-bots/kirabot/issues/100) (128 overdue reminders blocked future ones): the arming window now skips overdue reminders (e802029). Since 2026-12-05 the reconciler also records which reminders it armed with notification permission, settles them as delivered once due, and Kira sweeps reminders that could not fire into the inbox at every start; regression tests passed in [run 47476930071](https://github.com/kira-bots/kirabot/actions/runs/47476930071). Whether the OS actually showed a given notification is inferred from arming with permission, not observed.
 - [#102](https://github.com/kira-bots/kirabot/issues/102) (iOS voice left the audio engine running): the ownership logic is fixed and unit-tested (ee9ba40); the real iOS audio session has not run on a device.
-- [#106](https://github.com/kira-bots/kirabot/issues/106) (mobile T3 pairing needs an HTTPS callback): it needs the static association domain, which needs owner approval.
+- **2026-12-06 follow-up fixes merged to `main` (each with regression tests and verified XML / UI artifacts):**
+  - [#106](https://github.com/kira-bots/kirabot/issues/106) ([PR #217](https://github.com/kira-bots/kirabot/pull/217), [run 47616502318](https://github.com/kira-bots/kirabot/actions/runs/47616502318)): mobile claimed-HTTPS OAuth callback routing (`HttpsCallbackConfig`, `HttpsCallbackRouter`, Android `autoVerify` App Link + `MainActivity`, iOS `applinks` Universal Link + `KiraIOSApp.swift`, `.well-known` templates, CI declaration check). Physical-device + real-domain verification remains in §8.
+  - [#107](https://github.com/kira-bots/kirabot/issues/107) ([PR #209](https://github.com/kira-bots/kirabot/pull/209), [run 47612110449](https://github.com/kira-bots/kirabot/actions/runs/47612110449)): durability kill-loop fails if a child exits early or never acknowledges a commit.
+  - [#109](https://github.com/kira-bots/kirabot/issues/109) ([PR #220](https://github.com/kira-bots/kirabot/pull/220), [run 47620583503](https://github.com/kira-bots/kirabot/actions/runs/47620583503)): `DomainBoundaryRule` + `checkDomainBoundary` task enforce interfaces-only cross-domain dependencies across all 11 `domain/*` modules, with all concrete edges migrated to narrow SPI contracts bound in `app/shared`.
+  - [#114](https://github.com/kira-bots/kirabot/issues/114) ([PR #215](https://github.com/kira-bots/kirabot/pull/215), [run 47613336830](https://github.com/kira-bots/kirabot/actions/runs/47613336830)): realtime barge-in truncates at audible playback position across Android, desktop, and iOS (`BufferedPlaybackTrackerTest`, `VoiceServicesTest`). Physical hardware playback timing stays in §8.
+  - [#125](https://github.com/kira-bots/kirabot/issues/125) ([PR #218](https://github.com/kira-bots/kirabot/pull/218), [run 47618046646](https://github.com/kira-bots/kirabot/actions/runs/47618046646)): duplicate model-picker account labels disambiguated by sanitized `Origin` host/port (`ModelPickerTest` 9/9).
+  - [#137](https://github.com/kira-bots/kirabot/issues/137) ([PR #212](https://github.com/kira-bots/kirabot/pull/212), iOS audit [47611577251](https://github.com/kira-bots/kirabot/actions/runs/47611577251)): iOS navigation bar buttons expose 44 × 44 pt touch targets (`target-bounds.json` `errors: []`, 10/10 flows passing).
+  - Hybrid decision architecture ([PR #213](https://github.com/kira-bots/kirabot/pull/213), [#214](https://github.com/kira-bots/kirabot/pull/214), [#219](https://github.com/kira-bots/kirabot/pull/219)): per-provider `DecisionProfile` on `InferencePort`, concurrent fallback memory prefetch with T1, and bounded late T1 plan topic caching (`lateCacheGraceMillis = 400L`).
+  - Additional audit fixes merged: [#95](https://github.com/kira-bots/kirabot/issues/95) ([#206](https://github.com/kira-bots/kirabot/pull/206)), [#101](https://github.com/kira-bots/kirabot/issues/101) ([#207](https://github.com/kira-bots/kirabot/pull/207)), [#111](https://github.com/kira-bots/kirabot/issues/111) ([#205](https://github.com/kira-bots/kirabot/pull/205)), [#113](https://github.com/kira-bots/kirabot/issues/113) ([#204](https://github.com/kira-bots/kirabot/pull/204)), [#117](https://github.com/kira-bots/kirabot/issues/117) ([#201](https://github.com/kira-bots/kirabot/pull/201)), [#118](https://github.com/kira-bots/kirabot/issues/118) ([#202](https://github.com/kira-bots/kirabot/pull/202)), [#124](https://github.com/kira-bots/kirabot/issues/124) ([#203](https://github.com/kira-bots/kirabot/pull/203)), [#135](https://github.com/kira-bots/kirabot/issues/135) ([#208](https://github.com/kira-bots/kirabot/pull/208)), and effect-dispatch cancel race ([#210](https://github.com/kira-bots/kirabot/pull/210)).
 
 **Harness bugs (ui-test-actions, fixed upstream and released)**
 

@@ -191,13 +191,14 @@ class TurnRouterTest {
         delayMillis = 5_000,
     ) { planner, port ->
         val router = TurnRouter(planner = planner)
-        val misses = ContextPlanner.SLOW_ROUTE_TIMEOUTS
-        val questions = (1..misses + ContextPlanner.SLOW_ROUTE_SKIPS + 1).map { "Do I remember question number $it?" }
+        val policy = port.decisionProfile.slowRoutePolicy
+        val misses = policy.timeouts
+        val questions = (1..misses + policy.skips + 1).map { "Do I remember question number $it?" }
         // Enough misses among the route's recent calls pause T1 on it.
         questions.take(misses).forEach { router.decide(space, chat, it) }
         assertEquals(misses, port.calls)
-        // The next eight eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
-        repeat(ContextPlanner.SLOW_ROUTE_SKIPS) { i ->
+        // The next [policy.skips] eligible turns keep T0's plan at once: no call, no wait, a limited-search note.
+        repeat(policy.skips) { i ->
             val started = testScheduler.currentTime
             val decision = router.decide(space, chat, questions[misses + i])
             assertEquals(0, testScheduler.currentTime - started, "a paused route adds no wait")

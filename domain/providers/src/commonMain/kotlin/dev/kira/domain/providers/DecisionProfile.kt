@@ -108,6 +108,14 @@ data class SlowRoutePolicy(
         const val DEFAULT_SKIPS: Int = 8
 
         val DEFAULT: SlowRoutePolicy = SlowRoutePolicy()
+
+        /**
+         * Policy for measured fast planner profiles (OpenAI `gpt-5.4-mini` 84% held-out, Gemini
+         * `gemini-3.5-flash-lite` 77% held-out): requires 5 misses in 6 calls before pausing and probes again
+         * after 3 skipped turns, limiting `SLOW_ROUTE` casualties during brief latency spikes while still
+         * shedding load during sustained degradation.
+         */
+        val MEASURED_FAST: SlowRoutePolicy = SlowRoutePolicy(timeouts = 5, window = 6, skips = 3)
     }
 }
 
@@ -174,7 +182,7 @@ object DecisionProfiles {
         budgetMillis = DecisionProfile.DEFAULT_BUDGET_MILLIS,
         reasoningControl = PlannerReasoningControl.ReasoningEffort(),
         supportsStructuredOutput = true,
-        slowRoutePolicy = SlowRoutePolicy.DEFAULT,
+        slowRoutePolicy = SlowRoutePolicy.MEASURED_FAST,
         measuredWithinBudgetRate = 0.84,
         measuredEvidenceRun = "46802847658",
     )
@@ -195,7 +203,7 @@ object DecisionProfiles {
             },
         ),
         supportsStructuredOutput = true,
-        slowRoutePolicy = SlowRoutePolicy.DEFAULT,
+        slowRoutePolicy = SlowRoutePolicy.MEASURED_FAST,
         measuredWithinBudgetRate = 0.77,
         measuredEvidenceRun = "46802847658",
     )

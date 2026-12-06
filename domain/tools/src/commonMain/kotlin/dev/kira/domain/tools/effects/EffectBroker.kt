@@ -17,6 +17,8 @@ import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -211,26 +213,17 @@ class EffectBroker(
      * nothing is retried here.
      */
     suspend fun dispatch(id: EffectId, executor: EffectExecutor): Outcome<Effect> {
-        // The expiry write must commit, so an expired approval returns null instead of throwing.
-        val started = call {
-            store.write {
-                val effect = load(id)
-                if (effect.state == EffectState.APPROVED.wire && expiresAt(effect.ceo_json) <= clock.nowMillis()) {
-                    move(effect.id, EffectState.APPROVED, EffectState.EXPIRED, "approval expired before dispatch")
-                    return@write null
-                }
-                check(effect.state == EffectState.APPROVED.wire) { "effect is ${effect.state}, not approved" }
-                val approval = store.effects.approvals(effect.id)
-                    .lastOrNull { it.decision == "approved" && it.consumed_at == null }
-                    ?: throw StoreConflictException("no unused approval")
-                store.effects.beginDispatch(effect.id, approval.id).toModel()
-            }
-        }
+        // A caller cancelled before the handoff leaves the approval unused. From here the handoff runs without
+        // cancellation: once `dispatching` commits, this call must reach the code below that settles it, even if its
+        // caller is cancelled while the result comes back from the store dispatcher.
+        currentCoroutineContext().ensureActive()
+        val started = withContext(NonCancellable) { beginDispatch(id) }
         val effect = when (started) {
             is Outcome.Failure -> return started
             is Outcome.Success -> started.value ?: return expired()
         }
         val result = try {
+            currentCoroutineContext().ensureActive()
             executor.execute(effect)
         } catch (e: CancellationException) {
             withContext(NonCancellable) { finish(effect.id.value, DispatchResult.Unknown("cancelled during dispatch")) }
@@ -239,6 +232,23 @@ class EffectBroker(
             DispatchResult.Unknown("executor threw ${e::class.simpleName}")
         }
         return finish(effect.id.value, result)
+    }
+
+    /** Moves an approved effect to `dispatching`, consuming its approval. Null when the approval expired first. */
+    private suspend fun beginDispatch(id: EffectId): Outcome<Effect?> = call {
+        // The expiry write must commit, so an expired approval returns null instead of throwing.
+        store.write {
+            val effect = load(id)
+            if (effect.state == EffectState.APPROVED.wire && expiresAt(effect.ceo_json) <= clock.nowMillis()) {
+                move(effect.id, EffectState.APPROVED, EffectState.EXPIRED, "approval expired before dispatch")
+                return@write null
+            }
+            check(effect.state == EffectState.APPROVED.wire) { "effect is ${effect.state}, not approved" }
+            val approval = store.effects.approvals(effect.id)
+                .lastOrNull { it.decision == "approved" && it.consumed_at == null }
+                ?: throw StoreConflictException("no unused approval")
+            store.effects.beginDispatch(effect.id, approval.id).toModel()
+        }
     }
 
     /** Marks proposals and unused approvals past their expiry as `expired`. Returns how many. */

@@ -2,11 +2,15 @@ package dev.kira.core.database
 
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * Power-loss simulation (architecture §5.1): a child JVM commits rows in a loop and prints an
@@ -29,32 +33,12 @@ class DurabilityTest {
 
         var maxAcked = 0L
         repeat(iterations) { iteration ->
-            val process = ProcessBuilder(
-                File(System.getProperty("java.home"), "bin/java").path,
-                "-cp", System.getProperty("java.class.path"),
-                DurabilityChild::class.java.name,
-                directory.path, name, keyHex, (maxAcked + 1).toString(),
-            ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-
-            val reader = process.inputStream.bufferedReader()
-            var acked = maxAcked
             val killAfterAcks = Random.nextInt(1, 40)
-            var seen = 0
-            while (seen < killAfterAcks) {
-                val line = reader.readLine() ?: break
-                if (line.startsWith("ACK ")) {
-                    acked = line.removePrefix("ACK ").toLong()
-                    seen++
-                }
-            }
-            process.destroyForcibly() // SIGKILL on Unix
-            process.waitFor(10, TimeUnit.SECONDS)
-            // Drain acknowledgements printed before the kill landed. The pipe may already be closed, in which
-            // case the last acknowledgement read above is the bound (a weaker but still valid check).
-            try {
-                reader.lineSequence().forEach { if (it.startsWith("ACK ")) acked = it.removePrefix("ACK ").toLong() }
-            } catch (_: java.io.IOException) {
-            }
+            val acked = killAfterAcknowledgements(
+                DurabilityChild::class.java, listOf(directory.path, name, keyHex, (maxAcked + 1).toString()), killAfterAcks,
+                label = "iteration $iteration",
+            )
+            assertTrue(acked > maxAcked, "iteration $iteration: the child acknowledged no new commit")
 
             val driver = factory.open(name, StoreKey(keyBytes), SpikeSchema)
             try {
@@ -70,6 +54,81 @@ class DurabilityTest {
         }
         println("[spike] durability: $iterations SIGKILL iterations, $maxAcked rows, integrity ok")
         directory.deleteRecursively()
+    }
+
+    /**
+     * Issue #107: a child that exited before its first acknowledgement, or never printed one, used to count as a
+     * killed iteration with nothing to check, so the loop could pass with no writes. Both now fail the iteration.
+     */
+    @Test fun aChildThatExitsBeforeAcknowledgingFailsTheIteration() {
+        val error = assertFailsWith<AssertionError> {
+            killAfterAcknowledgements(ExitingChild::class.java, emptyList(), killAfterAcks = 1, label = "exiting child")
+        }
+        assertTrue("exited with status 3" in error.message.orEmpty(), error.message)
+    }
+
+    @Test fun aSilentChildTimesOut() {
+        val error = assertFailsWith<AssertionError> {
+            killAfterAcknowledgements(SilentChild::class.java, emptyList(), killAfterAcks = 1, label = "silent child", ackTimeoutMillis = 3_000)
+        }
+        assertTrue("no acknowledgement within" in error.message.orEmpty(), error.message)
+    }
+
+    /**
+     * Starts [child] and reads its `ACK <id>` lines until [killAfterAcks] arrived, each within [ackTimeoutMillis].
+     * Fails if the child exits first or stays silent. Then kills the still-running child with SIGKILL, checks that
+     * the kill ended it, and returns the last acknowledged id, including any printed before the kill landed.
+     */
+    private fun killAfterAcknowledgements(
+        child: Class<*>,
+        args: List<String>,
+        killAfterAcks: Int,
+        label: String,
+        ackTimeoutMillis: Long = ACK_TIMEOUT_MILLIS,
+    ): Long {
+        val process = ProcessBuilder(
+            listOf(File(System.getProperty("java.home"), "bin/java").path, "-cp", System.getProperty("java.class.path"), child.name) + args,
+        ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        val lines = LinkedBlockingQueue<String>()
+        val reader = thread(isDaemon = true, name = "durability-child-output") {
+            try {
+                process.inputStream.bufferedReader().forEachLine { lines.put(it) }
+            } catch (_: java.io.IOException) {
+            }
+            lines.put(END_OF_OUTPUT)
+        }
+        try {
+            var acked = 0L
+            var seen = 0
+            while (seen < killAfterAcks) {
+                val line = lines.poll(ackTimeoutMillis, TimeUnit.MILLISECONDS)
+                    ?: fail("$label: no acknowledgement within $ackTimeoutMillis ms (after $seen)")
+                if (line === END_OF_OUTPUT) {
+                    process.waitFor(10, TimeUnit.SECONDS)
+                    val status = if (process.isAlive) "still running" else "exited with status ${process.exitValue()}"
+                    fail("$label: the child $status before acknowledgement ${seen + 1}")
+                }
+                if (line.startsWith("ACK ")) {
+                    acked = line.removePrefix("ACK ").toLong()
+                    seen++
+                }
+            }
+            assertTrue(process.isAlive, "$label: the child stopped on its own before the kill")
+            process.destroyForcibly() // SIGKILL on Unix
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS), "$label: the child survived SIGKILL")
+            // Acknowledgements printed before the kill landed are drained once the output closes.
+            reader.join(10_000)
+            lines.forEach { if (it !== END_OF_OUTPUT && it.startsWith("ACK ")) acked = it.removePrefix("ACK ").toLong() }
+            return acked
+        } finally {
+            process.destroyForcibly()
+        }
+    }
+
+    private companion object {
+        /** The first acknowledgement includes a JVM start and opening the encrypted store. */
+        const val ACK_TIMEOUT_MILLIS = 30_000L
+        val END_OF_OUTPUT = String(charArrayOf('\u0000'))
     }
 }
 
@@ -87,5 +146,21 @@ object DurabilityChild {
             System.out.flush()
             id++
         }
+    }
+}
+
+/** Regression fixture for [DurabilityTest]: fails at startup, as a broken child would, before any acknowledgement. */
+object ExitingChild {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        kotlin.system.exitProcess(3)
+    }
+}
+
+/** Regression fixture for [DurabilityTest]: runs but never acknowledges a commit. */
+object SilentChild {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        Thread.sleep(Long.MAX_VALUE)
     }
 }

@@ -21,6 +21,7 @@ import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.ReconcileResult
 import dev.kira.domain.tools.effects.TaintTracker
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -330,6 +331,67 @@ class T3ServicesTest {
             machines.removeMachine(legacyId)
             assertNull(store.t3.getMachine(legacyId))
             assertNull(secrets.get(canonicalRef))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Issue #133: the monitor polled machines one after another with no deadline, so a machine that accepted the
+     * request and never answered held every other machine. Now the stalled poll times out and the next machine's
+     * milestone still reaches the Inbox, on this tick and the next.
+     */
+    @Test fun aStalledMachineDoesNotHoldBackTheOthers() = runTest {
+        val dir = Files.createTempDirectory("kira-t3-stall").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val envByUrl = mapOf("https://stuck.ts.net/mcp" to "env-stuck", "https://ok.ts.net/mcp" to "env-ok")
+            var stalledPolls = 0
+            var okPolls = 0
+            val transport = object : T3TransportPort {
+                override suspend fun readEnvironment(target: T3MachineTarget) =
+                    Outcome.Success(T3EnvironmentInfo(envByUrl.getValue(target.endpointUrl), "Mac", "0.1.13"))
+                override suspend fun listProjects(target: T3MachineTarget) = Outcome.Success(emptyList<T3ProjectDto>())
+                override suspend fun listThreads(target: T3MachineTarget) = Outcome.Success(emptyList<T3ThreadDto>())
+                override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun pollEvents(target: T3MachineTarget, cursor: String?): Outcome<T3PollResult> {
+                    if (target.endpointUrl == "https://stuck.ts.net/mcp") {
+                        stalledPolls++
+                        awaitCancellation()
+                    }
+                    okPolls++
+                    return Outcome.Success(
+                        T3PollResult("cur-$okPolls", truncated = false, events = listOf(T3MilestoneEvent("ev-$okPolls", "t-ok", "completed", "Done $okPolls", 1, 1000L))),
+                    )
+                }
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String, modelSelection: T3ModelSelection?) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun interruptRun(target: T3MachineTarget, threadId: String, runId: String, stop: Boolean, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+            }
+            val machines = MachineService(store, secrets, transport, DestinationPolicy())
+            val stuck = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Stuck", "https://stuck.ts.net/mcp", "env-stuck", "cid-1", "tok-1"),
+            ).value
+            val ok = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Ok", "https://ok.ts.net/mcp", "env-ok", "cid-2", "tok-2"),
+            ).value
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val monitor = T3Monitor(store, T3Projection(store, machines, transport), KiraClock.System, pollDeadlineMillis = 5_000)
+            // The stalled machine is watched first, so it is polled first.
+            monitor.watch(stuck.id, "t-stuck", spaceId)
+            monitor.watch(ok.id, "t-ok", spaceId)
+
+            assertEquals(1, monitor.pollWatchedMachines())
+            assertEquals(1, monitor.pollWatchedMachines(), "the next tick runs too")
+            assertEquals(2, stalledPolls)
+            assertEquals(2, okPolls)
+            assertEquals(2, store.notifications.listActiveInbox().count { "/machines/${ok.id}/" in it.deep_link }, "both of the working machine's milestones reached the Inbox")
         } finally {
             store.close()
             dir.deleteRecursively()

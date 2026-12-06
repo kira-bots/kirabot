@@ -187,15 +187,19 @@ class HttpsCallbackRouter(val config: HttpsCallbackConfig) {
         if ("code" !in query && "error" !in query) {
             return HttpsCallbackDelivery.Refused(HttpsCallbackDelivery.RefusalReason.MISSING_OAUTH_PARAMS)
         }
-        val matched = lock.withLock {
-            val current = pending ?: return HttpsCallbackDelivery.Refused(HttpsCallbackDelivery.RefusalReason.NO_PENDING_SESSION)
-            if (current.expectedPath != path) {
-                return HttpsCallbackDelivery.Refused(HttpsCallbackDelivery.RefusalReason.PATH_MISMATCH)
+        val (matched, refusal) = lock.withLock {
+            val current = pending
+            when {
+                current == null -> null to HttpsCallbackDelivery.RefusalReason.NO_PENDING_SESSION
+                current.expectedPath != path -> null to HttpsCallbackDelivery.RefusalReason.PATH_MISMATCH
+                else -> {
+                    pending = null
+                    current to null
+                }
             }
-            pending = null
-            current
         }
-        matched.result.complete(query)
+        if (refusal != null) return HttpsCallbackDelivery.Refused(refusal)
+        matched!!.result.complete(query)
         return HttpsCallbackDelivery.Delivered(path)
     }
 

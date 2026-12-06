@@ -101,6 +101,58 @@ class ProviderFixtureFlowTest {
         assertTrue(MODEL in request.path, "the route's model is requested")
     }
 
+    /**
+     * Issue #134: with only a model that cannot read PDFs, a PDF with a text layer was refused, because routing asked
+     * for native PDF input and nothing supplied the local extraction. Through the app's own wiring, the text-only route
+     * is chosen and the PDF's extracted text is in the request.
+     */
+    @Test fun aTextOnlyModelGetsAPdfsLocallyExtractedText() = runBlocking {
+        val server = Fixture({ it == "/v1/messages" }, ANTHROPIC_SSE).also { fixture = it }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) {
+                val dir = Files.createTempDirectory("kira-pdf-fallback").toFile().apply { deleteOnExit() }
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                val rt = assertNotNull(controller.start())
+                val account = assertIs<Outcome.Success<*>>(
+                    rt.accounts.addAccount(
+                        label = "text-only fixture",
+                        dialect = Dialect.ANTHROPIC_MESSAGES,
+                        authKind = AuthKind.API_KEY,
+                        baseUrl = server.origin + "/v1",
+                        apiKey = KEY,
+                        allowCleartext = true,
+                    ),
+                ).value as dev.kira.domain.providers.ProviderAccount
+                assertIs<Outcome.Success<*>>(
+                    rt.routes.addRoute(
+                        account.id, MODEL, role = ModelRole.MAIN, priority = 0,
+                        capabilityOverrides = dev.kira.domain.providers.CapabilityOverrides(pdf = false),
+                    ),
+                )
+                rt.syncAllDestinations()
+                controller.refreshAll()
+
+                val pdf = "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\nBT /F1 12 Tf (The project code word is papaya) Tj ET\n%%EOF\n"
+                controller.addAttachment(PickedFile("brief.pdf", "application/pdf", pdf.encodeToByteArray())).join()
+                assertEquals(1, controller.ui.value.chat.pendingAttachments.size)
+                controller.sendMessageAsync("What is the code word in the brief?")
+                val answered = withTimeoutOrNull(20_000) {
+                    controller.ui.first { ui -> !ui.chat.streaming && ui.chat.messages.lastOrNull { !it.isUser }?.text == "Hello from the Anthropic fixture." }
+                }
+                if (answered == null) fail("no reply; issue ${controller.ui.value.chat.issue}; requests ${server.requests.map { "${it.method} ${it.path}" }}")
+
+                val bodies = server.requests.filter { it.method == "POST" && it.path == "/v1/messages" }.map { it.body }
+                val chat = bodies.firstOrNull { "What is the code word in the brief?" in it } ?: fail("the chat request never reached the provider")
+                assertTrue("The project code word is papaya" in chat, "the extracted text is in the request")
+                assertTrue("extracted text" in chat, "the model is told the text was extracted from brief.pdf")
+                assertTrue(bodies.none { "application/pdf" in it }, "the PDF itself is not sent to a model that cannot read it")
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun turn(
         dialect: Dialect,
         basePath: String,

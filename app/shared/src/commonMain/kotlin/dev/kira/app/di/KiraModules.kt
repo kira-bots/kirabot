@@ -503,6 +503,7 @@ class KiraRuntime(
                 },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
+            val pdfTexts = PdfTextCache()
             val orchestrator = Orchestrator(
                 store = store,
                 dialects = dialects,
@@ -512,11 +513,14 @@ class KiraRuntime(
                 clock = clock,
                 allowedScopesProvider = turnRouter::scopesFor,
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
+                // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
+                // (Issue #134).
                 attachments = AttachmentSource { space, sha256 ->
                     val meta = attachmentStore.getMetadata(sha256, space.value)
                         ?: return@AttachmentSource Outcome.Failure(KiraError.InvalidRequest("attachment not in this space"))
                     attachmentStore.getBytes(sha256, space.value).map { bytes ->
-                        StoredAttachment(mimeType = meta.mime, bytes = bytes, pageCount = meta.pages?.toInt())
+                        val text = if (meta.mime.equals("application/pdf", ignoreCase = true)) pdfTexts.textOf(sha256, bytes) else null
+                        StoredAttachment(mimeType = meta.mime, bytes = bytes, extractedText = text, pageCount = meta.pages?.toInt())
                     }
                 },
             )

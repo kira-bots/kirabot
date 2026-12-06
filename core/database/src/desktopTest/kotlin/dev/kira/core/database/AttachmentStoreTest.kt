@@ -2,6 +2,7 @@ package dev.kira.core.database
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.model.Outcome
+import dev.kira.core.testing.InMemoryBlobStorage
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files

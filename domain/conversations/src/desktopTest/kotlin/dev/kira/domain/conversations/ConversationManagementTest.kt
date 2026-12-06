@@ -3,7 +3,6 @@ package dev.kira.domain.conversations
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.AttachmentStore
-import dev.kira.core.database.InMemoryBlobStorage
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKey
@@ -12,6 +11,7 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemoryBlobStorage
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json

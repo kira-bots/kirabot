@@ -314,6 +314,9 @@ class MessageRepository internal constructor(private val store: KiraStore) {
 
     fun list(chatId: String): List<Message> = store.db.messageQueries.listMessages(chatId).executeAsList()
 
+    /** The chat's last message in [list]'s order, without reading the rest of its history (#95). */
+    fun latest(chatId: String): Message? = store.db.messageQueries.latestMessage(chatId).executeAsOneOrNull()
+
     fun parts(messageId: String): List<Message_part> = store.db.messageQueries.partsFor(messageId).executeAsList()
 
     /** Every part of every message in [chatId], ordered by message id and index. */

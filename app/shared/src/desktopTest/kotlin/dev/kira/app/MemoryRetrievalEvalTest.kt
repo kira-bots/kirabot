@@ -68,7 +68,7 @@ class MemoryRetrievalEvalTest {
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
-        if (set !in setOf("dev", "heldout", "final", "final2", "final3")) fail("unknown KIRA_MEMORY_SET $set")
+        if (set !in setOf("dev", "heldout", "final", "final2", "final3", "final4", "final5")) fail("unknown KIRA_MEMORY_SET $set")
         if (set == "heldout" && System.getenv("KIRA_MEMORY_SET") != "heldout") return
         // The fresh final set (written after the held-out set was consumed) is run once, live, as AT-AMEM-04's evidence.
         if (set.startsWith("final") && !live) fail("the final sets run only live, once")
@@ -87,6 +87,9 @@ class MemoryRetrievalEvalTest {
         val notes = mutableListOf<String>()
         val product = mutableListOf<ProductScored>()
         val unstored = mutableListOf<String>()
+        // The search terms the extractor saved with each fact's memory, shown for missed facts: a dialect word the
+        // question used and no term covers is a save-time gap, not a ranking one.
+        val termsByFact = mutableMapOf<String, List<String>>()
         var spentMicros = 0L
 
         runBlocking {
@@ -155,6 +158,9 @@ class MemoryRetrievalEvalTest {
                     // Why a fact has no active memory: a memory from its turn that waits for confirmation (sensitive or
                     // hedged, by design) or was replaced by a later fact, or no memory from that turn at all.
                     if (live) {
+                        for (f in facts) {
+                            termsByFact[f.id] = activeByFact[f.id].orEmpty().flatMap { rt.store.memories.searchTerms(it) }.distinct()
+                        }
                         for (f in facts.filter { activeByFact[it.id].isNullOrEmpty() }) {
                             val space = spaceId(f.space).value
                             val fromTurn = listOf(MemoryStatus.PENDING_CONFIRMATION, MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED).flatMap { status ->
@@ -273,8 +279,13 @@ class MemoryRetrievalEvalTest {
             }
         }
 
+        // A run whose provider calls failed measures nothing: run 47573726242 kept going after the key was revoked and
+        // reported 34% recall from a planner that failed on 311 of 480 questions and an extractor that saved half the facts.
+        val streamFailed = product.count { "STREAM_FAILED" in it.route }
+        val invalid = live && streamFailed > questions.size * MAX_STREAM_FAILED_SHARE
         val report = buildString {
             append("## Memory retrieval eval — set `$set`, ${if (live) "live ($model, keyword + embeddings, extractor terms)" else "offline (deterministic layer only)"}\n\n")
+            if (invalid) append("**INVALID RUN: the planner's provider stream failed on $streamFailed of ${questions.size} questions. These numbers measure the failure, not retrieval.**\n\n")
             append("- ${facts.size} facts, ${questions.size} questions, ${controls.size} off-topic controls.\n")
             if (live) {
                 append("- Facts saved as an active memory: ${scored.map { it.q }.let { facts.count { f -> scored.any { s -> s.q.space == f.space && s.q.concept == f.concept && s.stored } } }} of ${facts.size}.\n")
@@ -351,6 +362,12 @@ class MemoryRetrievalEvalTest {
             append("\n<details><summary>Every miss</summary>\n\n")
             misses.forEach { append("- ${it.q.id} \"${it.q.query}\": rank ${it.rank ?: "-"}, top: ${it.top.ifEmpty { "none" }}\n") }
             append("\n</details>\n")
+            val missedFacts = misses.filter { it.stored }.map { q -> facts.first { it.space == q.q.space && it.concept == q.q.concept }.id }.distinct()
+            if (live && missedFacts.isNotEmpty()) {
+                append("\n<details><summary>Saved search terms of stored facts with a miss (${missedFacts.size})</summary>\n\n")
+                missedFacts.forEach { id -> append("- $id: ${termsByFact[id].orEmpty().joinToString(" · ").ifEmpty { "(none)" }}\n") }
+                append("\n</details>\n")
+            }
             if (controlHits.isNotEmpty()) append("\n<details><summary>Controls that retrieved</summary>\n\n${controlHits.joinToString("\n") { "- $it" }}\n\n</details>\n")
             if (unstored.isNotEmpty()) append("\n<details><summary>Facts with no active memory (${unstored.size})</summary>\n\n${unstored.joinToString("\n") { "- $it" }}\n\n</details>\n")
             if (notes.isNotEmpty()) append("\nNotes: ${notes.joinToString("; ")}\n")
@@ -359,6 +376,7 @@ class MemoryRetrievalEvalTest {
         File("build/reports/memory-retrieval/$set-${if (live) "live" else "offline"}.md").apply { parentFile.mkdirs() }.writeText(report)
         println(report)
         assertTrue(scored.size == questions.size, "every question was scored")
+        if (invalid) fail("invalid run: the planner's provider stream failed on $streamFailed of ${questions.size} questions")
     }
 
     private fun pct(k: Int, n: Int) = if (n == 0) "-" else "%.1f%%".format(100.0 * k / n)
@@ -380,5 +398,8 @@ class MemoryRetrievalEvalTest {
 
     private companion object {
         val ARABIC = setOf("msa", "eg", "gulf", "lev", "magh")
+
+        /** Above this share of questions with a failed planner stream, a live run is reported invalid and fails. */
+        const val MAX_STREAM_FAILED_SHARE = 0.02
     }
 }

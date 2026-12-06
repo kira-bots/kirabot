@@ -112,14 +112,16 @@ Routing, T1 planner and memory retrieval evaluations ran against live models wit
 
 ## 4. Arabic memory recall (AT-AMEM-04)
 
-**Not met.** The memory retrieval eval stores facts through the live extractor (`gpt-4o-mini`), then asks about each in eight variants: English, MSA, Egyptian, Gulf, Levantine, Maghrebi, Franco-Arabic and code-switched. It scores recall@5 on the chat path, the way a turn retrieves: router, planner queries and the user's words.
+**Met on the chat path on `final5` (89.0%, 95% CI 85.0–92.1%).** The memory retrieval eval stores facts through the live extractor (`gpt-4o-mini`), then asks about each in eight variants: English, MSA, Egyptian, Gulf, Levantine, Maghrebi, Franco-Arabic and code-switched. It scores recall@5 on the chat path, the way a turn retrieves: router, planner queries and the user's words.
 
 | Set | Role | Code | Run | Arabic recall@5 (95% CI) | All | Franco | Maghrebi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `final2` | evidence, run once | before skeleton matching (PR #184 at `ec9f4056`) | [47541170747](https://github.com/kira-bots/kirabot/actions/runs/47541170747) | 81.3% (76.5–85.3%) | 75.6% | 23.3% | 66.7% |
 | `final3` | evidence, run once | PR #184 at `2dd38bc4` | [47551587905](https://github.com/kira-bots/kirabot/actions/runs/47551587905) | **75.3% (70.2–79.9%)** | 80.0% | 81.7% | 71.7% |
 | `final3` | baseline comparison | `main` | [47552964543](https://github.com/kira-bots/kirabot/actions/runs/47552964543) | 69.0% | 70.4% | 35.0% | 43.3% |
-| **`final4`** | **evidence, run once** | **`main` after #184** | [47559728002](https://github.com/kira-bots/kirabot/actions/runs/47559728002) | **81.3% (76.5–85.3%)** | 81.7% | 68.3% | 63.3% |
+| `final4` | evidence, run once | `main` after #184 | [47559728002](https://github.com/kira-bots/kirabot/actions/runs/47559728002) | 81.3% (76.5–85.3%) | 81.7% | 68.3% | 63.3% |
+| `final4` | tuning (spent) | PR #192 at `afa536e4` | [47608220249](https://github.com/kira-bots/kirabot/actions/runs/47608220249) | 87.3% (83.1–90.6%) | 87.3% | 71.7% | 70.0% |
+| **`final5`** | **evidence, run once** | **PR #192 at `afa536e4`** | [47609269928](https://github.com/kira-bots/kirabot/actions/runs/47609269928) | **89.0% (85.0–92.1%)** | 90.2% | 76.7% | 70.0% |
 
 - **Better than `main`, still short of the target.** On the unseen `final3` questions, #184's changes beat `main`: consonant-skeleton matching and the one-shot rewrite for questions that found nothing. Neither reaches 0.85.
 - **The tuning sets overstated the gain.** The same code scored 87.7% Arabic on `final2` once that set was being used for tuning (run 47550334399).
@@ -128,6 +130,7 @@ Routing, T1 planner and memory retrieval evaluations ran against live models wit
   - questions memory was never searched for: 38 of 480, and 36 on `main`;
   - Arabic questions about facts stated in English: 58%.
 - **Fallback search, measured on `final4`.** On the tuning sets, every question that never searched memory had a planner that timed out or was paused. #184 now searches those questions with their own words. On the fresh `final4` set, run once on `main` after the merge, only 2 of 480 questions searched no memory, and Arabic recall@5 is 81.3%. That is still under 0.85; the weakest variants are Maghrebi (63.3%) and Franco-Arabic (68.3%).
+- **Per-dialect search terms, measured on `final5`.** #192 has the extractor save 2–4 search terms per memory for each Arabic variety, Franco-Arabic and English, with no model call on ordinary turns. On the fresh `final5` set (20 new concepts, written before any result and run once on the frozen head), Arabic recall@5 on the chat path is 89.0% (85.0–92.1%), all 60 facts were stored, and 2 of 36 off-topic controls retrieved a memory. The retriever alone reaches 81.3%; Maghrebi (70.0%) and Franco-Arabic (76.7%) remain below 0.85. The run cost $0.107.
 
 ## 5. What this does not show
 

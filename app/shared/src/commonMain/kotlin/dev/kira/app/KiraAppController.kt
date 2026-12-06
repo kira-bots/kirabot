@@ -6,6 +6,7 @@ import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
+import dev.kira.core.database.storeDispatcher
 import dev.kira.core.database.toModel
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
@@ -1477,38 +1478,48 @@ class KiraAppController(
         else -> ChatIssue.SEND_FAILED
     }
 
-    fun updateSearch(query: String? = null, roleFilter: String? = _ui.value.search.roleFilter, toggleAttachment: Boolean = false) {
+    /** The search in flight; a newer query, filter or space replaces it (Issue #111). */
+    private var searchJob: Job? = null
+
+    /**
+     * Publishes the query and filters at once, then searches on the store dispatcher (Issue #111). Typing never
+     * waits for the full-text query or the chat titles. Results are shown only if the query, filters and space are
+     * still the ones they were computed for. Returns the search job, or null when there is nothing to search.
+     */
+    fun updateSearch(query: String? = null, roleFilter: String? = _ui.value.search.roleFilter, toggleAttachment: Boolean = false): Job? {
         val prev = _ui.value.search
         val nextQuery = query ?: prev.query
         val nextAttach = if (toggleAttachment) !prev.hasAttachmentOnly else prev.hasAttachmentOnly
         val rt = runtime
         val sid = conversationSelection.value.spaceId
-        val hits = if (rt != null && sid != null && nextQuery.isNotBlank()) {
-            rt.store.search.search(
-                SearchQuery(
-                    spaceId = sid.value,
-                    text = nextQuery,
-                    role = roleFilter,
-                    hasAttachment = nextAttach,
-                    limit = 50,
-                ),
-            ).map { hit ->
-                val chatTitle = rt.store.chats.get(hit.chatId)?.title.orEmpty()
-                SearchHitUi(hit.messageId, hit.chatId, chatTitle, hit.role, hit.snippet)
-            }
-        } else {
-            emptyList()
-        }
+        val searchable = rt != null && sid != null && nextQuery.isNotBlank()
         _ui.update {
             it.copy(
-                search = SearchScreenState(
+                search = it.search.copy(
                     query = nextQuery,
                     roleFilter = roleFilter,
                     hasAttachmentOnly = nextAttach,
-                    hits = hits,
+                    hits = if (searchable) it.search.hits else emptyList(),
                 ),
             )
         }
+        searchJob?.cancel()
+        if (!searchable) return null
+        val request = SearchQuery(spaceId = sid!!.value, text = nextQuery, role = roleFilter, hasAttachment = nextAttach, limit = 50)
+        return scope.launch {
+            val hits = withContext(storeDispatcher) {
+                val found = rt!!.store.search.search(request)
+                // One title read per chat, not per hit.
+                val titles = found.map { it.chatId }.distinct().associateWith { rt.store.chats.get(it)?.title.orEmpty() }
+                found.map { hit -> SearchHitUi(hit.messageId, hit.chatId, titles[hit.chatId].orEmpty(), hit.role, hit.snippet) }
+            }
+            _ui.update {
+                val current = it.search
+                val stillAsked = current.query == request.text && current.roleFilter == request.role &&
+                    current.hasAttachmentOnly == request.hasAttachment && conversationSelection.value.spaceId == sid
+                if (stillAsked) it.copy(search = current.copy(hits = hits)) else it
+            }
+        }.also { searchJob = it }
     }
 
     fun confirmMemory(memoryId: String) {

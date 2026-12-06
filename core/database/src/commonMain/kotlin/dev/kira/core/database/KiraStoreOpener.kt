@@ -7,6 +7,7 @@ import dev.kira.core.common.UlidFactory
 import dev.kira.core.database.db.KiraDatabase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
@@ -91,8 +92,21 @@ class KiraStoreOpener(
             is StoreKeyResult.AuthFailed -> return StoreOpenResult.Locked(k)
             is StoreKeyResult.Ready -> k.key
         }
+        // Issue #118: when the caller is cancelled while the open on [io] hands its result back, withContext throws
+        // and the result is lost. The store it opened would then have no owner, so it is closed here.
+        var produced: StoreOpenResult? = null
         try {
-            return if (io == null) openWithKey(path, exists, key) else withContext(io) { openWithKey(path, exists, key) }
+            return if (io == null) {
+                openWithKey(path, exists, key)
+            } else {
+                withContext(io) { openWithKey(path, exists, key).also { produced = it } }
+            }
+        } catch (e: CancellationException) {
+            (produced as? StoreOpenResult.Opened)?.let { lost ->
+                lost.store.close()
+                lost.key.destroy()
+            }
+            throw e
         } finally {
             key.destroy()
         }

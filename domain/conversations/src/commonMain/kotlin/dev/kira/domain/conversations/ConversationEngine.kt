@@ -193,6 +193,13 @@ data class RetrievalDecision(
  */
 fun interface RetrievalGate {
     suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision
+
+    /**
+     * Whether [ConversationEngine] should start the fallback memory search for [userText] concurrently while
+     * [decide] waits on T1, so a planner timeout adds no extra fallback-search wait. Defaults to false so
+     * small talk and ordinary non-memory turns never run speculative searches.
+     */
+    fun shouldPrefetchFallbackMemory(spaceId: SpaceId, userText: String): Boolean = false
 }
 
 /**
@@ -656,21 +663,47 @@ class ConversationEngine(
     private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
         val retriever = retriever ?: return Retrieval(emptyList())
         val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, embed(userText, spaceId), matchAnyTerm = true))
-        val decision = gate.decide(spaceId, chatId, userText)
+        val trimmedUserText = userText.trim()
+        val (decision, prefetchedUserHits) = if (trimmedUserText.isNotEmpty() && gate.shouldPrefetchFallbackMemory(spaceId, userText)) {
+            coroutineScope {
+                val prefetched = async {
+                    retriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId), matchAnyTerm = true)
+                }
+                val d = gate.decide(spaceId, chatId, userText)
+                if (!d.memory) {
+                    prefetched.cancel()
+                    d to null
+                } else {
+                    d to prefetched.await()
+                }
+            }
+        } else {
+            gate.decide(spaceId, chatId, userText) to null
+        }
         if (!decision.memory) return Retrieval(emptyList())
-        val queries = (decision.queries + userText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val extraQueries = if (prefetchedUserHits != null) {
+            decision.queries.map { it.trim() }.filter { it.isNotEmpty() && it != trimmedUserText }.distinct()
+        } else {
+            (decision.queries + trimmedUserText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
         // The query embeddings are fetched together, so an extra query adds no sequential wait.
-        val embeddings = coroutineScope { queries.map { async { embed(it, spaceId) } }.awaitAll() }
-        val found = queries.zip(embeddings)
-            .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
+        val extraFound = if (extraQueries.isEmpty()) {
+            emptyList()
+        } else {
+            val embeddings = coroutineScope { extraQueries.map { async { embed(it, spaceId) } }.awaitAll() }
+            extraQueries.zip(embeddings)
+                .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
+        }
+        val found = (extraFound + prefetchedUserHits.orEmpty())
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(HybridRetriever.DEFAULT_MAX_RESULTS)
+        val triedQueries = (extraQueries + listOfNotNull(trimmedUserText.takeIf { prefetchedUserHits != null })).distinct()
         // The rewrite runs on the planner's route, so it is skipped when that route is paused, failed or off (the
         // latency gate's paused route waited 2.5 s per turn) and when the space holds no memory a rewrite could find
         // (a new user would otherwise pay for a call on every personal question).
         val memories = found.ifEmpty {
-            if (!decision.rewriteAllowed || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, queries)
+            if (!decision.rewriteAllowed || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, triedQueries)
         }
         // The turn asked for personal context. When none was found, or the planner that would have searched better
         // did not answer, the model is told so rather than left to fill the gap with a confident guess.

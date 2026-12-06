@@ -263,4 +263,47 @@ class DecisionProfilePlannerTest {
         assertNull(req.responseSchema)
         assertTrue(req.options.isEmpty())
     }
+
+    @Test fun latePlanWithinGracePopulatesTopicCacheWithoutDelayingFirstTurn() = withProfile(
+        dialect = Dialect.OPENAI_RESPONSES,
+        profile = DecisionProfiles.OPENAI_RESPONSES.copy(defaultHedge = 2, modelHedges = mapOf("gpt-5.4-mini" to 2), lateCacheGraceMillis = 400L),
+        modelId = "gpt-4.1",
+        role = ModelRole.MAIN,
+        behave = { _, _ -> 700L to validPlan("vegetarian diet") },
+    ) { s ->
+        val started = testScheduler.currentTime
+        val first = s.planner.plan(ChatId("c1"), "What is my preferred lunch diet?", fallback)
+        assertEquals(600L, testScheduler.currentTime - started, "first turn still cuts off at exactly the 600 ms budget")
+        assertEquals(fallback, first)
+        assertEquals(PlannerFallbackReason.TIMEOUT, s.fallbacks.single().reason)
+        assertEquals(2, s.port.requests.size)
+
+        // After 150 ms more virtual time (750 ms total), the single surviving call finishes at 700 ms and caches its plan.
+        testScheduler.advanceTimeBy(150L)
+        testScheduler.runCurrent()
+
+        val followStarted = testScheduler.currentTime
+        val followUp = s.planner.plan(ChatId("c1"), "What is my preferred lunch diet?", fallback)
+        assertEquals(0L, testScheduler.currentTime - followStarted, "follow-up hits cached late plan immediately")
+        assertEquals(listOf("vegetarian diet"), followUp.memoryQueries)
+        assertNull(s.planner.lastFallback)
+        assertEquals(2, s.port.requests.size, "no extra provider calls on topic-cache hit")
+    }
+
+    @Test fun latePlanPastGraceDoesNotPopulateTopicCache() = withProfile(
+        dialect = Dialect.OPENAI_RESPONSES,
+        profile = DecisionProfiles.OPENAI_RESPONSES.copy(defaultHedge = 1, modelHedges = emptyMap(), lateCacheGraceMillis = 200L),
+        modelId = "gpt-4.1",
+        role = ModelRole.MAIN,
+        behave = { _, _ -> 1_200L to validPlan("too-late") },
+    ) { s ->
+        assertEquals(fallback, s.planner.plan(ChatId("c1"), "What is my preferred lunch diet?", fallback))
+        assertEquals(1, s.port.requests.size)
+        testScheduler.advanceTimeBy(1_000L)
+        testScheduler.runCurrent()
+
+        // The late call was cancelled after 200 ms grace (at 800 ms), so the next turn must call T1 again.
+        assertEquals(fallback, s.planner.plan(ChatId("c1"), "What is my preferred lunch diet?", fallback))
+        assertEquals(2, s.port.requests.size)
+    }
 }

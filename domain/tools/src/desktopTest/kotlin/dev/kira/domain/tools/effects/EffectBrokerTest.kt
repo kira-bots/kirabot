@@ -19,10 +19,14 @@ import dev.kira.core.model.SpaceId
 import dev.kira.core.model.errorOrNull
 import dev.kira.core.model.getOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -30,6 +34,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.nio.file.Files
+import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -223,6 +228,50 @@ class EffectBrokerTest {
         job.cancel()
         assertFailsWith<CancellationException> { job.await() }
         assertEquals("outcome_unknown", store.effects.get(cancelled.id.value)?.state)
+    }
+
+    /**
+     * The cancellation in [everyDispatchFailureModeEndsHonestly] could land while `dispatching` was coming back from
+     * the store dispatcher, before the code that settles it, and leave the effect `dispatching` (PR #209's CI run
+     * 47609200747). Both dispatchers are drained by hand so the cancellation lands exactly in that handoff.
+     */
+    @Test fun aCancellationAsDispatchingCommitsStillEndsUnknown() {
+        class Manual : CoroutineDispatcher() {
+            private val tasks = ArrayDeque<Runnable>()
+            override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(tasks) { tasks.addLast(block) }
+            val pending get() = synchronized(tasks) { tasks.isNotEmpty() }
+            fun drain() {
+                while (true) {
+                    val next = synchronized(tasks) { tasks.removeFirstOrNull() } ?: return
+                    next.run()
+                }
+            }
+        }
+        val caller = Manual()
+        val io = Manual()
+        val handoff = EffectBroker(store, clock, taint, emptyList(), io)
+        val effect = runBlocking { proposeNeedingApproval().also { broker.approvalSheet.approve(it.id) } }
+        var executed = false
+        val job = CoroutineScope(caller).launch { handoff.dispatch(effect.id) { executed = true; DispatchResult.Succeeded("r") } }
+
+        // Run until `dispatching` has committed on the store dispatcher; its result now waits for the caller.
+        repeat(100) {
+            if (store.effects.get(effect.id.value)?.state == "dispatching" && !io.pending) return@repeat
+            caller.drain()
+            io.drain()
+        }
+        assertEquals("dispatching", store.effects.get(effect.id.value)?.state)
+        assertTrue(caller.pending)
+
+        job.cancel()
+        repeat(100) {
+            if (job.isCompleted) return@repeat
+            caller.drain()
+            io.drain()
+        }
+        assertTrue(job.isCancelled)
+        assertFalse(executed, "a cancelled dispatch never runs the executor")
+        assertEquals("outcome_unknown", store.effects.get(effect.id.value)?.state, "the effect is settled, not left dispatching")
     }
 
     @Test fun processDeathDuringDispatchRecoversAsUnknown() = runTest {

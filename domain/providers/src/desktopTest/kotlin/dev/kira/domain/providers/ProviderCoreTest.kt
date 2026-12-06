@@ -146,7 +146,7 @@ class ProviderCoreTest {
                 secrets.delete(ref)
             }
         }
-        fun open() = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        suspend fun open() = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
         try {
             val first = open()
             val account = try {

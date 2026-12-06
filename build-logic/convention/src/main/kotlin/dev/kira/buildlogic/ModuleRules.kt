@@ -136,9 +136,9 @@ object CryptoRngRule {
 }
 
 /**
- * Enforces architecture §2's interfaces-only boundary between sibling `domain/*` modules (Issue #109).
+ * Enforces architecture §2's interfaces-only boundary between sibling domain modules (Issue #109).
  *
- * A `domain/*` module may depend on another `domain/*` module's interfaces, value types (`data`/`enum`/`value`/
+ * A domain module may depend on another domain module's interfaces, value types (`data`/`enum`/`value`/
  * `sealed`/`annotation` classes), stateless `object` helpers, and top-level helpers, but never on a sibling
  * module's concrete service classes.
  */
@@ -190,7 +190,7 @@ object DomainBoundaryRule {
         return found
     }
 
-    /** Returns references in [source] to any concrete type declared in a sibling `domain/*` module. */
+    /** Returns references in [source] to any concrete type declared in a sibling domain module. */
     fun findViolations(source: String, siblingConcreteTypes: Set<ConcreteType>): List<Violation> {
         if (siblingConcreteTypes.isEmpty()) return emptyList()
         val code = stripCommentsAndStrings(source)

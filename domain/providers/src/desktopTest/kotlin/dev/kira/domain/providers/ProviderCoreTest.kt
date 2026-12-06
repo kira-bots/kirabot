@@ -11,6 +11,9 @@ import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressDecision
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
+import dev.kira.core.secrets.SecretRef
+import dev.kira.core.secrets.SecretStore
+import dev.kira.core.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -125,6 +128,59 @@ class ProviderCoreTest {
             assertNull(secrets.get(account.secretRef!!))
             syncProviderDestinations(policy, accounts)
             assertIs<EgressDecision.Denied>(policy.decide(EgressPurpose.PROVIDER, origin))
+        }
+    }
+
+    /**
+     * Issue #113: removal deleted the account row first and ignored a failed secret delete, so the key stayed in the
+     * secret store with nothing left pointing at it. Now a failed delete is reported, the account stays (disabled,
+     * out of the allowlist) and a retry after a restart removes the key and the account.
+     */
+    @Test fun aFailedKeyDeleteKeepsTheAccountUntilARetryRemovesTheKey() = runTest {
+        val dir = Files.createTempDirectory("kira-prov-remove").toFile()
+        val secrets = InMemorySecretStore()
+        var failDeletes = 1
+        val flaky = object : SecretStore by secrets {
+            override suspend fun delete(ref: SecretRef) {
+                if (failDeletes-- > 0) throw SecretStoreException(SecretStoreException.Kind.UNAVAILABLE, "keystore busy")
+                secrets.delete(ref)
+            }
+        }
+        suspend fun open() = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val first = open()
+            val account = try {
+                val accounts = AccountRepository(first, flaky)
+                val added = assertIs<Outcome.Success<ProviderAccount>>(
+                    accounts.addAccount("Remote", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", apiKey = "sk-synthetic-113"),
+                ).value
+                val ref = assertNotNull(added.secretRef)
+
+                assertIs<Outcome.Failure>(accounts.removeAccount(added.id), "a failed key delete is not a completed removal")
+                assertEquals("sk-synthetic-113", secrets.get(ref)?.decodeToString(), "the key is still held")
+                val kept = assertNotNull(accounts.getCached(added.id), "the account still records where its key is")
+                assertTrue(!kept.enabled, "the account is not used while its key is being removed")
+                val policy = DestinationPolicy()
+                syncProviderDestinations(policy, accounts)
+                assertIs<EgressDecision.Denied>(policy.decide(EgressPurpose.PROVIDER, Origin("https", "api.openai.com", 443)))
+                added
+            } finally {
+                first.close()
+            }
+
+            // After a restart the secret store works again: the start's retry removes the key, then the account.
+            val second = open()
+            try {
+                val accounts = AccountRepository(second, flaky)
+                assertEquals(1, accounts.finishPendingRemovals(), "the next start finishes the removal")
+                assertNull(secrets.get(account.secretRef!!), "the key is gone")
+                assertNull(accounts.getCached(account.id))
+                assertEquals(false, assertIs<Outcome.Success<Boolean>>(accounts.removeAccount(account.id)).value, "removing again changes nothing")
+            } finally {
+                second.close()
+            }
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

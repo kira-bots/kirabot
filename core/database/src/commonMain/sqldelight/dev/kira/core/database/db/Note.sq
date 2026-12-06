@@ -51,7 +51,7 @@ listChecklistForNote:
 SELECT * FROM checklist_item WHERE note_id = :note_id ORDER BY position ASC, created_at ASC;
 
 toggleChecklistItem:
-UPDATE checklist_item SET done = :done, updated_at = :now WHERE id = :id;
+UPDATE checklist_item SET done = :done, updated_at = :now WHERE id = :id AND space_id = :space_id;
 
 deleteChecklistForNote:
 DELETE FROM checklist_item WHERE note_id = :note_id;

@@ -440,10 +440,8 @@ class KiraRuntime(
                 val itemId = args?.get("item_id")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val done = args?.get("done")?.jsonPrimitive?.booleanOrNull
                 if (itemId.isBlank() || done == null) DispatchResult.Failed("missing item_id or done")
-                else {
-                    store.notes.setChecklistDone(eff.spaceId.value, itemId, done)
-                    DispatchResult.Succeeded(itemId)
-                }
+                else if (!store.notes.setChecklistDone(eff.spaceId.value, itemId, done)) DispatchResult.Failed("no checklist item $itemId in this Space")
+                else DispatchResult.Succeeded(itemId)
             })
             effectDispatcher.registerExecutor("local.reminder_create", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject

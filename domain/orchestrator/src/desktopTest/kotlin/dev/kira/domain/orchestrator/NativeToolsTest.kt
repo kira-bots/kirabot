@@ -189,6 +189,14 @@ class NativeToolsTest {
             assertIs<ToolOutcome.Result>(
                 registry.get("checklist_toggle")!!.invoke(ctx, buildJsonObject { put("item_id", itemId); put("done", true) }),
             )
+            // Issue #130: an item another Space owns is not found here, and nothing changes.
+            val otherSpace = store.spaces.create("Other")
+            val otherCtx = ctx.copy(spaceId = SpaceId(otherSpace.id))
+            val refused = assertIs<ToolOutcome.Error>(
+                registry.get("checklist_toggle")!!.invoke(otherCtx, buildJsonObject { put("item_id", itemId); put("done", false) }),
+            )
+            assertEquals("not_found", refused.code)
+            assertEquals(1L, store.notes.listChecklist(noteId).single().done)
             val listed = assertIs<ToolOutcome.Result>(
                 registry.get("note_list")!!.invoke(ctx, buildJsonObject {}),
             )

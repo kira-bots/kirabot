@@ -428,7 +428,9 @@ class ChecklistToggleTool(private val store: KiraStore) : KiraTool {
                 displaySummary = "Mark checklist item ${if (done) "done" else "open"}",
             )
         }
-        store.notes.setChecklistDone(ctx.spaceId.value, itemId, done)
+        if (!store.notes.setChecklistDone(ctx.spaceId.value, itemId, done)) {
+            return ToolOutcome.Error("not_found", "No checklist item $itemId in this Space")
+        }
         return ToolOutcome.Result(
             data = buildJsonObject { put("item_id", itemId); put("done", done) },
             displayText = "Checklist item $itemId marked ${if (done) "done" else "open"}",

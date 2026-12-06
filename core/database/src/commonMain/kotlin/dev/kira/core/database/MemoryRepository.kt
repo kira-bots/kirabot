@@ -380,6 +380,27 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         db.memoryQueries.upsertEmbedding(ownerKind, ownerId, modelId, dims.toLong(), scale, vec, contentHash, now)
     }
 
+    /**
+     * Stores a memory's vector only if the memory still exists and its current text still hashes to [contentHash],
+     * checked in the same transaction as the write (Issue #115). An embedding reply that arrives after Forget, or after
+     * the memory was edited, is dropped instead of restoring a deleted vector or overwriting the current one. Returns
+     * whether the vector was stored.
+     */
+    fun upsertMemoryEmbeddingIfCurrent(
+        memoryId: String,
+        modelId: String,
+        dims: Int,
+        scale: Double,
+        vec: ByteArray,
+        contentHash: String,
+        currentHash: (Memory_item) -> String,
+    ): Boolean = store.write {
+        val memory = db.memoryQueries.getMemoryItem(memoryId).executeAsOneOrNull() ?: return@write false
+        if (currentHash(memory) != contentHash) return@write false
+        db.memoryQueries.upsertEmbedding("memory", memoryId, modelId, dims.toLong(), scale, vec, contentHash, now)
+        true
+    }
+
     fun listEmbeddings(ownerKind: String, modelId: String): List<Embedding> =
         store.db.memoryQueries.listEmbeddingsByKindAndModel(ownerKind, modelId).executeAsList()
 

@@ -26,8 +26,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
 import dev.kira.ui.designsystem.theme.KiraTheme
@@ -271,6 +273,66 @@ class ChatPresentationTest {
                     onNodeWithTag("chat.actions", useUnmergedTree = true).assertIsDisplayed()
                     onNodeWithTag("chat.new", useUnmergedTree = true).assertIsDisplayed()
                     onNodeWithTag("chat.composer.input", useUnmergedTree = true).assertIsDisplayed()
+                }
+            }
+        }
+    }
+
+    /**
+     * English messages with trailing punctuation and parentheses must keep LTR paragraph direction even in Arabic
+     * RTL mode, while Arabic messages keep RTL paragraph direction in English LTR mode (#119).
+     */
+    @Test fun englishMessagesKeepLtrDirectionInArabicModeAndArabicStaysRtl() {
+        val englishPrompt = "Can you check NativeCmpKit (v2)?"
+        val englishHeading = "Status (R1)"
+        val englishBullet = "Check the build (CI)."
+        val englishParagraph = "Everything is ready for review!"
+        val arabicPrompt = "هل راجعت الخطة (النسخة ٢)؟"
+        val arabicParagraph = "تم التحقق من التحديث (الإصدار ٢)!"
+
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (scale in listOf(1f, 2f)) {
+                runDesktopComposeUiTest(width = 360, height = 1400) {
+                    setContent {
+                        val density = LocalDensity.current.density
+                        CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                            ProvideKiraLocale(language) {
+                                KiraTheme(dark = false) {
+                                    Column {
+                                        KiraMessageBubble(roleLabel = "You", text = englishPrompt, isUser = true)
+                                        KiraMessageBubble(
+                                            roleLabel = "Kira",
+                                            text = "## $englishHeading\n- $englishBullet\n$englishParagraph",
+                                            isUser = false,
+                                        )
+                                        KiraMessageBubble(roleLabel = "You", text = arabicPrompt, isUser = true)
+                                        KiraMessageBubble(roleLabel = "Kira", text = arabicParagraph, isUser = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    fun assertDirection(expectedText: String, expectedDirection: ResolvedTextDirection) {
+                        val results = mutableListOf<TextLayoutResult>()
+                        onNodeWithText(expectedText, useUnmergedTree = true)
+                            .assertIsDisplayed()
+                            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(results) }
+                        val layout = results.single()
+                        assertEquals(expectedText, layout.layoutInput.text.text)
+                        assertEquals(
+                            expectedDirection,
+                            layout.getParagraphDirection(0),
+                            "$language at ${scale}x resolved wrong paragraph direction for '$expectedText'",
+                        )
+                    }
+
+                    assertDirection(englishPrompt, ResolvedTextDirection.Ltr)
+                    assertDirection(englishHeading, ResolvedTextDirection.Ltr)
+                    assertDirection(englishBullet, ResolvedTextDirection.Ltr)
+                    assertDirection(englishParagraph, ResolvedTextDirection.Ltr)
+                    assertDirection(arabicPrompt, ResolvedTextDirection.Rtl)
+                    assertDirection(arabicParagraph, ResolvedTextDirection.Rtl)
                 }
             }
         }

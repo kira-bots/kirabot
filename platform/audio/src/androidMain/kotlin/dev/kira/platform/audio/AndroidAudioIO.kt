@@ -42,6 +42,9 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
     private var activeAec: AcousticEchoCanceler? = null
     private var activeTrack: AudioTrack? = null
     private var activeTrackRateHz: Int = 0
+    private var completedTrackMillis: Long = 0L
+    private var trackBaselineFrames: Long = 0L
+    private var queuedPlaybackMillis: Long = 0L
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
         if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -99,8 +102,17 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
             runCatching { track.play() }
         }
-        runCatching { track.write(frame.pcm16Le, 0, frame.pcm16Le.size) }
+        val written = runCatching { track.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
+        if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0) {
+            val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
+            lock.withLock { queuedPlaybackMillis += durMs }
+        }
         Unit
+    }
+
+    override fun playedPlaybackMillis(): Long = lock.withLock {
+        val currentTrackMs = currentTrackPlayedMillisLocked()
+        (completedTrackMillis + currentTrackMs).coerceIn(0L, queuedPlaybackMillis)
     }
 
     override fun stopPlaybackNow() {
@@ -109,8 +121,20 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
                 runCatching { track.pause() }
                 runCatching { track.flush() }
                 runCatching { track.stop() }
+                trackBaselineFrames = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
             }
+            completedTrackMillis = 0L
+            queuedPlaybackMillis = 0L
         }
+    }
+
+    private fun currentTrackPlayedMillisLocked(): Long {
+        val track = activeTrack ?: return 0L
+        val rate = activeTrackRateHz
+        if (rate <= 0 || track.state != AudioTrack.STATE_INITIALIZED) return 0L
+        val headFrames = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+        if (headFrames < trackBaselineFrames) trackBaselineFrames = 0L
+        return ((headFrames - trackBaselineFrames).coerceAtLeast(0L) * 1000L) / rate.toLong()
     }
 
     override fun stopCapture() {
@@ -129,6 +153,10 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
         val existing = activeTrack
         if (existing != null && activeTrackRateHz == sampleRateHz && existing.state == AudioTrack.STATE_INITIALIZED) {
             return@withLock existing
+        }
+        if (existing != null) {
+            completedTrackMillis += currentTrackPlayedMillisLocked()
+            trackBaselineFrames = 0L
         }
         runCatching { existing?.release() }
         val minBuf = AudioTrack.getMinBufferSize(

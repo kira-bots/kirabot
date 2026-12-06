@@ -214,4 +214,118 @@ class VoiceServicesTest {
             dir.deleteRecursively()
         }
     }
+
+    /** #114: barge-in truncates at consumed playback position and isolates item/session durations. */
+    @Test fun bargeInTruncatesAtAudiblePlaybackPositionNotQueuedDuration() = runTest {
+        val dir = Files.createTempDirectory("kira-live-bargein").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
+            val bridge = VoiceToolBridge(ToolRegistry(emptyList()), broker.proposer, TaintTracker(store))
+
+            class BufferedFakeAudio : AudioIOPort {
+                override val route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
+                override val micActive = MutableStateFlow(true)
+                var queuedMs = 0L
+                var consumedMs = 0L
+                var stops = 0
+                override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+                override suspend fun playPcm(frame: PcmFrame) { queuedMs += frame.durationMillis }
+                override fun playedPlaybackMillis(): Long = consumedMs
+                override fun stopPlaybackNow() {
+                    stops++
+                    queuedMs = 0L
+                    consumedMs = 0L
+                }
+                override fun stopCapture() {}
+            }
+
+            val truncations = mutableListOf<Pair<String, Long>>()
+            val fakeTransport = object : VoiceTransport {
+                override val dialectName = "openai_realtime"
+                override fun connect(config: VoiceSessionConfig) = emptyFlow<VoiceEvent>()
+                override suspend fun sendAudio(frame: PcmFrame) {}
+                override suspend fun sendToolResult(callId: String, outputJson: String) {}
+                override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
+                    truncations += itemId to playedMillis
+                }
+                override suspend fun updateInstructions(instructions: String) {}
+                override suspend fun close() {}
+            }
+
+            val audio = BufferedFakeAudio()
+            val mgr = VoiceSessionManager(audio, bridge)
+            val cfg = VoiceSessionConfig(
+                spaceId = spaceId,
+                chatId = ChatId("c1"),
+                route = ProviderRoute(RouteId("r1"), ProviderAccountId("a1"), "gpt-realtime-mini", "Realtime", ModelRole.VOICE_LIVE, 0, true, createdAt = 0L, updatedAt = 0L),
+                account = ProviderAccount(ProviderAccountId("a1"), "OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", false, null, emptyMap(), true, null, 0L, 0L),
+                ephemeralSecret = "ek_ephemeral_123",
+                instructions = "Be concise",
+            )
+            val meter = VoiceCostMeter(outputMicrosPerMinute = 600_000L, softCapMicros = 500_000L, hardCapMicros = 1_000_000L)
+            fun frameMs(ms: Long) = PcmFrame(24_000, 1, ByteArray((24_000 * 2 * ms / 1000L).toInt()))
+
+            // 1. 1,000 ms queued, only 100 ms consumed -> UserSpeechStarted truncates at 100 ms (not 1,000 ms).
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(1_000L), itemId = "item-1"), cfg, RunId("run-1"), fakeTransport, meter)
+            assertEquals(1_000L, audio.queuedMs)
+            audio.consumedMs = 100L
+            mgr.onTransportEvent(VoiceEvent.UserSpeechStarted, cfg, RunId("run-1"), fakeTransport, meter)
+            assertEquals("item-1" to 100L, truncations.last())
+            assertEquals(0L, audio.queuedMs, "discarded buffers cleared on barge-in")
+
+            // 2. Switching assistant item: item-2 (500 ms) finished playing, item-3 (1,000 ms) played 100 ms (total 600 ms).
+            //    Truncate must send item-3 at 100 ms, never carrying item-2's 500 ms forward.
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(500L), itemId = "item-2"), cfg, RunId("run-1"), fakeTransport, meter)
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(1_000L), itemId = "item-3"), cfg, RunId("run-1"), fakeTransport, meter)
+            audio.consumedMs = 600L
+            mgr.onTransportEvent(VoiceEvent.UserSpeechStarted, cfg, RunId("run-1"), fakeTransport, meter)
+            assertEquals("item-3" to 100L, truncations.last())
+
+            // 3. Interruption while earlier buffered item is still playing (200 ms into item-4 while item-5 is already queued).
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(500L), itemId = "item-4"), cfg, RunId("run-1"), fakeTransport, meter)
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(1_000L), itemId = "item-5"), cfg, RunId("run-1"), fakeTransport, meter)
+            audio.consumedMs = 200L
+            mgr.onTransportEvent(VoiceEvent.UserSpeechStarted, cfg, RunId("run-1"), fakeTransport, meter)
+            assertEquals("item-4" to 200L, truncations.last())
+
+            // 4. Starting a new session (Connected) or ending one (Ended) clears prior item duration so it cannot leak.
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(800L), itemId = "old-session-item"), cfg, RunId("run-1"), fakeTransport, meter)
+            audio.consumedMs = 800L
+            mgr.onTransportEvent(VoiceEvent.Connected("session-2", "openai_realtime"), cfg, RunId("run-2"), fakeTransport, meter)
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(600L), itemId = "new-session-item"), cfg, RunId("run-2"), fakeTransport, meter)
+            audio.consumedMs = 75L
+            mgr.onTransportEvent(VoiceEvent.UserSpeechStarted, cfg, RunId("run-2"), fakeTransport, meter)
+            assertEquals("new-session-item" to 75L, truncations.last())
+
+            // 5. After Ended, barge-in sends no stale truncation for the ended session.
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(400L), itemId = "ended-item"), cfg, RunId("run-2"), fakeTransport, meter)
+            val countBeforeEnd = truncations.size
+            mgr.onTransportEvent(VoiceEvent.Ended("completed"), cfg, RunId("run-2"), fakeTransport, meter)
+            val afterEnd = mgr.handleBargeIn(fakeTransport)
+            assertNull(afterEnd.itemId)
+            assertEquals(0L, afterEnd.playedMillis)
+            assertEquals(countBeforeEnd, truncations.size)
+
+            // 6. Even when an AudioIOPort does not report playback position (null), switching items does not carry prior duration forward.
+            val untrackedAudio = object : AudioIOPort {
+                override val route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
+                override val micActive = MutableStateFlow(true)
+                override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+                override suspend fun playPcm(frame: PcmFrame) {}
+                override fun stopPlaybackNow() {}
+                override fun stopCapture() {}
+            }
+            val untrackedMgr = VoiceSessionManager(untrackedAudio, bridge)
+            untrackedMgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(500L), itemId = "item-a"), cfg, RunId("run-3"), fakeTransport, meter)
+            untrackedMgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(300L), itemId = "item-b"), cfg, RunId("run-3"), fakeTransport, meter)
+            untrackedMgr.handleBargeIn(fakeTransport)
+            assertEquals("item-b" to 300L, truncations.last())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

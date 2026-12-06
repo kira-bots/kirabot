@@ -410,12 +410,14 @@ class ModelPickerService(
                     continue
                 }
                 val origins = group.associate { it.id to Origin.parse(it.baseUrl) }
-                val hostCounts = origins.values.filterNotNull().groupingBy { it.host }.eachCount()
+                val distinctPortsByHost = origins.values.filterNotNull()
+                    .groupBy({ it.host }, { it.port })
+                    .mapValues { (_, ports) -> ports.toSet().size }
                 val withOrigin = group.map { account ->
                     val origin = origins[account.id]
                     val suffix = when {
                         origin == null -> null
-                        (hostCounts[origin.host] ?: 0) > 1 || !isDefaultPort(origin) ->
+                        (distinctPortsByHost[origin.host] ?: 0) > 1 || !isDefaultPort(origin) ->
                             "${if (':' in origin.host) "[${origin.host}]" else origin.host}:${origin.port}"
                         else -> origin.host
                     }

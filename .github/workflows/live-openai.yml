@@ -15,6 +15,8 @@
 # - routing-heldout2: the second held-out set (routing-heldout2.tsv, 70 turns), run once after that tuning.
 # - routing-dev3: social turns for the AT-ORCH-01 change (routing-dev3.tsv); routing-heldout3: its frozen held-out
 #   set (routing-heldout3.tsv, 56 turns), run once on the final code of that change.
+#   Every routing-* suite takes provider=openai (default) or provider=gemini, so the same labeled turns show
+#   whether routing decides the same way on another provider.
 # - planner-bench / planner-heldout: T1 planner candidates (OpenAI and Gemini Fast-route models) on the planner
 #   development or held-out set: latency against the 600 ms budget, valid plans, tokens, cost and planning quality.
 #   The model input takes a comma-separated candidate list (provider:model[#variant]). Needs OPENAI_API_KEY and
@@ -65,6 +67,12 @@ on:
         required: false
         default: ""
         type: string
+      provider:
+        description: "Provider for the routing-* suites (the same labeled turns on another provider)"
+        required: false
+        default: openai
+        type: choice
+        options: [openai, gemini]
 
 permissions:
   contents: read
@@ -157,17 +165,18 @@ jobs:
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
   routing:
-    name: Routing eval (${{ inputs.suite }}) on a live model (${{ inputs.model || 'gpt-4o-mini' }})
+    name: Routing eval (${{ inputs.suite }}) on a live model (${{ inputs.provider || 'openai' }} ${{ inputs.model || (inputs.provider == 'gemini' && 'gemini-3.5-flash-lite' || 'gpt-4o-mini') }})
     if: ${{ contains(fromJSON('["routing-eval","routing-heldout","routing-dev2","routing-heldout2","routing-dev3","routing-heldout3"]'), inputs.suite) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
       - name: Require the API key secret
         env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) }}
+          PROVIDER: ${{ inputs.provider || 'openai' }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            echo "::error::No API key secret for $PROVIDER is visible to this workflow. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,10 +191,11 @@ jobs:
           cache-read-only: true
       - name: Run the labeled turns through the app
         env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_LIVE_OPENAI_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) }}
+          KIRA_LIVE_ROUTING_PROVIDER: ${{ inputs.provider || 'openai' }}
           KIRA_LIVE_ROUTING: "1"
           KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || inputs.suite == 'routing-heldout2' && 'heldout2' || inputs.suite == 'routing-heldout3' && 'heldout3' || inputs.suite == 'routing-dev2' && 'dev2' || inputs.suite == 'routing-dev3' && 'dev3' || 'development' }}
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
+          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || (inputs.provider == 'gemini' && 'gemini-3.5-flash-lite' || 'gpt-4o-mini') }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-routing-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveRoutingEvalTest' --rerun --no-build-cache
       - name: Publish the report to the run summary

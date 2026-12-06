@@ -37,6 +37,9 @@ import kotlin.test.fail
  * - AT-ORCH-02: tool selection correct on ≥ 90% of turns, a tool outside the labels on ≤ 10% of turns, and
  *   retrieval with nothing needed on ≤ 15% of turns.
  *
+ * The provider is `KIRA_LIVE_ROUTING_PROVIDER` (`openai`, the default, or `gemini`), so the same labeled turns
+ * check that routing decides the same way whichever provider the user set up.
+ *
  * Runs only when `KIRA_LIVE_OPENAI_KEY` is set and `KIRA_LIVE_ROUTING=1`, which only the dispatch-only
  * `live-openai.yml` suite `routing-eval` does. Spend: about 250 short turns on a small model.
  */
@@ -60,7 +63,13 @@ class LiveRoutingEvalTest {
     @Test fun routingEvalOnALiveModel() {
         val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
         if (key.isEmpty() || System.getenv("KIRA_LIVE_ROUTING") != "1") return
-        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+        val provider = when (System.getenv("KIRA_LIVE_ROUTING_PROVIDER")?.trim()?.lowercase()) {
+            null, "", "openai" -> ModelProvider.OPENAI
+            "gemini" -> ModelProvider.GEMINI
+            else -> fail("KIRA_LIVE_ROUTING_PROVIDER must be openai or gemini")
+        }
+        val defaultModel = if (provider == ModelProvider.GEMINI) "gemini-3.5-flash-lite" else "gpt-4o-mini"
+        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: defaultModel
         val (setName, set) = RoutingEvalSet.selected()
         val rows = set.filter { it.category !in RoutingEvalSet.NEEDS_SERVERS }
         val results = mutableListOf<Result>()
@@ -75,7 +84,7 @@ class LiveRoutingEvalTest {
                     // Extraction would read every chat and add calls and memories between turns.
                     val controller = KiraAppController(isolatedKira(platform).koin, scope, memoryDebounceMillis = 24 * 3_600_000L)
                     val rt = assertNotNull(controller.start())
-                    if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) fail("the OpenAI account could not be added")
+                    if (!controller.configureModel(ModelSetupInput(provider, "", key, model, ""))) fail("the ${provider.label} account could not be added")
                     val space = SpaceId(rt.store.spaces.list().first().id)
                     RoutingEvalSet.MEMORIES.forEach { (subject, predicate, value) ->
                         val type = if (subject == "user") MemoryType.FACT else MemoryType.PERSON
@@ -133,15 +142,15 @@ class LiveRoutingEvalTest {
             }
         }
 
-        val report = report(model, setName, rows.size, results, failures)
+        val report = report(provider, model, setName, rows.size, results, failures)
         System.getenv("KIRA_LIVE_REPORT")?.takeIf { it.isNotBlank() }?.let { File(it).apply { parentFile?.mkdirs() }.writeText(report) }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
 
-    private fun report(model: String, setName: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
+    private fun report(provider: ModelProvider, model: String, setName: String, planned: Int, results: List<Result>, failures: MutableList<String>): String {
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
-        val out = StringBuilder("## Routing eval, model half (`$model`, $setName set, through the app)\n\n")
+        val out = StringBuilder("## Routing eval, model half (${provider.label} `$model`, $setName set, through the app)\n\n")
         out.append("- Turns: ${results.size} of $planned planned (the $setName set minus the T3 and MCP turns, which need a paired machine or a server).\n")
         out.append("- Model calls in all: ${results.sumOf { it.modelCalls }}; input tokens ${results.sumOf { it.tokensIn }}; cost ${"$%.4f".format(results.sumOf { it.costMicros } / 1e6)} (catalog prices).\n\n")
         out.append("| Category | Turns | Selection correct | Tool outside labels | Mean model calls | Retrieved memory |\n| --- | --- | --- | --- | --- | --- |\n")

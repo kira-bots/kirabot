@@ -39,7 +39,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * MCP Streamable HTTP (`2025-06-18`) client routed strictly through [EgressBroker] (T-R1-MCP-01, ADR-018, Issue #27).
+ * MCP Streamable HTTP (`2025-11-25`, negotiating down to `2024-11-05`) client routed strictly through [EgressBroker] (T-R1-MCP-01, ADR-018, Issue #27).
  * - Never sends a browser `Origin` header.
  * - Sends `notifications/initialized` after `initialize`, stores and validates the negotiated `protocolVersion`.
  * - Follows `nextCursor` pagination on `tools/list` (bounded at [MAX_LIST_PAGES]).
@@ -357,14 +357,19 @@ class StreamableHttpMcpClient(
     }
 
     companion object {
-        const val PROTOCOL_VERSION: String = "2025-06-18"
+        /**
+         * The revision proposed in `initialize`: the latest ADR-018 names. A server that supports only an older one
+         * answers with it, and that negotiated revision is sent on every later request (Issue #123).
+         */
+        const val PROTOCOL_VERSION: String = "2025-11-25"
 
         /** The per-request protocol version, used only by [callStateless] (#59). */
         const val STATELESS_PROTOCOL_VERSION: String = "2026-07-28"
         const val EVENTS_EXTENSION: String = "io.modelcontextprotocol/events"
         internal const val CLIENT_NAME = "kira-bot"
         internal const val CLIENT_VERSION = "1.0.0"
-        val SUPPORTED_PROTOCOL_VERSIONS: Set<String> = setOf("2025-06-18", "2025-03-26", "2024-11-05")
+        /** The session revisions ADR-018 selects for R1. */
+        val SUPPORTED_PROTOCOL_VERSIONS: Set<String> = setOf("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         const val MAX_RESPONSE_BYTES: Long = 512L * 1024L
         const val MAX_LIST_PAGES: Int = 20
     }

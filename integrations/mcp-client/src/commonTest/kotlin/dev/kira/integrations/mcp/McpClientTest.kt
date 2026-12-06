@@ -198,6 +198,68 @@ class McpClientTest {
         broker.close()
     }
 
+    /**
+     * Issue #123: a server on the November 2025 revision was refused at initialize. The client proposes 2025-11-25,
+     * accepts the revision the server answers with, and sends that revision on every later request.
+     */
+    @Test fun theSessionNegotiatesTheRevisionTheServerAnswersWith() = runTest {
+        for (serverRevision in listOf("2025-11-25", "2025-06-18", "2024-11-05")) {
+            val proposed = mutableListOf<String>()
+            val sentHeaders = mutableListOf<String?>()
+            val mockEngine = MockEngine { req ->
+                val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                val method = Regex("\"method\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (method) {
+                    "initialize" -> {
+                        proposed += Regex("\"protocolVersion\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+                        respond(
+                            """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"$serverRevision","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType to listOf("application/json"), "Mcp-Session-Id" to listOf("s-1")),
+                        )
+                    }
+                    "notifications/initialized" -> respond("", HttpStatusCode.Accepted)
+                    else -> {
+                        sentHeaders += req.headers["MCP-Protocol-Version"]
+                        respond("""{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}""", HttpStatusCode.OK, json)
+                    }
+                }
+            }
+            val policy = DestinationPolicy(
+                listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+            )
+            val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+            val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+            val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+
+            val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server), serverRevision).value
+            assertEquals(listOf("echo"), tools.map { it.name })
+            assertEquals(listOf("2025-11-25"), proposed, "the client proposes the latest revision")
+            assertEquals(listOf<String?>(serverRevision), sentHeaders, "later requests carry the negotiated revision")
+            broker.close()
+        }
+    }
+
+    @Test fun aRevisionOutsideR1IsRefusedAtInitialize() = runTest {
+        val mockEngine = MockEngine {
+            respond(
+                """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2023-01-01"}}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), "Mcp-Session-Id" to listOf("s-1")),
+            )
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+        val refused = assertIs<Outcome.Failure>(client.initialize(server))
+        assertTrue("2023-01-01" in refused.error.detail.orEmpty())
+        broker.close()
+    }
+
     /** #54: the first request to a server performs the lifecycle handshake; callers never call initialize. */
     @Test fun firstRequestInitializesTheSessionOnce() = runTest {
         val methods = mutableListOf<String>()

@@ -65,7 +65,13 @@ class StoreSession(
         if (now is State.Ready) return@withLock now
         current.value = State.Opening
         // The prompt runs on the caller's dispatcher (platform prompts need the main thread); file work does not.
-        val next = openStore(unlockReason)
+        val next = try {
+            openStore(unlockReason)
+        } catch (e: CancellationException) {
+            // Issue #118: a cancelled open leaves the session as it found it, so the next open can run.
+            current.value = now
+            throw e
+        }
         current.value = next
         next
     }

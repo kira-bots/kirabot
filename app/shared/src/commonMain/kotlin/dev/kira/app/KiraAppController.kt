@@ -2267,7 +2267,7 @@ class KiraAppController(
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
         val chatItems = chats.map { c ->
-            val lastMessage = rt.store.messages.list(c.id).lastOrNull()
+            val lastMessage = rt.store.messages.latest(c.id)
             val lastPreview = lastMessage?.let { lastMsg ->
                 rt.store.messages.parts(lastMsg.id)
                     .firstOrNull { it.kind == "text" }

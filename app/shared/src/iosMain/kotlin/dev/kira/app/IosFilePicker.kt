@@ -12,15 +12,13 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSData
-import platform.Foundation.NSDataReadingMappedIfSafe
+import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.dataWithBytes
+import platform.Foundation.fileHandleForReadingFromURL
 import platform.Foundation.writeToURL
-import platform.Foundation.NSMakeRange
 import platform.Foundation.NSURL
-import platform.Foundation.dataWithContentsOfURL
-import platform.Foundation.subdataWithRange
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIViewController
@@ -36,7 +34,7 @@ import platform.darwin.NSObject
 
 /**
  * The iOS attach sheet (AT-CHAT-02): the system document picker, opened as a copy so Kira reads its own sandboxed
- * copy and needs no security-scoped access. At most [PICK_READ_LIMIT] bytes are read, from a memory-mapped file.
+ * copy and needs no security-scoped access. At most [PICK_READ_LIMIT] bytes are read, through a bounded file handle.
  */
 @OptIn(ExperimentalForeignApi::class)
 internal class IosFilePicker(private val host: () -> UIViewController) {
@@ -113,16 +111,21 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
         return data.writeToURL(url, atomically = true)
     }
 
+    /**
+     * Reads at most [readLimit] bytes through a file handle (Issue #117). Asking Foundation for the whole file first,
+     * even memory-mapped, could read or map a file far larger than Kira accepts before the limit was applied. Callers
+     * pass their limit plus one byte, so a file over it is still recognised as too large.
+     */
     private fun read(url: NSURL, readLimit: Int): FilePickResult {
         val name = url.lastPathComponent.orEmpty()
-        val data = NSData.dataWithContentsOfURL(url, NSDataReadingMappedIfSafe, null) ?: return FilePickResult.Unreadable
+        val handle = NSFileHandle.fileHandleForReadingFromURL(url, null) ?: return FilePickResult.Unreadable
+        val data = try {
+            handle.readDataUpToLength(readLimit.toULong(), null)
+        } finally {
+            handle.closeAndReturnError(null)
+        } ?: return FilePickResult.Unreadable
         val length = minOf(data.length.toLong(), readLimit.toLong()).toInt()
-        val bytes = if (length == 0) {
-            ByteArray(0)
-        } else {
-            val slice = data.subdataWithRange(NSMakeRange(0u, length.toULong()))
-            slice.bytes!!.reinterpret<ByteVar>().readBytes(length)
-        }
+        val bytes = if (length == 0) ByteArray(0) else data.bytes!!.reinterpret<ByteVar>().readBytes(length)
         val type = url.pathExtension?.let { UTType.typeWithFilenameExtension(it)?.preferredMIMEType }
             ?: mimeTypeForFileName(name)
         return FilePickResult.Picked(PickedFile(name, type, bytes))

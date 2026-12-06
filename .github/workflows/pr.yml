@@ -86,10 +86,26 @@ jobs:
           cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - name: Build and check
         run: ./gradlew build checkAll --continue
+      - name: Keep the shared-app test results
+        # The latency gate runs the same test task, which clears its result directory first, so the build's XML for
+        # :app:shared is copied beside it before that run (#101). Runs whether or not the build passed.
+        if: ${{ !cancelled() }}
+        run: |
+          src=app/shared/build/test-results/desktopTest
+          kept=app/shared/build/test-results/desktopTest-build
+          if [[ -d "$src" ]]; then
+            mkdir -p "$kept"
+            find "$src" -maxdepth 1 -name 'TEST-*.xml' -exec cp {} "$kept"/ \;
+          fi
       - name: AT-ORCH-06 latency gate (idle runner)
         # Times Kira's own work before the provider request; `build` leaves it out so no other test runs beside it.
         if: ${{ !cancelled() }}
         run: ./gradlew :app:shared:desktopTest -Pkira.latencyGate
+      - name: Check both shared-app result sets are kept
+        # The uploaded results must hold the app-flow tests from the build and the latency gate's (#101).
+        run: |
+          test -s app/shared/build/test-results/desktopTest-build/TEST-dev.kira.app.ProviderFixtureFlowTest.xml
+          test -s app/shared/build/test-results/desktopTest/TEST-dev.kira.app.OrchestrationOverheadTest.xml
       - name: Upload test results
         if: ${{ !cancelled() }}
         # JUnit XML per test class, so a green run can be checked for which tests ran.

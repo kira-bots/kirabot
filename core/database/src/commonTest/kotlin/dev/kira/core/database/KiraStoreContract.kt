@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
@@ -107,6 +108,28 @@ abstract class KiraStoreContract {
                 assertEquals(store.identity.lineageId, it.lineage_id)
                 assertEquals(space.id, it.space_id)
             }
+        } finally {
+            store.close()
+            cleanUp()
+        }
+    }
+
+    @Test fun theLatestMessageIsTheLastOneTheHistoryLists() = runTest {
+        // Issue #95: the sidebar preview read each chat's whole history to take its last message.
+        val opened = openStore()
+        val store = opened.store
+        try {
+            val space = store.spaces.list().single()
+            val busy = store.chats.create(space.id, "Busy")
+            val empty = store.chats.create(space.id, "Empty")
+            val other = store.chats.create(space.id, "Other")
+            repeat(30) { store.messages.insertUserMessage(busy.id, "b-$it", "message $it") }
+            store.messages.insertUserMessage(other.id, "o-0", "only one")
+
+            assertEquals(store.messages.list(busy.id).last().id, store.messages.latest(busy.id)?.id)
+            assertEquals("message 29", store.messages.parts(store.messages.latest(busy.id)!!.id).first { it.kind == "text" }.body)
+            assertEquals(store.messages.list(other.id).single().id, store.messages.latest(other.id)?.id)
+            assertNull(store.messages.latest(empty.id))
         } finally {
             store.close()
             cleanUp()

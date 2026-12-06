@@ -13,13 +13,64 @@ import platform.UIKit.UIViewController
 import platform.darwin.NSObject
 
 /**
- * iOS: shows the authorization page in an in-app Safari view and listens on 127.0.0.1 for the redirect (#55). The
- * Safari view keeps Kira in the foreground, so its loopback listener keeps running; opening Safari itself would
- * suspend Kira before the redirect arrives. [host] is the view controller to present from.
+ * iOS: supports both a claimed-HTTPS Universal Link callback when [httpsCallbackHost] is configured (#106)
+ * and the in-app Safari loopback 127.0.0.1 redirect fallback (#55). [host] is the view controller to present from.
  */
-class IosOAuthBrowser(var host: () -> UIViewController? = { null }) : OAuthBrowser {
+@OptIn(ExperimentalForeignApi::class)
+class IosOAuthBrowser(
+    var host: () -> UIViewController? = { null },
+    httpsCallbackHost: String? = null,
+) : OAuthBrowser {
+    private val httpsRouter: HttpsCallbackRouter? =
+        HttpsCallbackConfig.fromHostOrNull(httpsCallbackHost)?.let(::HttpsCallbackRouter)
+
+    private var activeHttpsSafari: SFSafariViewController? = null
+    private var activeHttpsDelegate: NSObject? = null
+
+    override suspend fun openHttpsCallback(path: String): LoopbackRedirect? {
+        val router = httpsRouter ?: return null
+        return router.openSession(
+            path = path,
+            launchBrowser = { url -> presentHttpsSafari(url, router) },
+            onClose = { dismissHttpsSafari() },
+        )
+    }
+
+    override fun handleHttpsCallback(url: String): Boolean {
+        val delivered = httpsRouter?.deliver(url) is HttpsCallbackDelivery.Delivered
+        if (delivered) dismissHttpsSafari()
+        return delivered
+    }
+
     override suspend fun openLoopback(path: String): LoopbackRedirect? = withContext(Dispatchers.IO) {
         PosixLoopbackListener.open()?.let { listener -> IosLoopbackRedirect(path, listener, host) }
+    }
+
+    private suspend fun presentHttpsSafari(url: String, router: HttpsCallbackRouter): Boolean = withContext(Dispatchers.Main) {
+        val target = NSURL.URLWithString(url) ?: return@withContext false
+        if (target.scheme != "https" && target.scheme != "http") return@withContext false
+        var presenter = host() ?: return@withContext false
+        while (true) presenter = presenter.presentedViewController ?: break
+        val view = SFSafariViewController(uRL = target)
+        val callback = object : NSObject(), SFSafariViewControllerDelegateProtocol {
+            override fun safariViewControllerDidFinish(controller: SFSafariViewController) {
+                router.cancelActive()
+            }
+        }
+        activeHttpsDelegate = callback
+        view.delegate = callback
+        activeHttpsSafari = view
+        presenter.presentViewController(view, animated = true, completion = null)
+        true
+    }
+
+    private fun dismissHttpsSafari() {
+        val safari = activeHttpsSafari ?: return
+        activeHttpsSafari = null
+        activeHttpsDelegate = null
+        platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
+            safari.dismissViewControllerAnimated(true, null)
+        }
     }
 }
 

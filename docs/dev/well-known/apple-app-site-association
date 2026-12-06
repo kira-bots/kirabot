@@ -1,0 +1,21 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "REPLACE_WITH_APPLE_TEAM_ID.dev.kira.app"
+        ],
+        "components": [
+          {
+            "/": "/kira/t3/callback",
+            "comment": "T3 Code OAuth 2.1 PKCE callback (T-R1-T3-01, #106)"
+          },
+          {
+            "/": "/kira/mcp/callback",
+            "comment": "MCP OAuth 2.1 PKCE callback (#106)"
+          }
+        ]
+      }
+    ]
+  }
+}

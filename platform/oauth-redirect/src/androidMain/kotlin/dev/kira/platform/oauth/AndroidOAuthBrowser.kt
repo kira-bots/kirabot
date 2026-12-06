@@ -9,11 +9,22 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
- * Android: opens the authorization page in the user's browser and listens on 127.0.0.1 for the redirect (#55). The
- * browser runs on the same device, so it reaches Kira's loopback port; Kira's process keeps listening while the
- * browser is in front.
+ * Android: supports both a claimed-HTTPS App Link callback when [httpsCallbackHost] is configured (#106)
+ * and the loopback 127.0.0.1 redirect fallback (#55).
  */
-class AndroidOAuthBrowser(private val context: Context) : OAuthBrowser {
+class AndroidOAuthBrowser(
+    private val context: Context,
+    httpsCallbackHost: String? = null,
+) : OAuthBrowser {
+    private val httpsRouter: HttpsCallbackRouter? =
+        HttpsCallbackConfig.fromHostOrNull(httpsCallbackHost)?.let(::HttpsCallbackRouter)
+
+    override suspend fun openHttpsCallback(path: String): LoopbackRedirect? =
+        httpsRouter?.openSession(path, launchBrowser = { url -> open(url) })
+
+    override fun handleHttpsCallback(url: String): Boolean =
+        httpsRouter?.deliver(url) is HttpsCallbackDelivery.Delivered
+
     override suspend fun openLoopback(path: String): LoopbackRedirect? = withContext(Dispatchers.IO) {
         try {
             JvmLoopbackRedirect(path, ::open)

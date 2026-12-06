@@ -9,6 +9,18 @@ interface OAuthBrowser {
     /** Listens on 127.0.0.1 at a free port for [path]; null where the platform can't listen or open a browser. */
     suspend fun openLoopback(path: String): LoopbackRedirect?
 
+    /**
+     * Opens a claimed-HTTPS App Link / Universal Link redirect (`https://<host><path>`) when this host has
+     * a configured association domain (#106); returns null to fall back to [openLoopback].
+     */
+    suspend fun openHttpsCallback(path: String): LoopbackRedirect? = null
+
+    /** Opens the preferred redirect for [path]: claimed-HTTPS when configured on this host, else loopback. */
+    suspend fun openRedirect(path: String): LoopbackRedirect? = openHttpsCallback(path) ?: openLoopback(path)
+
+    /** Routes an inbound claimed-HTTPS App Link / Universal Link URL to a pending sign-in session. */
+    fun handleHttpsCallback(url: String): Boolean = false
+
     object Unsupported : OAuthBrowser {
         override suspend fun openLoopback(path: String): LoopbackRedirect? = null
     }

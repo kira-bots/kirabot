@@ -22,6 +22,9 @@ settings:
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
     OTHER_LDFLAGS: "$(inherited) -framework KiraShared"
+    # Claimed-HTTPS association host for mobile OAuth Universal Links (T-R1-T3-01, #106).
+    # Placeholder links.kira.invalid disables Universal Link routing until a real domain is supplied at build time.
+    KIRA_OAUTH_CALLBACK_HOST: links.kira.invalid
   configs:
     UITest:
       KOTLIN_FRAMEWORK_BUILD_TYPE: debug
@@ -42,6 +45,7 @@ targets:
         CFBundleDisplayName: Kira
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        KiraOAuthCallbackHost: "$(KIRA_OAUTH_CALLBACK_HOST)"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -75,6 +79,11 @@ targets:
         # NOTE (Issue #23): ITSAppUsesNonExemptEncryption is intentionally omitted because Kira ships
         # custom encryption (SQLCipher AES-256, libsodium XChaCha20-Poly1305, Argon2id, Ed25519).
         # Complete Apple App Store export-compliance documentation before distribution.
+    entitlements:
+      path: Kira/Kira.entitlements
+      properties:
+        com.apple.developer.associated-domains:
+          - "applinks:$(KIRA_OAUTH_CALLBACK_HOST)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kira.app

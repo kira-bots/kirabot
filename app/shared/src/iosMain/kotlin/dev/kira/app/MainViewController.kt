@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioSession
+import platform.Foundation.NSBundle
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
@@ -100,8 +101,14 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
     }
 }
 
-/** One per process, like Koin: the sign-in sheet is presented from the current Compose host (#55). */
-private val iosOAuthBrowser = IosOAuthBrowser()
+/** One per process, like Koin: the sign-in sheet is presented from the current Compose host (#55, #106). */
+private val iosOAuthBrowser = IosOAuthBrowser(
+    httpsCallbackHost = NSBundle.mainBundle.objectForInfoDictionaryKey("KiraOAuthCallbackHost") as? String,
+)
+
+/** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
+@Suppress("unused")
+fun handleOAuthCallbackUrl(url: String): Boolean = iosOAuthBrowser.handleHttpsCallback(url)
 
 @OptIn(ExperimentalForeignApi::class)
 @Suppress("DEPRECATION")

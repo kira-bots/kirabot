@@ -1,6 +1,7 @@
 package dev.kira.domain.memory
 
 import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Memory_item
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 
@@ -23,11 +24,11 @@ class MemoryEmbeddings(
      */
     suspend fun sync(spaceId: SpaceId): Outcome<String?> {
         val items = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
-            .map { it.id to textOf(it.display_text, it.value_text, it.search_terms.split('\n').filter(String::isNotBlank)) }
+            .map { it.id to textOf(it) }
             .filter { it.second.isNotBlank() }
         var model: String? = null
         for (batch in items.chunked(BATCH)) {
-            when (val r = service.embedAndStore(OWNER_KIND, batch, spaceId)) {
+            when (val r = service.embedAndStore(OWNER_KIND, batch, spaceId, currentText = ::textOf)) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> model = r.value ?: return r
             }
@@ -47,6 +48,10 @@ class MemoryEmbeddings(
          * The display sentence is self-contained ("User's manager is Karim."); the value alone is a fallback. The
          * extractor's multilingual terms follow it, so a question in another language or dialect lands near it too.
          */
+        /** The text embedded for [memory]; also what a late vector is checked against before it is stored. */
+        internal fun textOf(memory: Memory_item): String =
+            textOf(memory.display_text, memory.value_text, memory.search_terms.split('\n').filter(String::isNotBlank))
+
         internal fun textOf(display: String, value: String, terms: List<String> = emptyList()): String {
             val text = display.trim().ifEmpty { value.trim() }
             return if (terms.isEmpty()) text else "$text (${terms.joinToString(", ")})"

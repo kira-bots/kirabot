@@ -3,6 +3,7 @@ package dev.kira.domain.memory
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.KiraStore
+import dev.kira.core.database.db.Memory_item
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.providers.BackgroundCall
@@ -139,8 +140,17 @@ class EmbeddingService(
     /** Records each embedding call's tokens, so embedding is counted against usage and budgets like any call. */
     private val usageSink: BackgroundUsageSink? = null,
 ) {
-    /** Embeds and persists a batch of `(ownerId, text)` items; skips items whose content hash matches existing row. */
-    suspend fun embedAndStore(ownerKind: String, items: List<Pair<String, String>>, spaceId: SpaceId? = null): Outcome<String?> {
+    /**
+     * Embeds and persists a batch of `(ownerId, text)` items; skips items whose content hash matches existing row.
+     * With [currentText], each memory's vector is stored only if that memory still exists and its current text is the
+     * text that was embedded (Issue #115): the provider call can outlast a Forget or an edit.
+     */
+    suspend fun embedAndStore(
+        ownerKind: String,
+        items: List<Pair<String, String>>,
+        spaceId: SpaceId? = null,
+        currentText: ((Memory_item) -> String)? = null,
+    ): Outcome<String?> {
         if (items.isEmpty()) return Outcome.Success(null)
         val resolved = when (
             val r = routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true))
@@ -173,7 +183,11 @@ class EmbeddingService(
                 result.value.vectors.forEachIndexed { idx, vec ->
                     val (ownerId, _, hash) = toEmbed[idx]
                     val q = Int8Quantizer.quantize(vec)
-                    store.memories.upsertEmbedding(ownerKind, ownerId, modelId, vec.size, q.scale, q.bytes, hash)
+                    if (currentText != null) {
+                        store.memories.upsertMemoryEmbeddingIfCurrent(ownerId, modelId, vec.size, q.scale, q.bytes, hash) { Sha256.hex(currentText(it)) }
+                    } else {
+                        store.memories.upsertEmbedding(ownerKind, ownerId, modelId, vec.size, q.scale, q.bytes, hash)
+                    }
                 }
                 Outcome.Success(modelId)
             }

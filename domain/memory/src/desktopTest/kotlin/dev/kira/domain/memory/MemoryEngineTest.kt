@@ -24,6 +24,8 @@ import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -817,6 +819,67 @@ class MemoryEngineTest {
             // Each embedding call is billed to the space.
             assertEquals(listOf("memory_embedding", "memory_query_embedding"), billed.map { it.purpose })
             assertTrue(billed.all { it.spaceId == spaceId && it.usage == TokenUsage(7, 0, 0, 0) })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Issue #115: sync snapshots the memories, then waits on the embedding provider. A Forget or an edit that lands
+     * during that wait must not be undone when the reply arrives: no vector for the forgotten memory, and none for the
+     * edited memory's old text.
+     */
+    @Test fun aLateEmbeddingReplyNeitherRestoresAForgottenMemoryNorOverwritesAnEditedOne() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-late-embed").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val embedded = mutableListOf<List<String>>()
+            val port = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override fun stream(request: InferenceRequest) = flow<InferenceEvent> { }
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest): Outcome<dev.kira.domain.providers.EmbedResult> {
+                    embedded += request.texts
+                    if (embedded.size == 1) { started.complete(Unit); release.await() }
+                    return Outcome.Success(dev.kira.domain.providers.EmbedResult(request.texts.map { floatArrayOf(1f, 0.5f) }, request.route.modelId, TokenUsage(1, 0, 0, 0)))
+                }
+            }
+            val accounts = dev.kira.domain.providers.AccountRepository(store, secrets)
+            val routes = dev.kira.domain.providers.RouteRepository(store)
+            val account = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "k") as Outcome.Success).value
+            routes.addRoute(account.id, "text-embedding-3-small", role = ModelRole.EMBEDDINGS)
+            val selector = dev.kira.domain.providers.RouteSelector(accounts, routes, dev.kira.domain.providers.CatalogService(pinnedPublicKey = null))
+            val embeddings = MemoryEmbeddings(store, EmbeddingService(store, selector, dev.kira.domain.providers.DialectRegistry(listOf(port))), service)
+            fun add(id: String, text: String, predicate: String, value: String, display: String) = processor.processCandidates(
+                spaceId,
+                listOf(UserTurnSample(id, text)),
+                listOf(ExtractionCandidate("ADD", "fact", "user", predicate, value, displayText = display, quote = text.trimEnd('.'), confidence = 0.9)),
+            )
+            add("m1", "My manager is Karim.", "manager", "Karim", "User's manager is Karim.")
+            add("m2", "I am vegetarian.", "diet", "vegetarian", "User is vegetarian.")
+            val forgotten = service.listActive(spaceId).single { it.valueText == "Karim" }.id
+            val edited = service.listActive(spaceId).single { it.valueText == "vegetarian" }.id
+            fun vectors() = store.memories.listEmbeddings("memory", "text-embedding-3-small").associate { it.owner_id to it.content_hash }
+
+            val sync = async { embeddings.sync(spaceId) }
+            started.await()
+            assertTrue(store.memories.forget(forgotten))
+            store.memories.updateValue(edited, "pescatarian", "User is pescatarian.", 0.9)
+            release.complete(Unit)
+            assertEquals(Outcome.Success("text-embedding-3-small"), sync.await())
+            assertEquals(emptyMap(), vectors(), "the late reply stored nothing")
+
+            // The next sync embeds the edited memory's current text, and the forgotten one stays gone.
+            embeddings.sync(spaceId)
+            assertEquals(setOf(edited), vectors().keys)
+            assertTrue(embedded.last().single().startsWith("User is pescatarian."))
         } finally {
             store.close()
             dir.deleteRecursively()

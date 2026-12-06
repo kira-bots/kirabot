@@ -255,28 +255,36 @@ class KiraRuntime(
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
         // Accounts whose key could not be deleted when they were removed are removed now (#113).
-        try {
-            accounts.finishPendingRemovals()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logs.log(LogLevel.WARN, "startup", "provider removals failed: ${e::class.simpleName}")
-        }
+        startupStep("provider removals") { accounts.finishPendingRemovals() }
         syncAllDestinations()
         // Memories saved before the multilingual search terms (schema v2, option 2) are re-indexed once.
-        runCatching {
+        startupStep("memory reindex") {
             if (store.settings.get(MEMORY_INDEX_VERSION_KEY) != MEMORY_INDEX_VERSION) {
                 store.memories.reindexAll()
                 store.settings.put(MEMORY_INDEX_VERSION_KEY, MEMORY_INDEX_VERSION)
             }
         }
-        runCatching { catalog.restorePersisted() }
-        runCatching { effectDispatcher.startupSweep() }
-        runCatching { notificationReconciler.reconcile() }
+        startupStep("catalog") { catalog.restorePersisted() }
+        startupStep("effect sweep") { effectDispatcher.startupSweep() }
+        startupStep("notifications") { notificationReconciler.reconcile() }
         // Reminders that fired while Kira was closed become delivered; ones that could not fire go to the inbox (#100).
-        runCatching { reminderService.sweepMissed() }
+        startupStep("missed reminders") { reminderService.sweepMissed() }
         // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
-        runCatching { conversationManagement.purgeExpiredTrash() }
+        startupStep("trash purge") { conversationManagement.purgeExpiredTrash() }
+    }
+
+    /**
+     * One recovery step at start. A failed step is logged and the next one runs. Cancellation is not a failure: it
+     * propagates, so a start that is stopped stops here instead of carrying on (Issue #124).
+     */
+    private suspend fun startupStep(name: String, step: suspend () -> Unit) {
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logs.log(LogLevel.WARN, "startup", "$name failed: ${e::class.simpleName}")
+        }
     }
 
     /**

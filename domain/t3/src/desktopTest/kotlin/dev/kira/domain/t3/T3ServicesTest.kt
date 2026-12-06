@@ -397,4 +397,64 @@ class T3ServicesTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * Issue #120: a machine refresh lists threads as summaries without items, and it wrote that empty list and the
+     * summary's position over the cached transcript, so the cache lost its messages and the next sync skipped them.
+     */
+    @Test fun refreshingTheMachineListKeepsEachThreadsCachedTranscript() = runTest {
+        val dir = Files.createTempDirectory("kira-t3-refresh").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val readAfter = mutableListOf<Long>()
+            var remote = listOf(T3ThreadItem(1, "user", "Run the tests"), T3ThreadItem(2, "assistant", "All 40 pass"), T3ThreadItem(3, "user", "Ship it"))
+            val transport = object : T3TransportPort {
+                override suspend fun readEnvironment(target: T3MachineTarget) = Outcome.Success(T3EnvironmentInfo("env-1", "Mac", "0.1.13"))
+                override suspend fun listProjects(target: T3MachineTarget) = Outcome.Success(emptyList<T3ProjectDto>())
+                // A summary: title, status and the remote's latest position, never the items.
+                override suspend fun listThreads(target: T3MachineTarget) =
+                    Outcome.Success(listOf(T3ThreadDto("t1", null, "Release", "idle", remote.last().position)))
+                override suspend fun readThread(target: T3MachineTarget, threadId: String, afterPosition: Long): Outcome<T3ThreadDto> {
+                    readAfter += afterPosition
+                    val items = remote.filter { it.position > afterPosition }
+                    return Outcome.Success(T3ThreadDto(threadId, null, "Release", "idle", remote.last().position, items = items))
+                }
+                override suspend fun pollEvents(target: T3MachineTarget, cursor: String?) = Outcome.Success(T3PollResult(cursor, false, emptyList()))
+                override suspend fun launchThread(target: T3MachineTarget, projectId: String?, title: String, message: String, runtimeMode: String, clientRequestId: String, modelSelection: T3ModelSelection?) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun sendMessage(target: T3MachineTarget, threadId: String, message: String, mode: String, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+                override suspend fun interruptRun(target: T3MachineTarget, threadId: String, runId: String, stop: Boolean, clientRequestId: String) =
+                    Outcome.Failure(KiraError.InvalidRequest("unused"))
+            }
+            val machines = MachineService(store, secrets, transport, DestinationPolicy())
+            val machine = assertIs<Outcome.Success<dev.kira.core.database.db.T3_machine>>(
+                machines.pairMachine("Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "tok-1"),
+            ).value
+            val projection = T3Projection(store, machines, transport)
+            fun cachedPositions() = projection.cachedItems(machine.id, "t1").map { it.position }
+
+            // A thread first seen in the list has no transcript yet, so its first sync reads from the start.
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertIs<Outcome.Success<*>>(projection.syncThread(machine.id, "t1"))
+            assertEquals(listOf(-1L), readAfter)
+            assertEquals(listOf(1L, 2L, 3L), cachedPositions())
+
+            // Refreshing the list keeps the transcript and where it was read through.
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertEquals(listOf(1L, 2L, 3L), cachedPositions())
+            assertEquals(3L, store.t3.getThread(machine.id, "t1")!!.last_position)
+
+            // A new remote message: the list moves on, and the next sync reads only what follows the transcript.
+            remote = remote + T3ThreadItem(4, "assistant", "Released 1.2.0")
+            assertIs<Outcome.Success<*>>(projection.refreshMachine(machine.id))
+            assertIs<Outcome.Success<*>>(projection.syncThread(machine.id, "t1"))
+            assertEquals(listOf(-1L, 3L), readAfter)
+            assertEquals(listOf(1L, 2L, 3L, 4L), cachedPositions())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

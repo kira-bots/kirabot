@@ -199,10 +199,10 @@ class MobileHttpsCallbackTest {
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
-                    label = "Work Mac",
+                    name = "Work Mac",
                     address = fixture.base,
                     access = MachineAccess.SUPERVISED,
-                    confirmFullAccess = false,
+                    fullAccessConfirmed = false,
                 ),
                 donePage = "Paired.",
             )
@@ -248,10 +248,10 @@ class MobileHttpsCallbackTest {
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
-                    label = "Work Mac",
+                    name = "Work Mac",
                     address = fixture.base,
                     access = MachineAccess.SUPERVISED,
-                    confirmFullAccess = false,
+                    fullAccessConfirmed = false,
                 ),
                 donePage = "Paired.",
             )
@@ -283,10 +283,10 @@ class MobileHttpsCallbackTest {
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
-                    label = "Fallback Mac",
+                    name = "Fallback Mac",
                     address = fixture.base,
                     access = MachineAccess.SUPERVISED,
-                    confirmFullAccess = false,
+                    fullAccessConfirmed = false,
                 ),
                 donePage = "Paired.",
             )

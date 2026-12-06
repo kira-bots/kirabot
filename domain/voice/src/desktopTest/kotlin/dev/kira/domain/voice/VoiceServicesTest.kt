@@ -294,7 +294,7 @@ class VoiceServicesTest {
             // 4. Starting a new session (Connected) or ending one (Ended) clears prior item duration so it cannot leak.
             mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(800L), itemId = "old-session-item"), cfg, RunId("run-1"), fakeTransport, meter)
             audio.consumedMs = 800L
-            mgr.onTransportEvent(VoiceEvent.Connected, cfg, RunId("run-2"), fakeTransport, meter)
+            mgr.onTransportEvent(VoiceEvent.Connected("session-2", "openai_realtime"), cfg, RunId("run-2"), fakeTransport, meter)
             mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(600L), itemId = "new-session-item"), cfg, RunId("run-2"), fakeTransport, meter)
             audio.consumedMs = 75L
             mgr.onTransportEvent(VoiceEvent.UserSpeechStarted, cfg, RunId("run-2"), fakeTransport, meter)
@@ -303,7 +303,7 @@ class VoiceServicesTest {
             // 5. After Ended, barge-in sends no stale truncation for the ended session.
             mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(400L), itemId = "ended-item"), cfg, RunId("run-2"), fakeTransport, meter)
             val countBeforeEnd = truncations.size
-            mgr.onTransportEvent(VoiceEvent.Ended, cfg, RunId("run-2"), fakeTransport, meter)
+            mgr.onTransportEvent(VoiceEvent.Ended("completed"), cfg, RunId("run-2"), fakeTransport, meter)
             val afterEnd = mgr.handleBargeIn(fakeTransport)
             assertNull(afterEnd.itemId)
             assertEquals(0L, afterEnd.playedMillis)

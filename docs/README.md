@@ -14,6 +14,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 - the [UI/UX plan](production-plan/ui-ux-plan.md) and [CI and testing](production-plan/ci-and-testing.md)
 - the [R1 task graph](production-plan/phase-1-task-graph.md) and its packs: [foundation](production-plan/tasks/foundation.md), [assistant](production-plan/tasks/assistant.md), [integrations and release](production-plan/tasks/integrations-and-release.md)
 - [missing features and risks](production-plan/missing-features-and-risks.md)
+- the [hybrid decision evaluation](production-plan/hybrid-decision-evaluation.md): provider-made decisions on a deterministic baseline
 - the [self-review](production-plan/cross-review.md)
 
 ## Implementation (R1, started 2026-11-28)

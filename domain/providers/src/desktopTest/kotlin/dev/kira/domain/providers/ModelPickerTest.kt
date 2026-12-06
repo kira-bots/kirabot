@@ -182,6 +182,49 @@ class ModelPickerTest {
         }
     }
 
+    /** #125: identical default labels in one family are disambiguated by sanitized host/port so errors identify the failing account. */
+    @Test fun duplicateAccountLabelsAreDisambiguatedBySanitizedHostInErrorsAndModels() = runTest {
+        withFixture {
+            val working = accounts.addAccount(
+                "OpenAI-compatible", Dialect.OPENAI_CHAT_COMPAT, AuthKind.API_KEY,
+                "https://good.example.test/v1/chat?secret=drop", "k1",
+            ).ok()
+            val broken = accounts.addAccount(
+                "OpenAI-compatible", Dialect.OPENAI_CHAT_COMPAT, AuthKind.API_KEY,
+                "https://broken.example.test/v1", "k2",
+            ).ok()
+            val refused = KiraError.Network("connection refused")
+            compatPort.accountResults[working.id] = Outcome.Success(listOf(RemoteModel("beta")))
+            compatPort.accountResults[broken.id] = Outcome.Failure(refused)
+
+            picker.refreshDiscovery(ProviderFamily.COMPATIBLE)
+            val section = picker.sections().single { it.family == ProviderFamily.COMPATIBLE }
+            assertEquals(
+                listOf("OpenAI-compatible (good.example.test)", "OpenAI-compatible (broken.example.test)"),
+                section.accountLabels,
+            )
+            assertEquals(
+                listOf(AccountDiscoveryError("OpenAI-compatible (broken.example.test)", refused)),
+                section.accountErrors,
+            )
+            val beta = section.models.single { it.modelId == "beta" }
+            assertEquals("OpenAI-compatible (good.example.test)", beta.accountLabel)
+            assertTrue(beta.availability.selectable, "healthy account's discovered model stays selectable")
+            assertFalse(section.accountLabels.any { "secret" in it || "/v1" in it }, "no query or path leaks into account labels")
+
+            // Two accounts on the same host with different ports include :port; identical endpoints get #1/#2.
+            val localA = accounts.addAccount("Local", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:18080/v1", allowCleartext = true).ok()
+            val localB = accounts.addAccount("Local", Dialect.OPENAI_CHAT_COMPAT, AuthKind.LOCAL_NONE, "http://127.0.0.1:18081/v1", allowCleartext = true).ok()
+            val dupA = accounts.addAccount("Mirror", Dialect.OPENAI_CHAT_COMPAT, AuthKind.API_KEY, "https://mirror.example.test/v1", "k3").ok()
+            val dupB = accounts.addAccount("Mirror", Dialect.OPENAI_CHAT_COMPAT, AuthKind.API_KEY, "https://mirror.example.test/v1", "k4").ok()
+            val labels = ModelPickerService.distinctAccountLabels(listOf(localA, localB, dupA, dupB))
+            assertEquals("Local (127.0.0.1:18080)", labels[localA.id])
+            assertEquals("Local (127.0.0.1:18081)", labels[localB.id])
+            assertEquals("Mirror (mirror.example.test) #1", labels[dupA.id])
+            assertEquals("Mirror (mirror.example.test) #2", labels[dupB.id])
+        }
+    }
+
     @Test fun pickingAListedModelAddsARouteThatNeverChangesAuto() = runTest {
         withFixture {
             val openai = accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "k").ok()

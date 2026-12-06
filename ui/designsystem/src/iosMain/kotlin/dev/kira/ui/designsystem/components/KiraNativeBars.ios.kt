@@ -115,7 +115,7 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
         val centre = bounds.useContents { CGPointMake(origin.x + size.width / 2, origin.y + size.height / 2) }
         val inHost = convertPoint(centre, toView = host)
         inHost.useContents {
-            view.frame = CGRectMake(x - MIN_TARGET_PT / 2, y - MIN_TARGET_PT / 2, MIN_TARGET_PT, MIN_TARGET_PT)
+            view.setFrame(CGRectMake(x - MIN_TARGET_PT / 2, y - MIN_TARGET_PT / 2, MIN_TARGET_PT, MIN_TARGET_PT))
         }
     }
 }

@@ -16,7 +16,7 @@ import dev.kira.ui.machines.MachinePairingProblem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -149,19 +149,29 @@ class MobileHttpsCallbackTest {
         dir.deleteRecursively()
     }
 
-    private fun flowTest(body: suspend (CoroutineScope) -> Unit) = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private fun withController(
+        browser: OAuthBrowser,
+        body: suspend (KiraAppController, dev.kira.app.di.KiraRuntime) -> Unit,
+    ) = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val koinApp = isolatedKira(testPlatform(dir, InMemorySecretStore(), oauthBrowser = browser))
+        val controller = KiraAppController(koinApp.koin, scope)
+        val rt = assertNotNull(controller.start())
         try {
-            withTimeout(60_000) { body(scope) }
+            withTimeout(60_000) { body(controller, rt) }
         } finally {
-            scope.cancel()
+            job.cancelAndJoin()
+            rt.store.close()
+            koinApp.close()
         }
     }
 
-    @Test fun t3PairingUsesClaimedHttpsCallbackAndRefusesSpoofedAndReplayedCallbacks() = flowTest { scope ->
+    @Test fun t3PairingUsesClaimedHttpsCallbackAndRefusesSpoofedAndReplayedCallbacks() {
         val router = HttpsCallbackRouter(HttpsCallbackConfig("links.example.test"))
         var spoofedAccepted: Boolean? = null
         var replayAccepted: Boolean? = null
+        var browserThread: Thread? = null
 
         val mobileBrowser = object : OAuthBrowser {
             override suspend fun openLoopback(path: String): LoopbackRedirect? =
@@ -171,7 +181,7 @@ class MobileHttpsCallbackTest {
                 router.openSession(
                     path = path,
                     launchBrowser = { authUrl ->
-                        thread(isDaemon = true, name = "mobile-browser-sim") {
+                        browserThread = thread(isDaemon = true, name = "mobile-browser-sim") {
                             val resp = http.send(
                                 HttpRequest.newBuilder(URI.create(authUrl)).GET().build(),
                                 HttpResponse.BodyHandlers.discarding(),
@@ -192,10 +202,7 @@ class MobileHttpsCallbackTest {
                 router.deliver(url) is HttpsCallbackDelivery.Delivered
         }
 
-        val koinApp = isolatedKira(testPlatform(dir, InMemorySecretStore(), oauthBrowser = mobileBrowser))
-        val controller = KiraAppController(koinApp.koin, scope)
-        val rt = assertNotNull(controller.start())
-        try {
+        withController(mobileBrowser) { controller, rt ->
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
@@ -207,28 +214,27 @@ class MobileHttpsCallbackTest {
                 donePage = "Paired.",
             )
             controller.ui.first { it.machinePairing == null }
+            browserThread?.join(5_000)
             assertEquals(listOf("https://links.example.test/kira/t3/callback"), fixture.registeredRedirectUris)
             assertEquals(listOf("https://links.example.test/kira/t3/callback"), fixture.exchangedRedirectUris)
             assertEquals(false, spoofedAccepted)
             assertEquals(false, replayAccepted)
             assertEquals(1, rt.store.t3.listMachines().size)
             assertEquals("Work Mac", rt.store.t3.listMachines().single().label)
-        } finally {
-            rt.store.close()
-            koinApp.close()
         }
     }
 
-    @Test fun claimedHttpsCallbackWithTamperedStateIsDenied() = flowTest { scope ->
+    @Test fun claimedHttpsCallbackWithTamperedStateIsDenied() {
         fixture.tamperedState = "forged-state"
         val router = HttpsCallbackRouter(HttpsCallbackConfig("links.example.test"))
+        var browserThread: Thread? = null
         val mobileBrowser = object : OAuthBrowser {
             override suspend fun openLoopback(path: String): LoopbackRedirect? = null
             override suspend fun openHttpsCallback(path: String): LoopbackRedirect? =
                 router.openSession(
                     path = path,
                     launchBrowser = { authUrl ->
-                        thread(isDaemon = true, name = "mobile-browser-tampered") {
+                        browserThread = thread(isDaemon = true, name = "mobile-browser-tampered") {
                             val resp = http.send(
                                 HttpRequest.newBuilder(URI.create(authUrl)).GET().build(),
                                 HttpResponse.BodyHandlers.discarding(),
@@ -241,10 +247,7 @@ class MobileHttpsCallbackTest {
                 )
         }
 
-        val koinApp = isolatedKira(testPlatform(dir, InMemorySecretStore(), oauthBrowser = mobileBrowser))
-        val controller = KiraAppController(koinApp.koin, scope)
-        val rt = assertNotNull(controller.start())
-        try {
+        withController(mobileBrowser) { controller, rt ->
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
@@ -256,17 +259,16 @@ class MobileHttpsCallbackTest {
                 donePage = "Paired.",
             )
             val problem = controller.ui.first { it.machinePairing?.busy == false }.machinePairing?.problem
+            browserThread?.join(5_000)
             assertEquals(MachinePairingProblem.DENIED, problem)
             assertTrue(rt.store.t3.listMachines().isEmpty(), "denied pairing stores no machine")
-        } finally {
-            rt.store.close()
-            koinApp.close()
         }
     }
 
-    @Test fun unconfiguredHttpsHostFallsBackToLoopbackRedirect() = flowTest { scope ->
+    @Test fun unconfiguredHttpsHostFallsBackToLoopbackRedirect() {
+        var browserThread: Thread? = null
         val loopbackFallback = DesktopOAuthBrowser { authUrl ->
-            thread(isDaemon = true, name = "loopback-fallback-sim") {
+            browserThread = thread(isDaemon = true, name = "loopback-fallback-sim") {
                 val resp = http.send(
                     HttpRequest.newBuilder(URI.create(authUrl)).GET().build(),
                     HttpResponse.BodyHandlers.discarding(),
@@ -276,10 +278,7 @@ class MobileHttpsCallbackTest {
             }
             true
         }
-        val koinApp = isolatedKira(testPlatform(dir, InMemorySecretStore(), oauthBrowser = loopbackFallback))
-        val controller = KiraAppController(koinApp.koin, scope)
-        val rt = assertNotNull(controller.start())
-        try {
+        withController(loopbackFallback) { controller, _ ->
             controller.openMachinePairing()
             controller.pairMachine(
                 MachinePairingInput(
@@ -291,11 +290,9 @@ class MobileHttpsCallbackTest {
                 donePage = "Paired.",
             )
             controller.ui.first { it.machinePairing == null }
+            browserThread?.join(5_000)
             assertTrue(fixture.registeredRedirectUris.single().startsWith("http://127.0.0.1:"))
             assertTrue(fixture.registeredRedirectUris.single().endsWith(T3PairingFlow.CALLBACK_PATH))
-        } finally {
-            rt.store.close()
-            koinApp.close()
         }
     }
 

@@ -2029,7 +2029,9 @@ class KiraAppController(
                     notes = out.value.notes,
                     kilobytes = (out.value.bytes + 1023) / 1024,
                 )
-                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
+                is Outcome.Failure -> SettingsStatus.BackupFailed(
+                    if (out.error.isTooLarge()) BackupFailure.ARCHIVE_TOO_LARGE else backupFailure(out.error, passphrase),
+                )
             }
         }
     }
@@ -2113,8 +2115,11 @@ class KiraAppController(
         }
     }
 
+    private fun KiraError.isTooLarge() = this is KiraError.Storage && detail == LocalBackupVault.TOO_LARGE
+
     private fun backupFailure(error: KiraError, passphrase: String): BackupFailure = when {
         error is KiraError.Storage && error.detail == LocalBackupVault.NO_BACKUP -> BackupFailure.NO_BACKUP
+        error.isTooLarge() -> BackupFailure.FILE_TOO_LARGE
         error is KiraError.InvalidRequest && passphrase.length < MIN_BACKUP_PASSPHRASE -> BackupFailure.SHORT_PASSPHRASE
         error is KiraError.Auth -> BackupFailure.WRONG_PASSPHRASE
         else -> BackupFailure.FAILED

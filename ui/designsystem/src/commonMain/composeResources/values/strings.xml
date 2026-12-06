@@ -456,6 +456,7 @@
     <string name="settings_backup_save_failed">Couldn't save the backup file. The backup on this device is unchanged.</string>
     <string name="settings_backup_unreadable_file">Couldn't read that file. Nothing was changed.</string>
     <string name="settings_backup_file_too_large">That file is too large to be a Kira backup. Nothing was changed.</string>
+    <string name="settings_backup_too_large_to_export">This backup would be larger than 512 MB, too large to restore later. No new backup was made; your previous one is kept.</string>
     <string name="memory_search_by_meaning">Search memories by meaning</string>
     <string name="memory_search_by_meaning_detail">Sends your memories and memory searches to %1$s, so related words match (“boss” finds “manager”). Off: keyword search only.</string>
 </resources>

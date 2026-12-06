@@ -1,6 +1,6 @@
 # R1 continuation handoff
 
-Owner: Sol 6.2 (lead), drafted by Opus 5.5 and finalized by Gemini 4 Neon. Date: 2026-12-06 (Africa/Cairo). Status: handoff to the next agent continuing Kira R1. It describes the state at the time of writing (`main` at `c0ebfeb3`); check every PR and run listed here before acting on it.
+Owner: Sol 6.2 (lead), drafted by Opus 5.5 and updated by Gemini 4 Neon. Date: 2026-12-06 (Africa/Cairo). Status: R1 CI-actionable backlog complete on `main` (`aa73fbfa`); only hardware, credentials, association domain, and the planner-budget product decision remain for the owner.
 
 Read this first, then [CLAUDE.md](../../../CLAUDE.md), then [implementation status](../../production-plan/implementation-status.md) and the [R1 acceptance report](../../qualification/r1-acceptance-report.md).
 
@@ -107,6 +107,14 @@ The user authorized **R1 only** (ADR-010–021). No R2–R4 work, no releases, n
 | #213 | Hybrid decision architecture evaluation ([hybrid-decision-evaluation.md](../../production-plan/hybrid-decision-evaluation.md)) |
 | #214 | Per-provider `DecisionProfile` on `InferencePort`, removing dialect branching from `ContextPlanner` (hybrid step 1) |
 | #215 | Realtime barge-in truncates at audible playback position across Android, desktop and iOS (#114) |
+| #216 | R1 continuation handoff (`docs/planning/handoffs/r1-continuation-2026-12-06.md`) |
+| #217 | Mobile claimed-HTTPS OAuth callback routing, Android App Link, iOS Universal Link, and `.well-known` templates (#106) |
+| #218 | Disambiguate duplicate model-picker account labels with sanitized host (#125) |
+| #219 | Overlap fallback memory search with T1 and cache late planner plans (hybrid step 2a) |
+| #220 | Enforce interfaces-only cross-domain boundaries in `build-logic` (`checkDomainBoundary`) and migrate all 11 domain modules to narrow SPIs (#109) |
+| #221 | Add Compose bidi (#119) and `RawThreadSheet` (#136) regression tests and update R1 qualification docs |
+| #222 | Tune `SlowRoutePolicy.MEASURED_FAST` (`5 in 6 -> 3 skips`) per `DecisionProfile` and add fresh unseen `final6` memory set (hybrid step 2b) |
+| #223 | Wire `DecisionProfile.extractionModel` and `supportsStructuredOutput` into `PostTurnMemoryExtraction` / `AutomaticMemoryExtractor` (hybrid step 3 seam, default `null`) |
 
 ### 4.2 Open PRs (check each first)
 
@@ -135,25 +143,15 @@ No open R1 PRs at handoff (`main` is clean through #215). Only #32 (`docs/r2-pla
   3. **After 2:** per-provider `extractionModel` on `DecisionProfile`, adopted only where the extraction eval shows a gain on a fresh split.
   - **Product decision pending with the user:** whether to raise the planner budget per provider (e.g. to 720 ms). This changes AT-ORCH-06. Don't change it without an answer.
 
-### 4.4 Open issues (21 remaining)
+### 4.4 Open issues (3 remaining; 0 CI-actionable software bugs)
+
+All actionable R1 architecture, core, provider, voice, T3, and UI issues are now closed with regression tests and CI/emulator/simulator evidence. Only 3 issues remain open:
 
 | Issue | Area | Notes |
 | --- | --- | --- |
-| #102 | iOS voice audio engine left running | Code fix landed; needs a physical device to verify |
-| #106 | Mobile T3 pairing lacks an HTTPS callback | High severity; implement app/manifest/Universal-Link routing and fixtures in CI without deploying/claiming a domain (ask user before any outward-facing domain setup) |
-| #108 | New reminder schedules "Follow up" without a title or time | Needs flows that check the saved values after a restart, on Android and iOS |
-| #109 | Module rules accept cross-domain dependencies on concrete services | `build-logic` `ModuleRules` |
-| #119 | Arabic mode moves English punctuation | Bidi isolation in chat bubbles |
-| #125 | Which account failed model discovery | |
-| #136 | T3 summaries lack Read raw | |
-| #138 | First launch skips the language and privacy tour | |
-| #139 | Memory filter buttons repeat their AX names on iOS | |
-| #140, #141, #143 | Compact chat navigation, message actions, launcher icon | Enhancements |
-| #142, #144 | Truncation at large text sizes, Space name cut off | |
-| #145 | Android splits icon labels and click actions | |
-| #146 | First More-options tap after a fresh simulator boot | |
-| #160, #167, #171, #188 | UI audit harness accepting the wrong state | Fix the flows, not the assertions |
-| #182 | AT-ORCH-06 local tool overhead flake | Record flakes; don't call a passing rerun a fix |
+| #102 | iOS voice audio engine left running | Code fix landed and unit-tested (`AudioOwnersTest`); needs physical iPhone verification |
+| #146 | First More-options tap after a fresh simulator boot | Simulator-only observation; needs physical iPhone verification |
+| #182 | AT-ORCH-06 local tool overhead flake | CI runner CPU flake tracker; record flakes, do not weaken assertions |
 
 ### 4.5 Remaining hardware and authorization items
 

@@ -106,9 +106,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -224,6 +226,13 @@ class KiraAppController(
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
     private var runtime: KiraRuntime? = null
+
+    /**
+     * The runtime's initialization once the store is open (Issue #124). It runs in the controller's own [scope],
+     * so it has one owner: a cancelled caller of [start] stops waiting, and initialization still finishes. A later
+     * [start] waits for this same initialization and never returns a runtime that is only partly set up.
+     */
+    private var initializing: Deferred<KiraRuntime>? = null
 
     /** The open runtime, for tests in this module that set up accounts without a provider round trip. */
     internal val runtimeForTests: KiraRuntime? get() = runtime
@@ -386,9 +395,10 @@ class KiraAppController(
 
     private suspend fun startLocked(seedPopulated: Boolean, unlockReason: String? = null): KiraRuntime? {
         if (seedPopulated) seedRequested = true
-        runtime?.let {
+        initializing?.let { pending ->
+            val rt = pending.await()
             if (seedPopulated) seedPopulatedWorkspace()
-            return it
+            return rt
         }
         val session = koin.get<StoreSession>()
         val opened = if (unlockReason != null) session.unlock(unlockReason) else session.open()
@@ -408,6 +418,13 @@ class KiraAppController(
             return null
         }
         _ui.update { it.copy(storeIssue = null, unlockFailed = false) }
+        val init = scope.async { initialize(opened, seedPopulated) }
+        initializing = init
+        return init.await()
+    }
+
+    /** Wires the runtime on the open store and installs its workers and observers. Runs only inside [initializing]. */
+    private suspend fun initialize(opened: StoreSession.State.Ready, seedPopulated: Boolean): KiraRuntime {
         val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope)
         runtime = rt
         rt.startup()

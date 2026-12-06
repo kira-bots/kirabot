@@ -45,7 +45,7 @@ class StartupCancellationTest {
         override suspend fun cancelAll() {}
     }
 
-    @Test fun aStartCancelledDuringRecoveryStillLeavesOneFullyInitializedRuntime() = runBlocking {
+    @Test fun aStartCancelledDuringRecoveryStillLeavesOneFullyInitializedRuntime() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("kira-startup-cancel").toFile().apply { deleteOnExit() }
         val notifier = GatedNotifier()
         val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

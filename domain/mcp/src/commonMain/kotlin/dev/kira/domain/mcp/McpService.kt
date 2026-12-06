@@ -18,7 +18,7 @@ import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
-import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolDirectory
 import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectExecutor
@@ -376,7 +376,7 @@ class McpServerService(
     }
 
     /** Registers all currently discovered tools from enabled, non-quarantined servers into [registry]. */
-    fun registerToolsInto(registry: ToolRegistry) {
+    fun registerToolsInto(registry: ToolDirectory) {
         val seenNames = mutableSetOf<String>()
         for (server in store.mcp.listServers()) {
             if (server.enabled == 0L || server.quarantined != 0L) continue

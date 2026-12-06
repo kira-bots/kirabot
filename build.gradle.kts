@@ -20,6 +20,7 @@ val fastCompileTaskNames = setOf(
     "compileKotlin",
     "compileTestKotlin",
     "checkModuleRules",
+    "checkDomainBoundary",
     "checkEgressChokePoint",
     "checkCryptoRng",
 )

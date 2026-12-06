@@ -340,11 +340,24 @@ data class ResolvedRoute(
  * An explicit choice is never silently replaced: when it can't be used, [select] fails with
  * [KiraError.ProviderUnavailable] whose detail starts with [SELECTED_ROUTE_UNAVAILABLE], and the caller tells the user.
  */
+/** Selects an enabled, capability-compatible [ResolvedRoute] for a turn or background call. */
+interface RouteResolver {
+    fun select(
+        role: ModelRole,
+        requirements: CapabilityRequirements = CapabilityRequirements(),
+        explicitRouteId: RouteId? = null,
+        spaceDefaultRouteId: RouteId? = null,
+        autoCheapest: Boolean = false,
+    ): Outcome<ResolvedRoute>
+
+    fun withModel(resolved: ResolvedRoute, modelId: String): ResolvedRoute
+}
+
 class RouteSelector(
     private val accounts: AccountRepository,
     private val routes: RouteRepository,
     private val catalog: CatalogService,
-) {
+) : RouteResolver {
     fun resolveAll(): List<ResolvedRoute> {
         val enabledAccounts = accounts.listCached().filter { it.enabled }.associateBy { it.id }
         return routes.listCached()
@@ -362,12 +375,12 @@ class RouteSelector(
             }
     }
 
-    fun select(
+    override fun select(
         role: ModelRole,
-        requirements: CapabilityRequirements = CapabilityRequirements(),
-        explicitRouteId: RouteId? = null,
-        spaceDefaultRouteId: RouteId? = null,
-        autoCheapest: Boolean = false,
+        requirements: CapabilityRequirements,
+        explicitRouteId: RouteId?,
+        spaceDefaultRouteId: RouteId?,
+        autoCheapest: Boolean,
     ): Outcome<ResolvedRoute> {
         val resolved = resolveAll()
         explicitRouteId?.let { id ->
@@ -407,7 +420,7 @@ class RouteSelector(
      * price (none when the catalog does not list it). Used for a background call that needs a faster model than the
      * route's own, such as the T1 planner, so its usage is still priced correctly.
      */
-    fun withModel(resolved: ResolvedRoute, modelId: String): ResolvedRoute {
+    override fun withModel(resolved: ResolvedRoute, modelId: String): ResolvedRoute {
         val entry = catalog.lookup(resolved.account.dialect, modelId)
         return resolved.copy(
             route = resolved.route.copy(modelId = modelId, displayName = entry?.displayName ?: modelId, capabilityOverrides = CapabilityOverrides()),

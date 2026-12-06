@@ -9,7 +9,7 @@
 
 ## Module rules
 
-The build enforces the dependency rules from [architecture §2](docs/production-plan/phase-1-architecture.md#2-repository-structure-and-project-initialization-area-1). Each module's `checkModuleRules` task fails on a violation.
+The build enforces the dependency rules from [architecture §2](docs/production-plan/phase-1-architecture.md#2-repository-structure-and-project-initialization-area-1). Each module's `checkModuleRules` task fails on a disallowed module edge, and `checkDomainBoundary` fails if a `domain/*` module's production code references a sibling `domain/*` module's concrete service class instead of an SPI interface.
 
 | From | May depend on |
 | --- | --- |

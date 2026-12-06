@@ -137,10 +137,32 @@ object MemoryIsolation {
  * Provenance-first memory service with bitemporal supersession, space isolation, and transactional forget
  * (T-R1-MEM-01, AT-AMEM-05/06, AT-MEMORY-02/03).
  */
+/** Narrow SPI for model/tool-initiated memory saves (always stored as AUTO + PENDING_CONFIRMATION). */
+interface MemoryToolWriter {
+    suspend fun saveFromTool(
+        spaceId: SpaceId,
+        type: MemoryType,
+        subject: String,
+        predicate: String,
+        valueText: String,
+        displayText: String = "$subject $predicate: $valueText",
+        language: String = "en",
+        sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
+        sourceMessageId: String? = null,
+        quoteText: String = "",
+        searchTerms: List<String> = emptyList(),
+    ): Outcome<MemoryItem>
+}
+
+/** Narrow read-only SPI for listing active memories visible in a space. */
+interface MemoryReader {
+    suspend fun listActive(spaceId: SpaceId): List<MemoryItem>
+}
+
 class MemoryService(
     private val store: KiraStore,
     private val io: CoroutineDispatcher = storeDispatcher,
-) {
+) : MemoryToolWriter, MemoryReader {
     private val json = Json { prettyPrint = true; encodeDefaults = true }
 
     fun isIsolated(spaceId: SpaceId): Boolean = MemoryIsolation.isIsolated(store, spaceId)
@@ -195,18 +217,18 @@ class MemoryService(
      * `status = PENDING_CONFIRMATION` (never `EXPLICIT`/`ACTIVE`), so injected content cannot poison
      * the system profile block without explicit user confirmation.
      */
-    suspend fun saveFromTool(
+    override suspend fun saveFromTool(
         spaceId: SpaceId,
         type: MemoryType,
         subject: String,
         predicate: String,
         valueText: String,
-        displayText: String = "$subject $predicate: $valueText",
-        language: String = "en",
-        sensitivity: MemorySensitivity = MemorySensitivity.NORMAL,
-        sourceMessageId: String? = null,
-        quoteText: String = "",
-        searchTerms: List<String> = emptyList(),
+        displayText: String,
+        language: String,
+        sensitivity: MemorySensitivity,
+        sourceMessageId: String?,
+        quoteText: String,
+        searchTerms: List<String>,
     ): Outcome<MemoryItem> = withContext(io) {
         if (CredentialFilter.containsCredential(valueText) || CredentialFilter.containsCredential(displayText)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be saved to memory"))
@@ -258,7 +280,7 @@ class MemoryService(
 
     private fun comparable(text: String): String = comparableMemoryText(text)
 
-    suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
+    override suspend fun listActive(spaceId: SpaceId): List<MemoryItem> = withContext(io) {
         store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire).map { it.toDomain() }
     }
 

@@ -11,9 +11,9 @@ import dev.kira.core.model.SpaceId
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
-import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolLookup
 import dev.kira.domain.orchestrator.ToolScope
-import dev.kira.domain.orchestrator.UntrustedDataWrapper
+import dev.kira.domain.orchestrator.UntrustedDataSanitizer
 import dev.kira.domain.providers.ToolDefinition
 import dev.kira.domain.providers.ModelPricing
 import dev.kira.domain.providers.ProviderAccount
@@ -21,10 +21,10 @@ import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.tools.effects.EffectProposer
 import dev.kira.domain.tools.effects.Proposal
+import dev.kira.domain.tools.effects.RunTaintTracker
 import dev.kira.domain.tools.effects.TaintSource
-import dev.kira.domain.tools.effects.TaintTracker
 import dev.kira.domain.usage.CostCalculator
-import dev.kira.domain.usage.UsageService
+import dev.kira.domain.usage.UsageRecorder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -282,14 +282,14 @@ class VoiceCostMeter(
  * - Holds ONLY [EffectProposer], NEVER `ApprovalSheet` — voice speech can NEVER approve consequential actions!
  * - Enforces [allowedScopesProvider] just like the text orchestrator.
  * - Rejects `ToolOutcome.Result` from `EXTERNAL_WRITE` tools (blocks write bypasses).
- * - Marks [taintTracker] and wraps untrusted results with [UntrustedDataWrapper].
+ * - Marks [taintTracker] and wraps untrusted results with [UntrustedDataSanitizer].
  */
 class VoiceToolBridge(
-    private val registry: ToolRegistry,
+    private val registry: ToolLookup,
     private val effectProposer: EffectProposer,
-    private val taintTracker: TaintTracker? = null,
+    private val taintTracker: RunTaintTracker? = null,
     private val allowedScopesProvider: (SpaceId) -> Set<ToolScope> = { setOf(ToolScope.BASE, ToolScope.MEMORY) },
-    private val untrustedWrapper: UntrustedDataWrapper = UntrustedDataWrapper(),
+    private val untrustedWrapper: UntrustedDataSanitizer = UntrustedDataSanitizer.default(),
 ) {
     /** The tools a live session in [spaceId] may be told about: the same scopes [handleToolCall] enforces (#103). */
     fun declarations(spaceId: SpaceId): List<ToolDefinition> = registry.definitionsFor(allowedScopesProvider(spaceId))
@@ -386,7 +386,7 @@ class VoiceSessionManager(
     private val audio: AudioIOPort,
     private val toolBridge: VoiceToolBridge,
     private val clock: KiraClock = KiraClock.System,
-    private val usageService: UsageService? = null,
+    private val usageService: UsageRecorder? = null,
 ) {
     /** Tool declarations for a session in [spaceId] (#103). */
     fun toolDeclarations(spaceId: SpaceId): List<ToolDefinition> = toolBridge.declarations(spaceId)

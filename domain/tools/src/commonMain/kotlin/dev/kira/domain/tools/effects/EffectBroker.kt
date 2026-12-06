@@ -112,6 +112,14 @@ interface EffectProposer {
     fun effect(id: EffectId): Flow<Effect?>
 }
 
+/**
+ * Proposing effects and dispatching already pre-approved ones (ADR-013).
+ * Exposes no approval methods; only [ApprovalSheet] can approve effects.
+ */
+interface EffectGateway : EffectProposer {
+    suspend fun dispatch(id: EffectId, executor: EffectExecutor): Outcome<Effect>
+}
+
 /** The only approver: the approval sheet in the UI. */
 interface ApprovalSheet {
     fun pending(spaceId: SpaceId): Flow<List<PendingApproval>>
@@ -139,12 +147,23 @@ class EffectBroker(
     private val taint: TaintTracker,
     private val reconcilers: List<Reconciler> = emptyList(),
     private val io: CoroutineDispatcher = storeDispatcher,
-) {
+) : EffectGateway {
     val proposer: EffectProposer = object : EffectProposer {
         override suspend fun propose(request: EffectRequest) = this@EffectBroker.propose(request)
 
         override fun effect(id: EffectId): Flow<Effect?> = observe { store.effects.get(id.value)?.toModel() }
     }
+
+    /** Narrow capability wrapper for the orchestrator: can propose and dispatch pre-approved effects, never approve. */
+    val gateway: EffectGateway = object : EffectGateway {
+        override suspend fun propose(request: EffectRequest) = this@EffectBroker.propose(request)
+
+        override fun effect(id: EffectId): Flow<Effect?> = proposer.effect(id)
+
+        override suspend fun dispatch(id: EffectId, executor: EffectExecutor) = this@EffectBroker.dispatch(id, executor)
+    }
+
+    override fun effect(id: EffectId): Flow<Effect?> = proposer.effect(id)
 
     val approvalSheet: ApprovalSheet = object : ApprovalSheet {
         override fun pending(spaceId: SpaceId) = this@EffectBroker.pending(spaceId)
@@ -164,7 +183,7 @@ class EffectBroker(
     }
 
     /** Builds the CEO, stores the effect, and either pre-approves it by a standing rule or asks the user. */
-    suspend fun propose(request: EffectRequest): Outcome<Proposal> = call {
+    override suspend fun propose(request: EffectRequest): Outcome<Proposal> = call {
         store.write {
             val now = clock.nowMillis()
             val tainted = request.runId?.let { taint.isTainted(it) } ?: false
@@ -212,7 +231,7 @@ class EffectBroker(
      * records the honest result. A crash, cancellation or exception after the move leaves `outcome_unknown`;
      * nothing is retried here.
      */
-    suspend fun dispatch(id: EffectId, executor: EffectExecutor): Outcome<Effect> {
+    override suspend fun dispatch(id: EffectId, executor: EffectExecutor): Outcome<Effect> {
         // A caller cancelled before the handoff leaves the approval unused. From here the handoff runs without
         // cancellation: once `dispatching` commits, this call must reach the code below that settles it, even if its
         // caller is cancelled while the result comes back from the store dispatcher.
@@ -408,20 +427,29 @@ class EffectBroker(
 /** Where untrusted content entered a run (architecture §6.6). */
 enum class TaintSource { URL_READ, WEB_SEARCH, MCP_TOOL, T3_TRANSCRIPT, ATTACHMENT, CALENDAR }
 
+/** Tracks whether untrusted content entered a run (architecture §6.6). */
+interface RunTaintTracker {
+    fun mark(runId: RunId, source: TaintSource)
+
+    fun sources(runId: RunId): Set<TaintSource>
+
+    fun isTainted(runId: RunId): Boolean
+}
+
 /**
  * Run taint: a run is tainted once untrusted content entered its model context. Tool calls flagged `tainted`
  * in the store count; other sources (attachments, T3 transcripts) are marked here by the orchestrator.
  */
-class TaintTracker(private val store: KiraStore) {
+class TaintTracker(private val store: KiraStore) : RunTaintTracker {
     private val lock = SimpleLock()
     private val marked = mutableMapOf<RunId, MutableSet<TaintSource>>()
 
-    fun mark(runId: RunId, source: TaintSource) {
+    override fun mark(runId: RunId, source: TaintSource) {
         lock.withLock { marked.getOrPut(runId) { mutableSetOf() }.add(source) }
     }
 
-    fun sources(runId: RunId): Set<TaintSource> = lock.withLock { marked[runId]?.toSet().orEmpty() }
+    override fun sources(runId: RunId): Set<TaintSource> = lock.withLock { marked[runId]?.toSet().orEmpty() }
 
-    fun isTainted(runId: RunId): Boolean =
+    override fun isTainted(runId: RunId): Boolean =
         sources(runId).isNotEmpty() || store.runs.toolCalls(runId.value).any { it.tainted != 0L }
 }

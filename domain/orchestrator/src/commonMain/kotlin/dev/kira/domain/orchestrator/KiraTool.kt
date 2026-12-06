@@ -53,7 +53,7 @@ sealed interface ToolOutcome {
         val provenanceRefs: List<String> = emptyList(),
     ) : ToolOutcome
 
-    /** Returned by `EXTERNAL_WRITE` tools: handed to [dev.kira.domain.tools.effects.EffectBroker], never executed directly. */
+    /** Returned by `EXTERNAL_WRITE` tools: handed to [dev.kira.domain.tools.effects.EffectGateway], never executed directly. */
     data class ProposedEffect(
         val request: EffectRequest,
         val displaySummary: String,
@@ -79,8 +79,25 @@ interface KiraTool {
     suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome
 }
 
+/** Registers tools into the orchestrator without exposing the concrete registry. */
+interface ToolRegistrar {
+    fun register(tool: KiraTool)
+
+    fun unregister(name: String)
+}
+
+/** Looks up tools and sorted provider tool definitions for allowed scopes. */
+interface ToolLookup {
+    fun get(name: String): KiraTool?
+
+    fun definitionsFor(allowedScopes: Set<ToolScope>): List<ToolDefinition>
+}
+
+/** Combined tool registration and lookup SPI. */
+interface ToolDirectory : ToolRegistrar, ToolLookup
+
 /** Thread-safe tool registry with deterministic sorted schema output for provider prefix caching. */
-class ToolRegistry(initial: Collection<KiraTool> = emptyList()) {
+class ToolRegistry(initial: Collection<KiraTool> = emptyList()) : ToolDirectory {
     private val lock = SimpleLock()
     private val tools = linkedMapOf<String, KiraTool>()
 
@@ -88,19 +105,19 @@ class ToolRegistry(initial: Collection<KiraTool> = emptyList()) {
         initial.forEach { register(it) }
     }
 
-    fun register(tool: KiraTool) {
+    override fun register(tool: KiraTool) {
         require(tool.name.matches(NAME_REGEX)) { "tool name must match ^[a-z][a-z0-9_-]{1,63}$: ${tool.name}" }
         lock.withLock { tools[tool.name] = tool }
     }
 
-    fun unregister(name: String) {
+    override fun unregister(name: String) {
         lock.withLock { tools.remove(name) }
     }
 
-    fun get(name: String): KiraTool? = lock.withLock { tools[name] }
+    override fun get(name: String): KiraTool? = lock.withLock { tools[name] }
 
     /** Returns definitions for [allowedScopes], sorted stably by tool name so prompt caches stay warm. */
-    fun definitionsFor(allowedScopes: Set<ToolScope>): List<ToolDefinition> = lock.withLock {
+    override fun definitionsFor(allowedScopes: Set<ToolScope>): List<ToolDefinition> = lock.withLock {
         tools.values
             .filter { it.scope in allowedScopes }
             .sortedBy { it.name }

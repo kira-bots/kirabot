@@ -129,3 +129,110 @@ class CryptoRngRuleTest {
         assertEquals(emptyList(), CryptoRngRule.findViolations(src))
     }
 }
+
+class DomainBoundaryRuleTest {
+    private val memorySource = """
+        package dev.kira.domain.memory
+
+        interface MemoryToolWriter {
+            suspend fun saveFromTool()
+        }
+
+        enum class MemoryType { FACT }
+
+        data class MemoryItem(val id: String)
+
+        object ContextAssembler
+
+        class MemoryService : MemoryToolWriter {
+            override suspend fun saveFromTool() {}
+        }
+
+        internal class InternalMemoryHelper
+    """.trimIndent()
+
+    private val toolsSource = """
+        package dev.kira.domain.tools.effects
+
+        interface EffectGateway
+
+        sealed interface Proposal
+
+        class EffectBroker : EffectGateway
+    """.trimIndent()
+
+    private val siblingTypes = DomainBoundaryRule.findConcreteClasses(memorySource) +
+        DomainBoundaryRule.findConcreteClasses(toolsSource)
+
+    @Test fun classifiesOnlyPublicConcreteClassesAsRestricted() {
+        assertEquals(
+            setOf(
+                DomainBoundaryRule.ConcreteType("dev.kira.domain.memory", "MemoryService"),
+                DomainBoundaryRule.ConcreteType("dev.kira.domain.tools.effects", "EffectBroker"),
+            ),
+            siblingTypes,
+        )
+    }
+
+    @Test fun acceptsCrossDomainSpiContractsAndValueTypes() {
+        val consumer = """
+            package dev.kira.domain.orchestrator
+
+            import dev.kira.domain.memory.ContextAssembler
+            import dev.kira.domain.memory.MemoryItem
+            import dev.kira.domain.memory.MemoryToolWriter
+            import dev.kira.domain.memory.MemoryType
+            import dev.kira.domain.tools.effects.EffectGateway
+            import dev.kira.domain.tools.effects.Proposal
+
+            // Mentions MemoryService and EffectBroker only in comments and strings.
+            class MemorySaveTool(private val writer: MemoryToolWriter) {
+                val note = "EffectBroker"
+            }
+
+            class Orchestrator(private val gateway: EffectGateway)
+        """.trimIndent()
+        assertEquals(emptyList(), DomainBoundaryRule.findViolations(consumer, siblingTypes))
+    }
+
+    @Test fun rejectsCrossDomainConcreteServiceImportAndQualifiedReference() {
+        val imported = """
+            package dev.kira.domain.orchestrator
+
+            import dev.kira.domain.memory.MemoryService
+            import dev.kira.domain.tools.effects.EffectBroker as Broker
+
+            class MemorySaveTool(private val service: MemoryService)
+            class Orchestrator(private val broker: Broker)
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                DomainBoundaryRule.Violation(3, "dev.kira.domain.memory.MemoryService"),
+                DomainBoundaryRule.Violation(4, "dev.kira.domain.tools.effects.EffectBroker"),
+            ),
+            DomainBoundaryRule.findViolations(imported, siblingTypes),
+        )
+
+        val qualified = """
+            package dev.kira.domain.orchestrator
+
+            class MemorySaveTool(private val service: dev.kira.domain.memory.MemoryService)
+        """.trimIndent()
+        assertEquals(
+            listOf(DomainBoundaryRule.Violation(3, "dev.kira.domain.memory.MemoryService")),
+            DomainBoundaryRule.findViolations(qualified, siblingTypes),
+        )
+
+        val starImported = """
+            package dev.kira.domain.orchestrator
+
+            import dev.kira.domain.memory.*
+
+            class MemorySaveTool(private val service: MemoryService)
+        """.trimIndent()
+        assertEquals(
+            listOf(DomainBoundaryRule.Violation(5, "dev.kira.domain.memory.MemoryService")),
+            DomainBoundaryRule.findViolations(starImported, siblingTypes),
+        )
+    }
+}

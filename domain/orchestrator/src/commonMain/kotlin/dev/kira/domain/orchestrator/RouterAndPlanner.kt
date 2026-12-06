@@ -11,7 +11,7 @@ import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.DecisionProfile
 import dev.kira.domain.providers.DecisionProfiles
-import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
@@ -21,7 +21,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.PlannerReasoningControl
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
-import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.RouteResolver
 import dev.kira.domain.providers.SlowRoutePolicy
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
@@ -454,8 +454,8 @@ data class PlannerFallbackEvent(
  * - Records every fallback with a typed [PlannerFallbackReason] for diagnostics and usage visibility.
  */
 class ContextPlanner(
-    private val routeSelector: RouteSelector,
-    private val dialects: DialectRegistry,
+    private val routeSelector: RouteResolver,
+    private val dialects: DialectPortResolver,
     private val topicCache: TopicHashCache = TopicHashCache(),
     private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
     /** Records each planner call's token usage, so planning is counted like the turn it serves. */

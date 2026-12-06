@@ -70,8 +70,10 @@ import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.CatalogPersistence
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.ModelCatalogLookup
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.RouteRepository
@@ -522,7 +524,7 @@ class KiraRuntime(
                 store = store,
                 dialects = dialects,
                 registry = toolRegistry,
-                effectBroker = effectBroker,
+                effectBroker = effectBroker.gateway,
                 taintTracker = taintTracker,
                 clock = clock,
                 allowedScopesProvider = turnRouter::scopesFor,
@@ -685,7 +687,7 @@ fun foundationModule(platform: PlatformServices): Module = module {
 
 /** Provider core and all four R1 dialect adapters (T-R1-PROV-01..05). */
 fun providersModule(catalogPublicKey: ByteArray? = null): Module = module {
-    single { CatalogService(pinnedPublicKey = catalogPublicKey, clock = get()) }
+    single { CatalogService(pinnedPublicKey = catalogPublicKey, clock = get()) } bind ModelCatalogLookup::class
     single { CredentialResolver(secrets = get()) }
     single { OpenAiResponsesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
     single { AnthropicMessagesAdapter(broker = get(), credentials = get()) } bind InferencePort::class
@@ -694,7 +696,7 @@ fun providersModule(catalogPublicKey: ByteArray? = null): Module = module {
     single { OpenAiTranscription(broker = get(), credentials = get()) }
     single { OpenAiRealtimeSecrets(broker = get(), credentials = get()) }
     single { GeminiAudioTranscription(broker = get(), credentials = get()) }
-    single { DialectRegistry(getAll<InferencePort>()) }
+    single { DialectRegistry(getAll<InferencePort>()) } bind DialectPortResolver::class
 }
 
 /** Every module of the app, in dependency order. */

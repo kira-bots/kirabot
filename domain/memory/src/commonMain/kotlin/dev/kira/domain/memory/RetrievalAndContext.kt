@@ -14,6 +14,23 @@ data class RetrievedMemory(
     val ftsRank: Int?,
 )
 
+/** Space-scoped hybrid memory search SPI for cross-domain consumers. */
+interface MemoryRetriever {
+    fun retrieve(
+        spaceId: SpaceId,
+        query: String,
+        queryEmbedding: Pair<String, FloatArray>? = null,
+        includeSuperseded: Boolean = false,
+        boostTypes: Set<MemoryType> = emptySet(),
+        maxResults: Int = DEFAULT_MAX_RESULTS,
+        matchAnyTerm: Boolean = false,
+    ): List<RetrievedMemory>
+
+    companion object {
+        const val DEFAULT_MAX_RESULTS: Int = 8
+    }
+}
+
 /**
  * Hybrid RRF (k=60) retriever combining `memory_fts` and int8 cosine [VectorIndex], with priors,
  * 90-day recency decay for `context`, pinned boost, and relevance thresholding
@@ -24,15 +41,15 @@ class HybridRetriever(
     private val memoryService: MemoryService,
     private val vectorIndex: VectorIndex,
     private val clock: KiraClock = KiraClock.System,
-) {
-    fun retrieve(
+) : MemoryRetriever {
+    override fun retrieve(
         spaceId: SpaceId,
         query: String,
-        queryEmbedding: Pair<String, FloatArray>? = null,
-        includeSuperseded: Boolean = false,
-        boostTypes: Set<MemoryType> = emptySet(),
-        maxResults: Int = DEFAULT_MAX_RESULTS,
-        matchAnyTerm: Boolean = false,
+        queryEmbedding: Pair<String, FloatArray>?,
+        includeSuperseded: Boolean,
+        boostTypes: Set<MemoryType>,
+        maxResults: Int,
+        matchAnyTerm: Boolean,
     ): List<RetrievedMemory> {
         val isolated = memoryService.isIsolated(spaceId)
         val ftsHits = store.memories.searchFts(spaceId.value, isolated, query, includeSuperseded, limit = 30, matchAnyTerm = matchAnyTerm)

@@ -2,7 +2,6 @@ package dev.kira.domain.voice
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.AttachmentStore
-import dev.kira.core.database.InMemoryBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKey
@@ -15,6 +14,7 @@ import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
+import dev.kira.core.testing.InMemoryBlobStorage
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool

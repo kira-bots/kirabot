@@ -8,17 +8,20 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
-import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.DecisionProfile
+import dev.kira.domain.providers.DecisionProfiles
 import dev.kira.domain.providers.DialectRegistry
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
+import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
-import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.PlannerReasoningControl
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.SlowRoutePolicy
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import kotlinx.coroutines.CancellationException
@@ -453,12 +456,13 @@ class ContextPlanner(
     private val onFallback: ((PlannerFallbackEvent) -> Unit)? = null,
     /** Records each planner call's token usage, so planning is counted like the turn it serves. */
     private val usageSink: BackgroundUsageSink? = null,
-    /** The most T1 may add to a turn before it falls back to T0's plan (AT-ORCH-06). */
-    private val budgetMillis: Long = DEFAULT_BUDGET_MILLIS,
-    /** Identical planner calls sent at once; the first valid plan wins. Null: [hedgeFor] the planner's model. */
+    /** Overrides the provider profile's latency budget when non-null. Null uses `port.decisionProfile.budgetMillis`. */
+    private val budgetMillis: Long? = null,
+    /** Identical planner calls sent at once; the first valid plan wins. Null uses `port.decisionProfile.hedgeFor(modelId)`. */
     private val hedge: Int? = null,
 ) : dev.kira.domain.conversations.MemoryQueryRewriter {
     init {
+        require(budgetMillis == null || budgetMillis > 0) { "budgetMillis must be positive" }
         require(hedge == null || hedge >= 1) { "hedge must be at least 1" }
     }
 
@@ -471,7 +475,8 @@ class ContextPlanner(
     override suspend fun rewrite(chatId: ChatId, userText: String): List<String> {
         val fastRoute = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return emptyList()
         val port = (dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return emptyList()
-        val resolved = plannerRoute(fastRoute)
+        val profile = port.decisionProfile
+        val resolved = plannerRoute(fastRoute, profile)
         val req = buildRequest(
             route = resolved.route,
             account = resolved.account,
@@ -479,6 +484,7 @@ class ContextPlanner(
             capabilitiesReasoning = resolved.capabilities.reasoning,
             systemPrompt = REWRITE_SYSTEM_PROMPT,
             responseSchema = ResponseSchema(name = "memory_queries", schema = REWRITE_SCHEMA, strict = true),
+            profile = profile,
         )
         val attempt = attempt(port, req, resolved, chatId, REWRITE_PURPOSE)
         if (attempt.failure != null || attempt.text.isBlank()) return emptyList()
@@ -558,8 +564,12 @@ class ContextPlanner(
             }
             is Outcome.Success -> p.value
         }
-        val resolved = plannerRoute(fastRoute)
+        val profile = port.decisionProfile
+        val resolved = plannerRoute(fastRoute, profile)
         val modelId = resolved.route.modelId
+        val effectiveBudget = budgetMillis ?: profile.budgetMillis
+        val effectiveHedge = hedge ?: profile.hedgeFor(modelId)
+        val slowPolicy = profile.slowRoutePolicy
         val speedKey = "${resolved.route.id.value}:$modelId"
         val skipped = speedLock.withLock {
             val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
@@ -579,15 +589,16 @@ class ContextPlanner(
             account = resolved.account,
             userMessage = userMessage,
             capabilitiesReasoning = resolved.capabilities.reasoning,
+            profile = profile,
         )
-        // [hedge] identical calls run at once and the first valid plan wins: one slow response no longer costs the
-        // turn its plan (the live bench's within-budget rate rose from 67% to 92% with two). Each call runs on the
+        // [effectiveHedge] identical calls run at once and the first valid plan wins: one slow response no longer costs
+        // the turn its plan (the live bench's within-budget rate rose from 67% to 92% with two). Each call runs on the
         // caller's dispatcher in its own job, so the turn waits only up to the budget; a call still running then is
         // cancelled, finishes unwinding, and records its usage without holding the turn.
         val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())
-        val calls = List(hedge ?: hedgeFor(modelId)) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE) } }
+        val calls = List(effectiveHedge) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE) } }
         val outcome = try {
-            withTimeoutOrNull(budgetMillis) {
+            withTimeoutOrNull(effectiveBudget) {
                 val pending = calls.toMutableList()
                 var first: Attempt? = null
                 var plan: RetrievalPlan? = null
@@ -608,14 +619,14 @@ class ContextPlanner(
         speedLock.withLock {
             val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
             speed.recentMisses.addLast(!finished)
-            if (speed.recentMisses.size > SLOW_ROUTE_WINDOW) speed.recentMisses.removeFirst()
-            if (speed.recentMisses.count { it } >= SLOW_ROUTE_TIMEOUTS) {
-                speed.skipsLeft = SLOW_ROUTE_SKIPS
+            if (speed.recentMisses.size > slowPolicy.window) speed.recentMisses.removeFirst()
+            if (speed.recentMisses.count { it } >= slowPolicy.timeouts) {
+                speed.skipsLeft = slowPolicy.skips
                 speed.recentMisses.clear()
             }
         }
         if (outcome == null) {
-            recordFallback(chatId, resolved.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$budgetMillis ms")
+            recordFallback(chatId, resolved.route.id, modelId, PlannerFallbackReason.TIMEOUT, "$effectiveBudget ms")
             return fallback
         }
         val (parsed, first) = outcome
@@ -669,12 +680,12 @@ class ContextPlanner(
 
     /**
      * The route T1 calls. A route the user gave the Fast role is used as it is. Otherwise the Fast role fell back to
-     * another chat route, often a large model that cannot plan within the budget, so T1 uses the account's planner
-     * model from [PLANNER_MODELS] instead, unless the provider refused it earlier.
+     * another chat route, often a large model that cannot plan within the budget, so T1 uses the provider's
+     * [DecisionProfile.plannerModel] instead, unless none is declared or the provider refused it earlier.
      */
-    private suspend fun plannerRoute(fast: ResolvedRoute): ResolvedRoute {
+    private suspend fun plannerRoute(fast: ResolvedRoute, profile: DecisionProfile): ResolvedRoute {
         if (fast.route.role == ModelRole.FAST) return fast
-        val model = PLANNER_MODELS[fast.account.dialect] ?: return fast
+        val model = profile.plannerModel ?: return fast
         if (model == fast.route.modelId) return fast
         val refused = speedLock.withLock { (fast.account.id.value to model) in refusedPlannerModels }
         return if (refused) fast else routeSelector.withModel(fast, model)
@@ -687,46 +698,17 @@ class ContextPlanner(
         const val REWRITE_PURPOSE: String = "memory_query_rewrite"
 
         /** AT-ORCH-06: T1 adds at most this much to a turn's time to first token. */
-        const val DEFAULT_BUDGET_MILLIS: Long = 600
+        const val DEFAULT_BUDGET_MILLIS: Long = DecisionProfile.DEFAULT_BUDGET_MILLIS
 
-        /**
-         * Budget misses among a route's last [SLOW_ROUTE_WINDOW] calls after which its T1 calls are paused. A route
-         * that always misses (gpt-4o-mini on the Main route: 4 of 4) is paused after four calls. Two misses in a row
-         * used to be enough, but a planner model that misses a quarter of the time does that on about 6% of turns
-         * and then lost 8 turns each time (the live bench on 6ba6f69 paused after two misses of 604 and 632 ms).
-         */
-        const val SLOW_ROUTE_TIMEOUTS: Int = 4
-
-        /** How many of a route's most recent T1 calls [SLOW_ROUTE_TIMEOUTS] counts over. */
-        const val SLOW_ROUTE_WINDOW: Int = 5
-
-        /** Eligible turns that keep T0's plan without calling a paused route, before T1 is tried again. */
-        const val SLOW_ROUTE_SKIPS: Int = 8
+        const val SLOW_ROUTE_TIMEOUTS: Int = SlowRoutePolicy.DEFAULT_TIMEOUTS
+        const val SLOW_ROUTE_WINDOW: Int = SlowRoutePolicy.DEFAULT_WINDOW
+        const val SLOW_ROUTE_SKIPS: Int = SlowRoutePolicy.DEFAULT_SKIPS
 
         /** Two hedged calls (planner-bench run 46794046103: 92% within budget against 67% for one call). */
-        const val DEFAULT_HEDGE: Int = 2
+        const val DEFAULT_HEDGE: Int = DecisionProfile.DEFAULT_HEDGE
 
-        /**
-         * Planner models that need more than [DEFAULT_HEDGE] calls. Chosen on the development set in one run
-         * (planner-bench 46801388844, 2026-12-02): gpt-5.4-mini answered within the budget on 92% of turns with three
-         * calls against 77% with two, and recall@5 as deployed rose from 63% to 73%, for $1.07 instead of $0.72 per
-         * 1,000 plans. gemini-3.5-flash-lite gained nothing from a third call (98% against 96%, recall the same).
-         */
-        val PLANNER_HEDGE: Map<String, Int> = mapOf("gpt-5.4-mini" to 3)
-
-        /** How many identical calls T1 sends to [modelId]. */
-        fun hedgeFor(modelId: String): Int = PLANNER_HEDGE[modelId] ?: DEFAULT_HEDGE
-
-        /**
-         * The model T1 uses on an account whose Fast role has no route of its own, chosen on the planner development
-         * set (planner-bench run 46794046103, 2026-12-02): within the 600 ms budget on 90% or more of turns with two
-         * hedged calls, and memory decisions right on 92% or more of them. gpt-4o-mini, the earlier default, answered
-         * within the budget on 2% of turns.
-         */
-        val PLANNER_MODELS: Map<Dialect, String> = mapOf(
-            Dialect.GEMINI to "gemini-3.5-flash-lite",
-            Dialect.OPENAI_RESPONSES to "gpt-5.4-mini",
-        )
+        /** How many identical calls T1 sends to [modelId] according to the bundled [DecisionProfiles]. */
+        fun hedgeFor(modelId: String): Int = DecisionProfiles.hedgeFor(modelId)
 
         /** T1's plan, widened by everything T0's deterministic [heuristic] plan asked for. */
         fun mergeWithHeuristic(planned: RetrievalPlan, heuristic: RetrievalPlan): RetrievalPlan = RetrievalPlan(
@@ -742,9 +724,10 @@ class ContextPlanner(
             enableWeb = planned.enableWeb || heuristic.enableWeb,
             enableCalendar = planned.enableCalendar || heuristic.enableCalendar,
         )
+
         /** Request option the Gemini adapter reads as `thinkingConfig.thinkingLevel` (GeminiAdapter.THINKING_LEVEL). */
-        const val GEMINI_THINKING_LEVEL_OPTION: String = "thinking_level"
-        const val GEMINI_PLANNER_THINKING_LEVEL: String = "minimal"
+        const val GEMINI_THINKING_LEVEL_OPTION: String = DecisionProfile.GEMINI_THINKING_LEVEL_OPTION
+        const val GEMINI_PLANNER_THINKING_LEVEL: String = DecisionProfile.GEMINI_PLANNER_THINKING_LEVEL
         const val STANDARD_PLANNER_MAX_TOKENS: Int = 300
         const val REASONING_PLANNER_MAX_TOKENS: Int = 1_024
 
@@ -756,20 +739,10 @@ class ContextPlanner(
             capabilitiesReasoning: Boolean = false,
             systemPrompt: String = PLANNER_SYSTEM_PROMPT,
             responseSchema: ResponseSchema = ResponseSchema(name = "retrieval_plan", schema = PLANNER_SCHEMA, strict = true),
+            profile: DecisionProfile = DecisionProfiles.defaultFor(account.dialect),
         ): InferenceRequest {
             val isReasoning = capabilitiesReasoning || isReasoningModelId(route.modelId)
-            val plannerOptions = if (isReasoning && account.dialect == Dialect.GEMINI) {
-                // Gemini thinks by default, and its thoughts alone overran the budget; "minimal" is its lowest level.
-                buildJsonObject { put(GEMINI_THINKING_LEVEL_OPTION, GEMINI_PLANNER_THINKING_LEVEL) }
-            } else if (isReasoning) {
-                val effort = plannerReasoningEffort(route.modelId)
-                buildJsonObject {
-                    put("reasoning_effort", effort)
-                    put("skip_reasoning_summary", true)
-                }
-            } else {
-                JsonObject(emptyMap())
-            }
+            val plannerOptions = if (isReasoning) profile.reasoningOptionsFor(route.modelId) else JsonObject(emptyMap())
             return InferenceRequest(
                 route = route,
                 account = account,
@@ -778,25 +751,17 @@ class ContextPlanner(
                 tools = emptyList(), // Planner NEVER gets tools (T-R1-ORCH-02 security rule)
                 maxOutputTokens = if (isReasoning) REASONING_PLANNER_MAX_TOKENS else STANDARD_PLANNER_MAX_TOKENS,
                 temperature = if (isReasoning) null else 0.0,
-                responseSchema = responseSchema,
+                responseSchema = responseSchema.takeIf { profile.supportsStructuredOutput },
                 options = plannerOptions,
             )
         }
 
         /**
-         * The lowest reasoning effort the model accepts: GPT-5.1 and later take "none" (the bench's gpt-5.4 runs used
-         * it), GPT-5 and its mini and nano "minimal", other reasoning models "low".
+         * The lowest reasoning effort the model accepts under the default [PlannerReasoningControl.ReasoningEffort]
+         * rules: GPT-5.1 and later take "none", GPT-5 and its mini and nano "minimal", other reasoning models "low".
          */
-        internal fun plannerReasoningEffort(modelId: String): String {
-            val id = modelId.lowercase()
-            return when {
-                GPT5_POINT_RELEASE.containsMatchIn(id) -> "none"
-                id.startsWith("gpt-5") -> "minimal"
-                else -> "low"
-            }
-        }
-
-        private val GPT5_POINT_RELEASE = Regex("^gpt-5\\.[1-9]")
+        internal fun plannerReasoningEffort(modelId: String): String =
+            PlannerReasoningControl.ReasoningEffort().effortFor(modelId)
 
         internal fun isReasoningModelId(modelId: String): Boolean {
             val id = modelId.lowercase()

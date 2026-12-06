@@ -15,6 +15,9 @@ import kotlin.coroutines.cancellation.CancellationException
 interface InferencePort {
     val dialect: Dialect
 
+    /** Provider-specific decision profile used by the orchestrator (T1 planning, query rewrite, extraction). */
+    val decisionProfile: DecisionProfile get() = DecisionProfiles.defaultFor(dialect)
+
     suspend fun listModels(account: ProviderAccount): Outcome<List<RemoteModel>>
 
     /** Cold stream; cancelling collection closes the underlying HTTP stream immediately. */

@@ -165,7 +165,7 @@ object BundledCatalog {
                 ),
                 evidenceDate = QUALIFICATION_EVIDENCE_DATE,
             ),
-            // The T1 planner's model on OpenAI accounts (ContextPlanner.PLANNER_MODELS). Standard-tier prices, limits and
+            // The T1 planner's model on OpenAI accounts (DecisionProfiles.OPENAI_RESPONSES). Standard-tier prices, limits and
             // reasoning efforts (none by default) from developers.openai.com/api/docs/pricing and the model page, read
             // PLANNER_EVIDENCE_DATE. The page lists text and image input; PDF is not listed, so pdf stays false.
             CatalogModel(

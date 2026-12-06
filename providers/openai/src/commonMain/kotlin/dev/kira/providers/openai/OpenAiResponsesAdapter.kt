@@ -6,6 +6,8 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionProfile
+import dev.kira.domain.providers.DecisionProfiles
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
@@ -65,6 +67,7 @@ class OpenAiResponsesAdapter(
     private val credentials: CredentialResolver,
 ) : InferencePort {
     override val dialect: Dialect = Dialect.OPENAI_RESPONSES
+    override val decisionProfile: DecisionProfile = DecisionProfiles.OPENAI_RESPONSES
 
     private val json = Json { ignoreUnknownKeys = true }
 

@@ -139,6 +139,35 @@ class RemindersFlowTest {
         controller.shutdown()
     }
 
+    /**
+     * Issue #135: with a completed reminder, one due within the Today window and one days later, Today counts only
+     * the one due soon and the Reminders header counts the two still to fire, also after the app restarts.
+     */
+    @Test fun todayAndTheHeaderCountTheirOwnRemindersAcrossARestart() = flowTest { scope ->
+        val dir = Files.createTempDirectory("kira-reminder-counts").toFile().apply { deleteOnExit() }
+        val secrets = InMemorySecretStore()
+        val first = KiraAppController(isolatedKira(testPlatform(dir, secrets, notifier = RecordingNotifier())).koin, scope)
+        assertNotNull(first.start())
+        assertTrue(first.createReminder("Finished already", dueLocal.toString(), "UTC"))
+        assertTrue(first.createReminder("Due today", dueLocal.plusMinutes(30).toString(), "UTC"))
+        assertTrue(first.createReminder("Due later", dueLocal.plusDays(3).toString(), "UTC"))
+        val done = first.ui.value.inbox.reminders.single { it.title == "Finished already" }
+        first.markReminderDone(done.id)
+        first.ui.first { ui -> ui.inbox.reminders.any { it.state == "done" } }
+        fun check(inbox: dev.kira.ui.inbox.InboxScreenState, label: String) {
+            assertEquals(1, inbox.upcomingReminderCount, "$label: Today counts only the reminder due within its window")
+            assertEquals(2, inbox.scheduledReminderCount, "$label: the header counts the two still to fire")
+            assertEquals(3, inbox.reminders.size, "$label: the completed reminder stays listed")
+        }
+        check(first.ui.value.inbox, "before restart")
+        first.shutdown()
+
+        val second = KiraAppController(isolatedKira(testPlatform(dir, secrets, notifier = RecordingNotifier())).koin, scope)
+        assertNotNull(second.start())
+        check(second.ui.first { it.inbox.reminders.size == 3 }.inbox, "after restart")
+        second.shutdown()
+    }
+
     @Test fun askingInChatCreatesAScheduledReminder() = flowTest { scope ->
         val notifier = RecordingNotifier()
         val dir = Files.createTempDirectory("kira-reminders-chat").toFile().apply { deleteOnExit() }

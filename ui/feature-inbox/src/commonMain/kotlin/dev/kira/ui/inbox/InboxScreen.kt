@@ -91,7 +91,10 @@ data class InboxScreenState(
     val reminders: List<ReminderUi> = emptyList(),
     val inboxItems: List<InboxItemUi> = emptyList(),
     val upcomingReminderCount: Int = 0,
-)
+) {
+    /** Reminders still to fire, at any time: the Reminders header's count (#135). Completed ones are not counted. */
+    val scheduledReminderCount: Int get() = reminders.count { it.state == "scheduled" || it.state == "snoozed" }
+}
 
 /** Clean Today schedule, reminders, and agent activity inbox (T-R1-UI-10). */
 @Composable
@@ -105,7 +108,7 @@ fun InboxScreen(
 ) {
     val strings = LocalKiraStrings.current
     var editing by rememberSaveable { mutableStateOf(false) }
-    val scheduled = state.reminders.count { it.state == "scheduled" || it.state == "snoozed" }
+    val scheduled = state.scheduledReminderCount
     Box(
         modifier = modifier.fillMaxSize().testTag("inbox.root"),
         contentAlignment = Alignment.TopCenter,

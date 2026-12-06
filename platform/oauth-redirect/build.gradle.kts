@@ -5,6 +5,7 @@ plugins {
 kotlin {
     sourceSets {
         commonMain.dependencies {
+            implementation(projects.core.common)
             api(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {

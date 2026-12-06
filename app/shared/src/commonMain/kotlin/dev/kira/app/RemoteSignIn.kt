@@ -80,14 +80,14 @@ class LoopbackOAuthSignIn(
             ?: return Result.Failed(RemoteSignInFailure.NO_SIGN_IN, "authorization server metadata")
         for (endpoint in listOf(registration, server.tokenEndpoint)) allow(endpoint)?.let { return it }
 
-        val loopback = browser.openLoopback(callbackPath) ?: return Result.Failed(RemoteSignInFailure.BROWSER_UNAVAILABLE)
+        val redirect = browser.openRedirect(callbackPath) ?: return Result.Failed(RemoteSignInFailure.BROWSER_UNAVAILABLE)
         try {
-            val client = when (val registered = oauth.registerClient(registration, clientName = CLIENT_NAME, redirectUri = loopback.redirectUri)) {
+            val client = when (val registered = oauth.registerClient(registration, clientName = CLIENT_NAME, redirectUri = redirect.redirectUri)) {
                 is Outcome.Failure -> return Result.Failed(RemoteSignInFailure.FAILED, "registration: ${registered.error}")
                 is Outcome.Success -> registered.value
             }
-            val (pkce, authorizeUrl) = oauth.beginAuthorization(server.authorizationEndpoint, client.clientId, loopback.redirectUri, resource.resource)
-            val back = loopback.authorize(authorizeUrl, donePage) ?: return Result.Failed(RemoteSignInFailure.CANCELLED)
+            val (pkce, authorizeUrl) = oauth.beginAuthorization(server.authorizationEndpoint, client.clientId, redirect.redirectUri, resource.resource)
+            val back = redirect.authorize(authorizeUrl, donePage) ?: return Result.Failed(RemoteSignInFailure.CANCELLED)
             val code = back["code"]
             if (code.isNullOrEmpty()) {
                 val error = back["error"]
@@ -95,7 +95,7 @@ class LoopbackOAuthSignIn(
             }
             return when (
                 val exchanged = oauth.exchangeCode(
-                    server.tokenEndpoint, client.clientId, loopback.redirectUri, code, pkce.state, back["state"].orEmpty(), pkce.verifier,
+                    server.tokenEndpoint, client.clientId, redirect.redirectUri, code, pkce.state, back["state"].orEmpty(), pkce.verifier,
                 )
             ) {
                 is Outcome.Failure -> Result.Failed(
@@ -105,7 +105,7 @@ class LoopbackOAuthSignIn(
                 is Outcome.Success -> Result.SignedIn(client.clientId, exchanged.value)
             }
         } finally {
-            loopback.close()
+            redirect.close()
         }
     }
 

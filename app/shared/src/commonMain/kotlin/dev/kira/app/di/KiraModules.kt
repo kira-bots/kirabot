@@ -33,6 +33,7 @@ import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.InMemoryEgressLog
 import dev.kira.core.net.Origin
 import dev.kira.core.net.UrlReader
+import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStore
 import dev.kira.core.secrets.UserPresenceVault
 import dev.kira.domain.backup.BackupService
@@ -45,6 +46,7 @@ import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.EmbeddingService
 import dev.kira.domain.memory.HybridRetriever
+import dev.kira.domain.memory.KnowledgeIndex
 import dev.kira.domain.memory.MemoryEmbeddings
 import dev.kira.domain.memory.MemoryExtractionProcessor
 import dev.kira.domain.memory.MemorySensitivity
@@ -61,11 +63,16 @@ import dev.kira.domain.notifications.NudgeService
 import dev.kira.domain.notifications.ReminderService
 import dev.kira.domain.notifications.TodayBuilder
 import dev.kira.domain.notifications.registerNotificationTools
+import dev.kira.domain.orchestrator.AssistantAndRoutineService
 import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.Orchestrator
+import dev.kira.domain.orchestrator.RoutineEngine
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.TurnRouter
 import dev.kira.domain.orchestrator.registerNativeTools
+import dev.kira.domain.orchestrator.registerPhase3Tools
+import dev.kira.domain.orchestrator.webhookEffectExecutor
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.BackgroundUsageSink
@@ -188,6 +195,11 @@ class KiraRuntime(
     val budgetGuard: BudgetGuard,
     val memoryService: MemoryService,
     val hybridRetriever: HybridRetriever,
+    /** Space-scoped Document & PDF Knowledge RAG index (Phase 3B). */
+    val knowledgeIndex: KnowledgeIndex,
+    /** Custom Assistants (@handle) and multi-step Routines (Phase 3A/3D). */
+    val assistants: AssistantAndRoutineService,
+    val routineEngine: RoutineEngine,
     /** Embeds memories and memory queries on the user's chosen embedding route (T-R1-MEM-04). */
     val memoryEmbeddings: MemoryEmbeddings,
     val extractionProcessor: MemoryExtractionProcessor,
@@ -379,6 +391,9 @@ class KiraRuntime(
             val memoryService = MemoryService(store)
             val vectorIndex = VectorIndex(store)
             val hybridRetriever = HybridRetriever(store, memoryService, vectorIndex)
+            val knowledgeIndex = KnowledgeIndex(store, vectorIndex)
+            val assistants = AssistantAndRoutineService(store, clock)
+            val routineEngine = RoutineEngine(assistants, routeSelector, dialects, clock)
             val memoryEmbeddings = MemoryEmbeddings(
                 store,
                 EmbeddingService(store, routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService)),
@@ -547,9 +562,14 @@ class KiraRuntime(
                 }
             })
 
+            effectDispatcher.registerExecutor(KIND_WEBHOOK, webhookEffectExecutor(broker) { ref ->
+                runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
+            })
+
             val toolRegistry = ToolRegistry()
             registerNativeTools(toolRegistry, store, memoryService, hybridRetriever, broker, clock)
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
+            registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
@@ -584,6 +604,7 @@ class KiraRuntime(
                 clock = clock,
                 allowedScopesProvider = turnRouter::scopesFor,
                 preApprovedExecutor = effectDispatcher::executorFor,
+                preconfiguredToolParams = { space, tool -> assistants.preconfiguredParamsFor(space, tool) },
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).
@@ -609,6 +630,10 @@ class KiraRuntime(
                 queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
                 // Hard cases only: a turn that needed memory and found none asks the planner model for new queries.
                 queryRewriter = contextPlanner,
+                knowledgeSearch = { space, query ->
+                    if (!knowledgeIndex.hasDocuments(space)) emptyList()
+                    else knowledgeIndex.search(space, query, maxResults = 4).map { "${it.citationTag} ${it.chunk.text}" }
+                },
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore)
@@ -649,6 +674,9 @@ class KiraRuntime(
                 budgetGuard = budgetGuard,
                 memoryService = memoryService,
                 hybridRetriever = hybridRetriever,
+                knowledgeIndex = knowledgeIndex,
+                assistants = assistants,
+                routineEngine = routineEngine,
                 memoryEmbeddings = memoryEmbeddings,
                 extractionProcessor = extractionProcessor,
                 taintTracker = taintTracker,

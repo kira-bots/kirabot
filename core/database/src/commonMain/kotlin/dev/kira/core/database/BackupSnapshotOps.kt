@@ -56,7 +56,7 @@ class BackupSnapshotOps internal constructor(private val store: KiraStore) {
         val chats = spaces.flatMap { sp ->
             store.db.chatQueries.listChats(sp.id, "active", 100_000L).executeAsList() +
                 store.db.chatQueries.listChats(sp.id, "archived", 100_000L).executeAsList()
-        }.distinctBy { it.id }
+        }.distinctBy { it.id }.filter { it.incognito == 0L }
         val messages = chats.flatMap { ch -> store.db.messageQueries.listMessages(ch.id).executeAsList() }
         val parts = chats.flatMap { ch -> store.db.messageQueries.partsForChat(ch.id).executeAsList() }
         val memories = store.db.memoryQueries.listAllMemories().executeAsList()

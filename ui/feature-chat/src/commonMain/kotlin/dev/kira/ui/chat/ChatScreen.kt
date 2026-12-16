@@ -74,6 +74,7 @@ import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.designsystem.components.kiraActionSemantics
@@ -87,13 +88,16 @@ import dev.kira.ui.designsystem.resources.chat_citation_title
 import dev.kira.ui.designsystem.resources.chat_inline_memory_prompt
 import dev.kira.ui.designsystem.resources.chat_jump_to_latest
 import dev.kira.ui.designsystem.resources.chat_offline_queued_banner
+import dev.kira.ui.designsystem.resources.chat_private_banner
 import dev.kira.ui.designsystem.resources.chat_queued_followup
 import dev.kira.ui.designsystem.resources.confirm
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.forget
+import dev.kira.ui.designsystem.resources.slash_assistants_desc
 import dev.kira.ui.designsystem.resources.slash_mcp_desc
 import dev.kira.ui.designsystem.resources.slash_memory_desc
 import dev.kira.ui.designsystem.resources.slash_new_desc
+import dev.kira.ui.designsystem.resources.slash_private_desc
 import dev.kira.ui.designsystem.resources.slash_settings_desc
 import dev.kira.ui.designsystem.resources.slash_t3_desc
 import dev.kira.ui.designsystem.resources.slash_voice_desc
@@ -233,6 +237,8 @@ data class ChatScreenState(
     val hasOfflineQueued: Boolean = false,
     /** Draft text persisted for [activeChatId] across chat switches. */
     val savedDraft: String = "",
+    /** True when the active chat is ephemeral/incognito (no memory loaded, saved, or backed up). */
+    val isIncognito: Boolean = false,
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -390,6 +396,15 @@ fun ChatScreen(
                             tone = KiraPillTone.WARNING,
                             onClick = onOpenSettings,
                             modifier = Modifier.testTag("chat.setup"),
+                        )
+                    }
+                    if (state.isIncognito) {
+                        Spacer(Modifier.height(4.dp))
+                        KiraStatusPill(
+                            text = stringResource(Res.string.chat_private_banner),
+                            tone = KiraPillTone.WARNING,
+                            showDot = true,
+                            modifier = Modifier.testTag("chat.incognito.badge"),
                         )
                     }
                     // The model chip is always reachable, so the user can see and change what answers (C-08).
@@ -800,6 +815,8 @@ fun ChatScreen(
             if (slashQuery != null) {
                 val commands = listOf(
                     Triple("/new", stringResource(Res.string.slash_new_desc), "new"),
+                    Triple("/private", stringResource(Res.string.slash_private_desc), "private"),
+                    Triple("/assistants", stringResource(Res.string.slash_assistants_desc), "assistants"),
                     Triple("/memory", stringResource(Res.string.slash_memory_desc), "memory"),
                     Triple("/t3 status", stringResource(Res.string.slash_t3_desc), "t3_status"),
                     Triple("/mcp", stringResource(Res.string.slash_mcp_desc), "mcp"),

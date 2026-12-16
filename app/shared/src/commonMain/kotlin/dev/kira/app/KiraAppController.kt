@@ -30,6 +30,9 @@ import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
+import dev.kira.domain.orchestrator.KiraAssistant
+import dev.kira.domain.orchestrator.KiraRoutine
+import dev.kira.domain.orchestrator.RoutineStep
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
@@ -87,12 +90,15 @@ import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
+import dev.kira.ui.memory.ChecklistItemUi
+import dev.kira.ui.memory.KnowledgeDocUi
 import dev.kira.ui.memory.MemoryDetailUi
 import dev.kira.ui.memory.MemoryEditResult
 import dev.kira.ui.memory.MemoryHistoryUi
 import dev.kira.ui.memory.MemoryItemUi
 import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.MemorySourceUi
+import dev.kira.ui.memory.NoteItemUi
 import dev.kira.ui.memory.PendingApprovalUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
@@ -159,6 +165,7 @@ data class KiraUiSnapshot(
     val voice: VoiceScreenState = VoiceScreenState(),
     val inbox: InboxScreenState = InboxScreenState(),
     val settings: SettingsScreenState = SettingsScreenState(),
+    val assistants: AssistantsRoutinesUiState = AssistantsRoutinesUiState(),
     /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
     val storeIssue: StoreIssue? = null,
     /** The in-chat model picker (C-08): the chip in the chat header and, when open, the picker sheet. */
@@ -924,6 +931,23 @@ class KiraAppController(
                     val name = file.name.ifBlank { stored.value.sha256.take(12) }
                     val item = PendingAttachmentUi(stored.value.sha256, name, mime)
                     pendingSpace = sid
+                    // Index PDF and text documents into Space-scoped Knowledge RAG in the background (Phase 3B).
+                    if (mime == "application/pdf" || mime.startsWith("text/") || mime == "application/json") {
+                        val docId = stored.value.sha256
+                        val bytesCopy = file.bytes
+                        scope.launch {
+                            val pages = if (mime == "application/pdf") {
+                                val parsed = dev.kira.platform.pdf.PdfExtractor.extract(bytesCopy)
+                                parsed.pages.map { it.pageNumber to it.text }
+                            } else {
+                                listOf(1 to bytesCopy.decodeToString())
+                            }
+                            if (pages.any { it.second.isNotBlank() }) {
+                                rt.knowledgeIndex.indexDocument(sid, docId, name, pages)
+                                refreshAll()
+                            }
+                        }
+                    }
                     prev.copy(chat = chat.copy(pendingAttachments = (chat.pendingAttachments.filter { it.id != item.id } + item)))
                 }
                 else -> prev.copy(chat = chat.copy(issue = ChatIssue.ATTACHMENT_UNREADABLE))
@@ -1261,6 +1285,137 @@ class KiraAppController(
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
         }
         scope.launch { refreshAll() }
+    }
+
+    /** Creates an ephemeral/incognito chat: no memories injected, extracted, or included in backups (Phase 3C). */
+    fun createNewPrivateChat() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val created = rt.store.chats.create(sid.value, incognito = true)
+        conversationSelection.update { current ->
+            if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
+        }
+        scope.launch { refreshAll() }
+    }
+
+    fun addManualMemory(typeWire: String, text: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val type = dev.kira.domain.memory.MemoryType.entries.firstOrNull { it.wire == typeWire }
+            ?: dev.kira.domain.memory.MemoryType.FACT
+        scope.launch {
+            rt.memoryService.saveExplicit(
+                spaceId = sid,
+                type = type,
+                subject = "user",
+                predicate = type.wire,
+                valueText = clean,
+                displayText = clean,
+            )
+            refreshAll()
+        }
+    }
+
+    fun togglePinMemory(id: String, pinned: Boolean) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            rt.memoryService.setPinned(sid, id, pinned)
+            refreshAll()
+        }
+    }
+
+    fun setMemoryLearningPaused(paused: Boolean) {
+        val rt = runtime ?: return
+        rt.memoryService.setLearningPaused(paused)
+        scope.launch { refreshAll() }
+    }
+
+    fun exportMemoriesJson() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            val exported = rt.memoryService.exportJson(sid)
+            _ui.update { it.copy(memory = it.memory.copy(exportedChars = exported.length)) }
+        }
+    }
+
+    fun createNote(title: String, body: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        if (title.isBlank()) return
+        scope.launch {
+            rt.store.notes.createNote(sid.value, title.trim(), body.trim())
+            refreshAll()
+        }
+    }
+
+    fun toggleChecklistItem(itemId: String, done: Boolean) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            rt.store.notes.setChecklistDone(sid.value, itemId, done)
+            refreshAll()
+        }
+    }
+
+    fun saveAssistant(handle: String, name: String, systemPrompt: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.assistants.upsertAssistant(
+                KiraAssistant(
+                    id = "",
+                    handle = handle,
+                    name = name,
+                    systemPrompt = systemPrompt,
+                ),
+            )
+            refreshAll()
+        }
+    }
+
+    fun deleteAssistant(id: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.assistants.deleteAssistant(id)
+            refreshAll()
+        }
+    }
+
+    fun saveRoutine(name: String, step1Prompt: String, step2Prompt: String) {
+        val rt = runtime ?: return
+        val steps = buildList {
+            if (step1Prompt.isNotBlank()) add(RoutineStep("s1", "Step 1", step1Prompt.trim()))
+            if (step2Prompt.isNotBlank()) add(RoutineStep("s2", "Step 2", step2Prompt.trim()))
+        }
+        if (name.isBlank() || steps.isEmpty()) return
+        scope.launch {
+            rt.assistants.upsertRoutine(KiraRoutine(id = "", name = name.trim(), steps = steps))
+            refreshAll()
+        }
+    }
+
+    fun runRoutine(id: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = id)) }
+            try {
+                rt.routineEngine.run(id, background = false)
+            } finally {
+                _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = null)) }
+                refreshAll()
+            }
+        }
+    }
+
+    fun deleteRoutine(id: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.assistants.deleteRoutine(id)
+            refreshAll()
+        }
     }
 
     /** Rename, pin, export, archive, trash, restore and permanent delete for chats (C-04, C-11). */
@@ -2414,10 +2569,28 @@ class KiraAppController(
             (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
         val activeMems = rt.memoryService.listActive(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive")
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
         }
         val pendingMems = rt.memoryService.listPendingConfirmation(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive")
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
+        }
+        val spaceNotes = rt.store.read {
+            rt.store.notes.listNotes(sid.value).map { n ->
+                val checks = rt.store.notes.listChecklist(n.id).map { c ->
+                    ChecklistItemUi(c.id, c.text, c.done != 0L)
+                }
+                NoteItemUi(n.id, n.title, n.body, checks)
+            }
+        }
+        val knowledgeDocs = rt.knowledgeIndex.listDocuments(sid).map { d ->
+            KnowledgeDocUi(d.docId, d.title, d.pageCount, d.chunkCount)
+        }
+        val learningPaused = rt.memoryService.isLearningPaused()
+        val assistantUis = rt.assistants.listAssistants().map { a ->
+            AssistantUi(a.id, a.handle, a.name, a.systemPrompt)
+        }
+        val routineUis = rt.assistants.listRoutines().map { r ->
+            RoutineUi(r.id, r.name, r.steps.size, r.lastStatus, r.lastOutput)
         }
         val pendingApprovals = rt.effectBroker.approvalSheet.pending(sid).first().map { pa ->
             PendingApprovalUi(
@@ -2569,6 +2742,7 @@ class KiraAppController(
                     queuedFollowUp = queuedFollowUp,
                     hasOfflineQueued = msgUis.any { it.stateLabel == "queued" },
                     savedDraft = savedDraft,
+                    isIncognito = activeChat?.incognito != 0L && activeChat != null,
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
@@ -2577,7 +2751,19 @@ class KiraAppController(
                     trashed = trashedChats,
                     otherSpaces = spaces.filter { it.id != sid.value }.map { ChatSpaceUi(it.id, it.name) },
                 ),
-                memory = MemoryScreenState(activeMems, pendingMems, pendingApprovals),
+                memory = MemoryScreenState(
+                    activeMemories = activeMems,
+                    pendingConfirmations = pendingMems,
+                    pendingApprovals = pendingApprovals,
+                    learningPaused = learningPaused,
+                    exportedChars = prev.memory.exportedChars,
+                    notes = spaceNotes,
+                    knowledgeDocs = knowledgeDocs,
+                ),
+                assistants = prev.assistants.copy(
+                    assistants = assistantUis,
+                    routines = routineUis,
+                ),
                 machines = MachinesScreenState(machineUis, threadUis),
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(

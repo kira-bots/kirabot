@@ -78,24 +78,35 @@ class PostTurnMemoryExtraction(
     }
 
     private suspend fun extractWithRetry(chatId: ChatId) {
-        if (extractOnce(chatId)) return
+        val first = extractOnceResult(chatId)
+        if (first == ExtractAttempt.DONE) return
+        if (first == ExtractAttempt.OFFLINE_DEFER) return
         delay(retryMillis)
-        if (!extractOnce(chatId)) {
+        val second = extractOnceResult(chatId)
+        if (second == ExtractAttempt.FAILED) {
             lastSkipped = chatId.value
             skipTo(chatId, lastUserMessage(chatId))
         }
     }
 
+    private enum class ExtractAttempt { DONE, FAILED, OFFLINE_DEFER }
+
     /** One extraction call. False only when the model call failed and may be retried. */
-    internal suspend fun extractOnce(chatId: ChatId): Boolean {
+    internal suspend fun extractOnce(chatId: ChatId): Boolean =
+        extractOnceResult(chatId) == ExtractAttempt.DONE
+
+    private suspend fun extractOnceResult(chatId: ChatId): ExtractAttempt {
         val store = runtime.store
-        val chat = store.chats.get(chatId.value) ?: return true
+        val chat = store.chats.get(chatId.value) ?: return ExtractAttempt.DONE
+        if (chat.incognito != 0L || runtime.memoryService.isLearningPaused()) {
+            return ExtractAttempt.DONE
+        }
         val spaceId = SpaceId(chat.space_id)
         val turns = unreadUserTurns(chatId)
-        if (turns.isEmpty()) return true
+        if (turns.isEmpty()) return ExtractAttempt.DONE
         // Without a usable route the position stays put, so these messages are read once one is configured.
-        val fastRoute = (runtime.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return true
-        val port = (runtime.dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return true
+        val fastRoute = (runtime.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return ExtractAttempt.DONE
+        val port = (runtime.dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return ExtractAttempt.DONE
         val route = extractionRoute(fastRoute, port.decisionProfile)
         val substituted = route.route.modelId != fastRoute.route.modelId
         val result = runtime.automaticExtractor(port).extractAfterTurn(
@@ -103,6 +114,7 @@ class PostTurnMemoryExtraction(
             route = route,
             userTurns = turns,
             chatIncognito = chat.incognito != 0L,
+            memoryPaused = runtime.memoryService.isLearningPaused(),
         )
         return when (result) {
             is Outcome.Failure -> {
@@ -110,7 +122,7 @@ class PostTurnMemoryExtraction(
                     lock.withLock { refusedExtractionModels += fastRoute.account.id.value to route.route.modelId }
                 }
                 lastFailure = "${chatId.value}: ${result.error.messageKey}" + result.error.detail?.let { " ($it)" }.orEmpty()
-                false
+                if (result.error is KiraError.Network) ExtractAttempt.OFFLINE_DEFER else ExtractAttempt.FAILED
             }
             is Outcome.Success -> {
                 skipTo(chatId, turns.last().messageId)
@@ -122,7 +134,7 @@ class PostTurnMemoryExtraction(
                     .eachCount().entries.sortedBy { it.key }.joinToString { "${it.key} ${it.value}" }
                     .ifEmpty { "no candidates" }
                 if (result.value.any { it is ExtractionOutcome.Applied }) onSaved()
-                true
+                ExtractAttempt.DONE
             }
         }
     }

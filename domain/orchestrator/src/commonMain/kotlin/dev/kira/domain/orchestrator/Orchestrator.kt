@@ -1,6 +1,7 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.RunUsage
 import dev.kira.core.model.ChatId
@@ -145,6 +146,7 @@ class Orchestrator(
             taintTracker.mark(runId, TaintSource.ATTACHMENT)
         }
 
+        val stateLock = SimpleLock()
         val callCache = mutableMapOf<String, String>()
         val toolErrors = mutableMapOf<String, Int>()
         val unknownWriteTools = mutableSetOf<String>()
@@ -154,6 +156,25 @@ class Orchestrator(
         var step = 0
         var finalStop = StopReason.END_TURN
         var waitingApproval = false
+
+        fun persistPartialUsage() {
+            if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L || totalUsage.audioInputSeconds > 0.0 || totalUsage.audioOutputSeconds > 0.0) {
+                runCatching {
+                    store.runs.recordUsage(
+                        runId.value,
+                        RunUsage(
+                            steps = step.toLong(),
+                            tokensIn = totalUsage.inputTokens,
+                            tokensCached = totalUsage.cachedInputTokens,
+                            tokensOut = totalUsage.outputTokens,
+                            audioSeconds = totalUsage.audioInputSeconds + totalUsage.audioOutputSeconds,
+                            costMicros = 0L,
+                            routeIds = listOf(route.route.id.value),
+                        ),
+                    )
+                }
+            }
+        }
 
         try {
             while (step < limits.maxSteps) {
@@ -228,6 +249,10 @@ class Orchestrator(
                 }
 
                 if (stepFailed != null) {
+                    persistPartialUsage()
+                    if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L) {
+                        emit(InferenceEvent.Usage(totalUsage))
+                    }
                     store.runs.transition(runId.value, RunState.RUNNING.wire, RunState.FAILED.wire)
                     emit(InferenceEvent.Failed(stepFailed!!))
                     return@flow
@@ -270,6 +295,7 @@ class Orchestrator(
                                 runId = runId,
                                 userMessage = userMessage,
                                 call = tc,
+                                stateLock = stateLock,
                                 callCache = callCache,
                                 toolErrors = toolErrors,
                                 unknownWriteTools = unknownWriteTools,
@@ -318,8 +344,11 @@ class Orchestrator(
             emit(InferenceEvent.Usage(totalUsage))
             emit(InferenceEvent.Completed(finalStop))
         } catch (e: CancellationException) {
+            persistPartialUsage()
             runCatching { store.runs.transition(runId.value, RunState.RUNNING.wire, RunState.STOPPED.wire) }
             throw e
+        } finally {
+            taintTracker.clear(runId)
         }
     }
 
@@ -329,6 +358,7 @@ class Orchestrator(
         runId: RunId,
         userMessage: Message,
         call: MutableToolCall,
+        stateLock: SimpleLock,
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
         unknownWriteTools: MutableSet<String>,
@@ -347,7 +377,7 @@ class Orchestrator(
         // Identical PURE/READ call dedupe within a turn
         val cacheKey = "${call.name}:$rawArgs"
         if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
-            callCache[cacheKey]?.let { cached ->
+            stateLock.withLock { callCache[cacheKey] }?.let { cached ->
                 return ToolExecResult(call.callId, call.name, cached, isError = false)
             }
         }
@@ -360,7 +390,7 @@ class Orchestrator(
                 isError = true,
             )
 
-        val priorErrors = toolErrors[call.name] ?: 0
+        val priorErrors = stateLock.withLock { toolErrors[call.name] ?: 0 }
         if (priorErrors >= limits.maxRetriesPerTool) {
             return ToolExecResult(
                 callId = call.callId,
@@ -373,7 +403,8 @@ class Orchestrator(
         // Never re-invoke an EXTERNAL_WRITE tool while an earlier attempt in this run has outcome_unknown (Issue #4).
         if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
             val hasUnknownInStore = store.effects.inState(EffectState.OUTCOME_UNKNOWN.wire).any { it.run_id == runId.value }
-            if (call.name in unknownWriteTools || hasUnknownInStore) {
+            val hasUnknownInMem = stateLock.withLock { call.name in unknownWriteTools }
+            if (hasUnknownInMem || hasUnknownInStore) {
                 return ToolExecResult(
                     callId = call.callId,
                     toolName = call.name,
@@ -390,25 +421,29 @@ class Orchestrator(
             (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
+        val privateDataAccessedNow = stateLock.withLock {
+            val current = privateDataState.accessed
+            if (call.name in PRIVATE_DATA_READ_TOOLS) {
+                privateDataState.accessed = true
+            }
+            current
+        }
         val ctx = ToolContext(
             spaceId = spaceId,
             chatId = chatId,
             runId = runId,
             isTainted = taintTracker.isTainted(runId),
-            privateDataAccessed = privateDataState.accessed,
+            privateDataAccessed = privateDataAccessedNow,
             userMessageId = userMessage.id.value,
             userMessageText = userMessage.text,
         )
-        if (call.name in PRIVATE_DATA_READ_TOOLS) {
-            privateDataState.accessed = true
-        }
 
         return try {
             when (val outcome = tool.invoke(ctx, parsedArgs)) {
                 is ToolOutcome.Result -> {
                     // Enforce invariant: EXTERNAL_WRITE tools MUST propose effects, never return Result (Issue #4).
                     if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
-                        toolErrors[call.name] = priorErrors + 1
+                        stateLock.withLock { toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1 }
                         store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
                         return ToolExecResult(
                             callId = call.callId,
@@ -440,7 +475,7 @@ class Orchestrator(
                         capped
                     }
                     if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
-                        callCache[cacheKey] = wrapped
+                        stateLock.withLock { callCache[cacheKey] = wrapped }
                     }
                     ToolExecResult(call.callId, call.name, wrapped, isError = false)
                 }
@@ -479,7 +514,7 @@ class Orchestrator(
                                         is Outcome.Success -> {
                                             if (dispatched.value.state == EffectState.OUTCOME_UNKNOWN) {
                                                 unknownOutcome = true
-                                                unknownWriteTools += call.name
+                                                stateLock.withLock { unknownWriteTools += call.name }
                                             }
                                             buildJsonObject {
                                                 put("status", dispatched.value.state.wire)
@@ -504,7 +539,7 @@ class Orchestrator(
                     }
                 }
                 is ToolOutcome.Error -> {
-                    toolErrors[call.name] = priorErrors + 1
+                    stateLock.withLock { toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1 }
                     store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
                     val errJson = buildJsonObject {
                         put("error", outcome.code)
@@ -518,7 +553,7 @@ class Orchestrator(
             runCatching { store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.CANCELLED.wire, null, clock.nowMillis() - t0) }
             throw e
         } catch (t: Throwable) {
-            toolErrors[call.name] = priorErrors + 1
+            stateLock.withLock { toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1 }
             store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
             ToolExecResult(
                 call.callId,

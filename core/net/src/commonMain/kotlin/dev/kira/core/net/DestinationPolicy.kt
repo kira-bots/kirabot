@@ -3,6 +3,7 @@ package dev.kira.core.net
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 enum class DenialReason {
     NOT_ALLOWLISTED,
@@ -34,6 +35,17 @@ class DestinationPolicy(initial: Collection<AllowedDestination> = emptyList()) {
 
     fun replaceAll(entries: Collection<AllowedDestination>) {
         state.value = entries.toList()
+    }
+
+    /**
+     * Atomically replaces all destinations matching any purpose in [purposes] while preserving
+     * destinations owned by other subsystems (e.g., MCP, T3, providers) without a drop window.
+     */
+    fun replaceForPurposes(purposes: Set<EgressPurpose>, entries: Collection<AllowedDestination>) {
+        val next = entries.toList()
+        state.update { current ->
+            current.filter { entry -> entry.purposes.none { it in purposes } } + next
+        }
     }
 
     /** Decides a request to an allowlisted destination. `URL_READ` is decided by [SsrfGuard] instead. */

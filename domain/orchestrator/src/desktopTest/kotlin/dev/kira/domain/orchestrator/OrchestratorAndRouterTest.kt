@@ -900,4 +900,79 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun preApprovedEffectDispatchesThroughExecutorAndClearsRunTaint() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-preapproved").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val broker = EffectBroker(store, clock, taint)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Standing rule").id)
+
+            // Seed a standing rule for local.reminder_create on target "standup".
+            store.effects.addStandingRule(spaceId.value, "local.reminder_create", "standup", null)
+
+            var dispatchedCeoJson: String? = null
+            val tool = object : KiraTool {
+                override val name = "reminder_create"
+                override val description = "Create reminder"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.LOCAL_WRITE
+                override val scope = ToolScope.BASE
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject) = ToolOutcome.ProposedEffect(
+                    request = EffectRequest(spaceId, ctx.runId, "local.reminder_create", "local.reminder_create", "standup", args),
+                    displaySummary = "Create standup reminder",
+                )
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "reminder_create"),
+                        InferenceEvent.ToolCallArgsDelta("c1", """{"title":"Standup"}"""),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(InferenceEvent.TextDelta("Reminder created."), InferenceEvent.Completed(StopReason.END_TURN)),
+                ),
+            )
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(listOf(tool)),
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+                preApprovedExecutor = { _ ->
+                    dev.kira.domain.tools.effects.EffectExecutor { effect ->
+                        dispatchedCeoJson = effect.ceoJson
+                        dev.kira.domain.tools.effects.DispatchResult.Succeeded("Reminder saved")
+                    }
+                },
+            )
+            val userMsg = Message(
+                id = MessageId("m1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm1"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "Remind me about standup", null)), createdAt = 1L, updatedAt = 1L,
+            )
+
+            val events = orchestrator.execute(spaceId, chatId, userMsg, MessageId("a1"), resolved, listOf(userMsg), "System").toList()
+            assertTrue(dispatchedCeoJson.orEmpty().contains("\"Standup\""), "expected pre-approved executor to dispatch args, got: $dispatchedCeoJson")
+            val toolOutput = port.capturedRequests[1].messages.flatMap { it.parts }.filterIsInstance<InferencePart.ToolResult>().single().content
+            assertTrue("\"status\":\"succeeded\"" in toolOutput, "expected dispatched status in tool result, got: $toolOutput")
+            assertEquals(StopReason.END_TURN, (events.last() as InferenceEvent.Completed).stopReason)
+            val runId = dev.kira.core.model.RunId(store.runs.forChat(chatId.value).single().id)
+            assertFalse(taint.isTainted(runId), "run taint map should be cleared after execution")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

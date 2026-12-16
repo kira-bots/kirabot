@@ -118,6 +118,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -243,6 +245,9 @@ class KiraAppController(
     private val startMutex = Mutex()
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
+    private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
+    @Volatile
+    private var cachedBackupAvailable: Boolean? = null
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private data class ConversationSelection(
@@ -487,7 +492,15 @@ class KiraAppController(
         }
 
         scope.launch {
-            rt.store.changes.collect { refreshAll() }
+            rt.store.changes.drop(1).collectLatest {
+                // Let the initial streaming placeholder reach _ui immediately so token #1 has <5ms UI latency,
+                // then coalesce subsequent bursts of tool/egress/outbox commits during an active turn (#182).
+                val placeholderVisible = _ui.value.chat.messages.any { it.stateLabel == "streaming" }
+                if (placeholderVisible && rt.conversationEngine.streamingChats.value.isNotEmpty()) {
+                    delay(80L)
+                }
+                refreshAll()
+            }
         }
         // What other apps share into Kira reaches the open chat once one is selected: files as attachments, text in the
         // composer (#93).
@@ -1613,11 +1626,7 @@ class KiraAppController(
     fun approveEffect(effectId: String, createStandingRule: Boolean = false) {
         val rt = runtime ?: return
         scope.launch {
-            val eff = rt.store.effects.get(effectId)
-            if (createStandingRule && eff != null) {
-                rt.store.effects.addStandingRule(eff.space_id, eff.kind, eff.target, expiresAt = null)
-            }
-            rt.effectDispatcher.approveAndDispatch(EffectId(effectId))
+            rt.effectDispatcher.approveAndDispatch(EffectId(effectId), always = createStandingRule)
             refreshAll()
         }
     }
@@ -2135,7 +2144,9 @@ class KiraAppController(
             try {
                 val status = operation()
                 _ui.update {
-                    it.copy(settings = it.settings.copy(status = status, backupAvailable = rt.backupVault.hasBackup()))
+                    val hasBackup = rt.backupVault.hasBackup()
+                    cachedBackupAvailable = hasBackup
+                    it.copy(settings = it.settings.copy(status = status, backupAvailable = hasBackup))
                 }
             } finally {
                 _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
@@ -2154,7 +2165,9 @@ class KiraAppController(
     }
 
     // Store notifications and UI actions can both request a refresh while a snapshot is being read.
-    suspend fun refreshAll() = refreshMutex.withLock { refreshAllLocked() }
+    suspend fun refreshAll() = refreshMutex.withLock {
+        withContext(storeDispatcher) { refreshAllLocked() }
+    }
 
     private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
@@ -2173,9 +2186,12 @@ class KiraAppController(
         val msgUis = if (cid != null) {
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
-            val partsByMessage = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
-            val attachmentBytes = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
-            val messages = rt.store.messages.list(cid.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+            val (partsByMessage, attachmentBytes, messages) = rt.store.read {
+                val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
+                val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
+                val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
+                Triple(p, a, m)
+            }
             val versions = ActiveBranchResolver.versions(messages)
             ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
@@ -2237,11 +2253,12 @@ class KiraAppController(
         }
 
         val machines = rt.store.t3.listMachines()
+        val threadsByMachine = machines.associate { m -> m.id to rt.store.t3.listThreads(m.id) }
         val machineUis = machines.map { m ->
-            MachineUi(m.id, m.label, m.endpoint_url, m.status, m.mode_limit, rt.store.t3.listThreads(m.id).size)
+            MachineUi(m.id, m.label, m.endpoint_url, m.status, m.mode_limit, threadsByMachine[m.id].orEmpty().size)
         }
         val threadUis = machines.flatMap { m ->
-            rt.store.t3.listThreads(m.id).map { t ->
+            threadsByMachine[m.id].orEmpty().map { t ->
                 val cp = rt.store.t3.getCheckpoint(m.id, t.thread_id)
                 val bullets = cp?.summary_text?.lines()?.filter { it.isNotBlank() }.orEmpty()
                 T3ThreadUi(m.id, t.thread_id, t.title, t.status, bullets)
@@ -2277,23 +2294,36 @@ class KiraAppController(
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
-        val chatItems = chats.map { c ->
-            val lastMessage = rt.store.messages.latest(c.id)
-            val lastPreview = lastMessage?.let { lastMsg ->
-                rt.store.messages.parts(lastMsg.id)
-                    .firstOrNull { it.kind == "text" }
-                    ?.body
-                    ?.lineSequence()
-                    ?.firstOrNull { it.isNotBlank() }
-                    ?.trim()
-                    ?.removePrefix("#")
-                    ?.trim()
-                    ?.take(72)
-            }.orEmpty()
-            ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, lastMessage != null)
+        // Cache chat previews by (chat.id, chat.updated_at) to avoid N+1 latest/parts queries on every refresh (#182).
+        val activeChatIds = chats.mapTo(HashSet()) { it.id }
+        chatPreviewCache.keys.retainAll(activeChatIds)
+        val chatItems = rt.store.read {
+            chats.map { c ->
+                val cached = chatPreviewCache[c.id]
+                val (lastPreview, hasMessages) = if (cached != null && cached.first == c.updated_at) {
+                    cached.second to cached.third
+                } else {
+                    val lastMessage = rt.store.messages.latest(c.id)
+                    val preview = lastMessage?.let { lastMsg ->
+                        rt.store.messages.parts(lastMsg.id)
+                            .firstOrNull { it.kind == "text" }
+                            ?.body
+                            ?.lineSequence()
+                            ?.firstOrNull { it.isNotBlank() }
+                            ?.trim()
+                            ?.trimStart('#', ' ')
+                            ?.trim()
+                            ?.take(72)
+                    }.orEmpty()
+                    val hasAny = lastMessage != null
+                    chatPreviewCache[c.id] = Triple(c.updated_at, preview, hasAny)
+                    preview to hasAny
+                }
+                ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, hasMessages)
+            }
         }
         val reminders = reminderRows.map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
-        val backupAvailable = rt.backupVault.hasBackup()
+        val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.

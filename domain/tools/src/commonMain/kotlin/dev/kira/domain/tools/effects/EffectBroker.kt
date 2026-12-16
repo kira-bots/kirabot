@@ -434,6 +434,8 @@ interface RunTaintTracker {
     fun sources(runId: RunId): Set<TaintSource>
 
     fun isTainted(runId: RunId): Boolean
+
+    fun clear(runId: RunId) {}
 }
 
 /**
@@ -452,4 +454,8 @@ class TaintTracker(private val store: KiraStore) : RunTaintTracker {
 
     override fun isTainted(runId: RunId): Boolean =
         sources(runId).isNotEmpty() || store.runs.toolCalls(runId.value).any { it.tainted != 0L }
+
+    override fun clear(runId: RunId) {
+        lock.withLock { marked.remove(runId) }
+    }
 }

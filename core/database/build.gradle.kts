@@ -68,7 +68,12 @@ tasks.named<Test>("desktopTest") {
 val sqlite3mcDir = layout.buildDirectory.dir("sqlite3mc")
 val buildSqlite3mc = tasks.register<Exec>("buildSqlite3mc") {
     description = "Builds the SQLite3MultipleCiphers static libraries for iOS."
-    onlyIf { System.getProperty("os.name").startsWith("Mac") }
+    val xtoolTarget = providers.environmentVariable("XTOOL_KONAN_TARGET")
+    val xtoolSdk = providers.environmentVariable("SDKROOT")
+    inputs.property("xtoolTarget", xtoolTarget.orElse(""))
+    inputs.property("xtoolSdk", xtoolSdk.orElse(""))
+    inputs.property("xtoolIdentity", providers.environmentVariable("XTOOL_INPUT_DIGEST").orElse(""))
+    onlyIf { System.getProperty("os.name").startsWith("Mac") || xtoolTarget.isPresent }
     inputs.file("native/build-sqlite3mc.sh")
     outputs.dir(sqlite3mcDir)
     commandLine("bash", file("native/build-sqlite3mc.sh").path, sqlite3mcDir.get().asFile.path)

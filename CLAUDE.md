@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-**Kira Bot** is a cross-platform personal assistant for Android, iOS, macOS, Windows, Linux, and a headless host (`kirad`). The repository holds the planning documents under `docs/` and, since 2026-11-28, the **R1 implementation**: a Kotlin Multiplatform Gradle monorepo. The user authorized implementing Release 1 (R1) only. R2–R4 work, publishing releases, creating GitHub repositories, pushing, deploying services and creating accounts still need explicit approval. Progress and deviations are recorded in `docs/production-plan/implementation-status.md`. Never mark a task Done without linked evidence, and never call device behavior verified unless it ran on that device.
+**Kira Bot** is a cross-platform, local-first autonomous personal assistant for Android, iOS, and desktop, built as a Kotlin Multiplatform + Compose Multiplatform + NativeCmpKit Gradle monorepo. Following the Phase 0–4 roadmap (`docs/audit/AUDIT_AND_UPGRADE_PLAN.md`), development covers full post-R1 capabilities: Chat-first navigation with a slide-over drawer, inline Human-in-the-Loop approvals, collapsible reasoning & tool trails, BYOK multi-provider fallback routing, full MCP & direct `t3code` WebSocket/RPC + `/mcp` integration, Dust/Dots-style custom Assistants, Document/PDF RAG Knowledge Spaces, Routines & Handoffs, ambient background execution, and voice/read-aloud. Never mark a task Done without linked evidence, and never call physical-device behavior verified unless it ran on that device.
 
-## Build and test
+## Build, test, and Linux-only CI
 
-- JDK 21, Android SDK (compile platform 37) via `local.properties` (`sdk.dir=...`, gitignored), Xcode for iOS targets (macOS only). Always use `./gradlew` (Gradle 9.9.3, checksum-pinned).
+- JDK 21, Android SDK (compile platform 37) via `ANDROID_HOME` or `local.properties` (gitignored). Always use `./gradlew` (Gradle 9.9.3, checksum-pinned).
+- **Linux-only CI (`ubuntu-24.04`):** All GitHub Actions workflows run strictly on `ubuntu-24.04` (enforced by `testing/ci/check_workflows.py`; zero `macos-*` or `windows-*` runners). iOS cross-compilation and simulator runs use `ios-linux/darwinkit` (`x86sim` + `kotlin-linux-apple`), and real-app E2E UI verification across Android, iOS (`ios-backend: x86sim`), and Desktop uses `ui-test-actions/ui-test-actions`.
 - `./gradlew build checkAll` builds every target and runs all checks. `checkAll` adds the build-logic unit tests (`:build-logic:convention:test` in the included build).
 - One module's JVM tests: `./gradlew :core:net:desktopTest`. One test class: `./gradlew :core:net:desktopTest --tests 'dev.kira.core.net.SsrfGuardTest'`. iOS simulator tests: `./gradlew :core:net:iosSimulatorArm64Test`. Android device tests (emulator running): `./gradlew :core:database:connectedAndroidDeviceTest`.
 - Durability kill-loop: `./gradlew :core:database:desktopTest --tests '*DurabilityTest' -Pkira.durability.iterations=1000`.

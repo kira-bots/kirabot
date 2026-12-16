@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.experimental.ExperimentalNativeApi::class)
 
 package dev.kira.ui.designsystem.components
 
@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.uikit.LocalUIViewController
 import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
+import kotlin.native.ref.WeakReference
 import kotlinx.cinterop.useContents
 import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectMake
@@ -42,8 +43,14 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
         withFrameMillis { }
         val bar = host.view.subviews.filterIsInstance<UINavigationBar>().lastOrNull() ?: return@LaunchedEffect
         val current = bar.topItem ?: return@LaunchedEffect
+        val activeOverlays = mutableSetOf<UIView>()
         fun size(items: List<*>?, models: List<UIKitUIBarButtonItem>) {
             items.orEmpty().filterIsInstance<UIBarButtonItem>().zip(models).forEach { (item, model) ->
+                val existing = item.customView as? KiraBarButton
+                if (existing != null) {
+                    existing.overlay?.let { activeOverlays += it }
+                    return@forEach
+                }
                 if (item.customView == null) {
                     // The visible glass button draws the item. The bar lays it out 36pt tall on iOS 26 and its item
                     // container ignores touches outside that, so a transparent 44 × 44 pt target on the bar itself,
@@ -60,6 +67,7 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                         visible.heightAnchor.constraintEqualToConstant(MIN_TARGET_PT),
                     ))
                     val target = UIButton.buttonWithType(UIButtonTypeCustom)
+                    target.tag = OVERLAY_TAG
                     target.setAccessibilityLabel(model.accessibilityLabel)
                     target.enabled = item.enabled
                     if (item.menu != null) {
@@ -68,20 +76,27 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                     } else {
                         item.action?.let { target.addTarget(item.target, it, forControlEvents = UIControlEventTouchUpInside) }
                     }
-                    // The glass button still shows the press.
-                    target.addAction(UIAction.actionWithHandler { visible.highlighted = true }, forControlEvents = UIControlEventTouchDown)
+                    // WeakReference breaks the visible -> overlay -> UIAction -> visible retain cycle.
+                    val weakVisible = WeakReference(visible)
+                    target.addAction(UIAction.actionWithHandler { weakVisible.value?.highlighted = true }, forControlEvents = UIControlEventTouchDown)
                     target.addAction(
-                        UIAction.actionWithHandler { visible.highlighted = false },
+                        UIAction.actionWithHandler { weakVisible.value?.highlighted = false },
                         forControlEvents = UIControlEventTouchUpInside or UIControlEventTouchUpOutside or UIControlEventTouchCancel,
                     )
                     bar.addSubview(target)
+                    visible.hostBar = WeakReference(bar)
                     visible.overlay = target
+                    activeOverlays += target
                     item.customView = visible
                 }
             }
         }
         size(current.leftBarButtonItems, leading)
         size(current.rightBarButtonItems, trailing)
+        // Remove any orphaned overlay targets left behind by previous UIBarButtonItems on this bar.
+        bar.subviews.filterIsInstance<UIView>()
+            .filter { it.tag == OVERLAY_TAG && it !in activeOverlays }
+            .forEach { it.removeFromSuperview() }
     }
 }
 
@@ -91,8 +106,10 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
  * than the minimum and does not pass touches outside its own bounds (#137).
  */
 private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_PT, MIN_TARGET_PT)) {
+    var hostBar: WeakReference<UINavigationBar>? = null
     var overlay: UIView? = null
         set(value) {
+            field?.removeFromSuperview()
             field = value
             place()
         }
@@ -104,8 +121,16 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
 
     override fun didMoveToWindow() {
         super.didMoveToWindow()
-        overlay?.hidden = window == null
-        place()
+        val view = overlay ?: return
+        if (window == null) {
+            view.removeFromSuperview()
+        } else {
+            if (view.superview == null) {
+                hostBar?.value?.addSubview(view)
+            }
+            view.hidden = false
+            place()
+        }
     }
 
     private fun place() {
@@ -121,3 +146,4 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
 }
 
 private const val MIN_TARGET_PT = 44.0
+private const val OVERLAY_TAG = 0x4B495241L // "KIRA"

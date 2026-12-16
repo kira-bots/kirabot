@@ -47,10 +47,12 @@ import dev.kira.domain.memory.EmbeddingService
 import dev.kira.domain.memory.HybridRetriever
 import dev.kira.domain.memory.MemoryEmbeddings
 import dev.kira.domain.memory.MemoryExtractionProcessor
+import dev.kira.domain.memory.MemorySensitivity
 import dev.kira.domain.memory.MemoryService
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.VectorIndex
+import dev.kira.domain.tools.HtmlReadability
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarPort
 import dev.kira.domain.notifications.LocalNotifierPort
@@ -126,6 +128,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.koin.core.Koin
@@ -426,7 +429,31 @@ class KiraRuntime(
 
             val taintTracker = TaintTracker(store)
             val effectBroker = EffectBroker(store, clock, taintTracker, reconcilers = listOf(t3EffectAdapter))
-            val effectDispatcher = EffectDispatcher(store, effectBroker)
+            val effectDispatcher = EffectDispatcher(
+                store = store,
+                broker = effectBroker,
+                onEffectSettled = { eff ->
+                    val chatId = eff.runId?.value?.let { store.runs.get(it)?.chat_id }
+                    val deepLink = if (chatId != null) "kira://chat/$chatId" else "kira://inbox"
+                    val stateTitle = when (eff.state) {
+                        dev.kira.core.model.EffectState.SUCCEEDED,
+                        dev.kira.core.model.EffectState.RECONCILED_SUCCEEDED -> "Action completed: ${eff.kind}"
+                        dev.kira.core.model.EffectState.DENIED -> "Action denied: ${eff.kind}"
+                        dev.kira.core.model.EffectState.OUTCOME_UNKNOWN -> "Action outcome uncertain: ${eff.kind}"
+                        else -> "Action failed: ${eff.kind}"
+                    }
+                    val priority = if (eff.state == dev.kira.core.model.EffectState.OUTCOME_UNKNOWN) "high" else "normal"
+                    store.notifications.postInboxItem(
+                        spaceId = eff.spaceId.value,
+                        kind = "system",
+                        title = stateTitle,
+                        body = eff.lastError?.take(240).orEmpty().ifBlank { eff.target },
+                        deepLink = deepLink,
+                        dedupeKey = "effect:${eff.id.value}:${eff.state.wire}",
+                        priority = priority,
+                    )
+                },
+            )
 
             val notificationReconciler = NotificationReconciler(store, platform.notifier, clock)
             val reminderService = ReminderService(store, notificationReconciler, clock)
@@ -477,8 +504,26 @@ class KiraRuntime(
                 val subject = args?.get("subject")?.jsonPrimitive?.contentOrNull ?: "user"
                 val predicate = args?.get("predicate")?.jsonPrimitive?.contentOrNull ?: "fact"
                 val value = args?.get("value")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val display = args?.get("display")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: "$subject $predicate: $value"
+                val sensitive = args?.get("sensitive")?.jsonPrimitive?.booleanOrNull == true
+                val sensitivity = if (sensitive) MemorySensitivity.SENSITIVE else MemorySensitivity.NORMAL
+                val searchTerms = args?.get("search_terms")?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    .orEmpty()
                 val type = MemoryType.entries.firstOrNull { it.wire == args?.get("type")?.jsonPrimitive?.contentOrNull } ?: MemoryType.FACT
-                when (val r = memoryService.saveExplicit(eff.spaceId, type, subject, predicate, value)) {
+                when (
+                    val r = memoryService.saveExplicit(
+                        spaceId = eff.spaceId,
+                        type = type,
+                        subject = subject,
+                        predicate = predicate,
+                        valueText = value,
+                        displayText = display,
+                        sensitivity = sensitivity,
+                        searchTerms = searchTerms,
+                    )
+                ) {
                     is Outcome.Success -> DispatchResult.Succeeded(r.value.id)
                     is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "memory save failed")
                 }
@@ -487,7 +532,14 @@ class KiraRuntime(
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val url = args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
                 when (val r = broker.urlReader().read(url)) {
-                    is Outcome.Success -> DispatchResult.Succeeded(r.value.body.decodeToString().take(256))
+                    is Outcome.Success -> {
+                        val extracted = HtmlReadability.extract(r.value.body.decodeToString(), maxChars = 4_000)
+                        val summary = buildString {
+                            extracted.title?.let { append(it).append('\n') }
+                            append(extracted.text)
+                        }.trim()
+                        DispatchResult.Succeeded(summary.ifBlank { url })
+                    }
                     is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "url_read failed")
                 }
             })
@@ -528,6 +580,7 @@ class KiraRuntime(
                 taintTracker = taintTracker,
                 clock = clock,
                 allowedScopesProvider = turnRouter::scopesFor,
+                preApprovedExecutor = effectDispatcher::executorFor,
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).

@@ -403,7 +403,6 @@ class MachineService(
     fun targetFor(machineId: String): T3MachineTarget? = store.t3.getMachine(machineId)?.toTarget()
 
     fun syncDestinations() {
-        val other = egressPolicy.destinations.value.filter { EgressPurpose.T3 !in it.purposes }
         val t3Entries = store.t3.listMachines()
             .filter { it.quarantined == 0L && it.status != T3ConnectionStatus.IDENTITY_MISMATCH.wire }
             .mapNotNull { m ->
@@ -411,7 +410,7 @@ class MachineService(
                     AllowedDestination(origin, setOf(EgressPurpose.T3), label = m.label, allowCleartext = origin.isCleartext)
                 }
             }
-        egressPolicy.replaceAll(other + t3Entries)
+        egressPolicy.replaceForPurposes(setOf(EgressPurpose.T3), t3Entries)
     }
 
     internal fun T3_machine.toTarget() = T3MachineTarget(

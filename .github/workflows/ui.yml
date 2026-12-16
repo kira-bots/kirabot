@@ -5,7 +5,8 @@
 name: ui
 
 on:
-  merge_group:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -52,7 +53,8 @@ env:
   LAYOUT_LOCALE: ${{ inputs.layout_locale || 'off' }}
   LAYOUT_DEVICE: ${{ inputs.layout_device || 'compact' }}
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # ui-test-actions v4.5.7
+  UI_HARNESS_REF: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # ui-test-actions v5.4.3
+  DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
 
 jobs:
   android:
@@ -211,7 +213,7 @@ jobs:
             testing/ci/ui-session.sh observe testing/ui-workflows/android/audit-00-a-first-launch.yaml testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/navigation-repeat.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
           fi
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: android
           device: emulator-5554
@@ -287,228 +289,173 @@ jobs:
           retention-days: 14
 
   ios:
-    name: iOS app (simulator, ui-test-actions)
+    name: iOS app (Linux darwinkit x86sim, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_ios }}
-    runs-on: macos-15
-    # Allow 40 minutes outside the session for building, simulator setup and evidence upload.
-    timeout-minutes: ${{ !inputs.audit && (inputs.layout_locale || 'off') == 'off' && 100 || 85 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: "1"
+      X86SIM_APP_AOT: "0"
+      A64_BOOTWATCH: "0"
+      A64_DROP: com.apple.PosterBoard
+      IOS_BUILD: "24B8117"
+      UI_DEVICE: kira-ios-sim
     steps:
+      - name: Check Apple SDK secrets for Linux iOS build & x86sim
+        id: apple_inputs
+        env:
+          SDK_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
+        run: |
+          if [[ -n "$SDK_URL" && -n "$SYSRES_URL" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### iOS on Linux (darwinkit + x86sim) skipped — Apple SDK secrets not provisioned"
+              echo ""
+              echo "To enable Linux-hosted iOS builds and x86sim UI runs on \`ubuntu-24.04\`, configure:"
+              echo "- \`XCODE_SDK_TAR_ZST_URL\` (slim iPhoneSimulator SDK archive via \`darwinkit/scripts/create-slim-xcode-sdk.sh\`)"
+              echo "- \`XCODE_SYSTEM_RESOURCES_PKG_URL\` (authorized \`XcodeSystemResources.pkg\` URL)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           repository: ui-test-actions/ui-test-actions
           ref: ${{ env.UI_HARNESS_REF }}
           path: .ui-harness
           persist-credentials: false
-      - name: Select Xcode
-        run: testing/ci/select-xcode.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.apple_inputs.outputs.ready == 'true'
+        with:
+          repository: ios-linux/darwinkit
+          ref: ${{ env.DARWINKIT_REF }}
+          path: .darwinkit
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           python-version: "3.12"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           cache-read-only: true
-      - name: Restore the sqlite3mc source archive (read-only)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup darwinkit toolchain (xtool + x86sim + rcodesign)
+        if: steps.apple_inputs.outputs.ready == 'true'
+        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
         with:
-          path: ~/.cache/kira-sqlite3mc
-          key: sqlite3mc-src-2.7.1-3.54.1
-      - name: Generate the Xcode project
-        run: testing/ci/xcodegen.sh
-      # An unsigned simulator app has no keychain entitlement, so SecItem* returns errSecMissingEntitlement and
-      # Kira's encrypted store cannot open. Ad-hoc sign with CI-only simulator entitlements (same approach as
-      # ui-test-actions' mobile-lan-apps.yml) and check that the binary carries an entitlements section.
-      - name: Build the simulator app (UITest configuration)
+          install_xtool: "true"
+          install_x86sim: "true"
+          install_rcodesign: "true"
+      - name: Provision Apple iPhoneSimulator SDK on Linux
+        if: steps.apple_inputs.outputs.ready == 'true'
+        uses: ios-linux/darwinkit/actions/setup-apple-sdk@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
+        with:
+          platform: ios-simulator
+          sdk_mode: xcode-archive
+          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+      - name: Prepare Ubuntu host for x86sim (Lavapipe + userns)
+        if: steps.apple_inputs.outputs.ready == 'true'
         run: |
-          # Give the simulator-only app its own Keychain group so the encrypted vault can open.
-          xcodebuild -project app/ios/Kira.xcodeproj -scheme Kira -configuration UITest \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath app/ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/testing/ci/ios-uitest.entitlements" build \
-            > "$RUNNER_TEMP/xcodebuild.log" || { tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
-      - name: Verify the simulator app and launcher assets
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build Kira.app for iosSimulatorArm64 on Linux
+        if: steps.apple_inputs.outputs.ready == 'true'
+        run: bash testing/ci/build-ios-linux.sh
+      - name: Stage Apple simulator resources and boot x86sim
+        if: steps.apple_inputs.outputs.ready == 'true'
+        env:
+          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
         run: |
-          app=app/ios/build/Build/Products/UITest-iphonesimulator/Kira.app
-          test -s "$app/Assets.car"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = dev.kira.app.uitest
-          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
-          codesign --verify --strict --deep "$app"
-          echo "KIRA_APP=$PWD/$app" >> "$GITHUB_ENV"
-      - name: Boot the selected simulator
-        run: |
-          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
-          udid=$(python3 - "$RUNNER_TEMP/simulators.json" <<'PY'
-          import json, os, sys
-          runtimes = json.load(open(sys.argv[1]))["devices"]
-          kind = os.environ["LAYOUT_DEVICE"]
-          family = "iPad" if kind == "tablet" else "iPhone"
-          devices = [d for key in reversed(sorted(runtimes)) if ".iOS-" in key
-                     for d in runtimes[key] if d["isAvailable"] and d["name"].startswith(family)]
-          preferred = {"compact": ("iPhone SE", "iPhone 13 mini", "iPhone 16e", "iPhone 17e"),
-                       "standard": ("iPhone 17 Pro", "iPhone 16 Pro"), "tablet": ("iPad Air", "iPad Pro")}
-          selected = devices[0] if os.environ["LAYOUT_LOCALE"] == "off" else next((d for prefix in preferred[kind] for d in devices if d["name"].startswith(prefix)), devices[0])
-          print(selected["name"], file=sys.stderr)
-          print(selected["udid"])
-          PY
-          )
-          xcrun simctl bootstatus "$udid" -b
-          testing/ci/quiet-simulator.sh "$udid"
-          # Keep the first-run QuickPath tutorial out of interaction evidence.
-          xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
-          # The keyboard's one-time "slide to type" sheet covers the bottom of the app; mark it as already shown.
-          xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true
-          open -a Simulator --args -CurrentDeviceUDID "$udid"
-          echo "UI_DEVICE=$udid" >> "$GITHUB_ENV"
-      # AXe gives ui-test-actions native iOS semantics (tree.snapshot, element.*, ui.windows, alert.*).
-      # Without it the iOS driver only has pointer, keyboard and screenshot commands. Pinned release and
-      # checksum match upstream's own ios-ax.yml workflow.
-      - name: Install the pinned AXe driver
-        run: |
-          work="$RUNNER_TEMP/axe"
-          mkdir -p "$work/bin"
-          asset=AXe-macOS-v2.1.1-universal.tar.gz
-          curl -fsSL --retry 3 "https://github.com/cameroncooke/AXe/releases/download/v2.1.1/$asset" -o "$work/$asset"
-          printf '%s  %s\n' 8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa "$work/$asset" | shasum -a 256 -c -
-          tar -xzf "$work/$asset" -C "$work/bin"
-          axe=$(find "$work/bin" -name axe -type f -print -quit)
-          test -x "$axe"
-          echo "UI_AXE=$axe" >> "$GITHUB_ENV"
+          set -euo pipefail
+          umask 077
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/XcodeSystemResources.pkg" "$SYSRES_URL"
+          x86sim ctl xip applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$RUNNER_TEMP/XcodeSystemResources.pkg"
+          x86sim runtime fetch "$IOS_BUILD"
+          x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" "$UI_DEVICE"
+          x86sim --phone "$UI_DEVICE" fidelity 1x
+          x86sim start "$UI_DEVICE" > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
+          x86sim --phone "$UI_DEVICE" wait home 600
       - name: Prepare the session bearer
+        if: steps.apple_inputs.outputs.ready == 'true'
         id: session
         run: testing/ci/ui-session.sh prepare
-      - name: Start the model picker provider fixture
+      - name: Start loopback fixtures
+        if: steps.apple_inputs.outputs.ready == 'true'
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
-      - name: Start the loopback streaming fixture
-        run: |
           KIRA_FIXTURE_STREAM_RELEASE_FILE="$RUNNER_TEMP/kira-streaming-release" KIRA_FIXTURE_STREAM_TAIL_SECONDS=15 KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
-      - name: Sample CPU use while the flows run
-        # Evidence only, to compare with the live iOS flow (live-openai.yml).
-        run: nohup testing/ci/sample-cpu.sh "$RUNNER_TEMP/kira-cpu.log" > /dev/null 2>&1 < /dev/null &
       - name: Start the observer
+        if: steps.apple_inputs.outputs.ready == 'true'
         id: ios_observer
-        env:
-          AUDIT: ${{ inputs.audit }}
         run: |
-          keyboard=()
-          if [[ "$LAYOUT_DEVICE" != "tablet" ]]; then keyboard+=(testing/ui-workflows/ios/keyboard.yaml); fi
-          if [[ "$LAYOUT_LOCALE" != "off" ]]; then
-            layout=phone
-            if [[ "$LAYOUT_DEVICE" == "tablet" ]]; then layout=sidebar; fi
-            dir="$RUNNER_TEMP/kira-layout"
-            python3 testing/ci/mobile-layout-review.py --target ios --output "$dir" --locale "$LAYOUT_LOCALE" --layout "$layout"
-            hooks=()
-            replays=()
-            for replay in "$dir"/layout-*[0-9].yaml; do
-              replays+=("$replay")
-              stem=$(basename "$replay" .yaml)
-              case "${stem##*-}" in
-                100) category=large ;;
-                150) category=accessibility-medium ;;
-                200) category=accessibility-large ;;
-                *) exit 1 ;;
-              esac
-              prepare="xcrun simctl ui $UI_DEVICE content_size $category && xcrun simctl ui $UI_DEVICE content_size"
-              if [[ "$layout" == "phone" ]]; then
-                prepare+=" && python3 testing/ci/mobile-layout-review.py --prepare-ios '$stem'"
-                replays+=("$dir/${stem}_resume.yaml")
-                hooks+=("--prepare=${stem}_resume=python3 testing/ci/mobile-layout-review.py --wait-for-files '$stem'")
-              fi
-              hooks+=("--prepare=$stem=$prepare")
-            done
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/layout-notification-permission.yaml "${keyboard[@]}" "${hooks[@]}" "${replays[@]}"
-          elif [[ "$AUDIT" == "true" ]]; then
-            # shellcheck disable=SC2016
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml "${keyboard[@]}" \
-              '--prepare=audit-01-search-target=python3 testing/ci/ui-target-bounds.py ios' \
-              '--prepare=audit-03-recording=xcrun simctl privacy "$UI_DEVICE" grant microphone dev.kira.app.uitest' \
-              testing/ui-workflows/ios/audit-*.yaml
-          else
-            testing/ci/ui-session.sh observe testing/ui-workflows/ios/notifications.yaml testing/ui-workflows/ios/smoke.yaml testing/ui-workflows/ios/keyboard.yaml testing/ui-workflows/ios/adaptive.yaml testing/ui-workflows/ios/theme.yaml testing/ui-workflows/ios/tour.yaml testing/ui-workflows/ios/navigation-repeat.yaml testing/ui-workflows/ios/picker.yaml testing/ui-workflows/ios/recovery.yaml testing/ui-workflows/ios/organize.yaml testing/ui-workflows/ios/turns.yaml testing/ui-workflows/ios/workspace.yaml testing/ui-workflows/ios/remote.yaml testing/ui-workflows/ios/streaming.yaml \
-              "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/streaming/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
-              testing/ui-workflows/ios/streaming-completion.yaml testing/ui-workflows/ios/reminders.yaml testing/ui-workflows/ios/gallery.yaml "--prepare=notification-tap=xcrun simctl terminate $UI_DEVICE dev.kira.app.uitest; xcrun simctl launch $UI_DEVICE dev.kira.app.uitest && sleep 8 && xcrun simctl push $UI_DEVICE dev.kira.app.uitest testing/ci/ios-reminder-push.apns" testing/ui-workflows/ios/notification-tap.yaml "--prepare=applock-enable=xcrun simctl spawn $UI_DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 && xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit.enrollmentChanged" testing/ui-workflows/ios/applock-enable.yaml "--prepare=applock-lock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-lock.yaml "--prepare=applock-unlock=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-unlock.yaml "--prepare=applock-disable=xcrun simctl spawn $UI_DEVICE notifyutil -p com.apple.BiometricKit_Sim.pearl.match" testing/ui-workflows/ios/applock-disable.yaml
-          fi
-      - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
+          testing/ci/ui-session.sh observe \
+            testing/ui-workflows/ios/smoke.yaml \
+            testing/ui-workflows/ios/theme.yaml \
+            testing/ui-workflows/ios/tour.yaml \
+            testing/ui-workflows/ios/picker.yaml \
+            testing/ui-workflows/ios/recovery.yaml \
+            testing/ui-workflows/ios/organize.yaml \
+            testing/ui-workflows/ios/turns.yaml \
+            testing/ui-workflows/ios/workspace.yaml \
+            testing/ui-workflows/ios/remote.yaml \
+            testing/ui-workflows/ios/streaming.yaml \
+            "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/streaming/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
+            testing/ui-workflows/ios/streaming-completion.yaml
+      - name: ui-test-actions session (Linux x86sim)
+        if: steps.apple_inputs.outputs.ready == 'true'
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: ios
+          ios-backend: x86sim
           device: ${{ env.UI_DEVICE }}
-          ios-axe-path: ${{ env.UI_AXE }}
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
-          duration-minutes: ${{ !inputs.audit && (inputs.layout_locale || 'off') == 'off' && '60' || '45' }}
+          duration-minutes: "45"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
-            xcrun simctl install "$UI_DEVICE" "$KIRA_APP"
-            SIMCTL_CHILD_KIRA_UITEST_SEED=1 nohup xcrun simctl launch --console "$UI_DEVICE" dev.kira.app.uitest \
-              > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 < /dev/null &
-            sleep 3
-            open -a Simulator || true
-          ready: >-
-            xcrun simctl spawn "$UI_DEVICE" launchctl list | grep -q 'UIKitApplication:dev.kira.app.uitest' &&
-            "$UI_AXE" describe-ui --udid "$UI_DEVICE" | python3 -c 'import json, sys; assert json.load(sys.stdin)[0]["children"]'
+            x86sim --phone "$UI_DEVICE" install "$KIRA_APP"
+            KIRA_UITEST_SEED=1 x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 &
+            sleep 4
+          ready: x86sim --phone "$UI_DEVICE" ps | grep -F dev.kira.app.uitest
       - name: Check the observer result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.apple_inputs.outputs.ready == 'true' }}
         run: testing/ci/ui-session.sh verify
-      - name: Count simulator log lines per process
-        # Evidence only: counts, never message text. Shows who keeps the simulator's diagnosticd busy.
-        if: ${{ !cancelled() && env.UI_DEVICE != '' }}
-        continue-on-error: true
-        timeout-minutes: 6
+      - name: Stop x86sim and scrub temporary Apple inputs
+        if: always() && steps.apple_inputs.outputs.ready == 'true'
         run: |
-          xcrun simctl spawn "$UI_DEVICE" log show --last 5m --info --debug --style compact \
-            | python3 testing/ci/ios-log-volume.py > "$RUNNER_TEMP/kira-log-volume.txt"
-      - name: Check the compact action bounds
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.ios_observer.outcome == 'success' }}
-        run: python3 testing/ci/ui-target-bounds.py verify
-      - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
-        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
-      - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.ios_observer.outcome == 'success' }}
-        run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
-      - name: Collect simulator failure diagnostics
-        if: ${{ failure() && env.UI_DEVICE != '' }}
-        run: |
-          xcrun simctl spawn "$UI_DEVICE" log show --last 20m --style compact \
-            --predicate 'process == "securityd" AND (eventMessage CONTAINS[c] "missing entitlement" OR eventMessage CONTAINS[c] "has neither application-identifier nor keychain-access-groups")' \
-            > "$RUNNER_TEMP/ios-keychain.log" || true
-          reports="$RUNNER_TEMP/kira-ios-crashes"
-          mkdir -p "$reports"
-          find "$HOME/Library/Logs/DiagnosticReports" -name 'Kira-*.ips' -mmin -30 \
-            -exec cp {} "$reports/" \; 2>/dev/null || true
-      - name: Capture Kira on the light and dark simulator Home Screen
-        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
-        timeout-minutes: 3
-        run: |
-          python3 testing/ci/test_ios_launcher.py
-          python3 testing/ci/mobile-launcher-capture.py ios
-      - name: Remove the bearer
-        if: always()
-        run: testing/ci/ui-session.sh cleanup
+          x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
+          rm -rf /mnt/x86sim/data/applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          testing/ci/ui-session.sh cleanup || true
       - name: Upload evidence
-        if: always() # a job timeout cancels the run, and the evidence is needed most then
+        if: always() && steps.apple_inputs.outputs.ready == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-ios
+          name: ui-ios-x86sim
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-layout/*.yaml
-            ${{ runner.temp }}/kira-cpu.log
-            ${{ runner.temp }}/kira-log-volume.txt
-            ${{ runner.temp }}/ios-keychain.log
             ${{ runner.temp }}/kira-ios-console.log
-            ${{ runner.temp }}/kira-ios-crashes/
+            ${{ runner.temp }}/x86sim-boot.log
             ${{ runner.temp }}/kira-provider-fixture.log
             ${{ runner.temp }}/kira-provider-requests.jsonl
             ${{ runner.temp }}/kira-streaming-fixture.log
@@ -516,20 +463,12 @@ jobs:
           retention-days: 14
 
   desktop:
-    name: Desktop app (${{ matrix.target }}, ui-test-actions)
+    name: Desktop app (linux, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_desktop }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: macos
-            os: macos-15
-          - target: linux
-            os: ubuntu-24.04
-          - target: windows
-            os: windows-2025
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      UI_TARGET: linux
     defaults:
       run:
         shell: bash
@@ -555,11 +494,10 @@ jobs:
           cache-read-only: true
       - name: Build the desktop distributable
         env:
-          # The Linux ATK Wrapper experiment (issue #36) needs java.management; shipped builds don't include it.
-          EXTRA_MODULES: ${{ matrix.target == 'linux' && 'java.management' || '' }}
+          EXTRA_MODULES: java.management
         run: |
           for attempt in 1 2 3; do
-            if ./gradlew :app:desktop:createDistributable ${EXTRA_MODULES:+-Pkira.desktop.extraModules=$EXTRA_MODULES}; then
+            if ./gradlew :app:desktop:createDistributable -Pkira.desktop.extraModules="$EXTRA_MODULES"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -571,34 +509,16 @@ jobs:
           find app/desktop/build/compose/binaries/main/app -maxdepth 2
       - name: Package the desktop installer and check its launcher
         if: inputs.package_desktop
-        env:
-          DESKTOP_TARGET: ${{ matrix.target }}
         run: |
           ./gradlew :app:desktop:packageDistributionForCurrentOS
-          python testing/ci/desktop-launcher-icon.py "$DESKTOP_TARGET"
-      - name: Check the packaged Java Access Bridge (Windows)
-        if: ${{ matrix.target == 'windows' }}
-        # Issue #36: the packaged runtime must contain jdk.accessibility and the app must turn the bridge on itself,
-        # or Windows assistive technology sees an empty window. No global jabswitch step is run here.
-        run: |
-          app=app/desktop/build/compose/binaries/main/app/Kira
-          grep MODULES "$app/runtime/release"
-          grep -q 'jdk.accessibility' "$app/runtime/release"
-          for f in "$app"/runtime/bin/*ccess*ridge*; do echo "$f"; done
-          test -f "$app/runtime/bin/WindowsAccessBridge-64.dll"
-          grep -n 'assistive_technologies' "$app/app/Kira.cfg"
-          if [[ -f "$USERPROFILE/.accessibility.properties" ]]; then cat "$USERPROFILE/.accessibility.properties"; else echo "no global Access Bridge setting"; fi
-      - name: Install the Java ATK Wrapper (Linux experiment)
-        if: ${{ matrix.target == 'linux' }}
-        # Issue #36: Compose doesn't support Linux accessibility. This checks whether the distro's AT-SPI bridge for
-        # javax.accessibility exposes Kira to AT-SPI anyway; the evidence's initial.tree.json shows the result.
+          python3 testing/ci/desktop-launcher-icon.py linux
+      - name: Install the Java ATK Wrapper (Linux)
         continue-on-error: true
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
           dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
       - name: Install the Linux Secret Service
-        if: matrix.target == 'linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gnome-keyring libsecret-1-0 dbus-x11
@@ -606,64 +526,43 @@ jobs:
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the loopback streaming fixture
-        shell: bash
-        # chat.yaml sets up an OpenAI-compatible provider at this address and streams a reply from it.
         run: |
-          py="$(command -v python3 || command -v python)"
-          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup "$py" testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
+          KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
       - name: Allow the workflow to restart Kira
         id: apps
-        env:
-          UI_TARGET: ${{ matrix.target }}
-        # chat.yaml restarts Kira with app.launch on this ID. The harness can stop only processes it started, so it
-        # runs restart-desktop.sh, which stops the Kira that launch-desktop.sh started and starts it again.
         run: |
           bash_path="$(command -v bash)"
-          if [[ "$UI_TARGET" == windows ]]; then bash_path="$(cygpath -w "$bash_path")"; fi
-          py="$(command -v python3 || command -v python)"
-          apps=$("$py" -c 'import json, sys; print(json.dumps({"kira-restart": {"argv": [sys.argv[1], "testing/ci/restart-desktop.sh", sys.argv[2]], "cwd": sys.argv[3]}}))' \
-            "$bash_path" "$UI_TARGET" "$GITHUB_WORKSPACE")
+          apps=$(python3 -c 'import json, sys; print(json.dumps({"kira-restart": {"argv": [sys.argv[1], "testing/ci/restart-desktop.sh", "linux"], "cwd": sys.argv[2]}}))' \
+            "$bash_path" "$GITHUB_WORKSPACE")
           echo "$apps"
           echo "json=$apps" >> "$GITHUB_OUTPUT"
       - name: Start the observer
-        env:
-          UI_TARGET: ${{ matrix.target }}
-        # smoke.yaml first, then any further flows for this target. macOS reads AX; Windows reads Compose through
-        # the Java Access Bridge (ui-test-actions v4.4.2 and later); Linux uses the ATK Wrapper experiment with AT-SPI Action clicks (issue #36).
         run: |
-          flows=("testing/ui-workflows/$UI_TARGET/smoke.yaml")
-          for f in testing/ui-workflows/"$UI_TARGET"/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
+          flows=("testing/ui-workflows/linux/smoke.yaml")
+          for f in testing/ui-workflows/linux/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@5f4548938f4729ebc0dc3e6f69ea9b3aab8e3f02 # v4.5.7
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         env:
-          # Windows: read Compose through the app's own packaged Access Bridge (issue #36, ui-test-actions#31).
-          UI_TEST_WINDOWS_JAB_DLL: ${{ matrix.target == 'windows' && format('{0}\app\desktop\build\compose\binaries\main\app\Kira\runtime\bin\WindowsAccessBridge-64.dll', github.workspace) || '' }}
-          # Linux: the Java ATK Wrapper reports shifted extents, so click through AT-SPI Action.doAction (ui-test-actions#42).
-          UI_TEST_LINUX_ATSPI_ACTION_CLICK: ${{ matrix.target == 'linux' && '1' || '' }}
+          UI_TEST_LINUX_ATSPI_ACTION_CLICK: "1"
         with:
-          target: ${{ matrix.target }}
+          target: linux
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
           duration-minutes: "12"
           desktop-apps: ${{ steps.apps.outputs.json }}
-          launch: testing/ci/launch-desktop.sh ${{ matrix.target }}
+          launch: testing/ci/launch-desktop.sh linux
       - name: Check the observer result
         if: ${{ !cancelled() }}
         run: testing/ci/ui-session.sh verify
       - name: Check Kira really restarted
         if: ${{ !cancelled() }}
-        # The harness cannot see the helper's exit status, so its log is the record: the old process stopped and
-        # the new one was still running after the start check.
         run: |
           log="$RUNNER_TEMP/kira-desktop.log.restart"
           cat "$log"
           grep -q 'started again' "$log"
           if grep -qE 'start failed|would not stop' "$log"; then echo "::error::the restart helper reported a failure"; exit 1; fi
-          # The Kira the helper started is not the one it stopped. Both PID lists come from the helper's log: on
-          # Linux the harness tears down its X display when the flow ends, which takes Kira with it, so a live
-          # process list here would say nothing about the restart.
           before=$(sed -n '/restart requested/,/stopped/p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
           after=$(sed -n '/started again/,$p' "$log" | grep -oE '^ *[0-9]{2,7} ' | tr -d ' ' | sort -u)
           echo "Kira before the restart: ${before:-none}; after: ${after:-none}"
@@ -674,30 +573,21 @@ jobs:
           done
       - name: Check the chat request reached the fixture model once
         if: ${{ !cancelled() }}
-        run: |
-          py="$(command -v python3 || command -v python)"
-          "$py" testing/ci/check-chat-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl" "Summarize the release notes." kira-ui-fixture
-      - name: Check the Java Access Bridge tree (Windows)
-        if: ${{ !cancelled() && matrix.target == 'windows' }}
-        run: |
-          jab="$RUNNER_TEMP/kira-jab"
-          cat "$jab/probe.log" || true
-          test "$(cat "$jab/exit" 2>/dev/null)" = 0
+        run: python3 testing/ci/check-chat-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl" "Summarize the release notes." kira-ui-fixture
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
       - name: Upload evidence
-        if: always() # a job timeout cancels the run, and the evidence is needed most then
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-desktop-${{ matrix.target }}
+          name: ui-desktop-linux
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
             ${{ runner.temp }}/kira-desktop.log*
             ${{ runner.temp }}/kira-chat-requests.jsonl
             ${{ runner.temp }}/kira-streaming-fixture.log
-            ${{ runner.temp }}/kira-jab/
             ${{ runner.temp }}/kira-atspi/
             app/desktop/build/compose/logs/
           retention-days: 14

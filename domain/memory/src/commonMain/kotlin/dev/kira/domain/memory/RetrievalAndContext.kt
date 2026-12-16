@@ -196,16 +196,22 @@ object ContextAssembler {
         historySnippets: List<String> = emptyList(),
         maxContextTokens: Int? = null,
     ): AssembledContext {
+        val trimmedInstructions = spaceInstructions?.trim()
+        val alreadyAssembled = trimmedInstructions != null && trimmedInstructions.startsWith(CORE_SYSTEM_PROMPT)
         val system = buildString {
-            appendLine(CORE_SYSTEM_PROMPT)
+            if (alreadyAssembled) {
+                appendLine(trimmedInstructions)
+            } else {
+                appendLine(CORE_SYSTEM_PROMPT)
+            }
             if (profileBlock.isNotBlank()) {
                 appendLine()
                 appendLine(profileBlock)
             }
-            if (!spaceInstructions.isNullOrBlank()) {
+            if (!alreadyAssembled && !trimmedInstructions.isNullOrBlank()) {
                 appendLine()
                 appendLine("## Space Instructions")
-                appendLine(spaceInstructions.trim())
+                appendLine(trimmedInstructions)
             }
             if (!rollingSummary.isNullOrBlank()) {
                 appendLine()

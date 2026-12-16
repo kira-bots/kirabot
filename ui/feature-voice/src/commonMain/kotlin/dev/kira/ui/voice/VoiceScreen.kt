@@ -162,7 +162,7 @@ fun VoiceScreen(
             stringResource(Res.string.tap_interrupt_anytime_to_jump_in),
             KiraPillTone.ACCENT,
         )
-        normalizedState.contains("pause") || normalizedState.contains("mute") -> Triple(
+        state.micMuted || normalizedState.contains("pause") || normalizedState.contains("mute") -> Triple(
             stringResource(Res.string.voice_paused),
             stringResource(Res.string.microphone_is_muted),
             KiraPillTone.WARNING,
@@ -180,6 +180,8 @@ fun VoiceScreen(
     }
 
     val localizedStateBadge = when {
+        state.micMuted || normalizedState.contains("pause") || normalizedState.contains("mute") -> stringResource(Res.string.voice_paused)
+        normalizedState.contains("reconnect") -> stringResource(Res.string.reconnecting)
         normalizedState.contains("listen") -> stringResource(Res.string.voice_state_listening)
         normalizedState.contains("speak") -> stringResource(Res.string.voice_state_speaking)
         normalizedState.contains("connect") -> stringResource(Res.string.voice_state_connecting)

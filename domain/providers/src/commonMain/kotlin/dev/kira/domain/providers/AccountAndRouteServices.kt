@@ -92,13 +92,15 @@ class AccountRepository(
         store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
 
     fun listCached(): List<ProviderAccount> {
-        val currentCommit = store.changes.value
-        val hit = cacheLock.withLock { if (cachedCommit == currentCommit) cachedAccounts else null }
+        val before = store.changes.value
+        val hit = cacheLock.withLock { if (cachedCommit == before) cachedAccounts else null }
         if (hit != null) return hit
         val fresh = store.read { store.providers.listAccounts().map { it.toDomain() } }
         return cacheLock.withLock {
-            cachedCommit = store.changes.value
-            cachedAccounts = fresh
+            if (before >= cachedCommit) {
+                cachedCommit = before
+                cachedAccounts = fresh
+            }
             fresh
         }
     }
@@ -266,13 +268,15 @@ class RouteRepository(
         store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
 
     fun listCached(): List<ProviderRoute> {
-        val currentCommit = store.changes.value
-        val hit = cacheLock.withLock { if (cachedCommit == currentCommit) cachedRoutes else null }
+        val before = store.changes.value
+        val hit = cacheLock.withLock { if (cachedCommit == before) cachedRoutes else null }
         if (hit != null) return hit
         val fresh = store.read { store.providers.listRoutes().map { it.toDomain() } }
         return cacheLock.withLock {
-            cachedCommit = store.changes.value
-            cachedRoutes = fresh
+            if (before >= cachedCommit) {
+                cachedCommit = before
+                cachedRoutes = fresh
+            }
             fresh
         }
     }
@@ -471,7 +475,13 @@ fun syncProviderDestinations(
     accounts: AccountRepository,
     extra: Collection<AllowedDestination> = emptyList(),
 ) {
-    policy.replaceAll(accounts.allowedDestinations() + extra)
+    val entries = accounts.allowedDestinations() + extra
+    val purposes = buildSet {
+        add(EgressPurpose.PROVIDER)
+        add(EgressPurpose.VOICE)
+        extra.forEach { addAll(it.purposes) }
+    }
+    policy.replaceForPurposes(purposes, entries)
 }
 
 private inline fun <T> runCatchingOutcome(block: () -> T): Outcome<T> = try {

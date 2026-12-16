@@ -70,6 +70,11 @@ enum class KiraIconKind(internal val iosSymbol: String, internal val outline: St
     DOWNLOAD(SFSymbol.squareAndArrowDown, "M12 3 V14 M7 10 L12 15 L17 10 M4 14 V20 H20 V14"),
     SHARE(SFSymbol.squareAndArrowUp, "M12 15 V3 M7 8 L12 3 L17 8 M7 10 H4 V21 H20 V10 H17"),
     PLAY(SFSymbol.playFill, "M6 3 L21 12 L6 21 Z"),
+    MENU("line.3.horizontal", "M4 6 H20 M4 12 H20 M4 18 H20"),
+    ARROW_DOWN("arrow.down", "M12 4 V20 M6 14 L12 20 L18 14"),
+    CHEVRON_DOWN("chevron.down", "M6 9 L12 15 L18 9"),
+    CHEVRON_UP("chevron.up", "M6 15 L12 9 L18 15"),
+    EYE("eye", "M2 12 C5 6 19 6 22 12 C19 18 5 18 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9"),
 }
 
 /** The same listening character used on the system launcher. The surrounding heading names Kira. */
@@ -436,7 +441,9 @@ fun KiraVectorIcon(
             }
             KiraIconKind.EDIT, KiraIconKind.DELETE, KiraIconKind.COPY, KiraIconKind.REFRESH,
             KiraIconKind.HISTORY, KiraIconKind.ARCHIVE, KiraIconKind.RESTORE, KiraIconKind.PIN,
-            KiraIconKind.UNPIN, KiraIconKind.DOWNLOAD, KiraIconKind.SHARE, KiraIconKind.PLAY -> {
+            KiraIconKind.UNPIN, KiraIconKind.DOWNLOAD, KiraIconKind.SHARE, KiraIconKind.PLAY,
+            KiraIconKind.MENU, KiraIconKind.ARROW_DOWN, KiraIconKind.CHEVRON_DOWN, KiraIconKind.CHEVRON_UP,
+            KiraIconKind.EYE -> {
                 withTransform({
                     if (isRtl && kind == KiraIconKind.RESTORE) {
                         scale(-1f, 1f, Offset(w / 2f, h / 2f))

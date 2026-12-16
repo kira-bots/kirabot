@@ -21,16 +21,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -47,17 +52,23 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.Res
@@ -69,10 +80,22 @@ import dev.kira.ui.designsystem.resources.approval_hide_details
 import dev.kira.ui.designsystem.resources.approval_required
 import dev.kira.ui.designsystem.resources.approval_untrusted
 import dev.kira.ui.designsystem.resources.approval_view_details
+import dev.kira.ui.designsystem.resources.artifact_preview_title
+import dev.kira.ui.designsystem.resources.code_copied
+import dev.kira.ui.designsystem.resources.code_copy
+import dev.kira.ui.designsystem.resources.code_preview
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.worklog_thinking
+import dev.kira.ui.designsystem.resources.worklog_thought
+import dev.kira.ui.designsystem.resources.worklog_tool_failed
+import dev.kira.ui.designsystem.resources.worklog_tool_running
+import dev.kira.ui.designsystem.resources.worklog_tool_waiting
+import dev.kira.ui.designsystem.resources.worklog_tools_count
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraMotion
 import dev.kira.ui.designsystem.theme.KiraRadius
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -528,14 +551,27 @@ fun KiraComposerBox(
         }
         val actions: @Composable () -> Unit = {
             when {
-                streaming -> KiraCircleIconButton(
-                    icon = KiraIconKind.STOP,
-                    contentDescriptionText = stopLabel,
-                    onClick = onStop,
-                    filledDanger = true,
-                    sizeDp = 34,
-                    modifier = Modifier.testTag("chat.composer.stop"),
-                )
+                streaming -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (value.text.isNotBlank()) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.ARROW_UP,
+                            contentDescriptionText = sendLabel,
+                            onClick = onSend,
+                            filledPrimary = true,
+                            enabled = true,
+                            sizeDp = 34,
+                            modifier = Modifier.testTag("chat.composer.send"),
+                        )
+                    }
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.STOP,
+                        contentDescriptionText = stopLabel,
+                        onClick = onStop,
+                        filledDanger = true,
+                        sizeDp = 34,
+                        modifier = Modifier.testTag("chat.composer.stop"),
+                    )
+                }
                 value.text.isNotBlank() || canSend -> KiraCircleIconButton(
                     icon = KiraIconKind.ARROW_UP,
                     contentDescriptionText = sendLabel,
@@ -708,10 +744,22 @@ fun KiraErrorBanner(
 
 private sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
-    data class Heading(val text: String) : MarkdownBlock
+    data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class Bullet(val text: String) : MarkdownBlock
+    data class OrderedItem(val number: String, val text: String) : MarkdownBlock
+    data class Quote(val text: String) : MarkdownBlock
+    data object HorizontalRule : MarkdownBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data class Code(val language: String, val content: String) : MarkdownBlock
 }
+
+private val ORDERED_ITEM_REGEX = Regex("""^(\d{1,3})\.\s+(.*)$""")
+private val HR_REGEX = Regex("""^([-*_])(\s*\1){2,}$""")
+private val TABLE_SEP_REGEX = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$""")
+private val PREVIEWABLE_LANGS = setOf("html", "htm", "svg", "mermaid", "markdown", "md", "json", "xml", "csv")
+
+private fun splitTableRow(line: String): List<String> =
+    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
 
 private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val blocks = mutableListOf<MarkdownBlock>()
@@ -740,13 +788,41 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             }
             blocks += MarkdownBlock.Code(lang.ifBlank { "code" }, codeBuf.toString())
             if (i < lines.size) i++
-        } else if (trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ")) {
+        } else if (trimmed.startsWith("# ") || trimmed.startsWith("## ") || trimmed.startsWith("### ") || trimmed.startsWith("#### ")) {
             flushPara()
-            blocks += MarkdownBlock.Heading(trimmed.trimStart('#').trim())
+            val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 4)
+            blocks += MarkdownBlock.Heading(level, trimmed.drop(level).trim())
             i++
+        } else if (HR_REGEX.matches(trimmed)) {
+            flushPara()
+            blocks += MarkdownBlock.HorizontalRule
+            i++
+        } else if (trimmed.startsWith(">")) {
+            flushPara()
+            val quoteLines = mutableListOf<String>()
+            while (i < lines.size && lines[i].trim().startsWith(">")) {
+                quoteLines += lines[i].trim().removePrefix(">").trimStart()
+                i++
+            }
+            blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n"))
+        } else if (trimmed.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
+            flushPara()
+            val headers = splitTableRow(trimmed)
+            i += 2
+            val rows = mutableListOf<List<String>>()
+            while (i < lines.size && lines[i].trim().contains("|") && lines[i].trim().isNotEmpty()) {
+                rows += splitTableRow(lines[i])
+                i++
+            }
+            blocks += MarkdownBlock.Table(headers, rows)
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
             flushPara()
             blocks += MarkdownBlock.Bullet(trimmed.drop(2).trim())
+            i++
+        } else if (ORDERED_ITEM_REGEX.matches(trimmed)) {
+            flushPara()
+            val match = ORDERED_ITEM_REGEX.matchEntire(trimmed)!!
+            blocks += MarkdownBlock.OrderedItem(match.groupValues[1], match.groupValues[2].trim())
             i++
         } else if (trimmed.isEmpty()) {
             flushPara()
@@ -761,7 +837,12 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     return blocks
 }
 
-private fun formatInlineMarkdown(text: String, codeBg: Color, codeFg: Color): AnnotatedString = buildAnnotatedString {
+private fun formatInlineMarkdown(
+    text: String,
+    codeBg: Color,
+    codeFg: Color,
+    linkColor: Color,
+): AnnotatedString = buildAnnotatedString {
     var i = 0
     while (i < text.length) {
         when {
@@ -776,6 +857,60 @@ private fun formatInlineMarkdown(text: String, codeBg: Color, codeFg: Color): An
                     append('*')
                     i++
                 }
+            }
+            text.startsWith("~~", i) -> {
+                val end = text.indexOf("~~", i + 2)
+                if (end > i + 2) {
+                    pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                    append(text.substring(i + 2, end))
+                    pop()
+                    i = end + 2
+                } else {
+                    append('~')
+                    i++
+                }
+            }
+            text[i] == '*' && (i + 1 < text.length && !text[i + 1].isWhitespace()) -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1 && !text[end - 1].isWhitespace()) {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    append(text.substring(i + 1, end))
+                    pop()
+                    i = end + 1
+                } else {
+                    append('*')
+                    i++
+                }
+            }
+            text[i] == '[' -> {
+                val closeBracket = text.indexOf(']', i + 1)
+                if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                    val closeParen = text.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        val label = text.substring(i + 1, closeBracket)
+                        val url = text.substring(closeBracket + 2, closeParen).trim()
+                        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+                            withLink(
+                                LinkAnnotation.Url(
+                                    url = url,
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = linkColor,
+                                            textDecoration = TextDecoration.Underline,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                    ),
+                                ),
+                            ) {
+                                append(label)
+                            }
+                            i = closeParen + 1
+                            continue
+                        }
+                    }
+                }
+                append('[')
+                i++
             }
             text[i] == '`' -> {
                 val end = text.indexOf('`', i + 1)
@@ -803,8 +938,237 @@ private fun formatInlineMarkdown(text: String, codeBg: Color, codeFg: Color): An
     }
 }
 
+private val CODE_KEYWORDS = setOf(
+    "fun", "val", "var", "class", "object", "interface", "return", "if", "else", "when", "for", "while",
+    "suspend", "private", "public", "internal", "override", "import", "package", "data", "sealed", "enum",
+    "const", "let", "function", "async", "await", "export", "default", "type", "from", "true", "false", "null",
+    "def", "lambda", "with", "yield", "try", "catch", "except", "finally", "throw", "raise", "new", "struct",
+    "fn", "pub", "mut", "match", "impl", "use", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE",
+)
+
+private fun highlightCode(code: String, keywordColor: Color, stringColor: Color, commentColor: Color, numberColor: Color): AnnotatedString =
+    buildAnnotatedString {
+        var i = 0
+        val n = code.length
+        while (i < n) {
+            when {
+                code.startsWith("//", i) || (code[i] == '#' && (i == 0 || code[i - 1] == '\n' || code[i - 1] == ' ')) -> {
+                    val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                    pushStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic))
+                    append(code.substring(i, end))
+                    pop()
+                    i = end
+                }
+                code[i] == '"' || code[i] == '\'' -> {
+                    val quote = code[i]
+                    var end = i + 1
+                    while (end < n && code[end] != quote && code[end] != '\n') {
+                        if (code[end] == '\\' && end + 1 < n) end++
+                        end++
+                    }
+                    if (end < n && code[end] == quote) end++
+                    pushStyle(SpanStyle(color = stringColor))
+                    append(code.substring(i, end))
+                    pop()
+                    i = end
+                }
+                code[i].isDigit() && (i == 0 || (!code[i - 1].isLetterOrDigit() && code[i - 1] != '_')) -> {
+                    var end = i
+                    while (end < n && (code[end].isDigit() || code[end] == '.' || code[end] == '_')) end++
+                    pushStyle(SpanStyle(color = numberColor))
+                    append(code.substring(i, end))
+                    pop()
+                    i = end
+                }
+                code[i].isLetter() || code[i] == '_' -> {
+                    var end = i
+                    while (end < n && (code[end].isLetterOrDigit() || code[end] == '_')) end++
+                    val word = code.substring(i, end)
+                    if (word in CODE_KEYWORDS) {
+                        pushStyle(SpanStyle(color = keywordColor, fontWeight = FontWeight.SemiBold))
+                        append(word)
+                        pop()
+                    } else {
+                        append(word)
+                    }
+                    i = end
+                }
+                else -> {
+                    append(code[i])
+                    i++
+                }
+            }
+        }
+    }
+
+@Immutable
+data class WorkLogToolItem(
+    val id: String,
+    val tool: String,
+    val status: String,
+    val durationMs: Long? = null,
+    val tainted: Boolean = false,
+    val argsPreview: String = "",
+)
+
 /**
- * Editorial chat message bubble with real Markdown, fenced code blocks, attachments, citations,
+ * Collapsible reasoning + tool-execution work log card inspired by t3code's WorkLogCard.
+ * Stays compact to one tappable line when collapsed; expands to show reasoning summary & tool trail.
+ */
+@Composable
+fun KiraWorkLogAccordion(
+    messageId: String,
+    reasoningSummary: String?,
+    toolCalls: List<WorkLogToolItem>,
+    streaming: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (reasoningSummary.isNullOrBlank() && toolCalls.isEmpty()) return
+    var expanded by remember(messageId) { mutableStateOf(false) }
+    val colors = Kira.colors
+    val summaryParts = buildList {
+        if (!reasoningSummary.isNullOrBlank()) {
+            add(if (streaming) stringResource(Res.string.worklog_thinking) else stringResource(Res.string.worklog_thought))
+        }
+        if (toolCalls.isNotEmpty()) {
+            add(stringResource(Res.string.worklog_tools_count, toolCalls.size))
+        }
+    }
+    val totalMs = toolCalls.mapNotNull { it.durationMs }.sum().takeIf { it > 0L }
+    val headerText = buildString {
+        append(summaryParts.joinToString(" · "))
+        if (totalMs != null) append(" (${totalMs}ms)")
+    }
+    val shape = RoundedCornerShape(KiraRadius.m)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceVariant.copy(alpha = 0.65f))
+            .border(1.dp, colors.borderSubtle, shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("chat.msg.$messageId.worklog")
+                .kiraActionSemantics(headerText, Role.Button, selectedState = expanded, onClick = { expanded = !expanded })
+                .kiraClickable(shape = shape, role = Role.Button, onClick = { expanded = !expanded })
+                .heightIn(min = 38.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (streaming) {
+                KiraProgress(modifier = Modifier.size(13.dp))
+            } else {
+                KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 14.dp)
+            }
+            Text(
+                text = headerText,
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {},
+            )
+            KiraVectorIcon(
+                kind = if (expanded) KiraIconKind.CHEVRON_UP else KiraIconKind.CHEVRON_DOWN,
+                tint = colors.onSurfaceVariant,
+                size = 14.dp,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                KiraDivider()
+                if (!reasoningSummary.isNullOrBlank()) {
+                    Text(
+                        text = reasoningSummary.trim(),
+                        style = Kira.typography.caption.copy(
+                            fontStyle = FontStyle.Italic,
+                            textDirection = TextDirection.Content,
+                        ),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.testTag("chat.msg.$messageId.reasoning"),
+                    )
+                }
+                toolCalls.forEach { tc ->
+                    val statusColor = when (tc.status) {
+                        "failed", "error" -> colors.danger
+                        "running" -> colors.primary
+                        "awaiting_approval" -> colors.warning
+                        else -> colors.success
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surface.copy(alpha = 0.7f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = tc.tool,
+                                    style = Kira.typography.caption.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (tc.tainted) {
+                                    KiraStatusPill(
+                                        text = stringResource(Res.string.approval_untrusted),
+                                        tone = KiraPillTone.WARNING,
+                                    )
+                                }
+                            }
+                            if (tc.argsPreview.isNotBlank()) {
+                                Text(
+                                    text = tc.argsPreview,
+                                    style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        val statusBadge = when (tc.status) {
+                            "running" -> stringResource(Res.string.worklog_tool_running)
+                            "failed", "error" -> stringResource(Res.string.worklog_tool_failed)
+                            "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
+                            else -> tc.durationMs?.let { "${it}ms" }
+                        }
+                        if (statusBadge != null) {
+                            Text(
+                                text = statusBadge,
+                                style = Kira.typography.caption,
+                                color = statusColor,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Editorial chat message bubble with full Markdown (bold, italic, strikethrough, clickable links,
+ * ordered lists, quotes, tables, syntax-highlighted code blocks with Copy & Preview),
+ * collapsible reasoning/tool work log, selectable text, attachments, clickable citations,
  * and NativeCmpKit [KiraProgress] streaming indicator.
  */
 @Composable
@@ -819,6 +1183,11 @@ fun KiraMessageBubble(
     modifier: Modifier = Modifier,
     /** True while the reply streams: shows the progress indicator and an accent pill. */
     streaming: Boolean = false,
+    messageId: String = "",
+    reasoningSummary: String? = null,
+    toolCalls: List<WorkLogToolItem> = emptyList(),
+    onCitationClick: ((String) -> Unit)? = null,
+    onPreviewArtifact: ((language: String, content: String) -> Unit)? = null,
 ) {
     val colors = Kira.colors
     if (isUser) {
@@ -841,11 +1210,13 @@ fun KiraMessageBubble(
                     .background(colors.navPill)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                Text(
-                    text = text,
-                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                    color = colors.onNavPill,
-                )
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                        color = colors.onNavPill,
+                    )
+                }
             }
         }
     } else {
@@ -853,6 +1224,9 @@ fun KiraMessageBubble(
         val blocks = remember(text) { parseMarkdownBlocks(text) }
         val inlineCodeBg = colors.surfaceVariant
         val inlineCodeFg = colors.primary
+        val linkColor = colors.primary
+        @Suppress("DEPRECATION")
+        val clipboard = LocalClipboardManager.current
 
         Column(
             modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -880,82 +1254,277 @@ fun KiraMessageBubble(
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                blocks.forEach { block ->
-                    when (block) {
-                        is MarkdownBlock.Heading -> Text(
-                            text = block.text,
-                            style = Kira.typography.title.copy(fontSize = 15.5.sp, textDirection = TextDirection.Content),
-                            color = colors.onSurface,
-                        )
-                        is MarkdownBlock.Bullet -> Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text("•", style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = colors.primary)
-                            Text(
-                                text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                                color = colors.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        is MarkdownBlock.Paragraph -> Text(
-                            text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                            color = colors.onSurface,
-                        )
-                        is MarkdownBlock.Code -> Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(KiraRadius.m))
-                                .background(colors.surfaceVariant)
-                                .border(1.dp, colors.borderSubtle, RoundedCornerShape(KiraRadius.m)),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.surfaceElevated)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = block.language,
-                                    style = Kira.typography.caption.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = block.content,
-                                style = Kira.typography.caption.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    textDirection = TextDirection.Ltr,
-                                    lineHeight = 18.sp,
+            if (!reasoningSummary.isNullOrBlank() || toolCalls.isNotEmpty()) {
+                KiraWorkLogAccordion(
+                    messageId = messageId.ifBlank { roleLabel },
+                    reasoningSummary = reasoningSummary,
+                    toolCalls = toolCalls,
+                    streaming = isStreaming,
+                )
+            }
+
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    blocks.forEachIndexed { idx, block ->
+                        when (block) {
+                            is MarkdownBlock.Heading -> Text(
+                                text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                style = Kira.typography.title.copy(
+                                    fontSize = when (block.level) {
+                                        1 -> 17.sp
+                                        2 -> 15.5.sp
+                                        else -> 14.5.sp
+                                    },
+                                    textDirection = TextDirection.Content,
                                 ),
                                 color = colors.onSurface,
+                            )
+                            is MarkdownBlock.Bullet -> Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text("•", style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = colors.primary)
+                                Text(
+                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            is MarkdownBlock.OrderedItem -> Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = "${block.number}.",
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            is MarkdownBlock.Quote -> Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp),
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surfaceVariant.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .heightIn(min = 18.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.primary.copy(alpha = 0.7f)),
+                                )
+                                Text(
+                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                    style = Kira.typography.body.copy(
+                                        fontStyle = FontStyle.Italic,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            is MarkdownBlock.Table -> {
+                                val tableShape = RoundedCornerShape(KiraRadius.s)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(tableShape)
+                                        .border(1.dp, colors.borderSubtle, tableShape)
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .background(colors.surfaceElevated)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        block.headers.forEach { header ->
+                                            Text(
+                                                text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
+                                                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.onSurface,
+                                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
+                                            )
+                                        }
+                                    }
+                                    block.rows.forEachIndexed { rIdx, row ->
+                                        KiraDivider()
+                                        Row(
+                                            modifier = Modifier
+                                                .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        ) {
+                                            block.headers.indices.forEach { cIdx ->
+                                                Text(
+                                                    text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
+                                                    style = Kira.typography.caption,
+                                                    color = colors.onSurface,
+                                                    modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            is MarkdownBlock.Paragraph -> Text(
+                                text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                color = colors.onSurface,
                             )
+                            is MarkdownBlock.Code -> {
+                                var copied by remember(block.content) { mutableStateOf(false) }
+                                LaunchedEffect(copied) {
+                                    if (copied) {
+                                        delay(1_500)
+                                        copied = false
+                                    }
+                                }
+                                val highlighted = remember(block.content, colors.isDark) {
+                                    highlightCode(
+                                        code = block.content,
+                                        keywordColor = colors.primary,
+                                        stringColor = colors.success,
+                                        commentColor = colors.onSurfaceVariant,
+                                        numberColor = colors.warning,
+                                    )
+                                }
+                                val copyLabel = stringResource(if (copied) Res.string.code_copied else Res.string.code_copy)
+                                val previewLabel = stringResource(Res.string.code_preview)
+                                val canPreview = onPreviewArtifact != null && block.language.lowercase() in PREVIEWABLE_LANGS
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(KiraRadius.m))
+                                        .background(colors.surfaceVariant)
+                                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(KiraRadius.m)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(colors.surfaceElevated)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = block.language,
+                                            style = Kira.typography.caption.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (canPreview) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .testTag("code.preview.$idx")
+                                                        .kiraActionSemantics(previewLabel, Role.Button, onClick = {
+                                                            onPreviewArtifact.invoke(block.language, block.content)
+                                                        })
+                                                        .kiraClickable(shape = RoundedCornerShape(6.dp), role = Role.Button, onClick = {
+                                                            onPreviewArtifact.invoke(block.language, block.content)
+                                                        })
+                                                        .heightIn(min = 28.dp)
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    KiraVectorIcon(kind = KiraIconKind.EYE, tint = colors.primary, size = 13.dp)
+                                                    Text(
+                                                        text = previewLabel,
+                                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                                        color = colors.primary,
+                                                        modifier = Modifier.clearAndSetSemantics {},
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .testTag("code.copy.$idx")
+                                                    .kiraActionSemantics(copyLabel, Role.Button, onClick = {
+                                                        clipboard.setText(AnnotatedString(block.content))
+                                                        copied = true
+                                                    })
+                                                    .kiraClickable(shape = RoundedCornerShape(6.dp), role = Role.Button, onClick = {
+                                                        clipboard.setText(AnnotatedString(block.content))
+                                                        copied = true
+                                                    })
+                                                    .heightIn(min = 28.dp)
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                KiraVectorIcon(
+                                                    kind = if (copied) KiraIconKind.CHECK else KiraIconKind.COPY,
+                                                    tint = if (copied) colors.success else colors.onSurfaceVariant,
+                                                    size = 13.dp,
+                                                )
+                                                Text(
+                                                    text = copyLabel,
+                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                                    color = if (copied) colors.success else colors.onSurfaceVariant,
+                                                    modifier = Modifier.clearAndSetSemantics {},
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = highlighted,
+                                        style = Kira.typography.caption.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            textDirection = TextDirection.Ltr,
+                                            lineHeight = 18.sp,
+                                        ),
+                                        color = colors.onSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(12.dp),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                if (citations.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        citations.forEach { cite ->
-                            KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
+                    if (citations.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            citations.forEachIndexed { cIdx, cite ->
+                                if (onCitationClick != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("chat.citation.$cIdx")
+                                            .kiraActionSemantics(cite, Role.Button, onClick = { onCitationClick(cite) })
+                                            .kiraClickable(shape = RoundedCornerShape(12.dp), role = Role.Button, onClick = { onCitationClick(cite) })
+                                            .heightIn(min = 28.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
+                                    }
+                                } else {
+                                    KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
+                                }
+                            }
                         }
                     }
                 }
@@ -964,8 +1533,116 @@ fun KiraMessageBubble(
     }
 }
 
+/** Interactive preview sheet for HTML, SVG, Mermaid, Markdown, JSON, and CSV code artifacts. */
+@Composable
+fun KiraArtifactSheet(
+    language: String,
+    content: String,
+    onDismiss: () -> Unit,
+) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(content) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500)
+            copied = false
+        }
+    }
+    val colors = Kira.colors
+    val isMarkdown = language.lowercase() in setOf("md", "markdown")
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("artifact.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(Res.string.artifact_preview_title, language),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                KiraButton(
+                    text = stringResource(if (copied) Res.string.code_copied else Res.string.code_copy),
+                    icon = if (copied) KiraIconKind.CHECK else KiraIconKind.COPY,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(content))
+                        copied = true
+                    },
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("artifact.copy"),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    modifier = Modifier.testTag("artifact.close"),
+                )
+            }
+            if (isMarkdown) {
+                KiraMessageBubble(
+                    roleLabel = language,
+                    text = content,
+                    isUser = false,
+                )
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = remember(content, colors.isDark) {
+                            highlightCode(
+                                code = content,
+                                keywordColor = colors.primary,
+                                stringColor = colors.success,
+                                commentColor = colors.onSurfaceVariant,
+                                numberColor = colors.warning,
+                            )
+                        },
+                        style = Kira.typography.caption.copy(
+                            fontFamily = FontFamily.Monospace,
+                            textDirection = TextDirection.Ltr,
+                            lineHeight = 18.sp,
+                        ),
+                        color = colors.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(KiraRadius.m))
+                            .background(colors.surfaceVariant)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val CEO_ARG_KV_REGEX = Regex(""""([a-zA-Z0-9_]{1,24})"\s*:\s*("([^"\\]{1,80})"|(-?\d+(?:\.\d+)?|true|false))""")
+private val CEO_META_KEYS = setOf("kind", "tool", "target", "space_id", "run_id", "taint", "created_at", "expires_at")
+
+private fun extractCeoPreviewPairs(ceoJson: String): List<Pair<String, String>> =
+    CEO_ARG_KV_REGEX.findAll(ceoJson)
+        .mapNotNull { m ->
+            val key = m.groupValues[1]
+            if (key in CEO_META_KEYS) return@mapNotNull null
+            val rawVal = m.groupValues[3].ifEmpty { m.groupValues[4] }.trim()
+            if (rawVal.isEmpty()) null else key to rawVal
+        }
+        .distinctBy { it.first }
+        .take(4)
+        .toList()
+
 /**
- * EffectBroker approval card with semantic border, plain-language warning, and explicit consent buttons.
+ * EffectBroker approval card with semantic border, structured arg preview, plain-language warning,
+ * and explicit consent buttons.
  */
 @Composable
 fun KiraApprovalCard(
@@ -981,6 +1658,7 @@ fun KiraApprovalCard(
     modifier: Modifier = Modifier,
 ) {
     var showRaw by remember(effectId) { mutableStateOf(false) }
+    val previewPairs = remember(ceoJson) { extractCeoPreviewPairs(ceoJson) }
     KiraCard(
         modifier = modifier.testTag("approval.$effectId"),
         containerColor = Kira.colors.surfaceElevated,
@@ -1001,6 +1679,17 @@ fun KiraApprovalCard(
             }
         }
         Text(target, style = Kira.typography.body, color = Kira.colors.onSurfaceVariant)
+        if (previewPairs.isNotEmpty() && !showRaw) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                previewPairs.forEach { (k, v) ->
+                    KiraStatusPill("$k: $v", tone = KiraPillTone.NEUTRAL)
+                }
+            }
+        }
         if (showRaw) {
             Text(
                 text = ceoJson,

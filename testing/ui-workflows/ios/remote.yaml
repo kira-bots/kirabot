@@ -19,7 +19,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present",
@@ -29,7 +30,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -38,10 +40,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Agents in the navigation bar.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Agents",
+          "label": "Agents",
           "visible": true
         }
       },
@@ -447,10 +467,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Return to Chats for the next workflows.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Chats",
+          "label": "Chats",
           "visible": true
         }
       },

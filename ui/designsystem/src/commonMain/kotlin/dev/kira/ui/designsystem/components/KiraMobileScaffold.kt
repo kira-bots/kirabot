@@ -2,7 +2,15 @@
 
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,19 +19,24 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -35,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -44,9 +58,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraMotion
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveNavigationBar
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveScaffold
@@ -73,8 +89,15 @@ fun KiraMobileScaffold(
     onBack: (() -> Unit)?,
     onSearch: (() -> Unit)?,
     menu: List<KiraMenuItem>,
-    destinations: List<KiraNavDestination>,
-    compactTabLabels: Boolean,
+    destinations: List<KiraNavDestination> = emptyList(),
+    compactTabLabels: Boolean = false,
+    drawerLabel: String = "",
+    closeDrawerLabel: String = "",
+    drawerOpen: Boolean = false,
+    drawerHasBadge: Boolean = false,
+    onOpenDrawer: (() -> Unit)? = null,
+    onCloseDrawer: () -> Unit = {},
+    drawerContent: (@Composable () -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
@@ -82,7 +105,8 @@ fun KiraMobileScaffold(
     val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
-    val collapse = showTopBar && onBack == null
+    // Keep the single compact top bar pinned so the drawer button, search, and overflow remain reachable at any scroll position.
+    val collapse = false
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }
@@ -107,67 +131,154 @@ fun KiraMobileScaffold(
             }
         }
     }
-    AdaptiveScaffold(
-        modifier = Modifier.fillMaxSize().then(
-            when {
-                !collapse -> Modifier
-                nativeBarsAreUIKit -> Modifier.nestedScroll(nativeScroll)
-                else -> Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+    val modalCount = LocalKiraModalCount.current
+    DisposableEffect(drawerOpen) {
+        if (drawerOpen) {
+            modalCount?.let { it.intValue++ }
+            onDispose { modalCount?.let { it.intValue = (it.intValue - 1).coerceAtLeast(0) } }
+        } else {
+            onDispose {}
+        }
+    }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Box(modifier = Modifier.fillMaxSize()) {
+        AdaptiveScaffold(
+            modifier = Modifier.fillMaxSize().then(
+                when {
+                    !collapse -> Modifier
+                    nativeBarsAreUIKit -> Modifier.nestedScroll(nativeScroll)
+                    else -> Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                },
+            ),
+            containerColor = colors.surface,
+            contentColor = colors.onSurface,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
+                    val (leadingItems, trailingItems) = rememberNativeBarItems(
+                        backLabel = backLabel,
+                        onBack = onBack,
+                        searchLabel = searchLabel,
+                        onSearch = onSearch,
+                        moreLabel = moreLabel,
+                        menu = menu,
+                        drawerLabel = drawerLabel,
+                        onOpenDrawer = if (onBack == null) onOpenDrawer else null,
+                    )
+                    AdaptiveTopBar(
+                        title = {
+                            if (!materialCollapsed) {
+                                Text(
+                                    title,
+                                    style = Kira.typography.title,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().testTag("kira.placeholder"),
+                                )
+                            }
+                        },
+                        navigationIcon = {
+                            if (onBack != null) {
+                                KiraCircleIconButton(KiraIconKind.BACK, backLabel, onBack, modifier = Modifier.testTag("shell.back"))
+                            } else if (onOpenDrawer != null && !materialCollapsed) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    KiraCircleIconButton(
+                                        KiraIconKind.MENU,
+                                        drawerLabel.ifBlank { moreLabel },
+                                        onOpenDrawer,
+                                        modifier = Modifier.testTag("shell.drawer"),
+                                    )
+                                    if (drawerHasBadge) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, end = 6.dp)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.primary),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        actions = {
+                            if (!materialCollapsed && onSearch != null) {
+                                KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, modifier = Modifier.testTag("nav.search"))
+                            }
+                            if (!materialCollapsed && menu.isNotEmpty()) Box {
+                                KiraCircleIconButton(
+                                    KiraIconKind.MORE, moreLabel, { menuOpen = true },
+                                    modifier = Modifier.testTag("shell.more"),
+                                )
+                                KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
+                            }
+                        },
+                        expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
+                        scrollBehavior = scrollBehavior.takeIf { collapse },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = colors.surface,
+                            scrolledContainerColor = colors.surface,
+                            titleContentColor = colors.onSurface,
+                        ),
+                        iosTitle = title,
+                        iosLeadingItems = leadingItems,
+                        iosTrailingItems = trailingItems,
+                        iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
+                    )
+                    if (nativeBarsAreUIKit) SizeNativeBarActions(leadingItems, trailingItems)
+                }
             },
-        ),
-        containerColor = colors.surface,
-        contentColor = colors.onSurface,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
-                val (leadingItems, trailingItems) = rememberNativeBarItems(backLabel, onBack, searchLabel, onSearch, moreLabel, menu)
-                AdaptiveTopBar(
-                    title = {
-                        if (!materialCollapsed) {
-                            Text(
-                                title,
-                                style = Kira.typography.title,
-                                modifier = Modifier.fillMaxWidth().testTag("kira.placeholder"),
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        if (onBack != null) {
-                            KiraCircleIconButton(KiraIconKind.BACK, backLabel, onBack, modifier = Modifier.testTag("shell.back"))
-                        }
-                    },
-                    actions = {
-                        if (!materialCollapsed && onSearch != null) {
-                            KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, modifier = Modifier.testTag("nav.search"))
-                        }
-                        if (!materialCollapsed) Box {
-                            KiraCircleIconButton(
-                                KiraIconKind.MORE, moreLabel, { menuOpen = true },
-                                modifier = Modifier.testTag("shell.more"),
-                            )
-                            KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
-                        }
-                    },
-                    expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
-                    scrollBehavior = scrollBehavior.takeIf { collapse },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = colors.surface,
-                        scrolledContainerColor = colors.surface,
-                        titleContentColor = colors.onSurface,
-                    ),
-                    iosTitle = title,
-                    iosLeadingItems = leadingItems,
-                    iosTrailingItems = trailingItems,
-                    iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
+            bottomBar = {
+                if (destinations.isNotEmpty()) MobileTabs(destinations, compactTabLabels)
+            },
+        ) { inner: PaddingValues ->
+            content(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner))
+        }
+
+        if (drawerContent != null) {
+            AnimatedVisibility(
+                visible = drawerOpen,
+                enter = fadeIn(tween(KiraMotion.SHORT_MS)),
+                exit = fadeOut(tween(KiraMotion.SHORT_MS)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .testTag("shell.drawer.scrim")
+                        .kiraActionSemantics(
+                            closeDrawerLabel.ifBlank { backLabel },
+                            Role.Button,
+                            onClick = onCloseDrawer,
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCloseDrawer,
+                        ),
                 )
-                if (nativeBarsAreUIKit) SizeNativeBarActions(leadingItems, trailingItems)
             }
-        },
-        bottomBar = {
-            if (destinations.isNotEmpty()) MobileTabs(destinations, compactTabLabels)
-        },
-    ) { inner: PaddingValues ->
-        content(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner))
+            AnimatedVisibility(
+                visible = drawerOpen,
+                enter = slideInHorizontally(tween(KiraMotion.MEDIUM_MS)) { width -> if (isRtl) width else -width },
+                exit = slideOutHorizontally(tween(KiraMotion.SHORT_MS)) { width -> if (isRtl) width else -width },
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .widthIn(min = 260.dp, max = 312.dp)
+                        .testTag("shell.drawer.panel"),
+                    color = colors.surfaceVariant,
+                    contentColor = colors.onSurface,
+                    shadowElevation = 8.dp,
+                ) {
+                    Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+                        drawerContent()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -241,10 +352,14 @@ internal fun rememberNativeBarItems(
     onSearch: (() -> Unit)?,
     moreLabel: String,
     menu: List<KiraMenuItem>,
+    drawerLabel: String = "",
+    onOpenDrawer: (() -> Unit)? = null,
 ): Pair<List<UIKitUIBarButtonItem>, List<UIKitUIBarButtonItem>> {
     val latestBack by rememberUpdatedState(onBack)
     val latestSearch by rememberUpdatedState(onSearch)
+    val latestDrawer by rememberUpdatedState(onOpenDrawer)
     val handleBack: () -> Unit = remember { { latestBack?.invoke() } }
+    val handleDrawer: () -> Unit = remember { { latestDrawer?.invoke() } }
     // Use a physical SF Symbol so its direction follows the app's layout direction.
     val backSymbol = if (onBack != null) {
         when (LocalLayoutDirection.current) {
@@ -252,26 +367,39 @@ internal fun rememberNativeBarItems(
             LayoutDirection.Rtl -> "chevron.right"
         }
     } else null
+    val hasDrawer = onBack == null && onOpenDrawer != null
     val hasSearch = onSearch != null
     val menuItems = rememberNativeMenuItems(menu)
-    val leading = remember(backSymbol, backLabel) {
-        if (backSymbol == null) emptyList() else listOf(
-            UIKitUIBarButtonItem(
-                image = UIKitImage.SystemName(backSymbol),
-                accessibilityLabel = backLabel,
-                onClick = handleBack,
-            ),
-        )
+    val leading = remember(backSymbol, backLabel, hasDrawer, drawerLabel) {
+        when {
+            backSymbol != null -> listOf(
+                UIKitUIBarButtonItem(
+                    image = UIKitImage.SystemName(backSymbol),
+                    accessibilityLabel = backLabel,
+                    onClick = handleBack,
+                ),
+            )
+            hasDrawer -> listOf(
+                UIKitUIBarButtonItem(
+                    image = UIKitImage.SystemName("line.3.horizontal"),
+                    accessibilityLabel = drawerLabel.ifBlank { moreLabel },
+                    onClick = handleDrawer,
+                ),
+            )
+            else -> emptyList()
+        }
     }
     val trailing = remember(menuItems, moreLabel, hasSearch, searchLabel) {
         buildList {
-            add(
-                UIKitUIBarButtonItem(
-                    image = UIKitImage.SystemName("ellipsis"),
-                    accessibilityLabel = moreLabel,
-                    menuItems = menuItems,
-                ),
-            )
+            if (menuItems.isNotEmpty()) {
+                add(
+                    UIKitUIBarButtonItem(
+                        image = UIKitImage.SystemName("ellipsis"),
+                        accessibilityLabel = moreLabel,
+                        menuItems = menuItems,
+                    ),
+                )
+            }
             if (hasSearch) {
                 add(
                     UIKitUIBarButtonItem(

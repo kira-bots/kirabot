@@ -4,21 +4,37 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "The compact shell shows the native tab bar, so the starting tab does not depend on which destination the previous flow left open. Select Chats explicitly to establish the originating screen for the repeated tab round trips.",
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 10000
-      },
+      }
+    },
+    {
+      "summary": "The compact shell shows the native tab bar, so the starting tab does not depend on which destination the previous flow left open. Select Chats explicitly to establish the originating screen for the repeated tab round trips.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Chats",
           "visible": true
         }
@@ -81,7 +97,22 @@
       }
     },
     {
-      "summary": "Record the active Space that must survive both tab round trips. Open Memory from the native tab bar.",
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
       "before": {
         "element": {
           "selector": {
@@ -92,10 +123,12 @@
           "state": "present"
         },
         "timeout_ms": 8000
-      },
+      }
+    },
+    {
+      "summary": "Record the active Space that must survive both tab round trips. Open Memory from the native tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -115,11 +148,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Memory",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -136,10 +166,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Inbox from the native tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -159,11 +206,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Inbox",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -180,10 +224,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Agents from the native tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Agents",
           "visible": true
         }
@@ -222,11 +283,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Agents",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -243,10 +301,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Return to the originating Chats tab after the first round trip.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Chats",
           "visible": true
         }
@@ -266,11 +341,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Chats",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -331,10 +403,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Start the second round trip in the reverse direction: Inbox.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -354,11 +443,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Inbox",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -443,11 +529,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Inbox",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -464,7 +547,22 @@
       }
     },
     {
-      "summary": "Chats did not take over when Settings closed. Open Agents on the second pass.",
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      },
       "before": {
         "element": {
           "selector": {
@@ -473,10 +571,12 @@
           "state": "absent"
         },
         "timeout_ms": 8000
-      },
+      }
+    },
+    {
+      "summary": "Chats did not take over when Settings closed. Open Agents on the second pass.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Agents",
           "visible": true
         }
@@ -496,11 +596,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Agents",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -517,10 +614,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory on the second pass.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -540,11 +654,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Memory",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -561,10 +672,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Return to the originating Chats tab after the second round trip.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Chats",
           "visible": true
         }
@@ -584,11 +712,8 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Chats",
-            "properties": {
-              "checked": true
-            }
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },

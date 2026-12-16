@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
@@ -335,6 +336,99 @@ class ChatPresentationTest {
                     assertDirection(arabicParagraph, ResolvedTextDirection.Rtl)
                 }
             }
+        }
+    }
+
+    @Test fun phase1WorkLogRichMarkdownInlineApprovalsAndSlashMenuRenderCleanly() {
+        var approvedId: String? = null
+        var slashTarget: String? = null
+        var cancelQueuedCalled = false
+        runDesktopComposeUiTest(width = 420, height = 900) {
+            setContent {
+                ProvideKiraLocale(KiraLanguage.EN) {
+                    KiraTheme(dark = true) {
+                        ChatScreen(
+                            state = ChatScreenState(
+                                activeChatId = "c1",
+                                streaming = true,
+                                queuedFollowUp = "Follow up after this finishes",
+                                pendingApprovals = listOf(
+                                    ChatApprovalUi(
+                                        effectId = "eff-1",
+                                        kind = "mcp.call",
+                                        target = "github/create_issue",
+                                        ceoJson = """{"kind":"mcp.call","tool":"create_issue","title":"Fix drawer"}""",
+                                        tainted = false,
+                                        expired = false,
+                                    ),
+                                ),
+                                messages = listOf(
+                                    ChatMessageUi(
+                                        id = "m-user",
+                                        isUser = true,
+                                        text = "Summarize and render HTML",
+                                    ),
+                                    ChatMessageUi(
+                                        id = "m-asst",
+                                        isUser = false,
+                                        text = "1. First item\n> Important quote\n\n| ColA | ColB |\n| --- | --- |\n| v1 | v2 |\n\n```html\n<h1>Hello</h1>\n```",
+                                        reasoningSummary = "Checked repository structure and drafted preview.",
+                                        toolCalls = listOf(
+                                            dev.kira.ui.designsystem.components.WorkLogToolItem(
+                                                id = "tc-1",
+                                                tool = "memory_search",
+                                                status = "succeeded",
+                                                durationMs = 12L,
+                                                argsPreview = """{"query":"drawer"}""",
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            onSelectSpace = {},
+                            onSelectChat = {},
+                            onNewChat = {},
+                            onSend = {},
+                            onStop = {},
+                            onRetry = {},
+                            onApproveEffect = { approvedId = it },
+                            onCancelQueuedFollowUp = { cancelQueuedCalled = true },
+                            onSlashNavigate = { slashTarget = it },
+                        )
+                    }
+                }
+            }
+            // Collapsible reasoning & tool work log expands on tap
+            onNodeWithTag("chat.msg.m-asst.worklog").assertIsDisplayed().performClick()
+            waitForIdle()
+            onNodeWithTag("chat.msg.m-asst.reasoning", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("memory_search", useUnmergedTree = true).assertIsDisplayed()
+
+            // Rich markdown table + code copy & artifact preview
+            onNodeWithText("ColA", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag("code.copy.3").assertExists()
+            onNodeWithTag("code.preview.3").assertExists().performClick()
+            waitForIdle()
+            onNodeWithTag("artifact.sheet").assertExists()
+            onNodeWithTag("artifact.close").performClick()
+            waitForIdle()
+
+            // Inline approval card directly above composer
+            onNodeWithTag("chat.inline.approval").assertIsDisplayed()
+            onNodeWithTag("approval.eff-1.approve").performClick()
+            assertEquals("eff-1", approvedId)
+
+            // Queued follow-up pill while streaming + cancel button
+            onNodeWithTag("chat.queued.followup").assertIsDisplayed()
+            onNodeWithTag("chat.queued.cancel").performClick()
+            assertTrue(cancelQueuedCalled)
+
+            // Slash command popover appears when typing "/"
+            onNodeWithTag("chat.composer.input").performTextInput("/mem")
+            waitForIdle()
+            onNodeWithTag("chat.slash.menu").assertIsDisplayed()
+            onNodeWithTag("chat.slash.memory").performClick()
+            assertEquals("memory", slashTarget)
         }
     }
 }

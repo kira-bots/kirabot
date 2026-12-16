@@ -3,6 +3,8 @@
 package dev.kira.ui.chat
 
 import dev.kira.ui.designsystem.files.FileSaver
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,13 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
@@ -44,12 +49,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraActionBanner
+import dev.kira.ui.designsystem.components.KiraApprovalCard
+import dev.kira.ui.designsystem.components.KiraArtifactSheet
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraComposerBox
@@ -62,13 +74,31 @@ import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_cancel_queued
+import dev.kira.ui.designsystem.resources.chat_citation_title
+import dev.kira.ui.designsystem.resources.chat_inline_memory_prompt
+import dev.kira.ui.designsystem.resources.chat_jump_to_latest
+import dev.kira.ui.designsystem.resources.chat_offline_queued_banner
+import dev.kira.ui.designsystem.resources.chat_queued_followup
+import dev.kira.ui.designsystem.resources.confirm
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.forget
+import dev.kira.ui.designsystem.resources.slash_mcp_desc
+import dev.kira.ui.designsystem.resources.slash_memory_desc
+import dev.kira.ui.designsystem.resources.slash_new_desc
+import dev.kira.ui.designsystem.resources.slash_settings_desc
+import dev.kira.ui.designsystem.resources.slash_t3_desc
+import dev.kira.ui.designsystem.resources.slash_voice_desc
 import dev.kira.ui.designsystem.resources.store_recovery_action
+import kotlinx.coroutines.launch
 import dev.kira.ui.designsystem.resources.chat_state_queued
 import dev.kira.ui.designsystem.resources.chat_state_sending
 import dev.kira.ui.designsystem.resources.chat_state_streaming
@@ -131,6 +161,25 @@ data class ChatListItemUi(
     val pinned: Boolean = false,
     val preview: String = "",
     val hasMessages: Boolean = preview.isNotBlank(),
+    val streaming: Boolean = false,
+    val hasPendingApproval: Boolean = false,
+)
+
+@Immutable
+data class ChatApprovalUi(
+    val effectId: String,
+    val kind: String,
+    val target: String,
+    val ceoJson: String,
+    val tainted: Boolean,
+    val expired: Boolean,
+)
+
+@Immutable
+data class ChatMemoryConfirmUi(
+    val id: String,
+    val displayText: String,
+    val type: String,
 )
 
 @Immutable
@@ -149,6 +198,10 @@ data class ChatMessageUi(
     val canModify: Boolean = false,
     /** Length of the recording when this is a voice message (AT-VMSG-01). */
     val voiceDurationMillis: Long? = null,
+    /** Persisted reasoning summary for collapsible work log display. */
+    val reasoningSummary: String? = null,
+    /** Persisted tool calls executed during this reply's run. */
+    val toolCalls: List<WorkLogToolItem> = emptyList(),
 )
 
 @Immutable
@@ -170,6 +223,16 @@ data class ChatScreenState(
     val voice: VoiceComposerUi = VoiceComposerUi(),
     /** Text another app shared into Kira, for the composer to take once so the user can review and send it (#93). */
     val sharedText: String? = null,
+    /** Pending EffectBroker approvals in this space surfaced inline above the composer. */
+    val pendingApprovals: List<ChatApprovalUi> = emptyList(),
+    /** Pending memory confirmations in this space surfaced inline above the composer. */
+    val pendingMemoryConfirmations: List<ChatMemoryConfirmUi> = emptyList(),
+    /** Optional follow-up message queued while Kira is currently streaming. */
+    val queuedFollowUp: String? = null,
+    /** True when at least one message in this chat is queued waiting for connectivity. */
+    val hasOfflineQueued: Boolean = false,
+    /** Draft text persisted for [activeChatId] across chat switches. */
+    val savedDraft: String = "",
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -257,21 +320,36 @@ fun ChatScreen(
     onSelectVersion: (String) -> Unit = {},
     /** Called once the composer has taken [ChatScreenState.sharedText]. */
     onSharedTextUsed: () -> Unit = {},
+    onDraftChanged: (String) -> Unit = {},
+    onCancelQueuedFollowUp: () -> Unit = {},
+    onApproveEffect: (String) -> Unit = {},
+    onApproveEffectAlways: (String) -> Unit = {},
+    onDenyEffect: (String) -> Unit = {},
+    onConfirmMemory: (String) -> Unit = {},
+    onForgetMemory: (String) -> Unit = {},
+    onSlashNavigate: (String) -> Unit = {},
+    resolveCitation: ((String) -> String?)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
     var showSpaces by remember { mutableStateOf(false) }
     var showNewSpace by remember { mutableStateOf(false) }
+    var activeArtifact by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var activeCitation by remember { mutableStateOf<String?>(null) }
     val spaceMenu = state.spaceNames.size > 1 || onCreateSpace != null
     var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
-    var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val coroutineScope = rememberCoroutineScope()
+    var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(state.savedDraft, TextRange(state.savedDraft.length)))
+    }
     // Shared text goes into the composer after anything already typed; nothing is sent until the user sends it.
     LaunchedEffect(state.sharedText) {
         val shared = state.sharedText ?: return@LaunchedEffect
         val text = if (draft.text.isBlank()) shared else draft.text.trimEnd() + "\n" + shared
         draft = TextFieldValue(text, TextRange(text.length))
+        onDraftChanged(text)
         onSharedTextUsed()
     }
     val composerFocus = remember { FocusRequester() }
@@ -292,8 +370,9 @@ fun ChatScreen(
     ) {
         // With the keyboard or large text, let setup and error notices scroll
         // with the conversation. They must never consume the composer's last available row.
-        val scrollControls = maxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
-        val attachmentTrayLimit = maxHeight * 0.30f
+        val viewportMaxHeight = maxHeight
+        val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
+        val attachmentTrayLimit = viewportMaxHeight * 0.30f
         Column(
             modifier = Modifier
                 .widthIn(max = 780.dp)
@@ -541,59 +620,240 @@ fun ChatScreen(
                 val latestPrompt = state.messages.lastOrNull { it.isUser }?.id
                 val latestReply = state.messages.lastOrNull { !it.isUser }?.id
                 var expandedActions by remember(state.activeChatId, latestPrompt, latestReply) { mutableStateOf<String?>(null) }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("chat.messages"),
-                    reverseLayout = true,
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (scrollControls) item(key = "chat-context-controls") { controls() }
-                    items(state.messages.asReversed(), key = { it.id }) { msg ->
-                        MessageActionHost(
-                            message = msg,
-                            showActions = if (expandedActions == null) msg.id == latestPrompt || msg.id == latestReply else expandedActions == msg.id,
-                            expanded = expandedActions == msg.id,
-                            onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
-                            enabled = !state.streaming,
-                            onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
-                            onSelectVersion = onSelectVersion,
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                KiraMessageBubble(
-                                    roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
-                                    text = msg.text,
-                                    isUser = msg.isUser,
-                                    stateLabel = msg.stateLabel?.let { stateText(it) },
-                                    citations = msg.citations,
-                                    attachments = msg.attachments,
-                                    modifier = Modifier.testTag("chat.msg.${msg.id}"),
-                                    streaming = msg.stateLabel == "streaming",
-                                )
-                                msg.voiceDurationMillis?.let { duration ->
-                                    VoiceMessageChip(
+                val showJumpToBottom by remember(listState, scrollControls) {
+                    derivedStateOf { listState.firstVisibleItemIndex > if (scrollControls) 2 else 1 }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("chat.messages"),
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (scrollControls) item(key = "chat-context-controls") { controls() }
+                        items(state.messages.asReversed(), key = { it.id }) { msg ->
+                            MessageActionHost(
+                                message = msg,
+                                showActions = if (expandedActions == null) msg.id == latestPrompt || msg.id == latestReply else expandedActions == msg.id,
+                                expanded = expandedActions == msg.id,
+                                onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
+                                enabled = !state.streaming,
+                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                onSelectVersion = onSelectVersion,
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    KiraMessageBubble(
+                                        roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
+                                        text = msg.text,
+                                        isUser = msg.isUser,
+                                        stateLabel = msg.stateLabel?.let { stateText(it) },
+                                        citations = msg.citations,
+                                        attachments = msg.attachments,
+                                        modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                                        streaming = msg.stateLabel == "streaming",
                                         messageId = msg.id,
-                                        durationMillis = duration,
-                                        playing = state.voice.playingMessageId == msg.id,
-                                        actions = voiceActions,
-                                        modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
+                                        reasoningSummary = msg.reasoningSummary,
+                                        toolCalls = msg.toolCalls,
+                                        onCitationClick = { activeCitation = it },
+                                        onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
                                     )
+                                    msg.voiceDurationMillis?.let { duration ->
+                                        VoiceMessageChip(
+                                            messageId = msg.id,
+                                            durationMillis = duration,
+                                            playing = state.voice.playingMessageId == msg.id,
+                                            actions = voiceActions,
+                                            modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
+                                        )
+                                    }
+                                    if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
+                                        Text(
+                                            text = if (msg.routeLabel != null) {
+                                                stringResource(Res.string.chat_answered_by, msg.routeLabel)
+                                            } else {
+                                                stringResource(Res.string.chat_answered_by_removed)
+                                            },
+                                            style = Kira.typography.caption,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
+                                        )
+                                    }
                                 }
-                                if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
-                                    Text(
-                                        text = if (msg.routeLabel != null) {
-                                            stringResource(Res.string.chat_answered_by, msg.routeLabel)
-                                        } else {
-                                            stringResource(Res.string.chat_answered_by_removed)
-                                        },
-                                        style = Kira.typography.caption,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
-                                    )
-                                }
+                            }
+                        }
+                    }
+                    if (showJumpToBottom) {
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.ARROW_DOWN,
+                            contentDescriptionText = stringResource(Res.string.chat_jump_to_latest),
+                            onClick = { coroutineScope.launch { listState.animateScrollToItem(0) } },
+                            filledPrimary = true,
+                            sizeDp = 36,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 6.dp, bottom = 8.dp)
+                                .testTag("chat.jump-bottom"),
+                        )
+                    }
+                }
+            }
+
+            if (state.hasOfflineQueued) {
+                KiraActionBanner(
+                    text = stringResource(Res.string.chat_offline_queued_banner),
+                    actionLabel = strings.retry,
+                    tone = KiraPillTone.WARNING,
+                    onClick = onRetry,
+                    modifier = Modifier.padding(top = 4.dp).testTag("chat.offline.banner"),
+                )
+            }
+
+            // Inline Human-in-the-Loop approval card directly above the composer (t3code pattern).
+            if (viewportMaxHeight >= 320.dp) {
+                state.pendingApprovals.firstOrNull()?.let { pending ->
+                    Box(modifier = Modifier.heightIn(max = viewportMaxHeight * 0.34f).verticalScroll(rememberScrollState())) {
+                        KiraApprovalCard(
+                            effectId = pending.effectId,
+                            kind = pending.kind,
+                            target = pending.target,
+                            ceoJson = pending.ceoJson,
+                            tainted = pending.tainted,
+                            expired = pending.expired,
+                            onApprove = { onApproveEffect(pending.effectId) },
+                            onDeny = { onDenyEffect(pending.effectId) },
+                            onApproveAlways = if (pending.tainted) null else ({ onApproveEffectAlways(pending.effectId) }),
+                            modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.approval"),
+                        )
+                    }
+                } ?: state.pendingMemoryConfirmations.firstOrNull()?.let { mem ->
+                    KiraCard(
+                        modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.memory"),
+                        containerColor = colors.surfaceElevated,
+                        borderColor = colors.primary.copy(alpha = 0.25f),
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.chat_inline_memory_prompt),
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.primary,
+                        )
+                        Text(
+                            text = mem.displayText,
+                            style = Kira.typography.body,
+                            color = colors.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KiraButton(
+                                text = stringResource(Res.string.confirm),
+                                icon = KiraIconKind.CHECK,
+                                onClick = { onConfirmMemory(mem.id) },
+                                modifier = Modifier.testTag("chat.inline.memory.confirm"),
+                            )
+                            KiraButton(
+                                text = stringResource(Res.string.forget),
+                                onClick = { onForgetMemory(mem.id) },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("chat.inline.memory.forget"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            state.queuedFollowUp?.takeIf { it.isNotBlank() }?.let { queued ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceVariant)
+                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("chat.queued.followup"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.chat_queued_followup, queued),
+                        style = Kira.typography.caption,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.CLOSE,
+                        contentDescriptionText = stringResource(Res.string.chat_cancel_queued),
+                        onClick = onCancelQueuedFollowUp,
+                        sizeDp = 28,
+                        modifier = Modifier.testTag("chat.queued.cancel"),
+                    )
+                }
+            }
+
+            // Slash command quick-trigger popover above the composer when typing `/...`.
+            val slashQuery = draft.text.takeIf { it.startsWith("/") && !it.contains("\n") && it.length <= 24 }
+            if (slashQuery != null) {
+                val commands = listOf(
+                    Triple("/new", stringResource(Res.string.slash_new_desc), "new"),
+                    Triple("/memory", stringResource(Res.string.slash_memory_desc), "memory"),
+                    Triple("/t3 status", stringResource(Res.string.slash_t3_desc), "t3_status"),
+                    Triple("/mcp", stringResource(Res.string.slash_mcp_desc), "mcp"),
+                    Triple("/voice", stringResource(Res.string.slash_voice_desc), "voice"),
+                    Triple("/settings", stringResource(Res.string.slash_settings_desc), "settings"),
+                ).filter { (cmd, _, _) -> cmd.startsWith(slashQuery, ignoreCase = true) }
+                if (commands.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                            .padding(vertical = 4.dp)
+                            .testTag("chat.slash.menu"),
+                    ) {
+                        commands.forEach { (cmd, desc, action) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat.slash.$action")
+                                    .kiraActionSemantics("$cmd — $desc", Role.Button) {
+                                        draft = TextFieldValue()
+                                        onDraftChanged("")
+                                        if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
+                                    }
+                                    .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
+                                        draft = TextFieldValue()
+                                        onDraftChanged("")
+                                        if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
+                                    }
+                                    .heightIn(min = 40.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = cmd,
+                                    style = Kira.typography.label.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.primary,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
+                                Text(
+                                    text = desc,
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).clearAndSetSemantics {},
+                                )
                             }
                         }
                     }
@@ -613,7 +873,10 @@ fun ChatScreen(
             } else {
                 KiraComposerBox(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = {
+                        draft = it
+                        onDraftChanged(it.text)
+                    },
                     placeholder = strings.composerPlaceholder,
                     sendLabel = strings.send,
                     stopLabel = strings.stop,
@@ -631,6 +894,7 @@ fun ChatScreen(
                         val text = draft.text.trim()
                         if (text.isNotEmpty() || (state.pendingAttachments.isNotEmpty() && !state.attachmentBusy)) {
                             draft = TextFieldValue()
+                            onDraftChanged("")
                             onSend(text)
                         }
                     },
@@ -640,6 +904,52 @@ fun ChatScreen(
             }
         }
         ChatModelPickerHost(modelPicker, modelActions)
+        activeArtifact?.let { (lang, content) ->
+            KiraArtifactSheet(
+                language = lang,
+                content = content,
+                onDismiss = { activeArtifact = null },
+            )
+        }
+        activeCitation?.let { cite ->
+            val resolved = remember(cite) { resolveCitation?.invoke(cite) }
+            KiraSheet(onDismiss = { activeCitation = null }, modifier = Modifier.testTag("chat.citation.sheet")) { close ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(Res.string.chat_citation_title),
+                            style = Kira.typography.title,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.CLOSE,
+                            contentDescriptionText = stringResource(Res.string.dismiss),
+                            onClick = close,
+                            modifier = Modifier.testTag("chat.citation.close"),
+                        )
+                    }
+                    Text(
+                        text = cite,
+                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.primary,
+                    )
+                    if (!resolved.isNullOrBlank()) {
+                        Text(
+                            text = resolved,
+                            style = Kira.typography.body,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+            }
+        }
         if (showChatActions) {
             ChatActionsSheet(
                 organize = organize,

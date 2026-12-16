@@ -15,8 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -356,10 +356,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -482,8 +499,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Memory"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -491,10 +508,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -574,10 +608,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Agents to inspect the seeded T3 source.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Agents",
           "visible": true
         }
@@ -743,10 +794,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -931,8 +999,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Inbox"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -940,10 +1008,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Inbox",
           "visible": true
         }
@@ -1205,10 +1290,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -1449,10 +1551,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -2259,8 +2378,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Memory"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -2268,10 +2387,27 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory after restarting.",
       "action": {
         "selector": {
-          "role": "radio",
           "label": "Memory",
           "visible": true
         }

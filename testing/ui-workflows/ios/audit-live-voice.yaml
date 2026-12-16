@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -288,7 +289,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "المحادثات"
+            "label": "فتح القائمة",
+            "visible": true
           },
           "state": "present"
         },
@@ -539,7 +541,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },

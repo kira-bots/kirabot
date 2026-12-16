@@ -24,7 +24,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"
@@ -50,7 +50,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.inbox",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"
@@ -155,7 +155,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"
@@ -208,8 +208,20 @@
     },
     {
       "summary": "Dismiss the Arabic keyboard and verify the tab destinations return.",
-      "action": {"command": "keyboard.dismiss", "params": {}},
-      "expect": {"element": {"selector": {"resource_id": "nav.inbox", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Rotate to landscape and verify the sidebar's pinned Voice control is visible at 200% text.",
@@ -249,12 +261,25 @@
       "action": {
         "command": "element.scroll_into_view",
         "params": {
-          "container_selector": {"resource_id": "sidebar.destinations"},
-          "selector": {"resource_id": "nav.inbox"},
+          "container_selector": {
+            "resource_id": "sidebar.destinations"
+          },
+          "selector": {
+            "resource_id": "nav.inbox"
+          },
           "direction": "down"
         }
       },
-      "expect": {"element": {"selector": {"resource_id": "nav.inbox", "visible": true}, "state": "present"}, "timeout_ms": 10000}
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.inbox",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
     },
     {
       "summary": "Navigation works in landscape, in Arabic, at 200%: open the Inbox.",
@@ -275,7 +300,7 @@
       }
     },
     {
-      "summary": "Back to portrait: the floating bar returns.",
+      "summary": "Back to portrait: the drawer navigation returns.",
       "action": {
         "command": "device.orientation",
         "params": {
@@ -286,11 +311,29 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.floating-bar"
+            "resource_id": "shell.drawer"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -417,7 +460,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"

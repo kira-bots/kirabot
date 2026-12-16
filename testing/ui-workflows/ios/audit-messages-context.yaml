@@ -15,8 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
-            "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },

@@ -19,7 +19,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "radio", "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present",
@@ -29,7 +29,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -38,10 +38,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Memory",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -66,10 +84,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Select Agents in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Agents",
+          "label": "Agents",
           "visible": true
         }
       },
@@ -94,10 +130,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Select Inbox in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Inbox",
+          "label": "Inbox",
           "visible": true
         }
       },
@@ -122,10 +176,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Return to Chats via the floating navigation bar.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Chats",
+          "label": "Chats",
           "visible": true
         }
       },
@@ -208,7 +280,8 @@
       "summary": "Open Search from the simplified 2-icon top bar.",
       "action": {
         "selector": {
-          "role": "button", "label": "Search",
+          "role": "button",
+          "label": "Search",
           "visible": true
         }
       },
@@ -236,7 +309,8 @@
       "summary": "Return from Search to Chat Home.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },

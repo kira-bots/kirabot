@@ -20,6 +20,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,17 +35,19 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraLogoMark
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
+import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.language_arabic
 import dev.kira.ui.designsystem.resources.language_english
-import dev.kira.ui.designsystem.resources.onboarding_choose_language
 import dev.kira.ui.designsystem.resources.model_setup
+import dev.kira.ui.designsystem.resources.onboarding_choose_language
 import dev.kira.ui.designsystem.resources.onboarding_meet_kira
 import dev.kira.ui.designsystem.resources.onboarding_models_body
 import dev.kira.ui.designsystem.resources.onboarding_models_subtitle
@@ -50,13 +55,22 @@ import dev.kira.ui.designsystem.resources.onboarding_models_title
 import dev.kira.ui.designsystem.resources.onboarding_private_body
 import dev.kira.ui.designsystem.resources.onboarding_private_subtitle
 import dev.kira.ui.designsystem.resources.onboarding_private_title
+import dev.kira.ui.designsystem.resources.onboarding_quick_connect
+import dev.kira.ui.designsystem.resources.onboarding_quick_connect_failed
+import dev.kira.ui.designsystem.resources.onboarding_quick_connect_hint
+import dev.kira.ui.designsystem.resources.onboarding_quick_key_placeholder
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * Calm, refined skippable onboarding experience on a neutral surface (T-R1-UI-11).
+ * Calm, refined skippable onboarding experience on a neutral surface (T-R1-UI-11)
+ * with optional 1-tap API key quick connect on the final step.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     onSelectLanguage: (KiraLanguage) -> Unit,
@@ -66,11 +80,25 @@ fun OnboardingScreen(
     onStepChanged: (Int) -> Unit = {},
     onSkip: () -> Unit = onComplete,
     onSetUpModel: () -> Unit = onComplete,
+    onQuickConnect: (suspend (providerId: String, apiKey: String) -> Boolean)? = null,
 ) {
     val strings = LocalKiraStrings.current
     val currentLang = LocalKiraLanguage.current
     val colors = Kira.colors
+    val scope = rememberCoroutineScope()
     var step by rememberSaveable { mutableIntStateOf(initialStep.coerceIn(0, 2)) }
+    var selectedProvider by rememberSaveable { mutableStateOf("openai") }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var connecting by remember { mutableStateOf(false) }
+    var connectError by remember { mutableStateOf(false) }
+    val quickProviders = remember {
+        listOf(
+            "openai" to "OpenAI",
+            "anthropic" to "Anthropic",
+            "gemini" to "Gemini",
+            "openrouter" to "OpenRouter",
+        )
+    }
 
     Box(
         modifier = modifier
@@ -154,11 +182,55 @@ fun OnboardingScreen(
                         style = Kira.typography.body,
                         color = colors.onSurface,
                     )
-                    else -> Text(
-                        text = stringResource(Res.string.onboarding_models_body),
-                        style = Kira.typography.body,
-                        color = colors.onSurface,
-                    )
+                    else -> {
+                        Text(
+                            text = stringResource(Res.string.onboarding_models_body),
+                            style = Kira.typography.body,
+                            color = colors.onSurface,
+                        )
+                        if (onQuickConnect != null) {
+                            Text(
+                                text = stringResource(Res.string.onboarding_quick_connect_hint),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                quickProviders.forEach { (id, label) ->
+                                    KiraChip(
+                                        label = label,
+                                        selected = selectedProvider == id,
+                                        onClick = {
+                                            selectedProvider = id
+                                            connectError = false
+                                        },
+                                        modifier = Modifier.testTag("onboarding.provider.$id"),
+                                    )
+                                }
+                            }
+                            KiraTextField(
+                                value = apiKey,
+                                onValueChange = {
+                                    apiKey = it
+                                    connectError = false
+                                },
+                                placeholder = stringResource(Res.string.onboarding_quick_key_placeholder),
+                                password = true,
+                                singleLine = true,
+                                inputModifier = Modifier.testTag("onboarding.quick.key"),
+                            )
+                            if (connectError) {
+                                Text(
+                                    text = stringResource(Res.string.onboarding_quick_connect_failed),
+                                    style = Kira.typography.caption,
+                                    color = colors.danger,
+                                    modifier = Modifier.testTag("onboarding.quick.error"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -169,14 +241,30 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                val hasQuickKey = step >= 2 && onQuickConnect != null && apiKey.trim().isNotEmpty()
                 KiraPrimaryPillButton(
-                    text = if (step < 2) strings.onboardingContinue else stringResource(Res.string.model_setup),
+                    text = when {
+                        step < 2 -> strings.onboardingContinue
+                        hasQuickKey -> stringResource(Res.string.onboarding_quick_connect)
+                        else -> stringResource(Res.string.model_setup)
+                    },
+                    enabled = !connecting,
                     onClick = {
-                        if (step < 2) {
-                            step++
-                            onStepChanged(step)
-                        } else {
-                            onSetUpModel()
+                        when {
+                            step < 2 -> {
+                                step++
+                                onStepChanged(step)
+                            }
+                            hasQuickKey -> {
+                                connecting = true
+                                connectError = false
+                                scope.launch {
+                                    val ok = onQuickConnect.invoke(selectedProvider, apiKey.trim())
+                                    connecting = false
+                                    if (ok) onComplete() else connectError = true
+                                }
+                            }
+                            else -> onSetUpModel()
                         }
                     },
                     modifier = Modifier.fillMaxWidth().testTag(if (step < 2) "onboarding.next" else "onboarding.finish"),

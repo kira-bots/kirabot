@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "resource_id": "shell.drawer"
           },
           "state": "present"
         },
@@ -403,6 +403,24 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
@@ -523,11 +541,29 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory"
+            "resource_id": "shell.drawer"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -610,6 +646,24 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -799,11 +853,29 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.inbox"
+            "resource_id": "shell.drawer"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -1095,6 +1167,24 @@
         "element": {
           "selector": {
             "resource_id": "inbox.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
           },
           "state": "present"
         },
@@ -2110,11 +2200,29 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory"
+            "resource_id": "shell.drawer"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {

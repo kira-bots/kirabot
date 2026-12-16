@@ -53,7 +53,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             calendar = IosCalendarPort(),
             audio = IosAudioIO(),
             userPresence = IosUserPresenceVault(),
-            appVersion = "0.1.0",
+            appVersion = "1.0.0-rc.2",
             oauthBrowser = iosOAuthBrowser,
         ),
     )

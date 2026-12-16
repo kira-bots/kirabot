@@ -268,7 +268,6 @@ class McpServerService(
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
 
     fun syncDestinations() {
-        val other = egressPolicy.destinations.value.filter { EgressPurpose.MCP !in it.purposes }
         val mcpEntries = store.mcp.listServers()
             .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
             .mapNotNull { srv ->
@@ -276,7 +275,7 @@ class McpServerService(
                     AllowedDestination(origin, setOf(EgressPurpose.MCP), label = srv.label, allowCleartext = origin.isCleartext)
                 }
             }
-        egressPolicy.replaceAll(other + mcpEntries)
+        egressPolicy.replaceForPurposes(setOf(EgressPurpose.MCP), mcpEntries)
     }
 
     /** Discovers tools, computes canonical SHA-256 digests, and flags/resets any changed tool to `ask` (AT-MCP-04). */

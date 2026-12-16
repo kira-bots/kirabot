@@ -71,7 +71,7 @@ fun main() {
             backgroundScheduler = DesktopBackgroundScheduler(),
             calendar = DesktopCalendarPort(),
             audio = DesktopAudioIO(),
-            appVersion = "0.1.0",
+            appVersion = "1.0.0-rc.2",
             oauthBrowser = DesktopOAuthBrowser(),
             mcpStdio = StdioMcpClient(secrets),
         ),

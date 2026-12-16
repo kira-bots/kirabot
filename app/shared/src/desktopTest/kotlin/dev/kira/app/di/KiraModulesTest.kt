@@ -399,6 +399,73 @@ class KiraModulesTest {
         controller.shutdown()
     }
 
+    @Test fun approveEffectRoutesThroughDispatcherAndRejectsTaintedStandingRules() = runTest {
+        val controller = KiraAppController(isolatedKira(platform()).koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+        val spaceId = SpaceId(rt.store.spaces.list().first().id)
+        val chatId = dev.kira.core.model.ChatId(rt.store.chats.create(spaceId.value, "Approval").id)
+        val msg = rt.store.messages.insertUserMessage(chatId.value, "cm-taint-test", "Save a note").message
+        val runId = dev.kira.core.model.RunId(rt.store.runs.start(chatId.value, msg.id).id)
+        rt.taintTracker.mark(runId, dev.kira.domain.tools.effects.TaintSource.URL_READ)
+
+        val tainted = assertIs<Outcome.Success<dev.kira.domain.tools.effects.Proposal>>(
+            rt.effectBroker.propose(
+                dev.kira.domain.tools.effects.EffectRequest(
+                    spaceId = spaceId,
+                    runId = runId,
+                    kind = "local.note_create",
+                    tool = "local.note_create",
+                    target = "notes",
+                    args = kotlinx.serialization.json.buildJsonObject {
+                        put("title", kotlinx.serialization.json.JsonPrimitive("Tainted note"))
+                        put("body", kotlinx.serialization.json.JsonPrimitive("Body"))
+                    },
+                ),
+            ),
+        ).value
+        val taintedId = assertIs<dev.kira.domain.tools.effects.Proposal.NeedsApproval>(tainted).effect.id
+
+        // Tainted effects must NEVER bypass EffectBroker to create a standing rule.
+        controller.approveEffect(taintedId.value, createStandingRule = true)
+        kotlinx.coroutines.delay(50)
+        assertTrue(
+            rt.store.effects.standingRules(spaceId.value, "local.note_create", rt.clock.nowMillis()).isEmpty(),
+            "tainted approval must not create a standing rule",
+        )
+        assertEquals("awaiting_approval", rt.store.effects.get(taintedId.value)?.state)
+
+        // Untainted approval dispatches the note AND creates a standing rule with canonical tool name.
+        val clean = assertIs<Outcome.Success<dev.kira.domain.tools.effects.Proposal>>(
+            rt.effectBroker.propose(
+                dev.kira.domain.tools.effects.EffectRequest(
+                    spaceId = spaceId,
+                    runId = null,
+                    kind = "local.note_create",
+                    tool = "local.note_create",
+                    target = "notes",
+                    args = kotlinx.serialization.json.buildJsonObject {
+                        put("title", kotlinx.serialization.json.JsonPrimitive("Clean note"))
+                        put("body", kotlinx.serialization.json.JsonPrimitive("Saved via dispatcher"))
+                    },
+                ),
+            ),
+        ).value
+        val cleanId = assertIs<dev.kira.domain.tools.effects.Proposal.NeedsApproval>(clean).effect.id
+        controller.approveEffect(cleanId.value, createStandingRule = true)
+        withContext(Dispatchers.Default) {
+            repeat(50) {
+                if (rt.store.effects.get(cleanId.value)?.state == "succeeded") return@withContext
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        assertEquals("succeeded", rt.store.effects.get(cleanId.value)?.state)
+        assertTrue(rt.store.notes.listNotes(spaceId.value).any { it.title == "Clean note" }, "dispatcher should execute local.note_create")
+        val rule = rt.store.effects.standingRules(spaceId.value, "local.note_create", rt.clock.nowMillis()).single()
+        assertEquals("local.note_create", rule.tool)
+        assertEquals("notes", rule.target_selector)
+        controller.shutdown()
+    }
+
     private companion object {
         const val ISOLATED_QUESTION = "When is my felucca ride? What do I like to drink?"
     }

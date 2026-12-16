@@ -190,7 +190,7 @@ fun KiraApp(
     val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val canLeave = !ui.locked && ui.modelSetupRequest == null && ui.machinePairing == null && ui.mcpConnect == null
+    val canLeave = !ui.locked && ui.modelSetupRequest == null && ui.machinePairing == null && ui.mcpConnect == null && ui.storeRecovery == null
     val goBack: () -> Unit = {
         when (navigation.backAction(route, !canLeave || modalCount.intValue > 0, keyboardVisible)) {
             ShellBackAction.None -> Unit
@@ -209,7 +209,6 @@ fun KiraApp(
             onBackCompleted = goBack,
         )
     }
-    var agentsSubTab by remember { mutableStateOf(0) } // 0 = Workspaces, 1 = Tools
     var showInspector by remember { mutableStateOf(true) }
     var openModelSetupFromGuide by remember { mutableStateOf(false) }
 
@@ -230,7 +229,15 @@ fun KiraApp(
         if (hasReminders) requestNotifications?.invoke()
     }
     LaunchedEffect(deepLinks) {
-        deepLinks?.collect { link -> if (link != null) navigation = KiraShellNavigation(DeepLinkRouter.resolve(link).route) }
+        deepLinks?.collect { link ->
+            if (link != null) {
+                val target = DeepLinkRouter.resolve(link).route
+                if (target is KiraRoute.Chat && target.chatId != null) {
+                    controller?.selectChat(target.chatId)
+                }
+                navigation = KiraShellNavigation(target)
+            }
+        }
     }
     LaunchedEffect(ui.darkTheme) {
         onDarkThemeChanged?.invoke(ui.darkTheme)
@@ -439,7 +446,7 @@ fun KiraApp(
                                         }
                                     }
                                     is KiraRoute.Machines, KiraRoute.Mcp -> {
-                                        val selectedTab = if (route is KiraRoute.Mcp) 1 else agentsSubTab
+                                        val selectedTab = if (route is KiraRoute.Mcp) 1 else 0
                                         Column(modifier = Modifier.fillMaxSize()) {
                                             Box(
                                                 modifier = Modifier
@@ -451,7 +458,6 @@ fun KiraApp(
                                                     options = listOf(strings.machinesTitle, strings.mcpTitle),
                                                     selectedIndex = selectedTab,
                                                     onSelect = { idx ->
-                                                        agentsSubTab = idx
                                                         navigate(if (idx == 0) KiraRoute.Machines() else KiraRoute.Mcp)
                                                     },
                                                     modifier = Modifier.fillMaxWidth(),
@@ -510,7 +516,6 @@ fun KiraApp(
                                             onRestoreBackup = { controller?.restoreEncryptedBackup(it) },
                                             onExportDiagnostics = { controller?.exportDiagnosticsSummary() },
                                             onOpenMcp = {
-                                                agentsSubTab = 1
                                                 navigate(KiraRoute.Mcp)
                                             },
                                             onOpenGallery = { if (showGallery) navigate(KiraRoute.Gallery) },

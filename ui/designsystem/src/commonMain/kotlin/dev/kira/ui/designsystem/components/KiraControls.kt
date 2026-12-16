@@ -25,9 +25,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -342,9 +344,17 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
     RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { onDismiss() } }
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    var dismissed by remember { mutableStateOf(false) }
+    val dismissOnce: () -> Unit = {
+        if (!dismissed) {
+            dismissed = true
+            latestDismiss()
+        }
+    }
+    val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() } }
     AdaptiveBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissOnce,
         // UIKit's page sheet is taller than the form; Material keeps wrapping short content (#150).
         modifier = modifier.kiraWindowSemantics().kiraSheetSurfaceSizing(),
         adaptiveSheetState = state,
@@ -371,8 +381,12 @@ private data class NativeMenuShape(val title: String, val destructive: Boolean, 
  * remembered by what they show and call the latest [KiraMenuItem.onClick].
  */
 @Composable
-internal fun rememberNativeMenuItems(items: List<KiraMenuItem>): List<AdaptiveDropDownItem> {
+internal fun rememberNativeMenuItems(
+    items: List<KiraMenuItem>,
+    onDismiss: () -> Unit = {},
+): List<AdaptiveDropDownItem> {
     val latest by rememberUpdatedState(items)
+    val latestDismiss by rememberUpdatedState(onDismiss)
     val shape = items.map { NativeMenuShape(it.title, it.destructive, it.enabled, it.icon) }
     return remember(shape) {
         shape.mapIndexed { index, item ->
@@ -381,7 +395,10 @@ internal fun rememberNativeMenuItems(items: List<KiraMenuItem>): List<AdaptiveDr
                 iosIcon = item.icon?.let { UIKitImage.SystemName(it.iosSymbol) },
                 isDestructive = item.destructive,
                 isDisabled = !item.enabled,
-                onClick = { latest.getOrNull(index)?.onClick?.invoke() },
+                onClick = {
+                    latestDismiss()
+                    latest.getOrNull(index)?.onClick?.invoke()
+                },
             )
         }
     }
@@ -394,7 +411,7 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
     AdaptiveDropDown(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        iosItems = rememberNativeMenuItems(items),
+        iosItems = rememberNativeMenuItems(items, onDismiss),
         modifier = modifier.kiraWindowSemantics(),
         shape = RoundedCornerShape(KiraRadius.l),
         containerColor = Kira.colors.surfaceElevated,

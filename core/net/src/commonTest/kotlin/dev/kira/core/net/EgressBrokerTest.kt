@@ -182,4 +182,22 @@ class UrlReaderTest {
         val r3 = reader { error("must not be called") }.read("file:///etc/passwd")
         assertIs<KiraError.Policy>((r3 as Outcome.Failure).error)
     }
+
+    @Test fun replaceForPurposesPreservesOtherSubsystems() {
+        val policy = DestinationPolicy(
+            listOf(
+                AllowedDestination(Origin.parse("https://api.openai.com")!!, setOf(EgressPurpose.PROVIDER, EgressPurpose.VOICE), label = "OpenAI"),
+                AllowedDestination(Origin.parse("https://mcp.example.com")!!, setOf(EgressPurpose.MCP), label = "MCP"),
+                AllowedDestination(Origin.parse("https://t3.example.com")!!, setOf(EgressPurpose.T3), label = "T3"),
+            ),
+        )
+        policy.replaceForPurposes(
+            setOf(EgressPurpose.PROVIDER, EgressPurpose.VOICE),
+            listOf(AllowedDestination(Origin.parse("https://api.anthropic.com")!!, setOf(EgressPurpose.PROVIDER), label = "Anthropic")),
+        )
+        assertEquals(EgressDecision.Allowed, policy.decide(EgressPurpose.PROVIDER, Origin.parse("https://api.anthropic.com")!!))
+        assertIs<EgressDecision.Denied>(policy.decide(EgressPurpose.PROVIDER, Origin.parse("https://api.openai.com")!!))
+        assertEquals(EgressDecision.Allowed, policy.decide(EgressPurpose.MCP, Origin.parse("https://mcp.example.com")!!))
+        assertEquals(EgressDecision.Allowed, policy.decide(EgressPurpose.T3, Origin.parse("https://t3.example.com")!!))
+    }
 }

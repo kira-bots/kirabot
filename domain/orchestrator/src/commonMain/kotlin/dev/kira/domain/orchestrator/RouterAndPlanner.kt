@@ -28,9 +28,11 @@ import dev.kira.domain.providers.TokenUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -512,9 +514,16 @@ class ContextPlanner(
     private val refusedPlannerModels = mutableSetOf<Pair<String, String>>()
     private val speedLock = Mutex()
 
+    private val fallbackLock = SimpleLock()
+    private var lastFallbackValue: PlannerFallbackEvent? = null
+
     /** Most recent fallback recorded by [plan], or null if the last call succeeded or hit cache. */
-    var lastFallback: PlannerFallbackEvent? = null
-        private set
+    val lastFallback: PlannerFallbackEvent?
+        get() = fallbackLock.withLock { lastFallbackValue }
+
+    private fun clearLastFallback() {
+        fallbackLock.withLock { lastFallbackValue = null }
+    }
 
     private fun recordFallback(
         chatId: ChatId,
@@ -524,7 +533,7 @@ class ContextPlanner(
         detail: String? = null,
     ): RetrievalPlan? {
         val event = PlannerFallbackEvent(chatId, routeId, modelId, reason, detail)
-        lastFallback = event
+        fallbackLock.withLock { lastFallbackValue = event }
         onFallback?.invoke(event)
         return null
     }
@@ -550,7 +559,7 @@ class ContextPlanner(
         }
         val norm = ArabicNormalizer.normalizeText(userMessage)
         topicCache.lookup(chatId, norm)?.let {
-            lastFallback = null
+            clearLastFallback()
             return merge(it)
         }
 
@@ -599,7 +608,9 @@ class ContextPlanner(
         // the turn its plan (the live bench's within-budget rate rose from 67% to 92% with two). Each call runs on the
         // caller's dispatcher in its own job, so the turn waits only up to the budget; a call still running then is
         // cancelled, finishes unwinding, and records its usage without holding the turn.
-        val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())
+        // Detached SupervisorJob keeps the optional late-cache keeper from blocking the caller's coroutineScope,
+        // while every exit path cancels [scope] deterministically so no hedged calls ever leak.
+        val scope = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
         val calls = List(effectiveHedge) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE) } }
         val outcome = try {
             withTimeoutOrNull(effectiveBudget) {
@@ -615,7 +626,7 @@ class ContextPlanner(
                 plan to first!!
             }
         } catch (cancelled: CancellationException) {
-            calls.forEach { it.cancel() }
+            scope.cancel()
             throw cancelled
         }
         val finished = outcome != null
@@ -631,14 +642,17 @@ class ContextPlanner(
                         withTimeoutOrNull(lateGrace) { keeper.await().plan(json) }
                     } finally {
                         keeper.cancel()
+                        scope.cancel()
                     }
                     if (latePlan != null) {
                         topicCache.put(chatId, norm, latePlan)
                     }
                 }
+            } else {
+                scope.cancel()
             }
         } else {
-            calls.forEach { it.cancel() }
+            scope.cancel()
         }
         speedLock.withLock {
             val speed = speeds.getOrPut(speedKey) { RouteSpeed() }
@@ -669,7 +683,7 @@ class ContextPlanner(
             recordFallback(chatId, resolved.route.id, modelId, reason, detail)
             return fallback
         }
-        lastFallback = null
+        clearLastFallback()
         topicCache.put(chatId, norm, parsed)
         return merge(parsed)
     }

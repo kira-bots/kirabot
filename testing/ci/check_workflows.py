@@ -10,6 +10,7 @@ Rules:
   6. Writable cache actions (`actions/cache@` or `actions/cache/save@`) in workflows reachable from
      `pull_request`, `merge_group`, or `workflow_run` must be guarded by an `if:` restricting writes to
      `github.event_name == 'push'` on `refs/heads/main`.
+  7. Every workflow job runs exclusively on Linux runners (`ubuntu-*`); `macos-*` and `windows-*` runners are prohibited.
 
 Standard library only, so it runs before any setup step. `--self-test` checks the rules against known cases.
 """
@@ -22,6 +23,7 @@ PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 SECRET = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)")
 WORKFLOW_RUN_HEAD_REF = re.compile(r"workflow_run\.head_(?:sha|branch)")
 WRITABLE_CACHE_USE = re.compile(r"^actions/cache(?:/save)?@")
+DISALLOWED_RUNNER = re.compile(r"^\s*runs-on:\s*['\"]?(macos-|windows-)", re.M)
 STEP_SPLIT = re.compile(r"(?m)^(\s*)-\s+")
 
 
@@ -116,6 +118,8 @@ def check(name: str, text: str) -> list[str]:
             for ref in USES.findall(block):
                 if WRITABLE_CACHE_USE.match(ref) and not has_main_push_guard(block):
                     problems.append(f"{name}: unguarded writable cache step ({ref}) reachable from PR/fork event")
+    if DISALLOWED_RUNNER.search(text):
+        problems.append(f"{name}: non-Linux runner is prohibited (use ubuntu-24.04 with darwinkit/ui-test-actions)")
     return problems
 
 

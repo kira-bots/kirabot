@@ -19,6 +19,7 @@ The [production plan](production-plan/README.md) replaces the P0–P4 delivery s
 
 ## Implementation (R1, started 2026-11-28)
 
+- [Audit & Master Upgrade Plan (Phase 0–4)](audit/AUDIT_AND_UPGRADE_PLAN.md): full codebase audit, `t3code` UI/architecture map, Dust & Dots gap analysis, and Phase 0–4 delivery & Linux CI roadmap.
 - [Implementation status](production-plan/implementation-status.md): what exists, with evidence, and deviations from the plan.
 - Developer docs: [continuous integration](dev/ci.md), [DATA-01 encrypted store spike](dev/spikes/data-01.md). Build instructions are in the repository [README](../README.md) and [CONTRIBUTING](../CONTRIBUTING.md).
 - [Platform floors and app shells](platforms.md): minimum OS versions, build variants and launch evidence (T-R1-PLAT-02).

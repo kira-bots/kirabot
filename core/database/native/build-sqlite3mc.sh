@@ -13,7 +13,7 @@ sha256="d6bc59678e015c5ac6d3ec5d7b657c351230b36c8052b185e446c9d52ba01af0"
 out="$1"
 build_digest="$(shasum -a 256 "$0" | cut -d' ' -f1)"
 stamp="$out/.built-${version}-${build_digest}"
-[[ -f "$stamp" ]] && exit 0
+[[ -z "${XTOOL_KONAN_TARGET:-}" && -f "$stamp" ]] && exit 0
 
 work="$out/src"
 mkdir -p "$work"
@@ -77,6 +77,29 @@ build() {
   xcrun --sdk "$sdk" ar rcs "$dir/libsqlite3mc.a" "$dir/sqlite3mc.o"
   rm -f "$dir/sqlite3mc.o"
 }
+
+if [[ -n "${XTOOL_KONAN_TARGET:-}" ]]; then
+  : "${XTOOL_INPUT_DIGEST:?toolchain and SDK content digest required}"
+  case "$XTOOL_KONAN_TARGET" in
+    ios_arm64) name=iosArm64 ;;
+    ios_simulator_arm64) name=iosSimulatorArm64 ;;
+    ios_x64) name=iosX64 ;;
+    *) exit 2 ;;
+  esac
+  dest="$out/$name"
+  mkdir -p "$dest"
+  "${XTOOL_NATIVE_TOOL:?}" clang-c -c "$source_file" -o "$dest/sqlite3mc.o" "${flags[@]}"
+  symbols=$("$LLVM_HOME/bin/llvm-nm" --defined-only --extern-only --just-symbol-name "$dest/sqlite3mc.o")
+  if awk '/^_+(crypto_|sodium_)/ { bad=1 } END { exit !bad }' <<< "$symbols"; then
+    echo "Unexpected unnamespaced crypto symbol in selected slice" >&2
+    exit 1
+  fi
+  tmp=$(mktemp -d "$dest/.archive.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  "$LLVM_HOME/bin/llvm-ar" rcs "$tmp/libsqlite3mc.a" "$dest/sqlite3mc.o"
+  mv "$tmp/libsqlite3mc.a" "$dest/libsqlite3mc.a"
+  exit 0
+fi
 
 build iosSimulatorArm64 iphonesimulator arm64-apple-ios15.0-simulator
 build iosArm64 iphoneos arm64-apple-ios15.0

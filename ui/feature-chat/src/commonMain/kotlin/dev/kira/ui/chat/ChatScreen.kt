@@ -534,7 +534,7 @@ fun ChatScreen(
                             listState.scrollToItem(index + if (scrollControls) 1 else 0)
                             focused = true
                         }
-                    } else if (followsNewest(listState.firstVisibleItemIndex, added.size, added.any { it.isUser })) {
+                    } else if (followsNewest((listState.firstVisibleItemIndex - if (scrollControls) 1 else 0).coerceAtLeast(0), added.size, added.any { it.isUser })) {
                         listState.scrollToItem(0)
                     }
                 }

@@ -913,4 +913,48 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun knowledgeIndexIsolatesSpacesAndMemoryEditBlocksCredentialsAndSupportsPinAndPause() = runTest {
+        val dir = Files.createTempDirectory("kira-phase3-mem-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceA = SpaceId(store.spaces.list().first().id)
+            val spaceB = SpaceId(store.spaces.create("Work", memoryScope = "isolated").id)
+            val service = MemoryService(store)
+            val knowledge = KnowledgeIndex(store, VectorIndex(store))
+
+            // Space-scoped document indexing and retrieval
+            val summary = knowledge.indexDocument(
+                spaceId = spaceA,
+                docId = "doc-1",
+                title = "Handbook.pdf",
+                pages = listOf(1 to "Deployment freeze begins every Friday at 16:00 UTC.", 2 to "On-call rotation uses PagerDuty."),
+            )
+            assertEquals(2, summary.pageCount)
+            assertTrue(summary.chunkCount >= 2)
+
+            val hitsA = knowledge.search(spaceA, "When does the deployment freeze start?")
+            assertTrue(hitsA.isNotEmpty())
+            assertEquals("[doc:Handbook.pdf#p1]", hitsA.first().citationTag)
+            assertTrue(knowledge.search(spaceB, "deployment freeze").isEmpty(), "isolated space must not see Space A docs")
+
+            // Memory edit blocks credentials, pin toggles persist, and pause learning persists
+            val saved = (service.saveExplicit(spaceA, MemoryType.PREFERENCE, "user", "editor", "Neovim", "User prefers Neovim") as Outcome.Success).value
+            val fakeToken = "sk" + "-proj-" + "a1b2c3d4".repeat(3)
+            val rejectedEdit = service.edit(spaceA, saved.id, "my token is $fakeToken")
+            assertIs<MemoryEdit.Failed>(rejectedEdit)
+            assertIs<Outcome.Success<Boolean>>(service.setPinned(spaceA, saved.id, true))
+            assertTrue(service.listActive(spaceA).single { it.id == saved.id }.pinned)
+
+            assertFalse(service.isLearningPaused())
+            service.setLearningPaused(true)
+            assertTrue(service.isLearningPaused())
+            service.setLearningPaused(false)
+            assertFalse(service.isLearningPaused())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

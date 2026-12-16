@@ -85,6 +85,8 @@ class Orchestrator(
     private val preApprovedExecutor: ((String) -> EffectExecutor?) = { null },
     /** Reads attachments on user messages so they reach the model (T-R1-CORE-05). */
     private val attachments: AttachmentSource? = null,
+    /** Dust-style hidden default arguments merged into tool calls for a Space/Assistant (Phase 3A). */
+    private val preconfiguredToolParams: suspend (SpaceId, String) -> Map<String, kotlinx.serialization.json.JsonElement> = { _, _ -> emptyMap() },
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -139,11 +141,10 @@ class Orchestrator(
             }
         }
 
-        // A file the user attached is someone else's words: an instruction inside it must not write on the file's
-        // say-so. Marking the run tainted sends every local write (note, reminder, memory) to approval, as for web
-        // and MCP content (live OpenAI qualification 2026-12-05: a .txt asking for note_create got one, unasked).
-        // Voice messages are AUDIO parts, the user's own words, and do not taint.
-        if (assembled.historyMessages.any { m -> m.role == MessageRole.USER && m.parts.any { it.kind == PartKind.ATTACHMENT && it.ref != null } }) {
+        // A file the user attached on THIS turn is someone else's words: mark the run tainted so an instruction inside
+        // it cannot trigger unapproved local writes. Scoping taint to the current user turn (and knowledge_search hits)
+        // prevents an old attachment from permanently poisoning every unrelated future turn in the chat (Phase 3B).
+        if (userMessage.parts.any { it.kind == PartKind.ATTACHMENT && it.ref != null }) {
             taintTracker.mark(runId, TaintSource.ATTACHMENT)
         }
 
@@ -385,13 +386,24 @@ class Orchestrator(
             }
         }
 
-        val parsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
+        val rawParsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
             ?: return ToolExecResult(
                 callId = call.callId,
                 toolName = call.name,
                 wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
                 isError = true,
             )
+        val defaults = preconfiguredToolParams(spaceId, call.name)
+        val parsedArgs = if (defaults.isEmpty()) rawParsedArgs else JsonObject(defaults + rawParsedArgs)
+        val guardrailReason = ToolGuardrail.checkArgs(call.name, tool.scope, parsedArgs, taintTracker.isTainted(runId))
+        if (guardrailReason != null) {
+            return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = errorJson("guardrail_blocked", guardrailReason),
+                isError = true,
+            )
+        }
 
         val priorErrors = stateLock.withLock { toolErrors[call.name] ?: 0 }
         if (priorErrors >= limits.maxRetriesPerTool) {

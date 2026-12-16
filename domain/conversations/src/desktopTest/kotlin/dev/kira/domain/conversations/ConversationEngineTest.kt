@@ -604,4 +604,28 @@ class ConversationEngineTest {
             assertEquals(MessageState.FAILED.wire, store.messages.get(explicitSend.assistantMessage!!.id.value)!!.state)
         }
     }
+
+    @Test fun incognitoChatNeverInjectsMemoriesAndIsExcludedFromBackups() = runTest {
+        val prompts = mutableListOf<String>()
+        withEnv(
+            onStream = { req ->
+                prompts += req.systemPrompt.orEmpty()
+                flow {
+                    emit(InferenceEvent.TextDelta("Private reply"))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, _, engine, _ ->
+            val mem = dev.kira.domain.memory.MemoryService(store)
+            mem.saveExplicit(spaceId, dev.kira.domain.memory.MemoryType.FACT, "user", "secret_hobby", "beekeeping", "User keeps honeybees", pinned = true)
+
+            val privateChatId = ChatId(store.chats.create(spaceId.value, "Private", incognito = true).id)
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, privateChatId, "Hello private"))
+            engine.awaitTurn(privateChatId)
+
+            assertTrue("honeybees" !in prompts.single().lowercase(), "incognito prompt must never include personal memories")
+            val snapshot = store.backups.captureSnapshot()
+            assertTrue(snapshot.chats.none { it.id == privateChatId.value }, "incognito chats must be excluded from backups")
+        }
+    }
 }

@@ -167,6 +167,23 @@ class MemoryService(
 
     fun isIsolated(spaceId: SpaceId): Boolean = MemoryIsolation.isIsolated(store, spaceId)
 
+    fun isLearningPaused(): Boolean = store.settings.get(LEARNING_PAUSED_KEY) == "1"
+
+    fun setLearningPaused(paused: Boolean) {
+        if (paused) store.settings.put(LEARNING_PAUSED_KEY, "1") else store.settings.delete(LEARNING_PAUSED_KEY)
+    }
+
+    suspend fun setPinned(spaceId: SpaceId, id: String, pinned: Boolean): Outcome<Boolean> = withContext(io) {
+        val existing = store.memories.get(id) ?: return@withContext Outcome.Success(false)
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
+            return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
+        }
+        runCatching { store.memories.setPinned(id, pinned) }.fold(
+            onSuccess = { Outcome.Success(true) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
     suspend fun saveExplicit(
         spaceId: SpaceId,
         type: MemoryType,
@@ -338,6 +355,9 @@ class MemoryService(
     suspend fun edit(spaceId: SpaceId, id: String, newValue: String): MemoryEdit = withContext(io) {
         val value = newValue.trim()
         if (value.isEmpty()) return@withContext MemoryEdit.Blank
+        if (CredentialFilter.containsCredential(value)) {
+            return@withContext MemoryEdit.Failed("credentials_not_allowed")
+        }
         val existing = store.memories.get(id) ?: return@withContext MemoryEdit.NotFound
         if (existing.status != MemoryStatus.ACTIVE.wire && existing.status != MemoryStatus.PENDING_CONFIRMATION.wire) {
             return@withContext MemoryEdit.NotFound
@@ -378,6 +398,10 @@ class MemoryService(
             )
         }
         json.encodeToString(ExportedMemoryBundle(items = records))
+    }
+
+    companion object {
+        const val LEARNING_PAUSED_KEY = "memory.learning_paused"
     }
 }
 

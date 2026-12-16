@@ -87,6 +87,8 @@ import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.active_model
 import dev.kira.ui.designsystem.resources.agents_tools
+import dev.kira.ui.designsystem.resources.assistants_title
+import dev.kira.ui.designsystem.resources.chat_private_new
 import dev.kira.ui.designsystem.resources.app_lock_off_reason
 import dev.kira.ui.designsystem.resources.app_lock_on_reason
 import dev.kira.ui.designsystem.resources.back
@@ -279,6 +281,19 @@ fun KiraApp(
         ProvideShellLocale(ui.language, modalCount) {
             val strings = LocalKiraStrings.current
             val memoryNeedsAttention = ui.memory.pendingApprovals.isNotEmpty() || ui.memory.pendingConfirmations.isNotEmpty()
+            var showAssistantsSheet by remember { mutableStateOf(false) }
+
+            if (showAssistantsSheet && !ui.locked) {
+                AssistantsRoutinesSheet(
+                    state = ui.assistants,
+                    onSaveAssistant = { h, n, p -> controller?.saveAssistant(h, n, p) },
+                    onDeleteAssistant = { controller?.deleteAssistant(it) },
+                    onSaveRoutine = { n, s1, s2 -> controller?.saveRoutine(n, s1, s2) },
+                    onRunRoutine = { controller?.runRoutine(it) },
+                    onDeleteRoutine = { controller?.deleteRoutine(it) },
+                    onDismiss = { showAssistantsSheet = false },
+                )
+            }
 
             // The picker's "Set up provider" opens the same setup form as Settings, preset to that provider.
             val setupRequest = ui.modelSetupRequest
@@ -424,6 +439,8 @@ fun KiraApp(
                                         onSlashNavigate = { action ->
                                             when (action) {
                                                 "new" -> controller?.createNewChat()
+                                                "private" -> controller?.createNewPrivateChat()
+                                                "assistants" -> showAssistantsSheet = true
                                                 "memory" -> navigate(KiraRoute.Memory)
                                                 "mcp" -> navigate(KiraRoute.Mcp)
                                                 "voice" -> navigate(KiraRoute.Voice)
@@ -477,6 +494,12 @@ fun KiraApp(
                                                         navigate(KiraRoute.Chat(chatId, focusMessageId = messageId))
                                                     }
                                                 },
+                                                onAddMemory = { type, text -> controller?.addManualMemory(type, text) },
+                                                onTogglePinMemory = { id, pinned -> controller?.togglePinMemory(id, pinned) },
+                                                onToggleLearningPaused = { paused -> controller?.setMemoryLearningPaused(paused) },
+                                                onExportMemories = { controller?.exportMemoriesJson() },
+                                                onCreateNote = { title, body -> controller?.createNote(title, body) },
+                                                onToggleChecklistItem = { itemId, done -> controller?.toggleChecklistItem(itemId, done) },
                                             )
                                         }
                                     }
@@ -930,6 +953,25 @@ fun KiraApp(
                                         ),
                                     )
                                 }
+                                add(
+                                    KiraMenuItem(
+                                        title = stringResource(Res.string.chat_private_new),
+                                        testTag = "nav.private-chat",
+                                        icon = KiraIconKind.LOCK,
+                                        onClick = {
+                                            controller?.createNewPrivateChat()
+                                            navigate(KiraRoute.Chat())
+                                        },
+                                    ),
+                                )
+                                add(
+                                    KiraMenuItem(
+                                        title = stringResource(Res.string.assistants_title),
+                                        testTag = "nav.assistants",
+                                        icon = KiraIconKind.SPARKLES,
+                                        onClick = { showAssistantsSheet = true },
+                                    ),
+                                )
                                 if (showGallery) {
                                     add(
                                         KiraMenuItem(

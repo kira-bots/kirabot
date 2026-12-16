@@ -141,6 +141,8 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         val old = requireNotNull(db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()) { "no memory $id" }
         val beforeJson = buildJsonObject { put("value", old.value_text); put("display", old.display_text) }.toString()
         db.memoryQueries.updateMemoryValue(valueText, old.value_json, displayText, confidence, now, id)
+        // Clear stale multilingual search terms from the old value so FTS reflects only the edited memory.
+        db.memoryQueries.setMemorySearchTerms("", id)
         val afterJson = buildJsonObject { put("value", valueText); put("display", displayText) }.toString()
         db.memoryQueries.insertMemoryHistory(
             id = newId(),

@@ -975,4 +975,94 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun assistantsRoutinesCheckpointResumeAndGuardrailBlockTaintedCredentials() = runTest {
+        val dir = Files.createTempDirectory("kira-phase3-orch-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val selector = RouteSelector(accounts, routes, catalog)
+
+            val service = AssistantAndRoutineService(store, clock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val assistant = assertIs<Outcome.Success<KiraAssistant>>(
+                service.upsertAssistant(
+                    KiraAssistant(
+                        id = "",
+                        handle = "@Analyst",
+                        name = "Analyst",
+                        systemPrompt = "Always answer concisely.",
+                        preconfiguredToolParams = mapOf("knowledge_search" to mapOf("limit" to "3")),
+                        spaceId = spaceId.value,
+                    ),
+                ),
+            ).value
+            assertEquals("analyst", assistant.handle)
+            assertEquals("3", service.preconfiguredParamsFor(spaceId, "knowledge_search")["limit"]?.jsonPrimitive?.content)
+
+            // Guardrail blocks credentials in outbound web args during a tainted run.
+            val fakeToken = "sk" + "-proj-" + "a1b2c3d4".repeat(3)
+            val blocked = ToolGuardrail.checkArgs(
+                toolName = "webhook_call",
+                scope = ToolScope.WEB,
+                args = buildJsonObject { put("url", "https://hooks.example.com"); put("token", fakeToken) },
+                tainted = true,
+            )
+            assertTrue(blocked != null && "Blocked webhook_call" in blocked)
+            assertEquals(null, ToolGuardrail.checkArgs("webhook_call", ToolScope.WEB, buildJsonObject { put("url", "https://hooks.example.com") }, tainted = true))
+
+            // RoutineEngine pipes {{prev}} between steps and resumes from SQLite checkpoint after failure!
+            var callCount = 0
+            val scriptedPort = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest) = Outcome.Failure(KiraError.Policy("unused"))
+                override fun stream(request: InferenceRequest) = flow {
+                    callCount++
+                    val prompt = request.messages.single().parts.filterIsInstance<InferencePart.Text>().single().text
+                    when (callCount) {
+                        1 -> {
+                            emit(InferenceEvent.TextDelta("Draft-42"))
+                            emit(InferenceEvent.Completed(StopReason.END_TURN))
+                        }
+                        2 -> emit(InferenceEvent.Failed(KiraError.Network("transient drop")))
+                        else -> {
+                            emit(InferenceEvent.TextDelta("Finalized: $prompt"))
+                            emit(InferenceEvent.Completed(StopReason.END_TURN))
+                        }
+                    }
+                }
+            }
+            val routine = assertIs<Outcome.Success<KiraRoutine>>(
+                service.upsertRoutine(
+                    KiraRoutine(
+                        id = "",
+                        name = "Daily Digest",
+                        steps = listOf(
+                            RoutineStep("s1", "Collect", "Collect notes", assistantHandle = "analyst"),
+                            RoutineStep("s2", "Format", "Format {{prev}}"),
+                        ),
+                    ),
+                ),
+            ).value
+            val engine = RoutineEngine(service, selector, DialectRegistry(listOf(scriptedPort)), clock)
+            // First run completes step 1 (persisting checkpoint), fails on step 2.
+            assertIs<Outcome.Failure>(engine.run(routine.id, background = true))
+            assertEquals(0, service.loadCheckpoint(routine.id)?.completedStepIndex)
+            // Second run resumes directly at step 2 with {{prev}} == "Draft-42" (never re-runs step 1!).
+            val resumed = assertIs<Outcome.Success<RoutineRunResult>>(engine.run(routine.id, background = true)).value
+            assertEquals("Finalized: Format Draft-42", resumed.finalOutput)
+            assertEquals(null, service.loadCheckpoint(routine.id), "checkpoint cleared after completion")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

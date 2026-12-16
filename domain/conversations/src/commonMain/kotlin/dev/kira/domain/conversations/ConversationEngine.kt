@@ -301,6 +301,8 @@ class ConversationEngine(
     private val queryRewriter: MemoryQueryRewriter? = null,
     /** The device's timezone: every turn tells the model the local date and time, so "tomorrow at 9" has a date. */
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
+    /** Optional Space-scoped document RAG lookup returning cited excerpts for the current turn (Phase 3B). */
+    private val knowledgeSearch: ((SpaceId, String) -> List<String>)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -418,7 +420,8 @@ class ConversationEngine(
         val resolved = candidates.first()
 
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow)
+        val incognito = chat.incognito != 0L
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow, incognito = incognito)
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -469,7 +472,8 @@ class ConversationEngine(
         }
         val resolved = candidates.first()
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow)
+        val incognito = store.chats.get(chatId.value)?.incognito != 0L
+        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow, incognito = incognito)
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -624,20 +628,27 @@ class ConversationEngine(
         userText: String,
         activeHistory: List<Message>,
         contextWindow: Int,
+        incognito: Boolean = false,
     ): String {
-        // Read the space's scope from the store, not from an optional service, so isolation holds however the
-        // engine is constructed (Issue #35).
-        val isolated = MemoryIsolation.isIsolated(store, spaceId)
-        val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
-            .map { it.toDomain() }
-        val profileBlock = ProfileBlockBuilder.build(activeMemories)
-        val retrieval = retrieveFor(spaceId, chatId, userText)
+        // Ephemeral/incognito chats never read personal memories or write rolling summaries (Phase 3C).
+        val profileBlock = if (incognito) {
+            ""
+        } else {
+            val isolated = MemoryIsolation.isIsolated(store, spaceId)
+            val activeMemories = store.memories.listVisible(spaceId.value, isolated, MemoryStatus.ACTIVE.wire)
+                .map { it.toDomain() }
+            ProfileBlockBuilder.build(activeMemories)
+        }
+        val retrieval = if (incognito) Retrieval(emptyList()) else retrieveFor(spaceId, chatId, userText)
+        val docExcerpts = if (incognito) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
+        val rollingSummary = if (incognito) null else rollingSummaryFor(chatId, activeHistory)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
             profileBlock = profileBlock,
-            rollingSummary = null,
+            rollingSummary = rollingSummary,
             recentHistory = activeHistory,
             retrievedMemories = retrieval.memories,
+            historySnippets = docExcerpts,
             maxContextTokens = contextWindow,
         )
         return buildString {
@@ -655,6 +666,26 @@ class ConversationEngine(
             append("\n\n")
             append(currentTimeLine(clock.nowMillis(), timeZoneProvider()))
         }
+    }
+
+    /**
+     * Maintains a compact deterministic rolling summary of older turns once a conversation exceeds
+     * [ROLLING_SUMMARY_TRIGGER_TURNS], preserving early decisions/facts after context trimming (Phase 3C).
+     */
+    private fun rollingSummaryFor(chatId: ChatId, activeHistory: List<Message>): String? {
+        val key = "chat.summary.${chatId.value}"
+        if (activeHistory.size <= ROLLING_SUMMARY_TRIGGER_TURNS) {
+            return store.settings.get(key)
+        }
+        val older = activeHistory.dropLast(ROLLING_SUMMARY_KEEP_RECENT)
+        val digest = older.mapNotNull { msg ->
+            val snippet = msg.text.replace('\n', ' ').trim().take(120)
+            if (snippet.isEmpty()) null else "${msg.role.wire}: $snippet"
+        }.takeLast(10).joinToString("\n").take(1_200)
+        if (digest.isNotBlank()) {
+            store.settings.put(key, digest)
+        }
+        return digest.ifBlank { store.settings.get(key) }
     }
 
     /**
@@ -972,6 +1003,8 @@ class ConversationEngine(
         const val MAX_RESCUE_QUERIES: Int = 6
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000
+        private const val ROLLING_SUMMARY_TRIGGER_TURNS: Int = 16
+        private const val ROLLING_SUMMARY_KEEP_RECENT: Int = 8
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"

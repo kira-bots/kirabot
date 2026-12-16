@@ -53,6 +53,7 @@ import dev.kira.ui.designsystem.resources.reminder_state_cancelled
 import dev.kira.ui.designsystem.resources.activity
 import dev.kira.ui.designsystem.resources.all_caught_up
 import dev.kira.ui.designsystem.resources.inbox_dismiss_named
+import dev.kira.ui.designsystem.resources.inbox_recent_actions
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.finished_coding_runs_missed_reminders_and
 import dev.kira.ui.designsystem.resources.reminders_today_count
@@ -86,11 +87,20 @@ data class InboxItemUi(
 )
 
 @Immutable
+data class ActivityLogUi(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val status: String,
+)
+
+@Immutable
 data class InboxScreenState(
     val todayCalendarSummary: List<String> = emptyList(),
     val reminders: List<ReminderUi> = emptyList(),
     val inboxItems: List<InboxItemUi> = emptyList(),
     val upcomingReminderCount: Int = 0,
+    val recentActivity: List<ActivityLogUi> = emptyList(),
 ) {
     /** Reminders still to fire, at any time: the Reminders header's count (#135). Completed ones are not counted. */
     val scheduledReminderCount: Int get() = reminders.count { it.state == "scheduled" || it.state == "snoozed" }
@@ -269,6 +279,50 @@ fun InboxScreen(
                             Text(item.body, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         }
                         if (idx < state.inboxItems.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
+                    }
+                }
+            }
+
+            if (state.recentActivity.isNotEmpty()) {
+                item {
+                    KiraSectionHeader(stringResource(Res.string.inbox_recent_actions))
+                }
+                itemsIndexed(state.recentActivity, key = { _, entry -> "act:${entry.id}" }) { idx, entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inbox.activity.${entry.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = entry.title,
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                color = Kira.colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            KiraStatusPill(
+                                text = entry.status,
+                                tone = when (entry.status) {
+                                    "failed", "denied", "outcome_unknown" -> KiraPillTone.DANGER
+                                    "succeeded", "reconciled_succeeded" -> KiraPillTone.ACCENT
+                                    else -> KiraPillTone.NEUTRAL
+                                },
+                                showDot = true,
+                            )
+                        }
+                        if (entry.detail.isNotBlank()) {
+                            Text(entry.detail, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                        }
+                        if (idx < state.recentActivity.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()
                         }

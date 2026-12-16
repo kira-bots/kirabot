@@ -53,4 +53,5 @@ internal val notificationDeepLinks: StateFlow<String?> get() = notificationDeleg
 @Suppress("unused")
 fun installNotificationHandling() {
     UNUserNotificationCenter.currentNotificationCenter().delegate = notificationDelegate
+    dev.kira.platform.background.IosBackgroundScheduler.registerLaunchHandlers()
 }

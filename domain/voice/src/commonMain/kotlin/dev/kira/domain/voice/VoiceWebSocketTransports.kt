@@ -123,6 +123,30 @@ class OpenAiRealtimeTransport(
         }
     }
 
+    /** Builds the GA Realtime `session.update` payload including input transcription and semantic VAD. */
+    internal fun buildSessionUpdateJson(config: VoiceSessionConfig): String = buildJsonObject {
+        put("type", "session.update")
+        put("session", buildJsonObject {
+            put("type", "realtime")
+            put("instructions", config.instructions)
+            if (config.tools.isNotEmpty()) {
+                put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
+                put("tool_choice", "auto")
+            }
+            put("audio", buildJsonObject {
+                put("input", buildJsonObject {
+                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                    put("transcription", buildJsonObject { put("model", "gpt-4o-mini-transcribe") })
+                    put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
+                })
+                put("output", buildJsonObject {
+                    put("voice", config.voiceName)
+                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                })
+            })
+        })
+    }.toString()
+
     override fun connect(config: VoiceSessionConfig): Flow<VoiceEvent> = flow {
         if (config.ephemeralSecret.startsWith("sk-")) {
             emit(VoiceEvent.Failed(KiraError.Policy("long-lived API keys are forbidden on OpenAI Realtime WebSockets")))
@@ -145,32 +169,8 @@ class OpenAiRealtimeTransport(
                     header(HttpHeaders.Authorization, "Bearer ${config.ephemeralSecret}")
                 }
                 sessionMutex.withLock { session = ws }
-                // Send GA session.update with semantic_vad and instructions
-                ws.send(
-                    Frame.Text(
-                        buildJsonObject {
-                            put("type", "session.update")
-                            put("session", buildJsonObject {
-                                put("type", "realtime")
-                                put("instructions", config.instructions)
-                                if (config.tools.isNotEmpty()) {
-                                    put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
-                                    put("tool_choice", "auto")
-                                }
-                                put("audio", buildJsonObject {
-                                    put("input", buildJsonObject {
-                                        put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
-                                        put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
-                                    })
-                                    put("output", buildJsonObject {
-                                        put("voice", config.voiceName)
-                                        put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
-                                    })
-                                })
-                            })
-                        }.toString(),
-                    ),
-                )
+                // Send GA session.update with semantic_vad, input transcription, and instructions
+                ws.send(Frame.Text(buildSessionUpdateJson(config)))
                 emit(VoiceEvent.Connected(sessionId = "oai-rt", dialect = dialectName))
                 for (frame in ws.incoming) {
                     if (frame !is Frame.Text) continue
@@ -235,6 +235,11 @@ class OpenAiRealtimeTransport(
             ),
         )
         ws.send(Frame.Text("""{"type":"response.create"}"""))
+    }
+
+    override suspend fun cancelResponse() {
+        val ws = sessionMutex.withLock { session } ?: return
+        ws.send(Frame.Text("""{"type":"response.cancel"}"""))
     }
 
     override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
@@ -360,6 +365,30 @@ class GeminiLiveTransport(
         return events
     }
 
+    /** Builds the GA Realtime `session.update` payload including input transcription and semantic VAD. */
+    internal fun buildSessionUpdateJson(config: VoiceSessionConfig): String = buildJsonObject {
+        put("type", "session.update")
+        put("session", buildJsonObject {
+            put("type", "realtime")
+            put("instructions", config.instructions)
+            if (config.tools.isNotEmpty()) {
+                put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
+                put("tool_choice", "auto")
+            }
+            put("audio", buildJsonObject {
+                put("input", buildJsonObject {
+                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                    put("transcription", buildJsonObject { put("model", "gpt-4o-mini-transcribe") })
+                    put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
+                })
+                put("output", buildJsonObject {
+                    put("voice", config.voiceName)
+                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
+                })
+            })
+        })
+    }.toString()
+
     override fun connect(config: VoiceSessionConfig): Flow<VoiceEvent> = flow {
         val origin = Origin.parse(config.account.baseUrl) ?: run {
             emit(VoiceEvent.Failed(KiraError.InvalidRequest("invalid Gemini base URL")))
@@ -478,6 +507,11 @@ class GeminiLiveTransport(
                 }.toString(),
             ),
         )
+    }
+
+    override suspend fun cancelResponse() {
+        val ws = sessionMutex.withLock { session } ?: return
+        ws.send(Frame.Text("""{"type":"response.cancel"}"""))
     }
 
     override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {

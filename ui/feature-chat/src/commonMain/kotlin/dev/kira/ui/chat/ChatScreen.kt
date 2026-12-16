@@ -658,6 +658,12 @@ fun ChatScreen(
                                 enabled = !state.streaming,
                                 onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
                                 onSelectVersion = onSelectVersion,
+                                readingAloud = state.voice.readingMessageId == msg.id,
+                                onReadAloud = if (voiceActions === VoiceMessageActions.None) {
+                                    null
+                                } else {
+                                    { voiceActions.toggleReadAloud(msg.id, msg.text) }
+                                },
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     KiraMessageBubble(

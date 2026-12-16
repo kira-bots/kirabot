@@ -72,6 +72,7 @@ import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.security.AppLockController
 import dev.kira.ui.designsystem.security.BiometricAuthenticator
+import dev.kira.ui.inbox.ActivityLogUi
 import dev.kira.ui.inbox.InboxItemUi
 import dev.kira.ui.inbox.InboxScreenState
 import dev.kira.ui.inbox.ReminderUi
@@ -399,9 +400,19 @@ class KiraAppController(
         appLock?.onBackground()
     }
 
-    /** The app came back: locks again when it stayed in the background past the timeout. */
+    /** The app came back: locks again when it stayed in the background past the timeout, and reconciles work. */
     fun onAppForegrounded() {
         appLock?.onForeground()
+        val rt = runtime ?: return
+        scope.launch {
+            runCatching { rt.notificationReconciler.reconcile() }
+            runCatching { rt.reminderService.sweepMissed() }
+            val sel = conversationSelection.value
+            if (sel.spaceId != null && sel.chatId != null) {
+                runCatching { rt.conversationEngine.flushOfflineQueue(sel.spaceId, sel.chatId) }
+            }
+            refreshAll()
+        }
     }
 
     private fun lockAuthenticator(): BiometricAuthenticator {
@@ -1017,12 +1028,13 @@ class KiraAppController(
     @Volatile
     private var voiceGeneration = 0L
     private var voicePlayback: Job? = null
+    private var readAloudJob: Job? = null
 
     private fun updateVoice(change: (VoiceComposerUi) -> VoiceComposerUi) {
         _ui.update { it.copy(chat = it.chat.copy(voice = change(it.chat.voice))) }
     }
 
-    /** Voice messages (T-R1-VOICE-03, AT-VMSG-01/02): record, transcribe, review, send, play back. */
+    /** Voice messages (T-R1-VOICE-03, AT-VMSG-01/02): record, transcribe, review, send, play back, read aloud. */
     val voiceActions: VoiceMessageActions = object : VoiceMessageActions {
         override fun startRecording() = startVoiceRecording()
         override fun stopRecording() { stopVoiceRecording() }
@@ -1031,6 +1043,8 @@ class KiraAppController(
         override fun send(text: String) { sendVoiceMessage(text) }
         override fun play(messageId: String) { playVoiceMessage(messageId) }
         override fun stopPlayback() = stopVoicePlayback()
+        override fun playDraft() { playVoiceDraft() }
+        override fun toggleReadAloud(messageId: String, text: String) { toggleReadAloudMessage(messageId, text) }
     }
 
     /** Microphone access was refused; nothing was recorded. */
@@ -1254,6 +1268,7 @@ class KiraAppController(
                     at = end
                 }
             } finally {
+                rt.audio.stopPlaybackNow()
                 updateVoice { if (it.playingMessageId == messageId) it.copy(playingMessageId = null) else it }
             }
         }
@@ -1268,6 +1283,63 @@ class KiraAppController(
         job.cancel()
         runtime?.audio?.stopPlaybackNow()
         updateVoice { it.copy(playingMessageId = null) }
+    }
+
+    /** Plays the currently recorded voice draft before sending. */
+    fun playVoiceDraft(): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val pending = pendingVoice ?: return@launch
+        stopVoicePlayback()
+        stopReadAloud()
+        val pcm = (rt.attachmentStore.getBytes(pending.sha256, pending.spaceId.value) as? Outcome.Success)?.value?.let(WavCodec::decode)
+        if (pcm == null) {
+            _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.VOICE_UNAVAILABLE)) }
+            return@launch
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val frameBytes = pcm.sampleRateHz * pcm.channels * 2 / 10
+                var at = 0
+                while (at < pcm.pcm16Le.size) {
+                    val end = minOf(at + frameBytes, pcm.pcm16Le.size)
+                    rt.audio.playPcm(PcmFrame(pcm.sampleRateHz, pcm.channels, pcm.pcm16Le.copyOfRange(at, end)))
+                    at = end
+                }
+            } finally {
+                rt.audio.stopPlaybackNow()
+                updateVoice { if (it.playingMessageId == "__draft__") it.copy(playingMessageId = null) else it }
+            }
+        }
+        voicePlayback = job
+        updateVoice { it.copy(playingMessageId = "__draft__") }
+        job.start()
+    }
+
+    /** Reads an assistant reply aloud via the platform OS TTS engine, or stops if already reading it. */
+    fun toggleReadAloudMessage(messageId: String, text: String) {
+        val rt = runtime ?: return
+        if (_ui.value.chat.voice.readingMessageId == messageId) {
+            stopReadAloud()
+            return
+        }
+        stopVoicePlayback()
+        stopReadAloud()
+        val langTag = if (_ui.value.language == KiraLanguage.AR) "ar" else "en"
+        updateVoice { it.copy(readingMessageId = messageId) }
+        readAloudJob = scope.launch {
+            try {
+                rt.voiceMessageService.readAloud(text, langTag)
+            } finally {
+                updateVoice { if (it.readingMessageId == messageId) it.copy(readingMessageId = null) else it }
+            }
+        }
+    }
+
+    fun stopReadAloud() {
+        readAloudJob?.cancel()
+        readAloudJob = null
+        runtime?.voiceMessageService?.stopReadAloud()
+        updateVoice { if (it.readingMessageId != null) it.copy(readingMessageId = null) else it }
     }
 
     fun selectChat(chatId: String, focusMessageId: String? = null) {
@@ -2721,6 +2793,19 @@ class KiraAppController(
             costMicros30d = usage30d.costMicros,
             monthlyBudgetDollars = monthlyBudgetDollars,
         )
+        val recentActivity = listOf("succeeded", "reconciled_succeeded", "failed", "denied", "outcome_unknown")
+            .flatMap { state -> rt.store.effects.inState(state) }
+            .filter { it.space_id == sid.value }
+            .sortedByDescending { it.updated_at }
+            .take(8)
+            .map { eff ->
+                ActivityLogUi(
+                    id = eff.id,
+                    title = eff.kind,
+                    detail = eff.last_error?.take(160).orEmpty().ifBlank { eff.target.take(160) },
+                    status = eff.state,
+                )
+            }
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
@@ -2773,6 +2858,7 @@ class KiraAppController(
                     inboxItems = today.inboxItems.map {
                         InboxItemUi(it.id, it.kind, it.title, it.body, it.priority)
                     },
+                    recentActivity = recentActivity,
                 ),
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,

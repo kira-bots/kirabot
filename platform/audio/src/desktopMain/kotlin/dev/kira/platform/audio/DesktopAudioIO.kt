@@ -39,27 +39,52 @@ class DesktopAudioIO : AudioIOPort {
     private var lineBaselineFrames: Long = 0L
     private var queuedPlaybackMillis: Long = 0L
 
+    // Closes SourceDataLine when both capture and playback are idle to prevent mixer line leaks (#102).
+    private val owners = AudioOwners {
+        runCatching { playbackLine?.stop() }
+        runCatching { playbackLine?.flush() }
+        runCatching { playbackLine?.close() }
+        playbackLine = null
+        playbackRateHz = 0
+        completedLineMillis = 0L
+        lineBaselineFrames = 0L
+        queuedPlaybackMillis = 0L
+    }
+
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
-        val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
-        val info = DataLine.Info(TargetDataLine::class.java, format)
-        if (!AudioSystem.isLineSupported(info)) return@flow
-        val line = runCatching { AudioSystem.getLine(info) as TargetDataLine }.getOrNull() ?: return@flow
-        runCatching { line.open(format) }.onFailure { return@flow }
+        val candidates = listOf(sampleRateHz, 48_000, 44_100, 16_000).distinct()
+        var chosenRate = sampleRateHz
+        var line: TargetDataLine? = null
+        for (rate in candidates) {
+            val format = AudioFormat(rate.toFloat(), 16, 1, true, false)
+            val info = DataLine.Info(TargetDataLine::class.java, format)
+            if (!AudioSystem.isLineSupported(info)) continue
+            val opened = runCatching { (AudioSystem.getLine(info) as TargetDataLine).apply { open(format) } }.getOrNull()
+            if (opened != null) {
+                chosenRate = rate
+                line = opened
+                break
+            }
+        }
+        val activeLine = line ?: return@flow
         lock.withLock {
-            captureLine = line
+            captureLine = activeLine
             capturing = true
+            owners.captureStarted()
         }
         _micActive.value = true
-        val chunkBytes = ((sampleRateHz * 2) * 20 / 1000).coerceAtLeast(320)
+        val chunkBytes = ((chosenRate * 2) * 20 / 1000).coerceAtLeast(320)
         val buf = ByteArray(chunkBytes)
         var ts = 0L
         try {
-            line.start()
+            activeLine.start()
             while (currentCoroutineContext().isActive && capturing) {
-                val read = line.read(buf, 0, buf.size)
+                val read = activeLine.read(buf, 0, buf.size)
                 if (read > 0) {
-                    emit(PcmFrame(sampleRateHz, 1, buf.copyOf(read), ts))
-                    ts += (read.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
+                    val raw = buf.copyOf(read)
+                    val out = if (chosenRate == sampleRateHz) raw else PcmResampler.resampleMonoPcm16(raw, chosenRate, sampleRateHz)
+                    emit(PcmFrame(sampleRateHz, 1, out, ts))
+                    ts += (out.size.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
                 }
             }
         } finally {
@@ -93,6 +118,7 @@ class DesktopAudioIO : AudioIOPort {
             }
             completedLineMillis = 0L
             queuedPlaybackMillis = 0L
+            owners.playbackStopped()
         }
     }
 
@@ -111,10 +137,12 @@ class DesktopAudioIO : AudioIOPort {
             runCatching { captureLine?.stop() }
             runCatching { captureLine?.close() }
             captureLine = null
+            owners.captureStopped()
         }
     }
 
     private fun ensurePlaybackLine(sampleRateHz: Int): SourceDataLine? = lock.withLock {
+        owners.playbackStarted()
         val existing = playbackLine
         if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) return@withLock existing
         if (existing != null) {

@@ -75,6 +75,7 @@ enum class KiraIconKind(internal val iosSymbol: String, internal val outline: St
     CHEVRON_DOWN("chevron.down", "M6 9 L12 15 L18 9"),
     CHEVRON_UP("chevron.up", "M6 15 L12 9 L18 15"),
     EYE("eye", "M2 12 C5 6 19 6 22 12 C19 18 5 18 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9"),
+    VOLUME("speaker.wave.2", "M11 5 L6 9 H3 V15 H6 L11 19 Z M15.5 8.5 A5 5 0 0 1 15.5 15.5 M18.5 5.5 A9 9 0 0 1 18.5 18.5"),
 }
 
 /** The same listening character used on the system launcher. The surrounding heading names Kira. */
@@ -443,7 +444,7 @@ fun KiraVectorIcon(
             KiraIconKind.HISTORY, KiraIconKind.ARCHIVE, KiraIconKind.RESTORE, KiraIconKind.PIN,
             KiraIconKind.UNPIN, KiraIconKind.DOWNLOAD, KiraIconKind.SHARE, KiraIconKind.PLAY,
             KiraIconKind.MENU, KiraIconKind.ARROW_DOWN, KiraIconKind.CHEVRON_DOWN, KiraIconKind.CHEVRON_UP,
-            KiraIconKind.EYE -> {
+            KiraIconKind.EYE, KiraIconKind.VOLUME -> {
                 withTransform({
                     if (isRtl && kind == KiraIconKind.RESTORE) {
                         scale(-1f, 1f, Offset(w / 2f, h / 2f))

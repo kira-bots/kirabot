@@ -97,7 +97,7 @@ internal class KiraLiveVoice(
                     route = resolved.route,
                     account = resolved.account,
                     ephemeralSecret = key,
-                    instructions = runtime.store.spaces.get(spaceId.value)?.instructions.orEmpty(),
+                    instructions = buildLiveVoiceInstructions(runtime, spaceId, chatId),
                     tools = runtime.voiceSessionManager.toolDeclarations(spaceId),
                 )
                 issue = withTimeout(config.maxDurationSeconds * 1000) {
@@ -266,6 +266,43 @@ internal class KiraLiveVoice(
     }
 
     private class MicrophoneUnavailable : Exception()
+
+    private suspend fun buildLiveVoiceInstructions(runtime: KiraRuntime, spaceId: SpaceId, chatId: ChatId): String = buildString {
+        appendLine("You are Kira, a concise, helpful voice assistant. Speak naturally and briefly unless asked for depth.")
+        val spaceInstructions = runtime.store.spaces.get(spaceId.value)?.instructions?.trim().orEmpty()
+        if (spaceInstructions.isNotBlank()) {
+            appendLine()
+            appendLine("Space instructions:")
+            appendLine(spaceInstructions.take(1_200))
+        }
+        val chat = runtime.store.chats.get(chatId.value)
+        val incognito = chat?.incognito != 0L && chat != null
+        if (!incognito) {
+            val memories = runtime.memoryService.listActive(spaceId)
+                .filter { it.sensitivity == dev.kira.domain.memory.MemorySensitivity.NORMAL }
+                .take(8)
+            if (memories.isNotEmpty()) {
+                appendLine()
+                appendLine("Known user context:")
+                memories.forEach { m -> appendLine("- ${m.displayText.take(160)}") }
+            }
+        }
+        val recentTurns = runtime.store.messages.list(chatId.value)
+            .filter { it.state != "deleted" }
+            .takeLast(6)
+            .mapNotNull { msg ->
+                val text = runtime.store.messages.parts(msg.id)
+                    .filter { it.kind == dev.kira.core.model.PartKind.TEXT.wire }
+                    .joinToString(" ") { it.body }
+                    .trim()
+                if (text.isBlank()) null else "${msg.role}: ${text.take(240)}"
+            }
+        if (recentTurns.isNotEmpty()) {
+            appendLine()
+            appendLine("Recent conversation:")
+            recentTurns.forEach { appendLine(it) }
+        }
+    }.trim()
 
     private companion object {
         val voiceDialects = setOf(Dialect.OPENAI_RESPONSES, Dialect.GEMINI)

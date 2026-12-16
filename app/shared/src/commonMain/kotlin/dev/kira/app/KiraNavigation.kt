@@ -9,7 +9,7 @@ sealed interface KiraRoute {
     data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute
     data object Voice : KiraRoute
     data object Mcp : KiraRoute
-    data class Inbox(val reminderId: String? = null) : KiraRoute
+    data class Inbox(val reminderId: String? = null, val action: String? = null) : KiraRoute
     data object Settings : KiraRoute
     data object Onboarding : KiraRoute
     data object Gallery : KiraRoute
@@ -39,6 +39,11 @@ object DeepLinkRouter {
             trimmed.startsWith("https://") -> trimmed.substringAfter("://").substringAfter("/", "")
             else -> return ResolvedLink(KiraRoute.Chat(), "Unrecognized link; opened Home.")
         }
+        val query = path.substringAfter("?", "")
+        val queryAction = query.split("&")
+            .firstOrNull { it.startsWith("action=") }
+            ?.substringAfter("action=")
+            ?.takeIf { it.isNotBlank() }
         val segments = path.substringBefore("?").split("/").filter { it.isNotBlank() }
         return when (segments.firstOrNull()?.lowercase()) {
             null, "", "home", "chat", "chats" -> ResolvedLink(KiraRoute.Chat(segments.getOrNull(1)))
@@ -52,7 +57,7 @@ object DeepLinkRouter {
             "voice" -> ResolvedLink(KiraRoute.Voice)
             "mcp" -> ResolvedLink(KiraRoute.Mcp)
             "inbox" -> ResolvedLink(KiraRoute.Inbox())
-            "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1)))
+            "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1), queryAction))
             "settings" -> ResolvedLink(KiraRoute.Settings)
             "onboarding" -> ResolvedLink(KiraRoute.Onboarding)
             "gallery" -> ResolvedLink(KiraRoute.Gallery)

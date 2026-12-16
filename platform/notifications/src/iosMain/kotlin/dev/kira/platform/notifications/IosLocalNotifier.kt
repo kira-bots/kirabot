@@ -64,4 +64,25 @@ class IosLocalNotifier(
     override suspend fun cancelAll() {
         center.removeAllPendingNotificationRequests()
     }
+
+    override suspend fun postImmediate(notification: ScheduledOsNotification): Outcome<Unit> {
+        val content = UNMutableNotificationContent().apply {
+            setTitle(notification.title)
+            setBody(notification.body)
+            setCategoryIdentifier(notification.category)
+            if (notification.highPriority) setSound(UNNotificationSound.defaultSound())
+            setUserInfo(mapOf("deep_link" to notification.deepLink))
+        }
+        val request = UNNotificationRequest.requestWithIdentifier(notification.id, content = content, trigger = null)
+        val err = suspendCancellableCoroutine<String?> { cont ->
+            center.addNotificationRequest(request) { nsError ->
+                if (cont.isActive) cont.resume(nsError?.localizedDescription)
+            }
+        }
+        return if (err != null) {
+            Outcome.Failure(KiraError.Storage("UNUserNotificationCenter error: $err"))
+        } else {
+            Outcome.Success(Unit)
+        }
+    }
 }

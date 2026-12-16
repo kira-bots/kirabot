@@ -535,4 +535,8 @@
     <string name="routines_run">Run</string>
     <string name="slash_assistants_desc">Open Assistants &amp; routines</string>
     <string name="slash_private_desc">Start a private chat</string>
+    <string name="inbox_recent_actions">Recent actions</string>
+    <string name="chat_read_aloud">Read aloud</string>
+    <string name="chat_stop_reading">Stop reading</string>
+    <string name="voice_play_draft">Preview audio</string>
 </resources>

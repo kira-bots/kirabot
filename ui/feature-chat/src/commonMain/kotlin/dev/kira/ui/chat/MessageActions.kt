@@ -65,8 +65,10 @@ import dev.kira.ui.designsystem.resources.chat_edit_message_help
 import dev.kira.ui.designsystem.resources.chat_message_commands
 import dev.kira.ui.designsystem.resources.chat_next_version
 import dev.kira.ui.designsystem.resources.chat_previous_version
+import dev.kira.ui.designsystem.resources.chat_read_aloud
 import dev.kira.ui.designsystem.resources.chat_regenerate
 import dev.kira.ui.designsystem.resources.chat_send_edited_message
+import dev.kira.ui.designsystem.resources.chat_stop_reading
 import dev.kira.ui.designsystem.resources.chat_version_count
 import dev.kira.ui.designsystem.theme.Kira
 import kotlinx.coroutines.delay
@@ -83,6 +85,8 @@ internal fun MessageActionHost(
     enabled: Boolean,
     onAction: () -> Unit,
     onSelectVersion: (String) -> Unit,
+    readingAloud: Boolean = false,
+    onReadAloud: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -112,9 +116,12 @@ internal fun MessageActionHost(
     val previousLabel = stringResource(Res.string.chat_previous_version)
     val nextLabel = stringResource(Res.string.chat_next_version)
     val canCopy = message.text.isNotBlank() && message.stateLabel != "streaming"
+    val canReadAloud = !message.isUser && canCopy && onReadAloud != null
+    val readAloudLabel = stringResource(if (readingAloud) Res.string.chat_stop_reading else Res.string.chat_read_aloud)
     val canModify = enabled && message.canModify
     val accessibleActions = buildList {
         if (canCopy) add(CustomAccessibilityAction(copy) { copyText(); true })
+        if (canReadAloud) add(CustomAccessibilityAction(readAloudLabel) { onReadAloud.invoke(); true })
         if (canModify) add(CustomAccessibilityAction(action) { modifyMessage(); true })
         if (enabled && previous != null) add(CustomAccessibilityAction(previousLabel) { selectVersion(previous); true })
         if (enabled && next != null) add(CustomAccessibilityAction(nextLabel) { selectVersion(next); true })
@@ -155,6 +162,14 @@ internal fun MessageActionHost(
             ) {
                 if (canCopy) {
                     ActionIcon(copy, KiraIconKind.COPY, "chat.message.$kind.copy", copyText)
+                }
+                if (canReadAloud) {
+                    ActionIcon(
+                        label = readAloudLabel,
+                        icon = if (readingAloud) KiraIconKind.STOP else KiraIconKind.VOLUME,
+                        tag = "chat.message.$kind.speak",
+                        onClick = { onReadAloud.invoke() },
+                    )
                 }
                 if (canModify) ActionIcon(action, actionIcon, actionTag, modifyMessage)
                 if (hasVersions) {

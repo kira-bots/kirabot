@@ -15,17 +15,24 @@ import kotlinx.coroutines.launch
 /** Real JVM desktop periodic scheduler running background tasks while the tray app stays alive (T-R1-NOTIF-03, Issue #10). */
 class DesktopBackgroundScheduler(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val runner: suspend (BackgroundJobKind) -> Unit = {},
+    runner: suspend (BackgroundJobKind) -> Unit = {},
 ) : BackgroundSchedulerPort {
     private val lock = SimpleLock()
     private val jobs = mutableMapOf<BackgroundJobKind, Job>()
+
+    @Volatile
+    private var activeRunner: suspend (BackgroundJobKind) -> Unit = runner
+
+    override fun registerRunner(runner: suspend (BackgroundJobKind) -> Unit) {
+        activeRunner = runner
+    }
 
     override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long): Outcome<Unit> {
         val intervalMs = intervalMinutes.coerceAtLeast(15L) * 60_000L
         val job = scope.launch {
             while (isActive) {
                 delay(intervalMs)
-                runCatching { runner(kind) }
+                runCatching { activeRunner(kind) }
             }
         }
         val prev = lock.withLock { jobs.put(kind, job) }

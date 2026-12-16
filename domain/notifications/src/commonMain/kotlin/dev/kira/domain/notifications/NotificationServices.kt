@@ -75,12 +75,17 @@ interface LocalNotifierPort {
     suspend fun permissionState(): NotificationPermissionState
     suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int>
     suspend fun cancelAll()
+
+    /** Posts an immediate local OS notification (e.g., urgent T3 milestone or routine update). */
+    suspend fun postImmediate(notification: ScheduledOsNotification): Outcome<Unit> = Outcome.Success(Unit)
 }
 
 enum class BackgroundJobKind { NOTIFICATION_REFILL, T3_POLL, TRASH_PURGE, ATTACHMENT_GC }
 
 /** Platform background scheduler SPI implemented by `platform/background` (T-R1-NOTIF-03). */
 interface BackgroundSchedulerPort {
+    /** Binds the live runtime handler invoked whenever the OS triggers a scheduled background job. */
+    fun registerRunner(runner: suspend (BackgroundJobKind) -> Unit) = Unit
     suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long): Outcome<Unit>
     suspend fun cancel(kind: BackgroundJobKind)
 }

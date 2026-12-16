@@ -25,6 +25,7 @@ import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.ProfileLock
 import dev.kira.integrations.mcp.StdioMcpClient
 import dev.kira.platform.audio.DesktopAudioIO
+import dev.kira.platform.audio.DesktopSpeechPort
 import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
 import dev.kira.platform.keystore.DesktopSecretStores
@@ -71,6 +72,7 @@ fun main() {
             backgroundScheduler = DesktopBackgroundScheduler(),
             calendar = DesktopCalendarPort(),
             audio = DesktopAudioIO(),
+            speech = DesktopSpeechPort(),
             appVersion = "1.0.0-rc.2",
             oauthBrowser = DesktopOAuthBrowser(),
             mcpStdio = StdioMcpClient(secrets),

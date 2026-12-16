@@ -218,7 +218,7 @@ class ChatModelPicker(
             ProviderFamily.OPENAI -> ModelSetupRequest(ModelProvider.OPENAI)
             ProviderFamily.ANTHROPIC -> ModelSetupRequest(ModelProvider.ANTHROPIC)
             ProviderFamily.GEMINI -> ModelSetupRequest(ModelProvider.GEMINI)
-            ProviderFamily.OPENROUTER -> ModelSetupRequest(ModelProvider.COMPATIBLE, "https://${ProviderFamily.OPENROUTER_HOST}/api/v1")
+            ProviderFamily.OPENROUTER -> ModelSetupRequest(ModelProvider.OPENROUTER)
             ProviderFamily.COMPATIBLE -> ModelSetupRequest(ModelProvider.COMPATIBLE)
         }
         open = false

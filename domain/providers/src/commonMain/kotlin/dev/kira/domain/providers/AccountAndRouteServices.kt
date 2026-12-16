@@ -354,6 +354,21 @@ interface RouteResolver {
         autoCheapest: Boolean = false,
     ): Outcome<ResolvedRoute>
 
+    /**
+     * Ordered candidate chain for automatic failover on transient 429/5xx/network errors.
+     * When [explicitRouteId] is non-null, returns at most that single route (never silently replaces an explicit choice).
+     */
+    fun selectChain(
+        role: ModelRole,
+        requirements: CapabilityRequirements = CapabilityRequirements(),
+        explicitRouteId: RouteId? = null,
+        spaceDefaultRouteId: RouteId? = null,
+        autoCheapest: Boolean = false,
+    ): List<ResolvedRoute> = when (val primary = select(role, requirements, explicitRouteId, spaceDefaultRouteId, autoCheapest)) {
+        is Outcome.Success -> listOf(primary.value)
+        is Outcome.Failure -> emptyList()
+    }
+
     fun withModel(resolved: ResolvedRoute, modelId: String): ResolvedRoute
 }
 
@@ -417,6 +432,39 @@ class RouteSelector(
             return Outcome.Success(cheapest)
         }
         return Outcome.Success(candidates.minBy { it.route.priority })
+    }
+
+    override fun selectChain(
+        role: ModelRole,
+        requirements: CapabilityRequirements,
+        explicitRouteId: RouteId?,
+        spaceDefaultRouteId: RouteId?,
+        autoCheapest: Boolean,
+    ): List<ResolvedRoute> {
+        if (explicitRouteId != null) {
+            return when (val chosen = select(role, requirements, explicitRouteId, spaceDefaultRouteId, autoCheapest)) {
+                is Outcome.Success -> listOf(chosen.value)
+                is Outcome.Failure -> emptyList()
+            }
+        }
+        val candidates = resolveAll()
+            .filter { it.capabilities.satisfies(requirements) }
+            .filter { role !in CHAT_ROLES || it.route.role == null || it.route.role in CHAT_ROLES }
+        if (candidates.isEmpty()) return emptyList()
+        val ordered = mutableListOf<ResolvedRoute>()
+        val seen = mutableSetOf<RouteId>()
+        fun addUnique(r: ResolvedRoute?) {
+            if (r != null && seen.add(r.route.id)) ordered += r
+        }
+        spaceDefaultRouteId?.let { id -> addUnique(candidates.firstOrNull { it.route.id == id }) }
+        candidates.filter { it.route.role == role }.sortedBy { it.route.priority }.forEach(::addUnique)
+        if (autoCheapest) {
+            candidates.sortedWith(compareBy<ResolvedRoute> { it.pricing?.rankingScore ?: Long.MAX_VALUE }.thenBy { it.route.priority })
+                .forEach(::addUnique)
+        } else {
+            candidates.sortedBy { it.route.priority }.forEach(::addUnique)
+        }
+        return ordered
     }
 
     /**

@@ -96,6 +96,7 @@ fun OnboardingScreen(
             "openai" to "OpenAI",
             "anthropic" to "Anthropic",
             "gemini" to "Gemini",
+            "deepseek" to "DeepSeek",
             "openrouter" to "OpenRouter",
         )
     }

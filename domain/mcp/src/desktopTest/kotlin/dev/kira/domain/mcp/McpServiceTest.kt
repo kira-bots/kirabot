@@ -385,4 +385,59 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun syncToolsPrunesRemovedToolsSyncsLiveRegistryAndSupportsReEnableAndUnquarantine() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-sync-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var remoteTools = listOf(
+                McpToolSpec("alpha", "First tool", buildJsonObject { put("type", "object") }),
+                McpToolSpec("beta", "Second tool", buildJsonObject { put("type", "object") }),
+            )
+            val fakeClient = object : McpClientPort {
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(remoteTools)
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
+                    Outcome.Success(McpCallResult("ok"))
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+            val policy = DestinationPolicy()
+            val svc = McpServerService(store, secrets, fakeClient, policy)
+            val registry = ToolRegistry()
+
+            val srv = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                svc.addServer("Tools", McpTransportKind.HTTP, "https://tools.example.com/mcp"),
+            ).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+            svc.syncToolsInto(registry)
+            assertEquals(2, registry.allNames().size)
+
+            // Remote server removes "beta" -> syncTools prunes it and syncToolsInto unregisters it live.
+            remoteTools = listOf(McpToolSpec("alpha", "First tool", buildJsonObject { put("type", "object") }))
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+            assertEquals(listOf("alpha"), store.mcp.listTools(srv.id).map { it.tool_name })
+            svc.syncToolsInto(registry)
+            assertEquals(1, registry.allNames().size)
+
+            // Quarantine removes egress + live tools; unquarantine restores both.
+            store.mcp.setQuarantined(srv.id, true)
+            svc.syncDestinations()
+            svc.syncToolsInto(registry)
+            assertTrue(registry.allNames().isEmpty())
+            assertIs<Outcome.Success<Unit>>(svc.unquarantineServer(srv.id))
+            svc.syncToolsInto(registry)
+            assertEquals(1, registry.allNames().size)
+
+            // Auto-disable -> reEnableServer restores enabled state and resets failure streak.
+            store.mcp.setEnabled(srv.id, false, lastError = "timeout")
+            assertIs<Outcome.Success<Unit>>(svc.reEnableServer(srv.id))
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

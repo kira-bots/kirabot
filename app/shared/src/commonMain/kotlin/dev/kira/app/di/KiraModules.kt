@@ -108,6 +108,7 @@ import dev.kira.domain.voice.VoiceToolBridge
 import dev.kira.integrations.mcp.McpOAuthClient
 import dev.kira.integrations.mcp.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
+import dev.kira.integrations.t3code.T3WsRpcBridge
 import dev.kira.platform.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.providers.anthropic.AnthropicMessagesAdapter
@@ -391,7 +392,8 @@ class KiraRuntime(
             val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)
 
             val t3McpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.T3)
-            val t3Transport = T3McpTransport(t3McpClient)
+            val t3WsBridge = T3WsRpcBridge(broker, secrets)
+            val t3Transport = T3McpTransport(t3McpClient, t3WsBridge)
             val t3OAuth = McpOAuthClient(broker, purpose = EgressPurpose.T3)
             val t3Refresher = T3TokenRefresher { endpointUrl, oauthClientId, refreshToken ->
                 if (Origin.parse(endpointUrl) == null) {
@@ -408,7 +410,7 @@ class KiraRuntime(
                     is Outcome.Failure -> return@T3TokenRefresher asMeta
                     is Outcome.Success -> asMeta.value
                 }
-                when (val refreshed = t3OAuth.refreshToken(authMeta.tokenEndpoint, oauthClientId, refreshToken)) {
+                when (val refreshed = t3OAuth.refreshToken(authMeta.tokenEndpoint, oauthClientId, refreshToken, resource = meta.resource)) {
                     is Outcome.Failure -> refreshed
                     is Outcome.Success -> Outcome.Success(
                         T3RefreshedToken(
@@ -466,6 +468,7 @@ class KiraRuntime(
             effectDispatcher.registerExecutor(T3EffectAdapter.KIND_SEND, t3EffectAdapter)
             effectDispatcher.registerExecutor(T3EffectAdapter.KIND_INTERRUPT, t3EffectAdapter)
             effectDispatcher.registerExecutor(T3EffectAdapter.KIND_RESPOND_PENDING, t3EffectAdapter)
+            effectDispatcher.registerExecutor(T3EffectAdapter.KIND_APPROVE_RUNTIME, t3EffectAdapter)
             effectDispatcher.registerExecutor("local.note_create", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()

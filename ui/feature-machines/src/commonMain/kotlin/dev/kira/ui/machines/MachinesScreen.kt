@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -56,7 +57,10 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.machine_mode_readonly
+import dev.kira.ui.designsystem.resources.machine_mode_supervised
 import dev.kira.ui.designsystem.resources.machine_remove_named
+import dev.kira.ui.designsystem.resources.machine_unquarantine
 import dev.kira.ui.designsystem.resources.t3_status_connected
 import dev.kira.ui.designsystem.resources.t3_status_signed_out
 import dev.kira.ui.designsystem.resources.t3_status_unreachable
@@ -105,6 +109,7 @@ data class MachineUi(
     val status: String,
     val modeLimit: String,
     val threadCount: Int,
+    val quarantined: Boolean = false,
 )
 
 @Immutable
@@ -139,6 +144,8 @@ fun MachinesScreen(
     onRemoveMachine: (String) -> Unit,
     modifier: Modifier = Modifier,
     readThreadItems: suspend (machineId: String, threadId: String) -> List<T3RawItemUi> = { _, _ -> emptyList() },
+    onUnquarantineMachine: ((String) -> Unit)? = null,
+    onSetModeLimit: ((machineId: String, modeLimit: String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
@@ -215,7 +222,31 @@ fun MachinesScreen(
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
                         )
+                        if (onSetModeLimit != null && !m.quarantined) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                KiraChip(
+                                    label = stringResource(Res.string.machine_mode_readonly),
+                                    selected = m.modeLimit == "read_only",
+                                    onClick = { onSetModeLimit(m.id, "read_only") },
+                                    modifier = Modifier.testTag("machines.mode.${m.id}.read_only"),
+                                )
+                                KiraChip(
+                                    label = stringResource(Res.string.machine_mode_supervised),
+                                    selected = m.modeLimit == "supervised",
+                                    onClick = { onSetModeLimit(m.id, "supervised") },
+                                    modifier = Modifier.testTag("machines.mode.${m.id}.supervised"),
+                                )
+                            }
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (m.quarantined && onUnquarantineMachine != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.machine_unquarantine),
+                                    onClick = { onUnquarantineMachine(m.id) },
+                                    style = KiraButtonStyle.Primary,
+                                    modifier = Modifier.testTag("machines.unquarantine.${m.id}"),
+                                )
+                            }
                             KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, icon = KiraIconKind.REFRESH, style = KiraButtonStyle.Secondary)
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,

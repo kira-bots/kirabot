@@ -38,6 +38,7 @@ import dev.kira.domain.tools.effects.EffectGateway
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.RunTaintTracker
 import dev.kira.domain.tools.effects.TaintSource
+import dev.kira.domain.usage.CostCalculator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -160,6 +161,7 @@ class Orchestrator(
         fun persistPartialUsage() {
             if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L || totalUsage.audioInputSeconds > 0.0 || totalUsage.audioOutputSeconds > 0.0) {
                 runCatching {
+                    val costMicros = CostCalculator.calculate(totalUsage, route.pricing, priceVersion = "catalog").costMicros
                     store.runs.recordUsage(
                         runId.value,
                         RunUsage(
@@ -168,7 +170,7 @@ class Orchestrator(
                             tokensCached = totalUsage.cachedInputTokens,
                             tokensOut = totalUsage.outputTokens,
                             audioSeconds = totalUsage.audioInputSeconds + totalUsage.audioOutputSeconds,
-                            costMicros = 0L,
+                            costMicros = costMicros,
                             routeIds = listOf(route.route.id.value),
                         ),
                     )
@@ -327,6 +329,7 @@ class Orchestrator(
                 }
             }
 
+            val finalCostMicros = CostCalculator.calculate(totalUsage, route.pricing, priceVersion = "catalog").costMicros
             store.runs.recordUsage(
                 runId.value,
                 RunUsage(
@@ -335,7 +338,7 @@ class Orchestrator(
                     tokensCached = totalUsage.cachedInputTokens,
                     tokensOut = totalUsage.outputTokens,
                     audioSeconds = totalUsage.audioInputSeconds + totalUsage.audioOutputSeconds,
-                    costMicros = 0L,
+                    costMicros = finalCostMicros,
                     routeIds = listOf(route.route.id.value),
                 ),
             )

@@ -489,4 +489,17 @@
     <string name="onboarding_quick_connect">Connect &amp; start</string>
     <string name="onboarding_quick_connect_hint">Paste an API key to start immediately with smart defaults, or open full setup.</string>
     <string name="onboarding_quick_connect_failed">Couldn't connect with that key. Check the key or use full setup.</string>
+    <string name="settings_usage_title">Usage &amp; spending</string>
+    <string name="settings_usage_subtitle">Last 7 days and 30 days across all connected providers.</string>
+    <string name="settings_usage_window_7d">7 days</string>
+    <string name="settings_usage_window_30d">30 days</string>
+    <string name="settings_usage_calls_tokens">%1$d calls · %2$s tokens</string>
+    <string name="settings_usage_cached">%1$s cached</string>
+    <string name="settings_usage_budget_label">Monthly spending cap</string>
+    <string name="settings_usage_budget_off">Off</string>
+    <string name="mcp_reenable">Re-enable</string>
+    <string name="mcp_approve_reconnect">Approve &amp; reconnect</string>
+    <string name="machine_unquarantine">Trust &amp; reconnect</string>
+    <string name="machine_mode_readonly">Read-only</string>
+    <string name="machine_mode_supervised">Supervised</string>
 </resources>

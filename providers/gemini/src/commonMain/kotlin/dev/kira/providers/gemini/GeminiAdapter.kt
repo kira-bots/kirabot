@@ -430,14 +430,33 @@ class GeminiAdapter(
         }
     }
 
-    /** Strips JSON Schema keywords unsupported by Gemini's OpenAPI subset (e.g. `additionalProperties`, Issue #19). */
+    /**
+     * Strips JSON Schema keywords unsupported by Gemini's OpenAPI subset (`additionalProperties`, `$schema`,
+     * `$defs`/`definitions`, `default`, `examples`, `title`, `const`, `exclusiveMinimum`/`exclusiveMaximum`, Issue #19),
+     * flattens `oneOf`/`anyOf` to their first non-null branch, and omits empty `properties: {}` on objects.
+     */
     private fun sanitizeForGeminiSchema(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
         when (element) {
-            is JsonObject -> JsonObject(
-                element
-                    .filterKeys { it != "additionalProperties" && it != "\$schema" }
-                    .mapValues { (_, v) -> sanitizeForGeminiSchema(v) },
-            )
+            is JsonObject -> {
+                val union = (element["anyOf"] ?: element["oneOf"]) as? kotlinx.serialization.json.JsonArray
+                if (union != null && union.isNotEmpty()) {
+                    val chosen = union.firstOrNull { el ->
+                        (el as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull != "null"
+                    } ?: union.first()
+                    val base = sanitizeForGeminiSchema(chosen) as? JsonObject ?: buildJsonObject { put("type", "string") }
+                    val extraDesc = element["description"]
+                    if (extraDesc != null && "description" !in base) JsonObject(base + ("description" to extraDesc)) else base
+                } else {
+                    val filtered = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                        element.forEach { (k, v) ->
+                            if (k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) return@forEach
+                            if (k == "properties" && v is JsonObject && v.isEmpty()) return@forEach
+                            put(k, sanitizeForGeminiSchema(v))
+                        }
+                    }
+                    JsonObject(filtered)
+                }
+            }
             is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(
                 element.map { sanitizeForGeminiSchema(it) },
             )
@@ -453,6 +472,20 @@ class GeminiAdapter(
 
         /** [InferenceRequest.options] key: Gemini 2.5 thinking budget in tokens (0 = off). */
         const val THINKING_BUDGET: String = "thinking_budget"
+
+        private val GEMINI_UNSUPPORTED_SCHEMA_KEYS = setOf(
+            "\$schema",
+            "\$defs",
+            "definitions",
+            "\$id",
+            "additionalProperties",
+            "default",
+            "examples",
+            "title",
+            "const",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+        )
     }
 }
 

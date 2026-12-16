@@ -408,13 +408,14 @@ class ConversationEngine(
             return@withContext Outcome.Success(SendResult(userMessage = queued, assistantMessage = null, queuedOffline = true))
         }
 
-        val resolved = when (val r = selectRoute(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
             is Outcome.Failure -> {
                 store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, r.error.messageKey)
                 return@withContext r
             }
             is Outcome.Success -> r.value
         }
+        val resolved = candidates.first()
 
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
         val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow)
@@ -439,7 +440,7 @@ class ConversationEngine(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = committedUser,
-            resolved = resolved,
+            candidates = candidates,
             systemPrompt = assembledSystem,
             assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
             versionOf = null,
@@ -462,10 +463,11 @@ class ConversationEngine(
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
-        val resolved = when (val r = selectRoute(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
+        val resolved = candidates.first()
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
         val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow)
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
@@ -487,7 +489,7 @@ class ConversationEngine(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = userMsg.copy(state = MessageState.COMPLETE),
-            resolved = resolved,
+            candidates = candidates,
             systemPrompt = assembledSystem,
             assistantClientMsgId = "retry:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
@@ -536,6 +538,45 @@ class ConversationEngine(
      * gets the PDF's locally extracted text. A PDF with no readable text is then refused when the request is built,
      * with the reason, rather than sent empty.
      */
+    private fun selectRouteChain(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMsg: Message,
+        explicitRouteId: RouteId?,
+        spaceDefault: String?,
+    ): Outcome<List<ResolvedRoute>> {
+        val primary = when (val chosen = selectRoute(spaceId, chatId, userMsg, explicitRouteId, spaceDefault)) {
+            is Outcome.Failure -> return chosen
+            is Outcome.Success -> chosen.value
+        }
+        if (explicitRouteId != null) return Outcome.Success(listOf(primary))
+        val requirements = requirementsFor(spaceId, chatId, userMsg)
+        val rawChain = routeSelector.selectChain(
+            role = ModelRole.MAIN,
+            requirements = requirements,
+            explicitRouteId = null,
+            spaceDefaultRouteId = spaceDefault?.let(::RouteId),
+        ).ifEmpty {
+            if (requirements.pdf) {
+                routeSelector.selectChain(
+                    role = ModelRole.MAIN,
+                    requirements = requirements.copy(pdf = false),
+                    explicitRouteId = null,
+                    spaceDefaultRouteId = spaceDefault?.let(::RouteId),
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val ordered = buildList {
+            add(primary)
+            rawChain.forEach { candidate ->
+                if (none { it.route.id == candidate.route.id }) add(candidate)
+            }
+        }
+        return Outcome.Success(ordered)
+    }
+
     private fun selectRoute(
         spaceId: SpaceId,
         chatId: ChatId,
@@ -736,16 +777,17 @@ class ConversationEngine(
         spaceId: SpaceId,
         chatId: ChatId,
         userMessage: Message,
-        resolved: ResolvedRoute,
+        candidates: List<ResolvedRoute>,
         systemPrompt: String?,
         assistantClientMsgId: String,
         versionOf: String?,
         estimatedInputTokens: Long,
     ): Message {
+        val primary = candidates.first()
         val assistantRow = store.messages.startAssistant(
             chatId = chatId.value,
             parentId = userMessage.id.value,
-            routeId = resolved.route.id.value,
+            routeId = primary.route.id.value,
             clientMsgId = assistantClientMsgId,
             versionOf = versionOf,
         )
@@ -762,6 +804,7 @@ class ConversationEngine(
             var failedError: KiraError? = null
             var terminalState = MessageState.COMPLETE
             var nextExtraPartIdx = 2L
+            var servedRoute = primary
 
             fun flushParts() {
                 if (textBuf.isNotEmpty()) {
@@ -788,65 +831,88 @@ class ConversationEngine(
                     spaceId = spaceId,
                     chatId = chatId,
                     runId = null,
-                    accountId = resolved.account.id,
-                    routeId = resolved.route.id,
-                    dialect = resolved.account.dialect,
-                    modelId = resolved.route.modelId,
+                    accountId = servedRoute.account.id,
+                    routeId = servedRoute.route.id,
+                    dialect = servedRoute.account.dialect,
+                    modelId = servedRoute.route.modelId,
                     usage = effectiveUsage,
                 )
             }
 
             try {
-                turnExecutor.execute(
-                    spaceId = spaceId,
-                    chatId = chatId,
-                    userMessage = userMessage,
-                    assistantMessageId = assistantId,
-                    route = resolved,
-                    history = history,
-                    systemPrompt = systemPrompt,
-                ).collect { event ->
-                    when (event) {
-                        is InferenceEvent.TextDelta -> {
-                            textBuf.append(event.text)
-                            val live = textBuf.toString()
-                            _liveReplies.update { it + (assistantId.value to live) }
-                            if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
-                                flushParts()
-                            }
+                for (attemptIdx in candidates.indices) {
+                    val candidate = candidates[attemptIdx]
+                    if (attemptIdx > 0) {
+                        val estMicros = CostCalculator.estimateMaxCostMicros(
+                            estimatedInputTokens = estimatedInputTokens,
+                            maxOutputTokens = candidate.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+                            pricing = candidate.pricing,
+                        )
+                        if (budgetGuard.evaluate(candidate.account.id, estMicros) is BudgetCheck.Blocked) {
+                            continue
                         }
-                        is InferenceEvent.ReasoningSummaryDelta -> {
-                            reasoningBuf.append(event.text)
-                            if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
-                                flushParts()
-                            }
-                        }
-                        is InferenceEvent.Citation -> {
-                            val body = "${event.title ?: event.url}\n${event.url}"
-                            store.messages.checkpoint(assistantId.value, nextExtraPartIdx++, PartKind.CITATION.wire, body, event.url)
-                        }
-                        is InferenceEvent.Usage -> finalUsage = event.usage
-                        is InferenceEvent.Completed -> {
-                            terminalState = when (event.stopReason) {
-                                StopReason.CANCELLED -> MessageState.STOPPED
-                                else -> MessageState.COMPLETE
-                            }
-                        }
-                        is InferenceEvent.Failed -> {
-                            failedError = event.error
-                            terminalState = if (event.error is KiraError.Network || event.error is KiraError.ProviderUnavailable) {
-                                MessageState.INTERRUPTED
-                            } else {
-                                MessageState.FAILED
-                            }
-                        }
-                        is InferenceEvent.ThinkingBlock,
-                        is InferenceEvent.OpaqueReasoning,
-                        is InferenceEvent.ToolCallStart,
-                        is InferenceEvent.ToolCallArgsDelta,
-                        is InferenceEvent.ToolCallEnd,
-                        -> Unit
+                        failedError = null
+                        terminalState = MessageState.COMPLETE
                     }
+                    servedRoute = candidate
+                    turnExecutor.execute(
+                        spaceId = spaceId,
+                        chatId = chatId,
+                        userMessage = userMessage,
+                        assistantMessageId = assistantId,
+                        route = candidate,
+                        history = history,
+                        systemPrompt = systemPrompt,
+                    ).collect { event ->
+                        when (event) {
+                            is InferenceEvent.TextDelta -> {
+                                textBuf.append(event.text)
+                                val live = textBuf.toString()
+                                _liveReplies.update { it + (assistantId.value to live) }
+                                if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
+                                    flushParts()
+                                }
+                            }
+                            is InferenceEvent.ReasoningSummaryDelta -> {
+                                reasoningBuf.append(event.text)
+                                if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
+                                    flushParts()
+                                }
+                            }
+                            is InferenceEvent.Citation -> {
+                                val body = "${event.title ?: event.url}\n${event.url}"
+                                store.messages.checkpoint(assistantId.value, nextExtraPartIdx++, PartKind.CITATION.wire, body, event.url)
+                            }
+                            is InferenceEvent.Usage -> finalUsage = event.usage
+                            is InferenceEvent.Completed -> {
+                                terminalState = when (event.stopReason) {
+                                    StopReason.CANCELLED -> MessageState.STOPPED
+                                    else -> MessageState.COMPLETE
+                                }
+                            }
+                            is InferenceEvent.Failed -> {
+                                failedError = event.error
+                                terminalState = if (event.error is KiraError.Network || event.error is KiraError.ProviderUnavailable) {
+                                    MessageState.INTERRUPTED
+                                } else {
+                                    MessageState.FAILED
+                                }
+                            }
+                            is InferenceEvent.ThinkingBlock,
+                            is InferenceEvent.OpaqueReasoning,
+                            is InferenceEvent.ToolCallStart,
+                            is InferenceEvent.ToolCallArgsDelta,
+                            is InferenceEvent.ToolCallEnd,
+                            -> Unit
+                        }
+                    }
+                    val err = failedError
+                    val canFailover = err != null &&
+                        textBuf.isEmpty() &&
+                        reasoningBuf.isEmpty() &&
+                        (err is KiraError.RateLimit || err is KiraError.ProviderUnavailable || err is KiraError.Network) &&
+                        attemptIdx < candidates.lastIndex
+                    if (!canFailover) break
                 }
                 if (terminalState == MessageState.COMPLETE && "[m:" in textBuf) {
                     val cited = textBuf.toString()

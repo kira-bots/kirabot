@@ -95,7 +95,14 @@ class LoopbackOAuthSignIn(
             }
             return when (
                 val exchanged = oauth.exchangeCode(
-                    server.tokenEndpoint, client.clientId, redirect.redirectUri, code, pkce.state, back["state"].orEmpty(), pkce.verifier,
+                    server.tokenEndpoint,
+                    client.clientId,
+                    redirect.redirectUri,
+                    code,
+                    pkce.state,
+                    back["state"].orEmpty(),
+                    pkce.verifier,
+                    resource = resource.resource,
                 )
             ) {
                 is Outcome.Failure -> Result.Failed(

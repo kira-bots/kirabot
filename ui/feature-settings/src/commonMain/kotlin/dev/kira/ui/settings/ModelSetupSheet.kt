@@ -50,6 +50,8 @@ enum class ModelProvider(val label: String, val supportsLiveVoice: Boolean = fal
     OPENAI("OpenAI", supportsLiveVoice = true),
     GEMINI("Gemini", supportsLiveVoice = true),
     ANTHROPIC("Anthropic"),
+    DEEPSEEK("DeepSeek"),
+    OPENROUTER("OpenRouter"),
     COMPATIBLE("OpenAI-compatible"),
 }
 

@@ -50,12 +50,14 @@ import dev.kira.ui.designsystem.resources.approve_update
 import dev.kira.ui.designsystem.resources.changed
 import dev.kira.ui.designsystem.resources.disconnect
 import dev.kira.ui.designsystem.resources.external_tools_with_per_action_approval
+import dev.kira.ui.designsystem.resources.mcp_approve_reconnect
 import dev.kira.ui.designsystem.resources.mcp_connected_count
 import dev.kira.ui.designsystem.resources.mcp_empty_remote
 import dev.kira.ui.designsystem.resources.mcp_empty_remote_local
 import dev.kira.ui.designsystem.resources.mcp_policy_allow
 import dev.kira.ui.designsystem.resources.mcp_policy_ask
 import dev.kira.ui.designsystem.resources.mcp_policy_deny
+import dev.kira.ui.designsystem.resources.mcp_reenable
 import dev.kira.ui.designsystem.resources.mcp_refresh_tools
 import dev.kira.ui.designsystem.resources.no_external_tools_connected
 import dev.kira.ui.designsystem.resources.off
@@ -100,6 +102,8 @@ fun McpServersScreen(
     onRemoveServer: (String) -> Unit,
     modifier: Modifier = Modifier,
     onRefreshTools: (String) -> Unit = {},
+    onReEnableServer: ((String) -> Unit)? = null,
+    onUnquarantineServer: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
@@ -231,6 +235,21 @@ fun McpServersScreen(
                             }
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (srv.quarantined && onUnquarantineServer != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.mcp_approve_reconnect),
+                                    onClick = { onUnquarantineServer(srv.id) },
+                                    style = KiraButtonStyle.Primary,
+                                    modifier = Modifier.testTag("mcp.unquarantine.${srv.id}"),
+                                )
+                            } else if (!srv.enabled && onReEnableServer != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.mcp_reenable),
+                                    onClick = { onReEnableServer(srv.id) },
+                                    style = KiraButtonStyle.Primary,
+                                    modifier = Modifier.testTag("mcp.reenable.${srv.id}"),
+                                )
+                            }
                             KiraButton(
                                 text = stringResource(Res.string.mcp_refresh_tools),
                                 icon = KiraIconKind.REFRESH,

@@ -88,6 +88,12 @@ SELECT * FROM mcp_tool WHERE server_id = :server_id ORDER BY tool_name ASC;
 deleteToolsForServer:
 DELETE FROM mcp_tool WHERE server_id = :server_id;
 
+deleteTool:
+DELETE FROM mcp_tool WHERE server_id = :server_id AND tool_name = :tool_name;
+
+deletePoliciesForTool:
+DELETE FROM mcp_tool_policy WHERE server_id = :server_id AND tool_name = :tool_name;
+
 upsertPolicy:
 INSERT INTO mcp_tool_policy(space_id, server_id, tool_name, policy, updated_at)
 VALUES (:space_id, :server_id, :tool_name, :policy, :now)

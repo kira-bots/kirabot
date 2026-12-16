@@ -550,4 +550,58 @@ class ConversationEngineTest {
             assertTrue(embeddedQueries.isEmpty(), "ordinary turn never runs speculative embedding")
         }
     }
+
+    @Test fun automaticFailoverSwitchesOnPreOutputRateLimitButRespectsExplicitRoute() = runTest {
+        val attemptedModels = mutableListOf<String>()
+        withEnv(
+            onStream = { req ->
+                attemptedModels += req.route.modelId
+                if (req.route.modelId == "gpt-4.1") {
+                    flow { emit(InferenceEvent.Failed(KiraError.RateLimit(5_000L))) }
+                } else {
+                    flow {
+                        emit(InferenceEvent.TextDelta("Served by fallback ${req.route.modelId}"))
+                        emit(InferenceEvent.Usage(TokenUsage(inputTokens = 10, outputTokens = 5)))
+                        emit(InferenceEvent.Completed(StopReason.END_TURN))
+                    }
+                }
+            },
+        ) { store, spaceId, chatId, engine, usage ->
+            val accountId = store.providers.listAccounts().first().id
+            val primaryRouteId = store.providers.listRoutes().first().id
+            val fallbackRoute = store.providers.createRoute(
+                accountId = accountId,
+                modelId = "gpt-4o-mini",
+                displayName = "GPT-4o mini",
+                role = ModelRole.MAIN.wire,
+                priority = 5L,
+                enabled = true,
+                capabilitiesJson = "{}",
+                optionsJson = "{}",
+            )
+
+            // Auto selection fails over from gpt-4.1 (429) to gpt-4o-mini before any text is emitted.
+            val autoSend = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Hello fallback")).value
+            engine.awaitTurn(chatId)
+            assertEquals(listOf("gpt-4.1", "gpt-4o-mini"), attemptedModels)
+            val replyId = autoSend.assistantMessage!!.id.value
+            assertEquals(MessageState.COMPLETE.wire, store.messages.get(replyId)!!.state)
+            assertEquals("Served by fallback gpt-4o-mini", store.messages.parts(replyId).first { it.kind == "text" }.body)
+
+            // Usage is recorded against the route that actually served the turn.
+            val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))
+            worker.drain()
+            val recorded = store.usage.listSince(0L)
+            assertEquals(fallbackRoute.id, recorded.last().route_id)
+
+            // Explicit route selection MUST NEVER silently switch to another model.
+            attemptedModels.clear()
+            val explicitSend = assertIs<Outcome.Success<SendResult>>(
+                engine.send(spaceId, chatId, "Stay explicit", explicitRouteId = dev.kira.core.model.RouteId(primaryRouteId)),
+            ).value
+            engine.awaitTurn(chatId)
+            assertEquals(listOf("gpt-4.1"), attemptedModels)
+            assertEquals(MessageState.FAILED.wire, store.messages.get(explicitSend.assistantMessage!!.id.value)!!.state)
+        }
+    }
 }

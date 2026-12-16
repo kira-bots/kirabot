@@ -16,6 +16,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Parameters
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -119,31 +120,64 @@ class McpOAuthClient(
 
     suspend fun discoverAuthServer(issuerUrl: String): Outcome<AuthServerMetadata> {
         val clean = issuerUrl.trimEnd('/')
-        val wellKnown = "$clean/.well-known/oauth-authorization-server"
-        val origin = Origin.parse(wellKnown) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid issuer URL"))
-        return try {
-            val resp = broker.client(purpose, origin).get(wellKnown)
-            if (resp.status.value !in 200..299) {
-                return Outcome.Failure(KiraError.ProviderUnavailable("RFC 8414 HTTP ${resp.status.value}"))
+        val candidates = authServerMetadataUrls(clean)
+        if (candidates.isEmpty()) return Outcome.Failure(KiraError.InvalidRequest("invalid issuer URL"))
+        var lastFailure: Outcome<AuthServerMetadata> = Outcome.Failure(KiraError.ProviderUnavailable("RFC 8414 discovery failed"))
+        for (wellKnown in candidates) {
+            val origin = Origin.parse(wellKnown) ?: continue
+            val attempt = try {
+                val resp = broker.client(purpose, origin).get(wellKnown)
+                if (resp.status.value !in 200..299) {
+                    Outcome.Failure(KiraError.ProviderUnavailable("RFC 8414 HTTP ${resp.status.value}"))
+                } else {
+                    val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                    val authEp = obj["authorization_endpoint"]?.jsonPrimitive?.contentOrNull
+                    val tokenEp = obj["token_endpoint"]?.jsonPrimitive?.contentOrNull
+                    if (authEp == null || tokenEp == null) {
+                        Outcome.Failure(KiraError.InvalidRequest("missing authorization_endpoint or token_endpoint"))
+                    } else {
+                        Outcome.Success(
+                            AuthServerMetadata(
+                                issuer = obj["issuer"]?.jsonPrimitive?.contentOrNull ?: clean,
+                                authorizationEndpoint = authEp,
+                                tokenEndpoint = tokenEp,
+                                registrationEndpoint = obj["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(t.toKiraError())
             }
-            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
-            val authEp = obj["authorization_endpoint"]?.jsonPrimitive?.contentOrNull
-                ?: return Outcome.Failure(KiraError.InvalidRequest("missing authorization_endpoint"))
-            val tokenEp = obj["token_endpoint"]?.jsonPrimitive?.contentOrNull
-                ?: return Outcome.Failure(KiraError.InvalidRequest("missing token_endpoint"))
-            Outcome.Success(
-                AuthServerMetadata(
-                    issuer = obj["issuer"]?.jsonPrimitive?.contentOrNull ?: clean,
-                    authorizationEndpoint = authEp,
-                    tokenEndpoint = tokenEp,
-                    registrationEndpoint = obj["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
-                ),
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Outcome.Failure(t.toKiraError())
+            if (attempt is Outcome.Success) return attempt
+            lastFailure = attempt
         }
+        return lastFailure
+    }
+
+    /** RFC 8414 §3 + OIDC discovery metadata URLs for an issuer (handling issuers with path components). */
+    fun authServerMetadataUrls(issuerUrl: String): List<String> {
+        val clean = issuerUrl.trimEnd('/')
+        if ("://" !in clean) return emptyList()
+        val origin = Origin.parse(clean) ?: return emptyList()
+        val defaultPort = (origin.scheme == "https" && origin.port == 443) || (origin.scheme == "http" && origin.port == 80)
+        val host = if (':' in origin.host && !origin.host.startsWith("[")) "[${origin.host}]" else origin.host
+        val base = "${origin.scheme}://$host" + if (defaultPort) "" else ":${origin.port}"
+        val afterAuthority = clean.substringAfter("://").let { rest ->
+            val i = rest.indexOf('/')
+            if (i < 0) "" else rest.substring(i).trimEnd('/')
+        }
+        return buildList {
+            if (afterAuthority.isNotEmpty()) {
+                add("$base/.well-known/oauth-authorization-server$afterAuthority")
+                add("$base/.well-known/openid-configuration$afterAuthority")
+                add("$clean/.well-known/openid-configuration")
+            }
+            add("$base/.well-known/oauth-authorization-server")
+            add("$base/.well-known/openid-configuration")
+        }.distinct()
     }
 
     /** RFC 7591 Dynamic Client Registration (public PKCE client). */
@@ -190,15 +224,16 @@ class McpOAuthClient(
         val pkce = OpenRouterAuth.createPkceSession(redirectUri)
         val params = buildList {
             add("response_type=code")
-            add("client_id=$clientId")
-            add("redirect_uri=$redirectUri")
-            add("code_challenge=${pkce.challenge}")
+            add("client_id=${clientId.encodeURLParameter()}")
+            add("redirect_uri=${redirectUri.encodeURLParameter()}")
+            add("code_challenge=${pkce.challenge.encodeURLParameter()}")
             add("code_challenge_method=S256")
-            add("state=${pkce.state}")
-            if (!resource.isNullOrBlank()) add("resource=$resource")
-            if (!scope.isNullOrBlank()) add("scope=$scope")
+            add("state=${pkce.state.encodeURLParameter()}")
+            if (!resource.isNullOrBlank()) add("resource=${resource.encodeURLParameter()}")
+            if (!scope.isNullOrBlank()) add("scope=${scope.encodeURLParameter()}")
         }.joinToString("&")
-        return pkce to "$authEndpoint?$params"
+        val sep = if ('?' in authEndpoint) "&" else "?"
+        return pkce to "$authEndpoint$sep$params"
     }
 
     suspend fun exchangeCode(
@@ -209,6 +244,7 @@ class McpOAuthClient(
         expectedState: String,
         receivedState: String,
         pkceVerifier: String,
+        resource: String? = null,
     ): Outcome<OAuthTokenResponse> {
         if (expectedState != receivedState) {
             return Outcome.Failure(KiraError.Auth("OAuth state mismatch"))
@@ -224,6 +260,7 @@ class McpOAuthClient(
                             append("redirect_uri", redirectUri)
                             append("code", code)
                             append("code_verifier", pkceVerifier)
+                            if (!resource.isNullOrBlank()) append("resource", resource)
                         },
                     ),
                 )
@@ -240,6 +277,7 @@ class McpOAuthClient(
         tokenEndpoint: String,
         clientId: String,
         refreshToken: String,
+        resource: String? = null,
     ): Outcome<OAuthTokenResponse> {
         val origin = Origin.parse(tokenEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid token URL"))
         return try {
@@ -250,6 +288,7 @@ class McpOAuthClient(
                             append("grant_type", "refresh_token")
                             append("client_id", clientId)
                             append("refresh_token", refreshToken)
+                            if (!resource.isNullOrBlank()) append("resource", resource)
                         },
                     ),
                 )

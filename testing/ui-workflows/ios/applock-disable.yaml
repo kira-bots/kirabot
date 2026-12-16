@@ -41,7 +41,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present",
           "timeout_ms": 15000
@@ -50,7 +51,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },

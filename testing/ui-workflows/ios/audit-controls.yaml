@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -26,7 +27,8 @@
       "summary": "Open the app menu to load the deterministic sample workspace.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -123,7 +125,8 @@
       "summary": "Open Search through the labeled navigation item.",
       "action": {
         "selector": {
-          "role": "button", "label": "Search",
+          "role": "button",
+          "label": "Search",
           "visible": true
         }
       },
@@ -250,14 +253,15 @@
       "summary": "Return from the full-screen search to the tab bar.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Memory",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -266,10 +270,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Memory through its labeled navigation item.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Memory",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -373,7 +395,8 @@
       "summary": "Open the app menu from Memory.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },

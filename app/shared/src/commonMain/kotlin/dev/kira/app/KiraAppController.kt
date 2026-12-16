@@ -46,13 +46,16 @@ import dev.kira.platform.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ChatActions
+import dev.kira.ui.chat.ChatApprovalUi
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.ChatListItemUi
+import dev.kira.ui.chat.ChatMemoryConfirmUi
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.chat.ChatSpaceUi
+import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
 import dev.kira.ui.chat.VoiceComposerUi
@@ -246,6 +249,9 @@ class KiraAppController(
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
     private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
+    private val draftLock = dev.kira.core.common.SimpleLock()
+    private val chatDrafts = mutableMapOf<String, String>()
+    private val queuedFollowUps = mutableMapOf<String, String>()
     @Volatile
     private var cachedBackupAvailable: Boolean? = null
     private var seedRequested = false
@@ -1376,6 +1382,15 @@ class KiraAppController(
             }
         }
         refreshAll()
+        val nextFollowUp = if (res is Outcome.Success && rt.store.messages.latest(cid.value)?.state != "stopped") {
+            draftLock.withLock { queuedFollowUps.remove(cid.value) }
+        } else {
+            null
+        }
+        if (!nextFollowUp.isNullOrBlank()) {
+            _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
+            sendMessage(nextFollowUp)
+        }
     }
 
     /** Names an untitled chat after its first prompt (C-04). A name the user gave is never replaced. */
@@ -1385,13 +1400,80 @@ class KiraAppController(
         runCatching { TitleService.applyAutoTitle(rt.store, cid, TitleService.heuristicTitle(prompt)) }
     }
 
+    fun updateChatDraft(text: String) {
+        val cid = conversationSelection.value.chatId?.value ?: return
+        draftLock.withLock {
+            if (text.isEmpty()) chatDrafts.remove(cid) else chatDrafts[cid] = text
+        }
+    }
+
+    fun cancelQueuedFollowUp() {
+        val cid = conversationSelection.value.chatId?.value ?: return
+        draftLock.withLock { queuedFollowUps.remove(cid) }
+        _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
+    }
+
+    fun resolveCitation(cite: String): String? {
+        val clean = cite.trim().removePrefix("[").removeSuffix("]")
+        val id = clean.removePrefix("m:")
+        return _ui.value.memory.activeMemories.firstOrNull { it.id == id || it.id == clean }?.displayText
+            ?: _ui.value.memory.pendingConfirmations.firstOrNull { it.id == id || it.id == clean }?.displayText
+    }
+
+    suspend fun quickConnectProvider(providerId: String, apiKey: String): Boolean {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) return false
+        val input = when (providerId) {
+            "openai" -> ModelSetupInput(
+                provider = ModelProvider.OPENAI,
+                endpoint = "https://api.openai.com/v1",
+                apiKey = trimmed,
+                modelId = "gpt-5.4",
+                liveModelId = "",
+            )
+            "anthropic" -> ModelSetupInput(
+                provider = ModelProvider.ANTHROPIC,
+                endpoint = "https://api.anthropic.com/v1",
+                apiKey = trimmed,
+                modelId = "claude-sonnet-4-6",
+                liveModelId = "",
+            )
+            "gemini" -> ModelSetupInput(
+                provider = ModelProvider.GEMINI,
+                endpoint = "https://generativelanguage.googleapis.com",
+                apiKey = trimmed,
+                modelId = "gemini-2.5-pro",
+                liveModelId = "",
+            )
+            "openrouter" -> ModelSetupInput(
+                provider = ModelProvider.COMPATIBLE,
+                endpoint = "https://openrouter.ai/api/v1",
+                apiKey = trimmed,
+                modelId = "anthropic/claude-sonnet-4",
+                liveModelId = "",
+            )
+            else -> return false
+        }
+        return configureModel(input)
+    }
+
     fun sendMessageAsync(text: String) {
+        val rt = runtime ?: return
+        val cid = conversationSelection.value.chatId
+        if (cid != null && text.isNotBlank() && (cid in rt.conversationEngine.streamingChats.value || _ui.value.chat.streaming)) {
+            val trimmed = text.trim()
+            draftLock.withLock { queuedFollowUps[cid.value] = trimmed }
+            _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = trimmed)) }
+            return
+        }
         scope.launch { sendMessage(text) }
     }
 
     fun stopActiveTurn() {
         val rt = runtime ?: return
         val cid = conversationSelection.value.chatId ?: return
+        draftLock.withLock { queuedFollowUps.remove(cid.value) }
+        _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
         scope.launch {
             rt.conversationEngine.cancel(cid)
             refreshAll()
@@ -2186,16 +2268,37 @@ class KiraAppController(
         val msgUis = if (cid != null) {
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
-            val (partsByMessage, attachmentBytes, messages) = rt.store.read {
+            val (attachmentBytes, messages, toolCallsByTrigger) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
-                Triple(p, a, m)
+                val runs = rt.store.runs.forChat(cid.value)
+                val toolsByTrigger = buildMap<String, List<WorkLogToolItem>> {
+                    runs.forEach { run ->
+                        val items = rt.store.runs.toolCalls(run.id).map { tc ->
+                            WorkLogToolItem(
+                                id = tc.id,
+                                tool = tc.tool,
+                                status = tc.status,
+                                durationMs = tc.duration_ms,
+                                tainted = tc.tainted != 0L,
+                                argsPreview = tc.args_json.take(120).takeIf { it != "{}" }.orEmpty(),
+                            )
+                        }
+                        if (items.isNotEmpty()) put(run.trigger_message_id, items)
+                    }
+                }
+                Triple(a, m, toolsByTrigger)
             }
             val versions = ActiveBranchResolver.versions(messages)
             ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val reasoning = m.parts
+                    .filter { it.kind == PartKind.REASONING_SUMMARY }
+                    .joinToString("\n\n") { it.body.trim() }
+                    .takeIf { it.isNotBlank() }
+                val toolCalls = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(toolCallsByTrigger::get).orEmpty()
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
                 val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
@@ -2210,6 +2313,8 @@ class KiraAppController(
                     citations = citations,
                     attachments = attachments,
                     voiceDurationMillis = voiceMillis,
+                    reasoningSummary = reasoning,
+                    toolCalls = toolCalls,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
@@ -2294,6 +2399,12 @@ class KiraAppController(
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
+        val streamingChatIds = rt.conversationEngine.streamingChats.value.mapTo(HashSet()) { it.value }
+        val approvalChatIds = rt.store.read {
+            pendingApprovals.mapNotNull { pa ->
+                rt.store.effects.get(pa.effectId)?.run_id?.let { rid -> rt.store.runs.get(rid)?.chat_id }
+            }.toSet()
+        }
         // Cache chat previews by (chat.id, chat.updated_at) to avoid N+1 latest/parts queries on every refresh (#182).
         val activeChatIds = chats.mapTo(HashSet()) { it.id }
         chatPreviewCache.keys.retainAll(activeChatIds)
@@ -2319,9 +2430,26 @@ class KiraAppController(
                     chatPreviewCache[c.id] = Triple(c.updated_at, preview, hasAny)
                     preview to hasAny
                 }
-                ChatListItemUi(c.id, c.title.orEmpty(), activeSpaceName, c.pinned != 0L, lastPreview, hasMessages)
+                ChatListItemUi(
+                    id = c.id,
+                    title = c.title.orEmpty(),
+                    spaceName = activeSpaceName,
+                    pinned = c.pinned != 0L,
+                    preview = lastPreview,
+                    hasMessages = hasMessages,
+                    streaming = c.id in streamingChatIds,
+                    hasPendingApproval = c.id in approvalChatIds,
+                )
             }
         }
+        val chatApprovals = pendingApprovals.map { pa ->
+            ChatApprovalUi(pa.effectId, pa.kind, pa.target, pa.ceoJson, pa.tainted, pa.expired)
+        }
+        val chatMemConfirms = pendingMems.map { pm ->
+            ChatMemoryConfirmUi(pm.id, pm.displayText, pm.type)
+        }
+        val savedDraft = cid?.value?.let { id -> draftLock.withLock { chatDrafts[id].orEmpty() } }.orEmpty()
+        val queuedFollowUp = cid?.value?.let { id -> draftLock.withLock { queuedFollowUps[id] } }
         val reminders = reminderRows.map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
@@ -2339,6 +2467,11 @@ class KiraAppController(
                     modelConfigured = anyRoute,
                     messages = withLiveText(msgUis, rt.conversationEngine.liveReplies.value),
                     streaming = cid in rt.conversationEngine.streamingChats.value || msgUis.any { it.stateLabel == "streaming" },
+                    pendingApprovals = chatApprovals,
+                    pendingMemoryConfirmations = chatMemConfirms,
+                    queuedFollowUp = queuedFollowUp,
+                    hasOfflineQueued = msgUis.any { it.stateLabel == "queued" },
+                    savedDraft = savedDraft,
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),

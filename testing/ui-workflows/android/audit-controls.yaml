@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"
@@ -285,12 +285,30 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.memory",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {

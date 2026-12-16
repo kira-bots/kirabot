@@ -24,7 +24,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -49,7 +49,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Inbox"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -114,10 +115,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Navigate to the Inbox at the large size.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Inbox",
+          "label": "Inbox",
           "visible": true
         }
       },
@@ -132,10 +151,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Close menu"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "radio", "label": "Chats",
+          "label": "Chats",
           "visible": true
         }
       },
@@ -153,7 +190,8 @@
       "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -235,7 +273,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "المحادثات",
+            "label": "فتح القائمة",
             "visible": true
           },
           "state": "present"
@@ -266,10 +304,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "فتح القائمة",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "إغلاق القائمة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Navigation works in Arabic at the large size: open the Inbox.",
       "action": {
         "selector": {
-          "role": "radio", "label": "الوارد",
+          "label": "الوارد",
           "visible": true
         }
       },
@@ -284,10 +340,28 @@
       }
     },
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "label": "فتح القائمة",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "إغلاق القائمة"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "radio", "label": "المحادثات",
+          "label": "المحادثات",
           "visible": true
         }
       },
@@ -305,7 +379,8 @@
       "summary": "Open the app menu; its items are now in Arabic.",
       "action": {
         "selector": {
-          "role": "button", "label": "المزيد",
+          "role": "button",
+          "label": "المزيد",
           "visible": true
         }
       },
@@ -396,7 +471,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"

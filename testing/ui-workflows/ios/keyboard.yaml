@@ -33,7 +33,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "absent"
         },
@@ -102,7 +103,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"

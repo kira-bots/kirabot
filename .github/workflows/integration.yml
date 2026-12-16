@@ -356,7 +356,7 @@ jobs:
           -Pkira.search.bench.messages=100000 -Pkira.search.bench.report="$RUNNER_TEMP/search-bench.md"
       - name: Publish the report
         if: always()
-        run: if [ -f "$RUNNER_TEMP/search-bench.md" ]; then cat "$RUNNER_TEMP/search-bench.md" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+        run: if [ -f "$RUNNER_TEMP/search-bench.md" ]; then tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/search-bench.md"; fi
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -4,6 +4,24 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "Open the navigation drawer.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.drawer.panel"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Inbox on the clean emulator.",
       "action": {
         "selector": {

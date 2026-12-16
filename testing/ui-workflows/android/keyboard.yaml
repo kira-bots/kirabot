@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "resource_id": "shell.drawer"
           },
           "state": "absent"
         },
@@ -95,7 +95,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "resource_id": "shell.drawer"
           },
           "state": "absent"
         },
@@ -115,7 +115,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat",
+            "resource_id": "shell.drawer",
             "visible": true
           },
           "state": "present"

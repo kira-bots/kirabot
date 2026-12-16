@@ -9,7 +9,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present",
           "timeout_ms": 20000
@@ -18,7 +19,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio", "label": "Chats"
+            "label": "Open menu",
+            "visible": true
           },
           "state": "present"
         },
@@ -41,7 +43,8 @@
       "summary": "Open the app menu.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },

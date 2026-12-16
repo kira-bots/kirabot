@@ -55,12 +55,15 @@ import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.tools.HtmlReadability
+import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarPort
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationReconciler
 import dev.kira.domain.notifications.NudgeService
+import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ReminderService
+import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.notifications.TodayBuilder
 import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.AssistantAndRoutineService
@@ -108,6 +111,7 @@ import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.OpenAiRealtimeTransport
 import dev.kira.domain.voice.RouteTranscriber
+import dev.kira.domain.voice.SpeechPort
 import dev.kira.domain.voice.TranscriptionEngine
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.VoiceSessionManager
@@ -172,6 +176,8 @@ class PlatformServices(
     val oauthBrowser: OAuthBrowser = OAuthBrowser.Unsupported,
     /** Starts local `stdio` MCP servers (X-02, AT-MCP-03, #99): desktop only; mobile hosts leave it null. */
     val mcpStdio: McpClientPort? = null,
+    /** Platform text-to-speech engine for message Read-Aloud. */
+    val speech: SpeechPort? = null,
 )
 
 /**
@@ -236,6 +242,7 @@ class KiraRuntime(
     val backupService: BackupService,
     val diagnosticsService: DiagnosticsService,
     val audio: AudioIOPort,
+    val notifier: LocalNotifierPort,
     val backgroundScheduler: BackgroundSchedulerPort,
     val shareIntake: ShareIntakeBridge,
     val blobs: BlobStorage,
@@ -289,6 +296,41 @@ class KiraRuntime(
         startupStep("missed reminders") { reminderService.sweepMissed() }
         // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
         startupStep("trash purge") { conversationManagement.purgeExpiredTrash() }
+        // Bind live background runner and schedule periodic OS jobs (T-R1-NOTIF-03).
+        startupStep("background jobs") { registerAndScheduleBackgroundJobs() }
+    }
+
+    /** Executes one periodic OS background job cleanly against the live runtime. */
+    suspend fun runBackgroundJob(kind: BackgroundJobKind) {
+        when (kind) {
+            BackgroundJobKind.NOTIFICATION_REFILL -> {
+                notificationReconciler.reconcile()
+                reminderService.sweepMissed()
+                for (space in store.spaces.list()) {
+                    runCatching { nudgeService.offerCommitmentNudges(SpaceId(space.id)) }
+                }
+            }
+            BackgroundJobKind.T3_POLL -> {
+                if (t3Monitor.hasWatches()) {
+                    t3Monitor.pollWatchedMachines()
+                }
+            }
+            BackgroundJobKind.TRASH_PURGE -> {
+                conversationManagement.purgeExpiredTrash()
+            }
+            BackgroundJobKind.ATTACHMENT_GC -> {
+                attachmentStore.runGc()
+            }
+        }
+    }
+
+    /** Binds [runBackgroundJob] to the platform scheduler and arms all periodic background jobs. */
+    suspend fun registerAndScheduleBackgroundJobs() {
+        backgroundScheduler.registerRunner(::runBackgroundJob)
+        backgroundScheduler.schedulePeriodic(BackgroundJobKind.NOTIFICATION_REFILL, 60L)
+        backgroundScheduler.schedulePeriodic(BackgroundJobKind.T3_POLL, 15L)
+        backgroundScheduler.schedulePeriodic(BackgroundJobKind.TRASH_PURGE, 24L * 60L)
+        backgroundScheduler.schedulePeriodic(BackgroundJobKind.ATTACHMENT_GC, 24L * 60L)
     }
 
     /**
@@ -439,7 +481,27 @@ class KiraRuntime(
             val t3Machines = MachineService(store, secrets, t3Transport, policy, tokenRefresher = t3Refresher, clock = clock)
             val t3Projection = T3Projection(store, t3Machines, t3Transport)
             val t3Summarizer = T3Summarizer(store, t3Projection)
-            val t3Monitor = T3Monitor(store, t3Projection, clock)
+            val t3Monitor = T3Monitor(
+                store = store,
+                projection = t3Projection,
+                clock = clock,
+                onMilestonePosted = { dedupeKey, title, body, deepLink, highPriority ->
+                    val policyNow = QuietHoursPolicy.loadFrom(store)
+                    val now = clock.nowMillis()
+                    val quiet = policyNow.isQuietAt(now, kotlinx.datetime.TimeZone.currentSystemDefault())
+                    platform.notifier.postImmediate(
+                        ScheduledOsNotification(
+                            id = dedupeKey,
+                            category = "t3_milestone",
+                            triggerAtMillis = now,
+                            title = policyNow.publicTitle("t3_milestone", title),
+                            body = if (policyNow.redactOnLockScreen) "Open Kira to view details" else body,
+                            deepLink = deepLink,
+                            highPriority = highPriority && !quiet,
+                        ),
+                    )
+                },
+            )
             val t3EffectAdapter = T3EffectAdapter(t3Machines, t3Transport, t3Monitor)
             val t3SignIn = LoopbackOAuthSignIn(t3OAuth, policy, EgressPurpose.T3)
             val t3Pairing = T3PairingFlow(t3McpClient, t3SignIn, t3Transport, t3Machines, policy, secrets, clock)
@@ -636,7 +698,7 @@ class KiraRuntime(
                 },
             )
 
-            val voiceMessageService = VoiceMessageService(store, attachmentStore)
+            val voiceMessageService = VoiceMessageService(store, attachmentStore, platform.speech)
             val openAiTranscription = koin.get<OpenAiTranscription>()
             val geminiTranscription = koin.get<GeminiAudioTranscription>()
             val transcriber = RouteTranscriber(
@@ -708,6 +770,7 @@ class KiraRuntime(
                 backupService = backupService,
                 diagnosticsService = diagnosticsService,
                 audio = platform.audio,
+                notifier = platform.notifier,
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
                 blobs = platform.blobs,

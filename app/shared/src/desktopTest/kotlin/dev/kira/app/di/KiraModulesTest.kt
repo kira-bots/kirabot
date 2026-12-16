@@ -63,7 +63,13 @@ import kotlin.test.assertTrue
 class KiraModulesTest {
     private val directory = Files.createTempDirectory("kira-graph").toFile().apply { deleteOnExit() }
 
-    private fun platform(secrets: InMemorySecretStore = InMemorySecretStore()) = PlatformServices(
+    private fun platform(
+        secrets: InMemorySecretStore = InMemorySecretStore(),
+        backgroundScheduler: BackgroundSchedulerPort = object : BackgroundSchedulerPort {
+            override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
+            override suspend fun cancel(kind: BackgroundJobKind) {}
+        },
+    ) = PlatformServices(
         driverFactory = JvmEncryptedDriverFactory(directory),
         secrets = secrets,
         blobs = FileBlobStorage(File(directory, "blobs")),
@@ -72,10 +78,7 @@ class KiraModulesTest {
             override suspend fun replaceScheduled(items: List<ScheduledOsNotification>) = Outcome.Success(items.size)
             override suspend fun cancelAll() {}
         },
-        backgroundScheduler = object : BackgroundSchedulerPort {
-            override suspend fun schedulePeriodic(kind: BackgroundJobKind, intervalMinutes: Long) = Outcome.Success(Unit)
-            override suspend fun cancel(kind: BackgroundJobKind) {}
-        },
+        backgroundScheduler = backgroundScheduler,
         calendar = object : CalendarPort {
             override val isSupported = false
             override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long) =
@@ -464,6 +467,40 @@ class KiraModulesTest {
         assertEquals("local.note_create", rule.tool)
         assertEquals("notes", rule.target_selector)
         controller.shutdown()
+    }
+
+    @Test fun phase4BackgroundJobsAndReminderActionDeepLinksWorkEndToEnd() = runTest {
+        val snooze = dev.kira.app.DeepLinkRouter.resolve("kira://reminders/rem-1?action=snooze").route
+        assertEquals(dev.kira.app.KiraRoute.Inbox("rem-1", "snooze"), snooze)
+        val done = dev.kira.app.DeepLinkRouter.resolve("kira://reminders/rem-1?action=done").route
+        assertEquals(dev.kira.app.KiraRoute.Inbox("rem-1", "done"), done)
+
+        val scheduledKinds = mutableListOf<dev.kira.domain.notifications.BackgroundJobKind>()
+        var registered: (suspend (dev.kira.domain.notifications.BackgroundJobKind) -> Unit)? = null
+        val trackingScheduler = object : BackgroundSchedulerPort {
+            override fun registerRunner(runner: suspend (dev.kira.domain.notifications.BackgroundJobKind) -> Unit) {
+                registered = runner
+            }
+            override suspend fun schedulePeriodic(
+                kind: dev.kira.domain.notifications.BackgroundJobKind,
+                intervalMinutes: Long,
+            ): Outcome<Unit> {
+                scheduledKinds += kind
+                return Outcome.Success(Unit)
+            }
+            override suspend fun cancel(kind: dev.kira.domain.notifications.BackgroundJobKind) = Unit
+        }
+        val koin = isolatedKira(platform(backgroundScheduler = trackingScheduler)).koin
+        val opened = assertIs<StoreSession.State.Ready>(koin.get<StoreSession>().open())
+        val rt = KiraRuntime.create(koin, opened.data.store, opened.key)
+        rt.startup()
+
+        assertNotNull(registered, "startup must register live background job runner")
+        assertTrue(scheduledKinds.containsAll(BackgroundJobKind.entries))
+        for (kind in BackgroundJobKind.entries) {
+            registered.invoke(kind)
+        }
+        opened.data.store.close()
     }
 
     private companion object {

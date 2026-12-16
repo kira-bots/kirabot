@@ -17,4 +17,23 @@ class AudioPlatformTest {
         assertEquals(1, decoded.channels)
         assertEquals(pcm48k.size, decoded.pcm16Le.size)
     }
+
+    @Test fun speechTextSanitizerStripsMarkdownAndCitations() {
+        val raw = "## Summary\nSee [docs](https://example.com) and `code()` [doc:spec.pdf#p2].\n```kotlin\nval x = 1\n```\n**Done**"
+        val cleaned = SpeechTextSanitizer.cleanForSpeech(raw)
+        assertEquals("Summary See docs and code() . code block. Done", cleaned)
+    }
+
+    @Test fun bufferedPlaybackTrackerTracksIdleTransitions() {
+        val tracker = BufferedPlaybackTracker()
+        assertEquals(true, tracker.isIdle)
+        val first = tracker.onScheduled(120L)
+        assertEquals(false, tracker.isIdle)
+        tracker.onBufferCompleted(first.generation, 120L)
+        assertEquals(true, tracker.isIdle)
+        tracker.onScheduled(200L)
+        assertEquals(false, tracker.isIdle)
+        tracker.onStopped()
+        assertEquals(true, tracker.isIdle)
+    }
 }

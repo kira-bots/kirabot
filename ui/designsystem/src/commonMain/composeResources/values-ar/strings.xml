@@ -535,4 +535,8 @@
     <string name="routines_run">تشغيل</string>
     <string name="slash_assistants_desc">فتح المساعدين والروتينات</string>
     <string name="slash_private_desc">بدء محادثة خاصة</string>
+    <string name="inbox_recent_actions">الإجراءات الأخيرة</string>
+    <string name="chat_read_aloud">قراءة بصوت عالٍ</string>
+    <string name="chat_stop_reading">إيقاف القراءة</string>
+    <string name="voice_play_draft">معاينة التسجيل</string>
 </resources>

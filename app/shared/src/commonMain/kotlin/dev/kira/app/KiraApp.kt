@@ -251,6 +251,11 @@ fun KiraApp(
                 val target = DeepLinkRouter.resolve(link).route
                 if (target is KiraRoute.Chat && target.chatId != null) {
                     controller?.selectChat(target.chatId)
+                } else if (target is KiraRoute.Inbox && target.reminderId != null) {
+                    when (target.action) {
+                        "snooze" -> controller?.snoozeReminder(target.reminderId)
+                        "done" -> controller?.markReminderDone(target.reminderId)
+                    }
                 }
                 navigation = KiraShellNavigation(target)
             }

@@ -219,6 +219,7 @@ interface VoiceTransport {
     fun connect(config: VoiceSessionConfig): Flow<VoiceEvent>
     suspend fun sendAudio(frame: PcmFrame)
     suspend fun sendToolResult(callId: String, outputJson: String)
+    suspend fun cancelResponse() = Unit
     suspend fun truncateAssistantItem(itemId: String, playedMillis: Long)
     suspend fun updateInstructions(instructions: String)
     suspend fun close()
@@ -226,6 +227,8 @@ interface VoiceTransport {
 
 /**
  * Live voice cost meter tracking audio-in/out seconds and enforcing soft/hard caps (AT-LIVE-05).
+ * Reconciles provider-reported usage against live audio-duration estimates using `maxOf` so the
+ * same audio turn is never double-counted while still enforcing real-time caps mid-turn.
  */
 class VoiceCostMeter(
     private val inputMicrosPerMinute: Long = 60_000L,
@@ -243,37 +246,39 @@ class VoiceCostMeter(
 
     private val state = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = state.asStateFlow()
+    private var estimatedInSeconds: Double = 0.0
+    private var estimatedOutSeconds: Double = 0.0
+    private var reportedInSeconds: Double = 0.0
+    private var reportedOutSeconds: Double = 0.0
+    private var reportedCostMicros: Long = 0L
 
-    fun addAudio(inSeconds: Double = 0.0, outSeconds: Double = 0.0): Snapshot {
-        val prev = state.value
-        val nextIn = prev.audioInSeconds + inSeconds.coerceAtLeast(0.0)
-        val nextOut = prev.audioOutSeconds + outSeconds.coerceAtLeast(0.0)
-        val cost = ((nextIn / 60.0) * inputMicrosPerMinute + (nextOut / 60.0) * outputMicrosPerMinute).toLong()
+    private fun publish(): Snapshot {
+        val estimatedCost = ((estimatedInSeconds / 60.0) * inputMicrosPerMinute + (estimatedOutSeconds / 60.0) * outputMicrosPerMinute).toLong()
+        val effectiveCost = maxOf(estimatedCost, reportedCostMicros)
         val next = Snapshot(
-            audioInSeconds = nextIn,
-            audioOutSeconds = nextOut,
-            costMicros = maxOf(prev.costMicros, cost),
-            softCapReached = maxOf(prev.costMicros, cost) >= softCapMicros,
-            hardCapReached = maxOf(prev.costMicros, cost) >= hardCapMicros,
+            audioInSeconds = maxOf(estimatedInSeconds, reportedInSeconds),
+            audioOutSeconds = maxOf(estimatedOutSeconds, reportedOutSeconds),
+            costMicros = effectiveCost,
+            softCapReached = effectiveCost >= softCapMicros,
+            hardCapReached = effectiveCost >= hardCapMicros,
         )
         state.value = next
         return next
     }
 
-    /** Incorporates provider-reported token/audio usage into the live session cost cap (Issue #21). */
+    fun addAudio(inSeconds: Double = 0.0, outSeconds: Double = 0.0): Snapshot {
+        estimatedInSeconds += inSeconds.coerceAtLeast(0.0)
+        estimatedOutSeconds += outSeconds.coerceAtLeast(0.0)
+        return publish()
+    }
+
+    /** Reconciles provider-reported token/audio usage into the live session cost cap without double-counting (Issue #21). */
     fun addProviderUsage(usage: TokenUsage, pricing: ModelPricing?): Snapshot {
-        val prev = state.value
         val deltaCost = CostCalculator.calculate(usage, pricing, "live").costMicros
-        val totalCost = prev.costMicros + deltaCost
-        val next = prev.copy(
-            audioInSeconds = prev.audioInSeconds + usage.audioInputSeconds,
-            audioOutSeconds = prev.audioOutSeconds + usage.audioOutputSeconds,
-            costMicros = totalCost,
-            softCapReached = totalCost >= softCapMicros,
-            hardCapReached = totalCost >= hardCapMicros,
-        )
-        state.value = next
-        return next
+        reportedCostMicros += deltaCost
+        reportedInSeconds += usage.audioInputSeconds.coerceAtLeast(0.0)
+        reportedOutSeconds += usage.audioOutputSeconds.coerceAtLeast(0.0)
+        return publish()
     }
 }
 
@@ -404,6 +409,7 @@ class VoiceSessionManager(
 
     private val stateMutex = Mutex()
     private var turnGeneration: Long = 0L
+    private var suppressedItemId: String? = null
     private val playbackSpans = mutableListOf<PlaybackSpan>()
     private var totalQueuedPlaybackMs: Long = 0L
 
@@ -440,10 +446,12 @@ class VoiceSessionManager(
             audio.stopPlaybackNow()
             turnGeneration++
             val target = resolveTruncateTargetLocked(playbackMs)
+            suppressedItemId = target?.first
             clearPlaybackTrackingLocked()
             _state.value = LiveVoiceState.LISTENING
             Triple(target?.first, target?.second ?: 0L, turnGeneration)
         }
+        runCatching { transport.cancelResponse() }
         if (item != null) {
             transport.truncateAssistantItem(item, played)
         }
@@ -490,20 +498,29 @@ class VoiceSessionManager(
             }
             is VoiceEvent.AssistantAudioChunk -> {
                 val durMs = event.frame.durationMillis.coerceAtLeast(0L)
-                stateMutex.withLock {
-                    _state.value = LiveVoiceState.SPEAKING
-                    val last = playbackSpans.lastOrNull()
-                    if (last != null && (event.itemId == null || event.itemId == last.itemId)) {
-                        last.queuedDurationMs += durMs
+                val dropped = stateMutex.withLock {
+                    if (suppressedItemId != null && event.itemId == suppressedItemId) {
+                        true
                     } else {
-                        playbackSpans += PlaybackSpan(
-                            itemId = event.itemId,
-                            startPlaybackMs = totalQueuedPlaybackMs,
-                            queuedDurationMs = durMs,
-                        )
+                        if (event.itemId != null && event.itemId != suppressedItemId) {
+                            suppressedItemId = null
+                        }
+                        _state.value = LiveVoiceState.SPEAKING
+                        val last = playbackSpans.lastOrNull()
+                        if (last != null && (event.itemId == null || event.itemId == last.itemId)) {
+                            last.queuedDurationMs += durMs
+                        } else {
+                            playbackSpans += PlaybackSpan(
+                                itemId = event.itemId,
+                                startPlaybackMs = totalQueuedPlaybackMs,
+                                queuedDurationMs = durMs,
+                            )
+                        }
+                        totalQueuedPlaybackMs += durMs
+                        false
                     }
-                    totalQueuedPlaybackMs += durMs
                 }
+                if (dropped) return true
                 audio.playPcm(event.frame)
                 val snap = meter.addAudio(outSeconds = durMs / 1000.0)
                 if (snap.hardCapReached) {
@@ -542,6 +559,9 @@ class VoiceSessionManager(
             is VoiceEvent.ToolCallRequested -> {
                 val outJson = toolBridge.handleToolCall(config.spaceId, config.chatId, runId, event.name, event.args, isTainted)
                 transport.sendToolResult(event.callId, outJson)
+            }
+            is VoiceEvent.TurnComplete -> {
+                stateMutex.withLock { suppressedItemId = null }
             }
             is VoiceEvent.Reconnecting -> _state.value = LiveVoiceState.RECONNECTING
             is VoiceEvent.Ended, is VoiceEvent.Failed -> {

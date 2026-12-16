@@ -47,6 +47,7 @@ import dev.kira.ui.designsystem.resources.voice_failed_no_route
 import dev.kira.ui.designsystem.resources.voice_failed_no_speech
 import dev.kira.ui.designsystem.resources.voice_message_label
 import dev.kira.ui.designsystem.resources.voice_play
+import dev.kira.ui.designsystem.resources.voice_play_draft
 import dev.kira.ui.designsystem.resources.voice_recording
 import dev.kira.ui.designsystem.resources.voice_retry
 import dev.kira.ui.designsystem.resources.voice_review_body
@@ -79,6 +80,8 @@ data class VoiceComposerUi(
     val draft: VoiceDraftUi? = null,
     /** The message whose recording is playing, if any. */
     val playingMessageId: String? = null,
+    /** The assistant message currently being read aloud via OS TTS, if any. */
+    val readingMessageId: String? = null,
 )
 
 /** Voice message actions; [None] hides recording. */
@@ -90,6 +93,8 @@ interface VoiceMessageActions {
     fun send(text: String)
     fun play(messageId: String)
     fun stopPlayback()
+    fun playDraft() = Unit
+    fun toggleReadAloud(messageId: String, text: String) = Unit
 
     object None : VoiceMessageActions {
         override fun startRecording() = Unit
@@ -207,6 +212,15 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                if (draft.durationMillis > 0L) {
+                    KiraButton(
+                        text = stringResource(Res.string.voice_play_draft),
+                        icon = KiraIconKind.PLAY,
+                        onClick = actions::playDraft,
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("chat.voice.review.play"),
+                    )
+                }
                 KiraButton(
                     text = stringResource(Res.string.voice_discard),
                     icon = KiraIconKind.DELETE,

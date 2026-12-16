@@ -870,6 +870,14 @@ class T3Monitor(
     private val clock: KiraClock = KiraClock.System,
     /** How long one machine's poll may take before the monitor moves on to the next machine (Issue #133). */
     private val pollDeadlineMillis: Long = POLL_DEADLINE_MILLIS,
+    /** Optional hook invoked whenever a brand-new milestone inbox entry is posted (for immediate OS alerts). */
+    private val onMilestonePosted: suspend (
+        dedupeKey: String,
+        title: String,
+        body: String,
+        deepLink: String,
+        highPriority: Boolean,
+    ) -> Unit = { _, _, _, _, _ -> },
 ) {
     fun watch(machineId: String, threadId: String, spaceId: SpaceId) {
         store.t3.upsertWatch(machineId, threadId, spaceId.value)
@@ -923,14 +931,17 @@ class T3Monitor(
                 )
                 if (inserted) {
                     store.t3.upsertWatch(machineId, ev.threadId, watch.space_id, lastMilestone = ev.eventId)
+                    val deepLink = "kira://machines/$machineId/threads/${ev.threadId}"
+                    val summaryBody = ev.summary.take(200)
                     store.notifications.logNotification(
                         category = "t3_milestone",
                         dedupeKey = dedupeKey,
                         scheduledAt = clock.nowMillis(),
                         deliveredAt = clock.nowMillis(),
                         redactedTitle = title,
-                        deepLink = "kira://machines/$machineId/threads/${ev.threadId}",
+                        deepLink = deepLink,
                     )
+                    runCatching { onMilestonePosted(dedupeKey, title, summaryBody, deepLink, priority == "high") }
                     posted++
                 }
             }

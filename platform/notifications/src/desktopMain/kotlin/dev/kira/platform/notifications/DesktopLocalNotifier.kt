@@ -70,4 +70,13 @@ class DesktopLocalNotifier(
         }
         toCancel.forEach { it.cancel() }
     }
+
+    override suspend fun postImmediate(notification: ScheduledOsNotification): Outcome<Unit> {
+        runCatching {
+            val msgType = if (notification.highPriority) TrayIcon.MessageType.WARNING else TrayIcon.MessageType.INFO
+            trayIconProvider()?.displayMessage(notification.title, notification.body, msgType)
+        }
+        onDelivered(notification)
+        return Outcome.Success(Unit)
+    }
 }

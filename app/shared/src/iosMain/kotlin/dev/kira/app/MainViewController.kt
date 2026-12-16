@@ -13,6 +13,7 @@ import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.NativeEncryptedDriverFactory
 import dev.kira.platform.audio.IosAudioIO
+import dev.kira.platform.audio.IosSpeechPort
 import dev.kira.platform.background.IosBackgroundScheduler
 import dev.kira.platform.calendar.IosCalendarPort
 import dev.kira.platform.keystore.IosUserPresenceVault
@@ -52,6 +53,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             backgroundScheduler = IosBackgroundScheduler(),
             calendar = IosCalendarPort(),
             audio = IosAudioIO(),
+            speech = IosSpeechPort(),
             userPresence = IosUserPresenceVault(),
             appVersion = "1.0.0-rc.2",
             oauthBrowser = iosOAuthBrowser,

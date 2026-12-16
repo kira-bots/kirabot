@@ -32,6 +32,7 @@ import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.AndroidEncryptedDriverFactory
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.platform.audio.AndroidAudioIO
+import dev.kira.platform.audio.AndroidSpeechPort
 import dev.kira.platform.background.AndroidBackgroundScheduler
 import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
@@ -82,6 +83,7 @@ class MainActivity : FragmentActivity() {
                 backgroundScheduler = AndroidBackgroundScheduler(appCtx),
                 calendar = AndroidCalendarPort(appCtx),
                 audio = AndroidAudioIO(appCtx),
+                speech = AndroidSpeechPort(appCtx),
                 // Koin starts once per process, so the prompt host is looked up per call: a recreated activity
                 // (rotation, process restore) replaces the old one.
                 userPresence = AndroidUserPresenceVault(appCtx, activity = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } }),

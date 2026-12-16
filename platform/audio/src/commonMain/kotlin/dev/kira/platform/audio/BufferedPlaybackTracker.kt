@@ -23,6 +23,8 @@ internal class BufferedPlaybackTracker {
     private var completedMillis: Long = 0L
     private var segmentStartCompletedMillis: Long = 0L
 
+    val isIdle: Boolean get() = inFlightBuffers == 0
+
     fun onScheduled(durationMillis: Long): Scheduled {
         val dur = durationMillis.coerceAtLeast(0L)
         val resetNodeClock = inFlightBuffers == 0

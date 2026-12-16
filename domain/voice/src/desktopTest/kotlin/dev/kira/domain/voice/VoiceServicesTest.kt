@@ -328,4 +328,96 @@ class VoiceServicesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun openAiRealtimeEnablesInputTranscriptionAndBargeInCancelsAndDropsStaleChunks() = runTest {
+        val broker = dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.InMemoryEgressLog())
+        val transport = OpenAiRealtimeTransport(broker)
+        val cfg = VoiceSessionConfig(
+            spaceId = SpaceId("s1"),
+            chatId = ChatId("c1"),
+            route = ProviderRoute(RouteId("r1"), ProviderAccountId("a1"), "gpt-realtime-mini", "Realtime", ModelRole.VOICE_LIVE, 0, true, createdAt = 0L, updatedAt = 0L),
+            account = ProviderAccount(ProviderAccountId("a1"), "OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", false, null, emptyMap(), true, null, 0L, 0L),
+            ephemeralSecret = "ek_test",
+            instructions = "Be concise",
+        )
+        val payload = transport.buildSessionUpdateJson(cfg)
+        assertTrue("\"gpt-4o-mini-transcribe\"" in payload, "session.update must enable input transcription: $payload")
+        assertTrue("\"semantic_vad\"" in payload, "session.update must configure semantic_vad: $payload")
+
+        val dir = Files.createTempDirectory("kira-voice-barge").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val bridge = VoiceToolBridge(ToolRegistry(), EffectBroker(store, KiraClock.System, TaintTracker(store)).proposer)
+            var cancels = 0
+            val playedFrames = mutableListOf<String>()
+            val fakeTransport = object : VoiceTransport {
+                override val dialectName = "openai_realtime"
+                override fun connect(config: VoiceSessionConfig) = emptyFlow<VoiceEvent>()
+                override suspend fun sendAudio(frame: PcmFrame) {}
+                override suspend fun sendToolResult(callId: String, outputJson: String) {}
+                override suspend fun cancelResponse() { cancels++ }
+                override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {}
+                override suspend fun updateInstructions(instructions: String) {}
+                override suspend fun close() {}
+            }
+            val fakeAudio = object : AudioIOPort {
+                override val route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
+                override val micActive = MutableStateFlow(true)
+                override fun startCapture(sampleRateHz: Int) = emptyFlow<PcmFrame>()
+                override suspend fun playPcm(frame: PcmFrame) { playedFrames += "${frame.durationMillis}" }
+                override fun stopPlaybackNow() {}
+                override fun stopCapture() {}
+            }
+            val mgr = VoiceSessionManager(fakeAudio, bridge)
+            val meter = VoiceCostMeter()
+            fun frameMs(ms: Long) = PcmFrame(24_000, 1, ByteArray((24_000 * 2 * ms / 1000L).toInt()))
+
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(200L), itemId = "item-old"), cfg, RunId("r1"), fakeTransport, meter)
+            assertEquals(1, playedFrames.size)
+            mgr.handleBargeIn(fakeTransport)
+            assertEquals(1, cancels, "barge-in must send response.cancel")
+
+            // Stale late packet for interrupted item must be dropped
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(200L), itemId = "item-old"), cfg, RunId("r1"), fakeTransport, meter)
+            assertEquals(1, playedFrames.size, "stale audio chunk from interrupted item must be dropped")
+
+            // Next turn's fresh item plays normally
+            mgr.onTransportEvent(VoiceEvent.AssistantAudioChunk(frameMs(300L), itemId = "item-new"), cfg, RunId("r1"), fakeTransport, meter)
+            assertEquals(2, playedFrames.size)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun voiceCostMeterReconcilesAudioEstimateWithoutDoubleCounting() {
+        val meter = VoiceCostMeter(
+            inputMicrosPerMinute = 60_000L,
+            outputMicrosPerMinute = 240_000L,
+            softCapMicros = 500_000L,
+            hardCapMicros = 1_000_000L,
+        )
+        // 30s audio in ($0.03) + 30s audio out ($0.12) = 150,000 micros estimated
+        val afterAudio = meter.addAudio(inSeconds = 30.0, outSeconds = 30.0)
+        assertEquals(150_000L, afterAudio.costMicros)
+
+        // Provider reports equivalent 100,000 micros -> reconciled via maxOf, NOT summed to 250,000
+        val pricing = dev.kira.domain.providers.ModelPricing(
+            inputMicrosPerMillion = 1_000_000L,
+            outputMicrosPerMillion = 1_000_000L,
+        )
+        val afterUsage = meter.addProviderUsage(
+            dev.kira.domain.providers.TokenUsage(inputTokens = 50_000L, outputTokens = 50_000L),
+            pricing,
+        )
+        assertEquals(150_000L, afterUsage.costMicros)
+
+        // When provider reports higher cost (200,000 total across turns), meter reflects authoritative higher cost
+        val afterHigher = meter.addProviderUsage(
+            dev.kira.domain.providers.TokenUsage(inputTokens = 50_000L, outputTokens = 50_000L),
+            pricing,
+        )
+        assertEquals(200_000L, afterHigher.costMicros)
+    }
 }

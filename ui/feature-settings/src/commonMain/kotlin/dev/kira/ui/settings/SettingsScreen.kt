@@ -312,69 +312,6 @@ fun SettingsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = stringResource(Res.string.settings_usage_title),
-                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                    KiraCard(
-                        containerColor = colors.surfaceVariant,
-                        modifier = Modifier.testTag("settings.usage.card"),
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.settings_usage_subtitle),
-                            style = Kira.typography.caption,
-                            color = colors.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            UsageWindowMetric(
-                                label = stringResource(Res.string.settings_usage_window_7d),
-                                costMicros = state.usage.costMicros7d,
-                                calls = state.usage.calls7d,
-                                tokens = state.usage.tokens7d,
-                                cachedTokens = state.usage.cachedTokens7d,
-                                modifier = Modifier.weight(1f),
-                            )
-                            UsageWindowMetric(
-                                label = stringResource(Res.string.settings_usage_window_30d),
-                                costMicros = state.usage.costMicros30d,
-                                calls = state.usage.calls30d,
-                                tokens = state.usage.tokens30d,
-                                cachedTokens = 0L,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (onSetMonthlyBudgetDollars != null) {
-                            KiraDivider()
-                            Text(
-                                text = stringResource(Res.string.settings_usage_budget_label),
-                                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                color = colors.onSurface,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf<Int?>(null, 10, 25, 50, 100).forEach { limit ->
-                                    KiraChip(
-                                        label = if (limit == null) stringResource(Res.string.settings_usage_budget_off) else "$$limit",
-                                        selected = state.usage.monthlyBudgetDollars == limit,
-                                        onClick = { onSetMonthlyBudgetDollars(limit) },
-                                        modifier = Modifier.testTag("settings.budget.${limit ?: "off"}"),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
                         text = stringResource(Res.string.tools_data),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.onSurfaceVariant,
@@ -445,6 +382,69 @@ fun SettingsScreen(
                                 onClick = onOpenGallery,
                                 modifier = Modifier.testTag("settings.gallery"),
                             )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(Res.string.settings_usage_title),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    KiraCard(
+                        containerColor = colors.surfaceVariant,
+                        modifier = Modifier.testTag("settings.usage.card"),
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.settings_usage_subtitle),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            UsageWindowMetric(
+                                label = stringResource(Res.string.settings_usage_window_7d),
+                                costMicros = state.usage.costMicros7d,
+                                calls = state.usage.calls7d,
+                                tokens = state.usage.tokens7d,
+                                cachedTokens = state.usage.cachedTokens7d,
+                                modifier = Modifier.weight(1f),
+                            )
+                            UsageWindowMetric(
+                                label = stringResource(Res.string.settings_usage_window_30d),
+                                costMicros = state.usage.costMicros30d,
+                                calls = state.usage.calls30d,
+                                tokens = state.usage.tokens30d,
+                                cachedTokens = 0L,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (onSetMonthlyBudgetDollars != null) {
+                            KiraDivider()
+                            Text(
+                                text = stringResource(Res.string.settings_usage_budget_label),
+                                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                color = colors.onSurface,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf<Int?>(null, 10, 25, 50, 100).forEach { limit ->
+                                    KiraChip(
+                                        label = if (limit == null) stringResource(Res.string.settings_usage_budget_off) else "$$limit",
+                                        selected = state.usage.monthlyBudgetDollars == limit,
+                                        onClick = { onSetMonthlyBudgetDollars(limit) },
+                                        modifier = Modifier.testTag("settings.budget.${limit ?: "off"}"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -267,6 +267,30 @@ class McpServerService(
 
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
 
+    /** Re-enables an auto-disabled or manually disabled server and resets its failure streak. */
+    fun reEnableServer(serverId: String): Outcome<Unit> {
+        val srv = store.mcp.getServer(serverId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
+        if (srv.quarantined != 0L) {
+            return Outcome.Failure(KiraError.Policy("MCP server is quarantined; approve & reconnect first"))
+        }
+        store.mcp.setEnabled(serverId, enabled = true, lastError = null)
+        store.mcp.recordSuccess(serverId)
+        syncDestinations()
+        return Outcome.Success(Unit)
+    }
+
+    /** Clears backup-restore quarantine after explicit user approval and re-enables egress. */
+    fun unquarantineServer(serverId: String): Outcome<Unit> {
+        if (store.mcp.getServer(serverId) == null) {
+            return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
+        }
+        store.mcp.setQuarantined(serverId, quarantined = false)
+        store.mcp.setEnabled(serverId, enabled = true, lastError = null)
+        syncDestinations()
+        return Outcome.Success(Unit)
+    }
+
     fun syncDestinations() {
         val mcpEntries = store.mcp.listServers()
             .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
@@ -315,6 +339,13 @@ class McpServerService(
                         digestChanged = isChanged,
                         writeLike = spec.isWriteLike,
                     )
+                }
+                val discoveredNames = listed.value.mapTo(mutableSetOf()) { it.name }
+                for (existing in store.mcp.listTools(serverId)) {
+                    if (existing.tool_name !in discoveredNames) {
+                        revokeStandingRulesForTool(serverId, existing.tool_name)
+                        store.mcp.deleteTool(serverId, existing.tool_name)
+                    }
                 }
                 Outcome.Success(SyncToolsReport(discovered = listed.value.size, changedTools = changed))
             }
@@ -386,6 +417,17 @@ class McpServerService(
                 }
             }
         }
+    }
+
+    /**
+     * Replaces all live [ToolScope.MCP] entries in [registry] with the current set of tools from enabled,
+     * non-quarantined servers so newly added, refreshed, re-enabled, or removed MCP servers take effect immediately.
+     */
+    fun syncToolsInto(registry: ToolDirectory) {
+        registry.definitionsFor(setOf(ToolScope.MCP)).forEach { def ->
+            registry.unregister(def.name)
+        }
+        registerToolsInto(registry)
     }
 
     /** Executor for approved `mcp.call` effects from `EffectBroker`. */

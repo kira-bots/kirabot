@@ -507,6 +507,8 @@ fun KiraApp(
                                                     readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                     onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                     onRemoveMachine = { controller?.removeMachine(it) },
+                                                    onUnquarantineMachine = { controller?.unquarantineMachine(it) },
+                                                    onSetModeLimit = { mid, mode -> controller?.setMachineModeLimit(mid, mode) },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             } else {
@@ -517,6 +519,8 @@ fun KiraApp(
                                                     onApproveDigest = { sid, tool -> controller?.approveMcpDigest(sid, tool) },
                                                     onRemoveServer = { controller?.removeMcpServer(it) },
                                                     onRefreshTools = { controller?.refreshMcpTools(it) },
+                                                    onReEnableServer = { controller?.reEnableMcpServer(it) },
+                                                    onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }
@@ -568,6 +572,7 @@ fun KiraApp(
                                                 navigate(KiraRoute.Onboarding)
                                             },
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
+                                            onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

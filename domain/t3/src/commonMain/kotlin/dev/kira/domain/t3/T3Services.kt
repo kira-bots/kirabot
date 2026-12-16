@@ -120,6 +120,21 @@ data class T3PendingRequestDto(
     val summary: String,
 )
 
+data class T3ThreadDiffDto(
+    val threadId: String,
+    val diff: String,
+    val turnCount: Int = 0,
+)
+
+data class T3RuntimeApprovalDto(
+    val requestId: String,
+    val threadId: String,
+    val kind: String,
+    val toolName: String? = null,
+    val summary: String,
+    val status: String = "pending",
+)
+
 data class T3WaitResult(
     val threadId: String,
     val runId: String?,
@@ -224,6 +239,28 @@ interface T3TransportPort {
         requestId: String,
         answers: JsonObject,
     ): Outcome<Unit> = Outcome.Failure(KiraError.Policy("t3_pending_request respond not supported by transport"))
+
+    /** Live git diff across turns via T3 Code WebSocket Effect RPC (`orchestration.getFullThreadDiff`). */
+    suspend fun getThreadDiff(
+        target: T3MachineTarget,
+        threadId: String,
+        toTurnCount: Int? = null,
+    ): Outcome<T3ThreadDiffDto> = Outcome.Failure(KiraError.Policy("t3 WebSocket diff bridge not configured"))
+
+    /** Live pending runtime approval requests via T3 Code WebSocket Effect RPC (`orchestration.getThreadProjection`). */
+    suspend fun listRuntimeApprovals(
+        target: T3MachineTarget,
+        threadId: String,
+    ): Outcome<List<T3RuntimeApprovalDto>> = Outcome.Success(emptyList())
+
+    /** Responds to a pending runtime permission/approval request (`runtime-request.respond` over WS RPC). */
+    suspend fun respondRuntimeApproval(
+        target: T3MachineTarget,
+        threadId: String,
+        requestId: String,
+        decision: String,
+        feedback: String? = null,
+    ): Outcome<Unit> = Outcome.Failure(KiraError.Policy("t3 WebSocket runtime approval bridge not configured"))
 }
 
 /**
@@ -310,6 +347,16 @@ class MachineService(
             return Outcome.Failure(KiraError.Policy("full_access requires explicit confirmation"))
         }
         store.t3.updateModeLimit(machineId, modeLimit.wire)
+        return Outcome.Success(Unit)
+    }
+
+    /** Clears backup-restore quarantine after explicit user approval and restores egress access. */
+    fun unquarantineMachine(machineId: String): Outcome<Unit> {
+        if (store.t3.getMachine(machineId) == null) {
+            return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
+        }
+        store.t3.quarantineMachine(machineId, quarantined = false)
+        syncDestinations()
         return Outcome.Success(Unit)
     }
 
@@ -701,12 +748,29 @@ class T3EffectAdapter(
                     is Outcome.Failure -> mapPostSendFailure(res.error)
                 }
             }
+            KIND_APPROVE_RUNTIME -> {
+                if (target.modeLimit == T3ModeLimit.READ_ONLY) {
+                    return DispatchResult.Failed("machine is read_only")
+                }
+                val threadId = args["thread_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return DispatchResult.Failed("missing thread_id")
+                val requestId = args["request_id"]?.jsonPrimitive?.contentOrNull
+                    ?: return DispatchResult.Failed("missing request_id")
+                val decision = args["decision"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it in VALID_RUNTIME_DECISIONS }
+                    ?: return DispatchResult.Failed("decision must be one of accept, acceptForSession, decline, cancel")
+                val feedback = args["feedback"]?.jsonPrimitive?.contentOrNull
+                when (val res = transport.respondRuntimeApproval(target, threadId, requestId, decision, feedback)) {
+                    is Outcome.Success -> DispatchResult.Succeeded("runtime_decision:$requestId:$decision")
+                    is Outcome.Failure -> mapPostSendFailure(res.error)
+                }
+            }
             else -> DispatchResult.Failed("unsupported T3 effect kind ${effect.kind}")
         }
     }
 
     override fun handles(kind: String): Boolean =
-        kind == KIND_LAUNCH || kind == KIND_SEND || kind == KIND_INTERRUPT || kind == KIND_RESPOND_PENDING
+        kind == KIND_LAUNCH || kind == KIND_SEND || kind == KIND_INTERRUPT || kind == KIND_RESPOND_PENDING || kind == KIND_APPROVE_RUNTIME
 
     override suspend fun reconcile(effect: Effect): ReconcileResult {
         val ceo = json.parseToJsonElement(effect.ceoJson).jsonObject
@@ -792,6 +856,8 @@ class T3EffectAdapter(
         const val KIND_SEND = "t3.send"
         const val KIND_INTERRUPT = "t3.interrupt"
         const val KIND_RESPOND_PENDING = "t3.pending_request_respond"
+        const val KIND_APPROVE_RUNTIME = "t3.approve_runtime"
+        private val VALID_RUNTIME_DECISIONS = setOf("accept", "acceptForSession", "decline", "cancel")
     }
 }
 
@@ -1185,6 +1251,226 @@ fun registerT3Tools(
                 return ToolOutcome.ProposedEffect(
                     EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_RESPOND_PENDING, name, "$mid/$tid/$rid", args),
                     displaySummary = "Respond to pending T3 request $rid on thread $tid",
+                )
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_list_machines"
+            override val description = "List paired T3 Code machines with their ids, labels, status, and mode limits."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject { put("type", "object"); put("properties", buildJsonObject {}) }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val list = machines.listMachines()
+                return ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("machines", buildJsonArray {
+                            list.forEach { m ->
+                                add(buildJsonObject {
+                                    put("machine_id", m.id)
+                                    put("label", m.label)
+                                    put("status", m.status)
+                                    put("mode_limit", m.mode_limit)
+                                    put("quarantined", m.quarantined != 0L)
+                                })
+                            }
+                        })
+                    },
+                    displayText = if (list.isEmpty()) "No T3 machines paired."
+                    else list.joinToString("\n") { "- ${it.label} (${it.id}): ${it.status} [${it.mode_limit}]" },
+                    tainted = true,
+                    taintSource = TaintSource.T3_TRANSCRIPT,
+                )
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_list_projects"
+            override val description = "List projects on a paired T3 Code machine."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.listProjects(target)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_projects_error", res.error.detail ?: "failed to list projects")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("projects", buildJsonArray {
+                                res.value.forEach { p ->
+                                    add(buildJsonObject {
+                                        put("project_id", p.projectId)
+                                        put("name", p.name)
+                                        put("workspace_root", p.workspaceRoot)
+                                    })
+                                }
+                            })
+                        },
+                        displayText = if (res.value.isEmpty()) "No projects on machine $mid."
+                        else res.value.joinToString("\n") { "- ${it.name} (${it.projectId}) ${it.workspaceRoot}".trim() },
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_list_threads"
+            override val description = "List active and recent coding threads on a paired T3 Code machine."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.listThreads(target)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_threads_error", res.error.detail ?: "failed to list threads")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("threads", buildJsonArray {
+                                res.value.forEach { t ->
+                                    add(buildJsonObject {
+                                        put("thread_id", t.threadId)
+                                        put("project_id", t.projectId ?: "")
+                                        put("title", t.title)
+                                        put("status", t.status)
+                                        put("active_run_id", t.activeRunId ?: "")
+                                    })
+                                }
+                            })
+                        },
+                        displayText = if (res.value.isEmpty()) "No threads on machine $mid."
+                        else res.value.joinToString("\n") { "- [${it.status}] ${it.title.ifBlank { it.threadId }} (${it.threadId})" },
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_get_diff"
+            override val description = "Inspect the live git diff produced by a T3 Code thread over the WebSocket RPC bridge."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                    put("to_turn_count", buildJsonObject { put("type", "integer") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("thread_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val turns = args["to_turn_count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.getThreadDiff(target, tid, turns)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_diff_error", res.error.detail ?: "failed to fetch thread diff")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("thread_id", res.value.threadId)
+                            put("turn_count", res.value.turnCount)
+                            put("diff", res.value.diff)
+                        },
+                        displayText = res.value.diff.ifBlank { "No diff changes on thread $tid." },
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_list_runtime_approvals"
+            override val description = "List live runtime permission/approval requests waiting on a T3 Code thread."
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("machine_id"), JsonPrimitive("thread_id"))))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val target = machines.targetFor(mid) ?: return ToolOutcome.Error("unknown_machine", "unknown machine $mid")
+                return when (val res = transport.listRuntimeApprovals(target, tid)) {
+                    is Outcome.Failure -> ToolOutcome.Error("t3_runtime_approvals_error", res.error.detail ?: "failed to read runtime approvals")
+                    is Outcome.Success -> ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("count", res.value.size)
+                            put("approvals", buildJsonArray {
+                                res.value.forEach { req ->
+                                    add(buildJsonObject {
+                                        put("request_id", req.requestId)
+                                        put("kind", req.kind)
+                                        put("tool_name", req.toolName ?: "")
+                                        put("summary", req.summary)
+                                        put("status", req.status)
+                                    })
+                                }
+                            })
+                        },
+                        displayText = if (res.value.isEmpty()) "No pending runtime approval requests."
+                        else res.value.joinToString("\n") { "- [${it.requestId}] (${it.kind}) ${it.summary}" },
+                        tainted = true,
+                        taintSource = TaintSource.T3_TRANSCRIPT,
+                    )
+                }
+            }
+        })
+
+        registry.register(object : KiraTool {
+            override val name = "t3_approve_runtime_request"
+            override val description = "Propose approving or declining a pending runtime permission request on a T3 Code thread (requires user confirmation)."
+            override val effectClass = EffectClass.EXTERNAL_WRITE
+            override val scope = ToolScope.T3
+            override val inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("machine_id", buildJsonObject { put("type", "string") })
+                    put("thread_id", buildJsonObject { put("type", "string") })
+                    put("request_id", buildJsonObject { put("type", "string") })
+                    put("decision", buildJsonObject {
+                        put("type", "string")
+                        put("enum", JsonArray(listOf("accept", "acceptForSession", "decline", "cancel").map(::JsonPrimitive)))
+                    })
+                    put("feedback", buildJsonObject { put("type", "string") })
+                })
+                put("required", JsonArray(listOf("machine_id", "thread_id", "request_id", "decision").map(::JsonPrimitive)))
+            }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rid = args["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val decision = args["decision"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (mid.isEmpty() || tid.isEmpty() || rid.isEmpty() || decision.isEmpty()) {
+                    return ToolOutcome.Error("invalid_args", "machine_id, thread_id, request_id, and decision are required")
+                }
+                return ToolOutcome.ProposedEffect(
+                    EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_APPROVE_RUNTIME, name, "$mid/$tid/$rid", args),
+                    displaySummary = "Send '$decision' for T3 runtime approval $rid on thread $tid",
                 )
             }
         })

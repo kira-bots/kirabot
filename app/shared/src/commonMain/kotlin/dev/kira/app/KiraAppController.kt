@@ -105,6 +105,7 @@ import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.settings.SettingsStatus
+import dev.kira.ui.settings.UsageOverviewUi
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1445,8 +1446,15 @@ class KiraAppController(
                 modelId = "gemini-2.5-pro",
                 liveModelId = "",
             )
+            "deepseek" -> ModelSetupInput(
+                provider = ModelProvider.DEEPSEEK,
+                endpoint = "https://api.deepseek.com/v1",
+                apiKey = trimmed,
+                modelId = "deepseek-chat",
+                liveModelId = "",
+            )
             "openrouter" -> ModelSetupInput(
-                provider = ModelProvider.COMPATIBLE,
+                provider = ModelProvider.OPENROUTER,
                 endpoint = "https://openrouter.ai/api/v1",
                 apiKey = trimmed,
                 modelId = "anthropic/claude-sonnet-4",
@@ -1732,7 +1740,27 @@ class KiraAppController(
     fun summarizeThread(machineId: String, threadId: String) {
         val rt = runtime ?: return
         scope.launch {
+            rt.t3Projection.syncThread(machineId, threadId)
             rt.t3Summarizer.summarizeChanges(machineId, threadId)
+            refreshAll()
+        }
+    }
+
+    fun unquarantineMachine(machineId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.t3Machines.unquarantineMachine(machineId)
+            rt.t3Machines.checkHealth(machineId)
+            refreshAll()
+        }
+    }
+
+    fun setMachineModeLimit(machineId: String, modeWire: String) {
+        val rt = runtime ?: return
+        val limit = T3ModeLimit.entries.firstOrNull { it.wire == modeWire } ?: return
+        if (limit == T3ModeLimit.FULL_ACCESS) return
+        scope.launch {
+            rt.t3Machines.setModeLimit(machineId, limit)
             refreshAll()
         }
     }
@@ -1814,6 +1842,7 @@ class KiraAppController(
             }
             when (result) {
                 is McpConnectFlow.Result.Connected -> {
+                    rt.mcpService.syncToolsInto(rt.toolRegistry)
                     _ui.update { it.copy(mcpConnect = null) }
                     refreshAll()
                 }
@@ -1855,6 +1884,7 @@ class KiraAppController(
             }
             when (synced) {
                 is Outcome.Success -> {
+                    rt.mcpService.syncToolsInto(rt.toolRegistry)
                     _ui.update { it.copy(mcpConnect = null) }
                     refreshAll()
                 }
@@ -1882,6 +1912,27 @@ class KiraAppController(
         scope.launch {
             val synced = rt.mcpService.syncTools(serverId)
             if (synced is Outcome.Failure) rt.logs.log(LogLevel.INFO, "mcp", "tool refresh failed: ${synced.error}")
+            rt.mcpService.syncToolsInto(rt.toolRegistry)
+            refreshAll()
+        }
+    }
+
+    fun reEnableMcpServer(serverId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.mcpService.reEnableServer(serverId)
+            rt.mcpService.syncTools(serverId)
+            rt.mcpService.syncToolsInto(rt.toolRegistry)
+            refreshAll()
+        }
+    }
+
+    fun unquarantineMcpServer(serverId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.mcpService.unquarantineServer(serverId)
+            rt.mcpService.syncTools(serverId)
+            rt.mcpService.syncToolsInto(rt.toolRegistry)
             refreshAll()
         }
     }
@@ -1910,6 +1961,7 @@ class KiraAppController(
         val rt = runtime ?: return
         scope.launch {
             rt.mcpService.removeServer(serverId)
+            rt.mcpService.syncToolsInto(rt.toolRegistry)
             refreshAll()
         }
     }
@@ -2075,6 +2127,8 @@ class KiraAppController(
             ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
             ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
             ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
+            ModelProvider.DEEPSEEK -> Dialect.OPENAI_CHAT_COMPAT to "https://api.deepseek.com/v1"
+            ModelProvider.OPENROUTER -> Dialect.OPENAI_CHAT_COMPAT to "https://openrouter.ai/api/v1"
             ModelProvider.COMPATIBLE -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
         }
         val compatible = input.provider == ModelProvider.COMPATIBLE
@@ -2125,6 +2179,25 @@ class KiraAppController(
                 rt.accounts.removeAccount(account.id)
                 rt.syncAllDestinations()
             }
+        }
+    }
+
+    fun setMonthlyBudgetDollars(dollars: Int?) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.store.usage.listBudgets()
+                .filter { it.account_id == null && it.period_kind == "monthly" }
+                .forEach { rt.store.usage.deleteBudget(it.id) }
+            if (dollars != null && dollars > 0) {
+                rt.store.usage.createBudget(
+                    accountId = null,
+                    periodKind = "monthly",
+                    limitMicros = dollars.toLong() * 1_000_000L,
+                    warnPercent = 80,
+                    blockOnExceed = true,
+                )
+            }
+            refreshAll()
         }
     }
 
@@ -2360,7 +2433,15 @@ class KiraAppController(
         val machines = rt.store.t3.listMachines()
         val threadsByMachine = machines.associate { m -> m.id to rt.store.t3.listThreads(m.id) }
         val machineUis = machines.map { m ->
-            MachineUi(m.id, m.label, m.endpoint_url, m.status, m.mode_limit, threadsByMachine[m.id].orEmpty().size)
+            MachineUi(
+                id = m.id,
+                label = m.label,
+                endpointUrl = m.endpoint_url,
+                status = m.status,
+                modeLimit = m.mode_limit,
+                threadCount = threadsByMachine[m.id].orEmpty().size,
+                quarantined = m.quarantined != 0L,
+            )
         }
         val threadUis = machines.flatMap { m ->
             threadsByMachine[m.id].orEmpty().map { t ->
@@ -2451,6 +2532,22 @@ class KiraAppController(
         val savedDraft = cid?.value?.let { id -> draftLock.withLock { chatDrafts[id].orEmpty() } }.orEmpty()
         val queuedFollowUp = cid?.value?.let { id -> draftLock.withLock { queuedFollowUps[id] } }
         val reminders = reminderRows.map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
+        val nowMillis = rt.clock.nowMillis()
+        val usage7d = rt.usageService.aggregateSince(nowMillis - 7L * 24L * 60L * 60L * 1000L)
+        val usage30d = rt.usageService.aggregateSince(nowMillis - 30L * 24L * 60L * 60L * 1000L)
+        val monthlyBudgetDollars = rt.store.usage.listBudgets()
+            .firstOrNull { it.account_id == null && it.period_kind == "monthly" }
+            ?.let { (it.limit_micros / 1_000_000L).toInt().takeIf { d -> d > 0 } }
+        val usageOverview = UsageOverviewUi(
+            calls7d = usage7d.totalCalls,
+            tokens7d = usage7d.tokensIn + usage7d.tokensOut,
+            cachedTokens7d = usage7d.tokensCached,
+            costMicros7d = usage7d.costMicros,
+            calls30d = usage30d.totalCalls,
+            tokens30d = usage30d.tokensIn + usage30d.tokensOut,
+            costMicros30d = usage30d.costMicros,
+            monthlyBudgetDollars = monthlyBudgetDollars,
+        )
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
@@ -2494,6 +2591,7 @@ class KiraAppController(
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,
                     activeModel = activeRouteLabel,
+                    usage = usageOverview,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,
                     appLockSupport = appLockSupport,

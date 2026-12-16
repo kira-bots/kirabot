@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
@@ -71,6 +72,14 @@ import dev.kira.ui.designsystem.resources.preferences
 import dev.kira.ui.designsystem.resources.quiet_hours
 import dev.kira.ui.designsystem.resources.require_biometric_or_device_unlock_when
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
+import dev.kira.ui.designsystem.resources.settings_usage_budget_label
+import dev.kira.ui.designsystem.resources.settings_usage_budget_off
+import dev.kira.ui.designsystem.resources.settings_usage_cached
+import dev.kira.ui.designsystem.resources.settings_usage_calls_tokens
+import dev.kira.ui.designsystem.resources.settings_usage_subtitle
+import dev.kira.ui.designsystem.resources.settings_usage_title
+import dev.kira.ui.designsystem.resources.settings_usage_window_30d
+import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
 import dev.kira.ui.designsystem.resources.tools_data
 import dev.kira.ui.designsystem.theme.Kira
@@ -125,6 +134,18 @@ enum class AppLockSupport {
 enum class AppLockFailure { CANCELLED, NOT_VERIFIED, NEEDS_SCREEN_LOCK }
 
 @Immutable
+data class UsageOverviewUi(
+    val calls7d: Int = 0,
+    val tokens7d: Long = 0L,
+    val cachedTokens7d: Long = 0L,
+    val costMicros7d: Long = 0L,
+    val calls30d: Int = 0,
+    val tokens30d: Long = 0L,
+    val costMicros30d: Long = 0L,
+    val monthlyBudgetDollars: Int? = null,
+)
+
+@Immutable
 data class SettingsScreenState(
     val appVersion: String = "1.0.0-rc.2",
     val darkTheme: Boolean = true,
@@ -138,6 +159,7 @@ data class SettingsScreenState(
     val egressLog: List<EgressRowUi> = emptyList(),
     val status: SettingsStatus? = null,
     val activeModel: String? = null,
+    val usage: UsageOverviewUi = UsageOverviewUi(),
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
     val backupBusy: Boolean = false,
@@ -165,6 +187,7 @@ fun SettingsScreen(
     /** Restores a backup file the user picks with this passphrase; null hides the button. */
     onRestoreBackupFromFile: ((passphrase: String) -> Unit)? = null,
     onToggleMemorySearch: (Boolean) -> Unit = {},
+    onSetMonthlyBudgetDollars: ((Int?) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -282,6 +305,69 @@ fun SettingsScreen(
                             onCheckedChange = onToggleQuietHours,
                             testTag = "settings.quiet",
                         )
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(Res.string.settings_usage_title),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    KiraCard(
+                        containerColor = colors.surfaceVariant,
+                        modifier = Modifier.testTag("settings.usage.card"),
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.settings_usage_subtitle),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            UsageWindowMetric(
+                                label = stringResource(Res.string.settings_usage_window_7d),
+                                costMicros = state.usage.costMicros7d,
+                                calls = state.usage.calls7d,
+                                tokens = state.usage.tokens7d,
+                                cachedTokens = state.usage.cachedTokens7d,
+                                modifier = Modifier.weight(1f),
+                            )
+                            UsageWindowMetric(
+                                label = stringResource(Res.string.settings_usage_window_30d),
+                                costMicros = state.usage.costMicros30d,
+                                calls = state.usage.calls30d,
+                                tokens = state.usage.tokens30d,
+                                cachedTokens = 0L,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (onSetMonthlyBudgetDollars != null) {
+                            KiraDivider()
+                            Text(
+                                text = stringResource(Res.string.settings_usage_budget_label),
+                                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                color = colors.onSurface,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf<Int?>(null, 10, 25, 50, 100).forEach { limit ->
+                                    KiraChip(
+                                        label = if (limit == null) stringResource(Res.string.settings_usage_budget_off) else "$$limit",
+                                        selected = state.usage.monthlyBudgetDollars == limit,
+                                        onClick = { onSetMonthlyBudgetDollars(limit) },
+                                        modifier = Modifier.testTag("settings.budget.${limit ?: "off"}"),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -461,4 +547,52 @@ private fun SettingsToggleRow(
         }
         KiraSwitch(checked, onCheckedChange, modifier = Modifier.testTag(testTag), enabled = enabled, label = title)
     }
+}
+
+@Composable
+private fun UsageWindowMetric(
+    label: String,
+    costMicros: Long,
+    calls: Int,
+    tokens: Long,
+    cachedTokens: Long,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+            color = Kira.colors.onSurfaceVariant,
+        )
+        Text(
+            text = formatUsdMicros(costMicros),
+            style = Kira.typography.title,
+            color = Kira.colors.onSurface,
+        )
+        Text(
+            text = stringResource(Res.string.settings_usage_calls_tokens, calls, formatCompactTokens(tokens)),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        if (cachedTokens > 0L) {
+            Text(
+                text = stringResource(Res.string.settings_usage_cached, formatCompactTokens(cachedTokens)),
+                style = Kira.typography.caption,
+                color = Kira.colors.primary,
+            )
+        }
+    }
+}
+
+private fun formatUsdMicros(micros: Long): String {
+    val cents = (micros.coerceAtLeast(0L) + 5_000L) / 10_000L
+    val dollars = cents / 100L
+    val remCents = (cents % 100L).toString().padStart(2, '0')
+    return "$$dollars.$remCents"
+}
+
+private fun formatCompactTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> "${tokens / 1_000_000L}.${(tokens % 1_000_000L) / 100_000L}M"
+    tokens >= 1_000L -> "${tokens / 1_000L}.${(tokens % 1_000L) / 100L}k"
+    else -> tokens.toString()
 }

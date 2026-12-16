@@ -191,9 +191,12 @@ class OpenAiCompatAdapter(
 
                     (chunk["usage"] as? JsonObject)?.let { u ->
                         val promptDetails = u["prompt_tokens_details"] as? JsonObject
+                        val cached = promptDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull
+                            ?: u["prompt_cache_hit_tokens"]?.jsonPrimitive?.longOrNull
+                            ?: 0L
                         lastUsage = TokenUsage(
                             inputTokens = u["prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            cachedInputTokens = promptDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
+                            cachedInputTokens = cached,
                             outputTokens = u["completion_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
                         )
                     }
@@ -465,21 +468,29 @@ class OpenAiCompatAdapter(
             }
             put("tool_choice", choiceEl)
         }
+        if (request.enableWebSearch && "openrouter.ai" in request.account.baseUrl.lowercase()) {
+            put("plugins", buildJsonArray { add(buildJsonObject { put("id", "web") }) })
+        }
         request.responseSchema?.let { schema ->
-            put(
-                "response_format",
-                buildJsonObject {
-                    put("type", "json_schema")
-                    put(
-                        "json_schema",
-                        buildJsonObject {
-                            put("name", schema.name)
-                            put("schema", schema.schema)
-                            put("strict", schema.strict && StrictJsonSchema.accepts(schema.schema))
-                        },
-                    )
-                },
-            )
+            if ("deepseek.com" in request.account.baseUrl.lowercase()) {
+                // DeepSeek's Chat Completions API supports json_object but rejects OpenAI's strict json_schema envelope.
+                put("response_format", buildJsonObject { put("type", "json_object") })
+            } else {
+                put(
+                    "response_format",
+                    buildJsonObject {
+                        put("type", "json_schema")
+                        put(
+                            "json_schema",
+                            buildJsonObject {
+                                put("name", schema.name)
+                                put("schema", schema.schema)
+                                put("strict", schema.strict && StrictJsonSchema.accepts(schema.schema))
+                            },
+                        )
+                    },
+                )
+            }
         }
     }
 
@@ -492,7 +503,12 @@ class OpenAiCompatAdapter(
     private fun isReasoningModel(request: InferenceRequest): Boolean {
         if (request.route.capabilityOverrides.reasoning == true) return true
         val modelPart = request.route.modelId.substringAfter('/').lowercase()
-        return modelPart.startsWith("o1") || modelPart.startsWith("o3") || modelPart.startsWith("o4") || modelPart.startsWith("gpt-5")
+        return modelPart.startsWith("o1") ||
+            modelPart.startsWith("o3") ||
+            modelPart.startsWith("o4") ||
+            modelPart.startsWith("gpt-5") ||
+            modelPart.startsWith("deepseek-reasoner") ||
+            modelPart.startsWith("deepseek-r1")
     }
 
     private fun io.ktor.client.request.HttpRequestBuilder.applyHeaders(account: ProviderAccount, apiKey: String?) {

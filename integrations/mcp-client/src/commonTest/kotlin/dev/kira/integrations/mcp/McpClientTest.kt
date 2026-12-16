@@ -355,4 +355,64 @@ class McpClientTest {
         }
         broker.close()
     }
+
+    @Test fun oauthEncodesAuthorizeParamsSendsRfc8707ResourceAndFallsBackToOidcDiscovery() = runTest {
+        val seenPaths = mutableListOf<String>()
+        var lastTokenBody = ""
+        val mockEngine = MockEngine { req ->
+            seenPaths += req.url.encodedPath
+            when (req.url.encodedPath) {
+                "/.well-known/openid-configuration/tenant" -> respond(
+                    """{"issuer":"https://auth.example.com/tenant","authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token"}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/token" -> {
+                    lastTokenBody = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                    respond(
+                        """{"access_token":"tok-res","expires_in":3600}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP), label = "Auth")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val oauth = McpOAuthClient(broker)
+
+        val meta = assertIs<Outcome.Success<AuthServerMetadata>>(oauth.discoverAuthServer("https://auth.example.com/tenant")).value
+        assertEquals("https://auth.example.com/token", meta.tokenEndpoint)
+        assertTrue("/.well-known/oauth-authorization-server/tenant" in seenPaths)
+        assertTrue("/.well-known/openid-configuration/tenant" in seenPaths)
+
+        val (pkce, url) = oauth.beginAuthorization(
+            authEndpoint = meta.authorizationEndpoint,
+            clientId = "cid+1",
+            redirectUri = "http://127.0.0.1:8765/cb?x=1",
+            resource = "https://mcp.example.com/mcp",
+            scope = "mcp:read mcp:write",
+        )
+        assertTrue("redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcb%3Fx%3D1" in url, url)
+        assertTrue("resource=https%3A%2F%2Fmcp.example.com%2Fmcp" in url, url)
+        assertTrue("scope=mcp%3Aread+mcp%3Awrite" in url || "scope=mcp%3Aread%20mcp%3Awrite" in url, url)
+
+        assertIs<Outcome.Success<OAuthTokenResponse>>(
+            oauth.exchangeCode(
+                tokenEndpoint = meta.tokenEndpoint,
+                clientId = "cid+1",
+                redirectUri = "http://127.0.0.1:8765/cb",
+                code = "code-1",
+                expectedState = pkce.state,
+                receivedState = pkce.state,
+                pkceVerifier = pkce.verifier,
+                resource = "https://mcp.example.com/mcp",
+            ),
+        )
+        assertTrue("resource=https%3A%2F%2Fmcp.example.com%2Fmcp" in lastTokenBody, lastTokenBody)
+        broker.close()
+    }
 }

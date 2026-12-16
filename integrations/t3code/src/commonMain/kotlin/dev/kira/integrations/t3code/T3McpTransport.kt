@@ -17,6 +17,8 @@ import dev.kira.domain.t3.T3PendingRequestDto
 import dev.kira.domain.t3.T3PollResult
 import dev.kira.domain.t3.T3ProviderModels
 import dev.kira.domain.t3.T3ProjectDto
+import dev.kira.domain.t3.T3RuntimeApprovalDto
+import dev.kira.domain.t3.T3ThreadDiffDto
 import dev.kira.domain.t3.T3ThreadDto
 import dev.kira.domain.t3.T3ThreadItem
 import dev.kira.domain.t3.T3TransportPort
@@ -44,7 +46,10 @@ import kotlin.time.Instant
  * - Never invents missing `threadId` or `runId` values.
  * - Supports `t3_thread_wait`, `t3_pending_request`, and SEP-3415 `events/poll` in the per-request form (#59).
  */
-class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
+class T3McpTransport(
+    private val mcp: McpClientPort,
+    private val wsBridge: T3WsRpcBridge? = null,
+) : T3TransportPort {
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun T3MachineTarget.toMcpEndpoint() = McpServerEndpoint(
@@ -204,7 +209,7 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                             role = itemRole(it),
                             text = it["text"]?.jsonPrimitive?.contentOrNull ?: it["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             clientRequestId = it["clientRequestId"]?.jsonPrimitive?.contentOrNull,
-                            at = it["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            at = parseTimestampMillis(it["createdAt"] ?: it["updatedAt"]),
                         )
                     }
                     Outcome.Success(
@@ -448,17 +453,28 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
-                    val list = parsed.value["requests"]?.jsonArray.orEmpty().mapNotNull { el ->
-                        val r = el as? JsonObject ?: return@mapNotNull null
-                        val id = r["requestId"]?.jsonPrimitive?.contentOrNull ?: r["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                        T3PendingRequestDto(
-                            requestId = id,
-                            threadId = threadId,
-                            kind = r["kind"]?.jsonPrimitive?.contentOrNull ?: "question",
-                            summary = r["summary"]?.jsonPrimitive?.contentOrNull ?: r["question"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        )
+                    val direct = parsed.value["requests"]?.jsonArray.orEmpty().mapNotNull { el ->
+                        parsePendingRequest(threadId, el as? JsonObject)
                     }
-                    Outcome.Success(list)
+                    if (direct.isNotEmpty()) {
+                        return Outcome.Success(direct)
+                    }
+                    // Real T3 Code `/mcp` returns `{ requestIds: [...] }`; hydrate each pending request via action="read".
+                    val ids = parsed.value["requestIds"]?.jsonArray.orEmpty()
+                        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                    if (ids.isEmpty()) return Outcome.Success(emptyList())
+                    val hydrated = ids.map { reqId ->
+                        val readArgs = buildJsonObject {
+                            put("action", "read")
+                            put("threadId", threadId)
+                            put("requestId", reqId)
+                        }
+                        val readRes = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", readArgs)
+                        val parsedRead = (readRes as? Outcome.Success)?.let { parseSuccessPayload(it.value) as? Outcome.Success }?.value
+                        parsePendingRequest(threadId, (parsedRead?.get("request") as? JsonObject) ?: parsedRead, fallbackId = reqId)
+                            ?: T3PendingRequestDto(requestId = reqId, threadId = threadId, kind = "question", summary = reqId)
+                    }
+                    Outcome.Success(hydrated)
                 }
             }
         }
@@ -483,6 +499,64 @@ class T3McpTransport(private val mcp: McpClientPort) : T3TransportPort {
                 is Outcome.Success -> Outcome.Success(Unit)
             }
         }
+    }
+
+    override suspend fun getThreadDiff(
+        target: T3MachineTarget,
+        threadId: String,
+        toTurnCount: Int?,
+    ): Outcome<T3ThreadDiffDto> =
+        wsBridge?.getThreadDiff(target, threadId, toTurnCount)
+            ?: Outcome.Failure(KiraError.Policy("t3 WebSocket diff bridge not configured"))
+
+    override suspend fun listRuntimeApprovals(
+        target: T3MachineTarget,
+        threadId: String,
+    ): Outcome<List<T3RuntimeApprovalDto>> =
+        wsBridge?.listRuntimeApprovals(target, threadId)
+            ?: Outcome.Success(emptyList())
+
+    override suspend fun respondRuntimeApproval(
+        target: T3MachineTarget,
+        threadId: String,
+        requestId: String,
+        decision: String,
+        feedback: String?,
+    ): Outcome<Unit> =
+        wsBridge?.respondRuntimeApproval(target, threadId, requestId, decision, feedback)
+            ?: Outcome.Failure(KiraError.Policy("t3 WebSocket runtime approval bridge not configured"))
+
+    @OptIn(ExperimentalTime::class)
+    private fun parseTimestampMillis(element: kotlinx.serialization.json.JsonElement?): Long {
+        val prim = element as? JsonPrimitive ?: return 0L
+        prim.longOrNull?.let { return it }
+        val text = prim.contentOrNull?.takeIf { it.isNotBlank() } ?: return 0L
+        return runCatching { Instant.parse(text).toEpochMilliseconds() }.getOrDefault(0L)
+    }
+
+    private fun parsePendingRequest(
+        threadId: String,
+        obj: JsonObject?,
+        fallbackId: String? = null,
+    ): T3PendingRequestDto? {
+        if (obj == null) return null
+        val id = obj["requestId"]?.jsonPrimitive?.contentOrNull
+            ?: obj["id"]?.jsonPrimitive?.contentOrNull
+            ?: fallbackId
+            ?: return null
+        val questionsSummary = obj["questions"]?.jsonArray.orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("question")?.jsonPrimitive?.contentOrNull }
+            .joinToString("; ")
+        val summary = obj["summary"]?.jsonPrimitive?.contentOrNull
+            ?: obj["question"]?.jsonPrimitive?.contentOrNull
+            ?: obj["prompt"]?.jsonPrimitive?.contentOrNull
+            ?: questionsSummary
+        return T3PendingRequestDto(
+            requestId = id,
+            threadId = threadId,
+            kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "question",
+            summary = summary,
+        )
     }
 
     private companion object {

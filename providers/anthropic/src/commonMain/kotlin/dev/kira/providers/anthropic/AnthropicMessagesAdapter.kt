@@ -317,11 +317,13 @@ class AnthropicMessagesAdapter(
         put("model", request.route.modelId)
         put("stream", true)
         put("max_tokens", request.maxOutputTokens ?: DEFAULT_MAX_TOKENS)
-        request.temperature?.let { put("temperature", it) }
-
         val thinkingBudget = request.options["thinking_budget_tokens"]?.jsonPrimitive?.intOrNull
-        if (thinkingBudget != null && thinkingBudget >= 1024) {
+        val thinkingEnabled = thinkingBudget != null && thinkingBudget >= 1024
+        if (thinkingEnabled) {
             put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", thinkingBudget) })
+        } else {
+            // Anthropic rejects explicit temperature != 1.0 when extended thinking is enabled.
+            request.temperature?.let { put("temperature", it) }
         }
 
         request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
@@ -397,6 +399,8 @@ class AnthropicMessagesAdapter(
         put(
             "messages",
             buildJsonArray {
+                // Anthropic requires strictly alternating user/assistant turns; merge adjacent same-role blocks cleanly.
+                val merged = mutableListOf<Pair<String, MutableList<JsonObject>>>()
                 request.messages.forEachIndexed { idx, msg ->
                     val role = when (msg.role) {
                         MessageRole.ASSISTANT -> "assistant"
@@ -404,8 +408,16 @@ class AnthropicMessagesAdapter(
                     }
                     val blocks = buildContentBlocks(msg.parts, applyCacheControl = idx in breakpointIndices)
                     if (blocks.isNotEmpty()) {
-                        add(buildJsonObject { put("role", role); put("content", JsonArray(blocks)) })
+                        val last = merged.lastOrNull()
+                        if (last != null && last.first == role) {
+                            last.second.addAll(blocks)
+                        } else {
+                            merged += role to blocks.toMutableList()
+                        }
                     }
+                }
+                merged.forEach { (role, blocks) ->
+                    add(buildJsonObject { put("role", role); put("content", JsonArray(blocks)) })
                 }
             },
         )

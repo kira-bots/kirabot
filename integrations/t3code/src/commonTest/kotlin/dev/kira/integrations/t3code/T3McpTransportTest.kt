@@ -281,4 +281,59 @@ class T3McpTransportTest {
         assertEquals(listOf("Say hello", "Thinking about it", "ls", "Hello"), thread.items.map { it.text }, "a null text falls back to the title")
         assertEquals(listOf("Hello"), thread.items.filter { it.role == "assistant" }.map { it.text }, "only the agent's message is its reply")
     }
+
+    @Test fun hydratesRequestIdsParsesIsoTimestampsAndFramesEffectRpcOverWs() = runTest {
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
+                when (toolName) {
+                    "t3_pending_request" -> when (arguments["action"]?.jsonPrimitive?.content) {
+                        "list" -> Outcome.Success(McpCallResult("""{"requestIds":["req-9"]}"""))
+                        "read" -> Outcome.Success(
+                            McpCallResult("""{"request":{"requestId":"req-9","kind":"user_input","questions":[{"question":"Run migrations?"}]}}"""),
+                        )
+                        else -> Outcome.Success(McpCallResult("{}"))
+                    }
+                    "t3_thread_read" -> Outcome.Success(
+                        McpCallResult(
+                            """{"thread":{"threadId":"th-iso","title":"ISO","status":"idle"},""" +
+                                """"items":[{"position":0,"type":"assistant_message","text":"Done","createdAt":"2026-12-01T12:00:00Z"}],"nextPosition":1}""",
+                        ),
+                    )
+                    else -> Outcome.Success(McpCallResult("{}"))
+                }
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                Outcome.Success(JsonObject(emptyMap()))
+        }
+        val transport = T3McpTransport(fakeMcp)
+        val pending = assertIs<Outcome.Success<List<dev.kira.domain.t3.T3PendingRequestDto>>>(
+            transport.listPendingRequests(target, "th-iso"),
+        ).value
+        assertEquals(1, pending.size)
+        assertEquals("req-9", pending.single().requestId)
+        assertEquals("Run migrations?", pending.single().summary)
+
+        val thread = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(transport.readThread(target, "th-iso")).value
+        assertTrue(thread.items.single().at > 0L, "ISO-8601 createdAt timestamp must parse to epoch millis")
+
+        // Verify T3WsRpcBridge URL derivation + Effect RPC JSON framing + runtime approval extraction
+        assertEquals("wss://mac.ts.net/ws", T3WsRpcBridge.wsUrlFor("https://mac.ts.net/mcp"))
+        assertEquals("ws://127.0.0.1:3773/ws", T3WsRpcBridge.wsUrlFor("http://127.0.0.1:3773/mcp/"))
+        val frame = T3WsRpcBridge.encodeRpcRequest("rpc-1", "orchestration.getFullThreadDiff", buildJsonObject { put("threadId", "th-1") })
+        assertTrue("\"_tag\":\"Request\"" in frame && "\"tag\":\"orchestration.getFullThreadDiff\"" in frame)
+
+        val okExit = assertIs<Outcome.Success<JsonElement>>(
+            T3WsRpcBridge.parseRpcExit("rpc-1", """{"_tag":"Exit","requestId":"rpc-1","exit":{"_tag":"Success","value":{"diff":"+hello"}}}"""),
+        )
+        assertEquals("+hello", (okExit.value as JsonObject)["diff"]?.jsonPrimitive?.content)
+
+        val projection = Json.parseToJsonElement(
+            """{"thread":{"runtimeRequests":[{"requestId":"ap-1","kind":"approval_request","status":"pending","request":{"toolName":"bash","command":"rm -rf build"}},{"requestId":"ap-2","kind":"approval_request","status":"resolved","summary":"Done"}]}}""",
+        ) as JsonObject
+        val approvals = T3WsRpcBridge.parseRuntimeRequests("th-1", projection)
+        assertEquals(1, approvals.size)
+        assertEquals("ap-1", approvals.single().requestId)
+        assertEquals("rm -rf build", approvals.single().summary)
+    }
 }

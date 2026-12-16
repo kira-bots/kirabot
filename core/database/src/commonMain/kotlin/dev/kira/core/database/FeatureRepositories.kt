@@ -101,6 +101,11 @@ class McpRepository internal constructor(private val store: KiraStore) {
     fun listTools(serverId: String): List<Mcp_tool> =
         store.db.mcpQueries.listToolsForServer(serverId).executeAsList()
 
+    fun deleteTool(serverId: String, toolName: String) = store.write {
+        db.mcpQueries.deletePoliciesForTool(serverId, toolName)
+        db.mcpQueries.deleteTool(serverId, toolName)
+    }
+
     fun setPolicy(spaceId: String, serverId: String, toolName: String, policy: String) = store.write {
         db.mcpQueries.upsertPolicy(spaceId, serverId, toolName, policy, now)
     }

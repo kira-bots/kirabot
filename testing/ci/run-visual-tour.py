@@ -71,7 +71,7 @@ class TourDriver:
             self.warn(f"{step}: none of {len(selectors)} selectors matched ({selectors[0]})")
         return False
 
-    def insert_text(self, selectors: list[dict], text: str, replace: bool = True) -> bool:
+    def insert_text(self, selectors: list[dict], text: str, clear_first: bool = True) -> bool:
         chosen = None
         for sel in selectors:
             if self.wait_for(sel, timeout_ms=3500):
@@ -80,15 +80,19 @@ class TourDriver:
         if chosen is None:
             self.warn(f"insert_text({text!r}): none of selectors present ({selectors[0]})")
             return False
-        if replace:
+        if clear_first:
             self.cmd("text.clear", {"selector": chosen})
         if text == "":
+            self.cmd("keyboard.dismiss", {})
             return True
+        # ui-test-actions on iOS (x86sim) rejects replace=True with HTTP 400 invalid_arguments;
+        # always clear first and insert with replace=False across both Android and iOS.
         res = self.cmd(
             "text.insert",
-            {"text": text, "replace": replace, "selector": chosen, "method": "native"},
+            {"text": text, "replace": False, "selector": chosen, "method": "native"},
         )
         if not res.get("ok", False):
+            self.cmd("keyboard.dismiss", {})
             self.warn(f"text.insert({text!r}) failed: {res.get('error')}")
             return False
         return True
@@ -231,19 +235,20 @@ def run_tour(tour: TourDriver) -> None:
     tour.capture("02-chat-memory-confirm-card.png", "Inline Memory Confirmation Card Above Composer")
 
     # 3. Slash Command Popover (before opening modal sheets so composer focus is crisp on iOS & Android)
-    if tour.insert_text(COMPOSER_SELECTORS, "/", replace=True):
+    if tour.insert_text(COMPOSER_SELECTORS, "/", clear_first=True):
         tour.wait_for({"resource_id": "chat.slash.menu"}, timeout_ms=5000)
         tour.cmd("keyboard.dismiss", {})
         tour.capture("03-chat-slash-popover.png", "Slash Command Quick-Trigger Popover")
 
     # 4. @assistant Mention Popover
-    if tour.insert_text(COMPOSER_SELECTORS, "@", replace=True):
+    if tour.insert_text(COMPOSER_SELECTORS, "@", clear_first=True):
         tour.wait_for({"resource_id": "chat.mention.menu"}, timeout_ms=5000)
         tour.cmd("keyboard.dismiss", {})
         tour.capture("04-chat-mention-popover.png", "@assistant Mention Quick-Insert Popover")
 
     # 5. Open Assistants & Routines Studio via `/assistants`
-    if tour.insert_text(COMPOSER_SELECTORS, "/assist", replace=True):
+    if tour.insert_text(COMPOSER_SELECTORS, "/assist", clear_first=True):
+        tour.cmd("keyboard.dismiss", {})
         if tour.click_any(
             [
                 {"resource_id": "chat.slash.assistants", "visible": True},
@@ -288,16 +293,18 @@ def run_tour(tour: TourDriver) -> None:
 
     # 7. Scroll UP to reveal Work-Log Accordion (2 tools + Reasoning) & Rich Markdown Table
     if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1800):
-        tour.scroll_any(
-            [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
-            direction="down",
-            distance=0.75,
-            repeats=2,
-        )
+        tour.scroll_into_view({"label_contains": "2 tools"}, direction="up")
     if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1800):
         tour.scroll_any(
             [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
             direction="up",
+            distance=0.75,
+            repeats=3,
+        )
+    if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1800):
+        tour.scroll_any(
+            [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
+            direction="down",
             distance=0.75,
             repeats=3,
         )
@@ -348,7 +355,8 @@ def run_tour(tour: TourDriver) -> None:
         tour.close_drawer()
 
     # 10. Private / Ephemeral Chat via `/private`
-    if tour.insert_text(COMPOSER_SELECTORS, "/priv", replace=True):
+    if tour.insert_text(COMPOSER_SELECTORS, "/priv", clear_first=True):
+        tour.cmd("keyboard.dismiss", {})
         if tour.click_any(
             [
                 {"resource_id": "chat.slash.private", "visible": True},
@@ -414,6 +422,15 @@ def run_tour(tour: TourDriver) -> None:
                 step="open onboarding",
             ):
                 tour.wait_for({"resource_id": "onboarding.root"}, timeout_ms=6000)
+                # Advance to Step 2 (1-Step Provider Quick Connect) so provider chips & key input are showcased.
+                tour.click_any(
+                    [
+                        {"resource_id": "onboarding.next", "visible": True},
+                        {"label": "Continue", "visible": True},
+                    ],
+                    timeout_ms=4000,
+                )
+                time.sleep(0.35)
                 tour.capture("19-onboarding-quick-connect.png", "Onboarding & 1-Step Provider Quick Connect")
                 tour.click_any(
                     [
@@ -469,6 +486,17 @@ def run_tour(tour: TourDriver) -> None:
             tour.scroll_into_view({"resource_id": "settings.usage.card"}, direction="down")
             tour.scroll_any([{"resource_id": "settings.list"}, {"resource_id": "settings.root"}], direction="down", distance=0.5, repeats=1)
             tour.capture("21-settings-usage-budget.png", "Usage & Spending + Monthly Budget Cap Dashboard")
+
+            # Exit Settings back to main shell so drawer button is visible
+            tour.click_any(
+                [
+                    {"resource_id": "shell.back", "visible": True},
+                    {"label": "Back", "visible": True},
+                ],
+                timeout_ms=4000,
+                step="exit settings",
+            )
+            time.sleep(0.45)
 
     # 16. Switch to Light Mode via Drawer Theme Toggle & Capture Light Chat
     if tour.open_drawer():

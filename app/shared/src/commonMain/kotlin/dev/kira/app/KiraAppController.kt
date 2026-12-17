@@ -944,7 +944,15 @@ class KiraAppController(
                     )
                     rt.store.effects.transition(pending.id, "proposed", "awaiting_approval")
                 }
-                rt.store.settings.put("usage.budget.monthly_dollars", "25")
+                if (rt.store.usage.listBudgets().none { it.account_id == null && it.period_kind == "monthly" }) {
+                    rt.store.usage.createBudget(
+                        accountId = null,
+                        periodKind = "monthly",
+                        limitMicros = 25_000_000L,
+                        warnPercent = 80,
+                        blockOnExceed = true,
+                    )
+                }
                 if (rt.usageService.aggregateSince(now - 30L * 86_400_000L).totalCalls == 0) {
                     rt.store.usage.record(
                         spaceId = sid.value,

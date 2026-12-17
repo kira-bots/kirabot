@@ -15,8 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -25,29 +24,19 @@
       }
     },
     {
-      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 800,
-          "timeout_ms": 10000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the app menu: it offers Light mode, so the app is dark.",
+      "summary": "Open the navigation drawer: its theme toggle offers Light mode, so the app is dark.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -55,29 +44,40 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Choose Light mode.",
+      "summary": "Choose Light mode from the drawer.",
       "action": {
         "selector": {
-          "label": "Light mode"
+          "accessibility_id": "drawer.theme",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Dark mode",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the drawer to inspect Chats in the light theme.",
+      "action": {
+        "selector": {
+          "accessibility_id": "shell.drawer.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -104,8 +104,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -114,29 +113,19 @@
       }
     },
     {
-      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 800,
-          "timeout_ms": 10000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the app menu: it offers Dark mode, so the light theme survived the restart.",
+      "summary": "Open the drawer: its theme toggle offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Dark mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Dark mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -144,29 +133,40 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Choose Dark mode.",
+      "summary": "Choose Dark mode from the drawer.",
       "action": {
         "selector": {
-          "label": "Dark mode"
+          "accessibility_id": "drawer.theme",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Dark mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the drawer to inspect Chats in the dark theme.",
+      "action": {
+        "selector": {
+          "accessibility_id": "shell.drawer.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -193,8 +193,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -203,29 +202,19 @@
       }
     },
     {
-      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 800,
-          "timeout_ms": 10000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the app menu: it offers Light mode, so the dark theme survived the restart too.",
+      "summary": "Open the drawer: it offers Light mode, so the dark theme survived the restart too.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -233,21 +222,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Leave the menu through Settings.",
+      "summary": "Leave the drawer through Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {

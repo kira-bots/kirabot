@@ -24,53 +24,7 @@
       }
     },
     {
-      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 800,
-          "timeout_ms": 10000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the app menu.",
-      "action": {
-        "selector": {
-          "role": "button",
-          "label": "More options",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Load sample workspace"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
-      "action": {
-        "selector": {
-          "label": "Load sample workspace"
-        }
-      },
+      "summary": "Verify the sample workspace (chats in English and Arabic, memories, reminders) is seeded.",
       "expect": {
         "element": {
           "selector": {
@@ -177,18 +131,18 @@
       }
     },
     {
-      "summary": "Open the app menu (make a backup).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -196,21 +150,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
@@ -911,7 +855,7 @@
         "element": {
           "selector": {
             "accessibility_id": "inbox.reminder.title",
-            "text_contains": "Return library book"
+            "value_contains": "Return library book"
           },
           "state": "present"
         },
@@ -1126,18 +1070,18 @@
       }
     },
     {
-      "summary": "Open the app menu (wrong passphrase).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -1145,21 +1089,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
@@ -1412,18 +1346,18 @@
       }
     },
     {
-      "summary": "Open the app menu (restore).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -1431,21 +1365,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
@@ -1696,18 +1620,18 @@
       }
     },
     {
-      "summary": "Open the app menu (diagnostics).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -1715,21 +1639,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
@@ -1970,8 +1884,8 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
-            "visible": true
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "present"
         },
@@ -1995,7 +1909,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "temporary draft"
+            "value_contains": "temporary draft"
           },
           "state": "present"
         },
@@ -2113,8 +2027,8 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
-            "visible": true
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "present"
         },
@@ -2127,7 +2041,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "temporary draft"
+            "value_contains": "temporary draft"
           },
           "state": "absent"
         },
@@ -2148,7 +2062,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "absent"
         },
@@ -2317,7 +2231,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal notes and reminders."
+            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "present"
         },
@@ -2338,7 +2252,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal notes and reminders."
+            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "absent"
         },
@@ -2362,7 +2276,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal reminders only."
+            "value_contains": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
         },

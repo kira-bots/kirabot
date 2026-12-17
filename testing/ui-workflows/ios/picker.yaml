@@ -15,8 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -25,29 +24,18 @@
       }
     },
     {
-      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 800,
-          "timeout_ms": 10000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -55,21 +43,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
@@ -163,7 +141,7 @@
         "element": {
           "selector": {
             "accessibility_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8766/v1"
+            "value_contains": "http://127.0.0.1:8766/v1"
           },
           "state": "present"
         },
@@ -187,7 +165,7 @@
         "element": {
           "selector": {
             "accessibility_id": "model.id",
-            "text_contains": "kira-fixture-alpha"
+            "value_contains": "kira-fixture-alpha"
           },
           "state": "present"
         },
@@ -290,18 +268,18 @@
       }
     },
     {
-      "summary": "Open the Chats menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -309,23 +287,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
@@ -621,18 +587,18 @@
       }
     },
     {
-      "summary": "Visit Settings to leave the chat. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -640,21 +606,11 @@
       }
     },
     {
-      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {

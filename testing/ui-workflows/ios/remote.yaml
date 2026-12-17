@@ -30,8 +30,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -110,7 +109,7 @@
         "element": {
           "selector": {
             "accessibility_id": "machines.pair.name",
-            "text_contains": "Studio"
+            "value_contains": "Studio"
           },
           "state": "present"
         },
@@ -361,7 +360,7 @@
         "element": {
           "selector": {
             "accessibility_id": "mcp.add.name",
-            "text_contains": "Notes"
+            "value_contains": "Notes"
           },
           "state": "present"
         },

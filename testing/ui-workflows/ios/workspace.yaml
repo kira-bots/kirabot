@@ -2450,7 +2450,7 @@
       }
     },
     {
-      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row.",
+      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row. (open editor)",
       "action": {
         "selector": {
           "accessibility_id": "memory.detail.edit",
@@ -2461,8 +2461,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "visible": true,
-            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+            "visible": true
           },
           "state": "present"
         },
@@ -2478,6 +2477,28 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -2624,7 +2645,7 @@
       }
     },
     {
-      "summary": "Reopen Edit and verify it starts with the stored display sentence.",
+      "summary": "Reopen Edit and verify it starts with the stored display sentence. (open editor)",
       "action": {
         "selector": {
           "accessibility_id": "memory.detail.edit",
@@ -2635,8 +2656,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "visible": true,
-            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+            "visible": true
           },
           "state": "present"
         },
@@ -2652,6 +2672,28 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Reopen Edit and verify it starts with the stored display sentence. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -2881,7 +2923,7 @@
       }
     },
     {
-      "summary": "Edit the pending sentence and verify the original visible wording.",
+      "summary": "Edit the pending sentence and verify the original visible wording. (open editor)",
       "action": {
         "selector": {
           "accessibility_id": "memory.detail.edit",
@@ -2892,7 +2934,7 @@
         "element": {
           "selector": {
             "accessibility_id": "memory.edit.value",
-            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
+            "visible": true
           },
           "state": "present"
         },
@@ -2908,6 +2950,27 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Edit the pending sentence and verify the original visible wording. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
       }
     },
     {

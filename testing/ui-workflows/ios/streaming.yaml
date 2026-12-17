@@ -172,6 +172,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Set the provider URL to the runner's loopback fixture.",
       "action": {
         "command": "text.insert",

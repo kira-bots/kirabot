@@ -536,6 +536,32 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      },
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions.title"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard after verifying the persisted chat title.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

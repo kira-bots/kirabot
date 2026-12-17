@@ -172,6 +172,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Point the provider at the picker fixture, and check the field holds that URL unchanged: the simulator's keyboard can repeat a key under load (run 46550544954 typed 127.0...0.1).",
       "action": {
         "command": "text.insert",

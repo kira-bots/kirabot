@@ -148,6 +148,11 @@ class TourDriver:
                 time.sleep(0.5)
 
     def open_drawer(self) -> bool:
+        # If the slide-over drawer is already open (its top bar is hidden on iOS while open), reuse it directly.
+        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1000):
+            return True
+        if self.wait_for({"resource_id": "shell.drawer.close", "visible": True}, timeout_ms=600):
+            return True
         self.cmd("keyboard.dismiss", {})
         ok = self.click_any(
             [
@@ -167,10 +172,13 @@ class TourDriver:
             [
                 {"resource_id": "shell.drawer.close", "visible": True},
                 {"label": "Close menu", "visible": True},
+                {"resource_id": "shell.drawer.scrim", "visible": True},
             ],
-            timeout_ms=3000,
+            timeout_ms=3500,
         )
-        time.sleep(0.25)
+        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1200):
+            self.cmd("pointer.click", {"x": 360, "y": 400})
+        time.sleep(0.35)
 
     def navigate_via_drawer(self, nav_id: str, label_contains: str, root_id: str) -> bool:
         if not self.open_drawer():
@@ -283,15 +291,13 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
 
     # 5. Open Code Artifact Preview Sheet (KiraArtifactSheet on JSON snippet)
-    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1500):
-        tour.scroll_into_view({"label": "Preview"}, direction="down")
-    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1500):
-        tour.scroll_any(
-            [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
-            direction="down",
-            distance=0.55,
-            repeats=1,
-        )
+    if not tour.wait_for({"label_contains": "Preview", "visible": True}, timeout_ms=1500):
+        tour.scroll_into_view({"label_contains": "Preview"}, direction="down")
+    if not tour.wait_for({"label_contains": "Preview", "visible": True}, timeout_ms=1500):
+        # On iOS, tapping the blue jump-to-bottom button or scrolling down brings the JSON code block into view
+        tour.click_any([{"resource_id": "chat.jump-bottom", "visible": True}], timeout_ms=1800)
+        time.sleep(0.35)
+        tour.scroll_into_view({"label_contains": "Preview"}, direction="up")
     if tour.click_any(
         [
             {"label": "Preview", "visible": True},
@@ -310,10 +316,9 @@ def run_tour(tour: TourDriver) -> None:
             ],
         )
 
-    # 6. Slide-Over Navigation Drawer (Dark) — verifies clean header without iOS top-bar overlap
+    # 6. Slide-Over Navigation Drawer (Dark) — leave open so Step 7 navigates straight to Memory
     if tour.open_drawer():
         tour.capture("06-navigation-drawer-dark.png", "Slide-Over Navigation Drawer (Dark)")
-        tour.close_drawer()
 
     # 7 & 8. Memory & Brain (Search, Filters, Pending & Active Memories + Notes & PDF RAG)
     if tour.navigate_via_drawer("nav.memory", "Memory", "memory.root"):

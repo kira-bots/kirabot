@@ -2214,17 +2214,20 @@
     {
       "summary": "Bring settings.diagnostics into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "accessibility_id": "settings.diagnostics"
-          }
+          "x": 200,
+          "y": 650,
+          "end_x": 200,
+          "end_y": 350,
+          "duration_ms": 450
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.diagnostics"
+            "accessibility_id": "settings.diagnostics",
+            "visible": true
           },
           "state": "present"
         },

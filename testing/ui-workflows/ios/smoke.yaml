@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },
@@ -199,8 +199,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Voice",
-            "visible": true
+            "visible": true,
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -211,8 +211,8 @@
       "summary": "Open idle Live Voice from the composer.",
       "action": {
         "selector": {
-          "label": "Voice",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "chat.composer.voice"
         }
       },
       "expect": {

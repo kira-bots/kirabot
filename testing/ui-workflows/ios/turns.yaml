@@ -81,7 +81,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },

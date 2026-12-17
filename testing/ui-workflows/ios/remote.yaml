@@ -68,7 +68,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
@@ -86,7 +86,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "present"
         },
@@ -279,7 +279,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "accessibility_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "absent",
           "timeout_ms": 10000
@@ -288,7 +288,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "absent"
         },
@@ -306,7 +306,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "mcp.root"
+            "accessibility_id": "mcp.add"
           },
           "state": "present"
         },
@@ -324,7 +324,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "present"
         },
@@ -458,7 +458,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "accessibility_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "absent",
           "timeout_ms": 10000
@@ -467,7 +467,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "absent"
         },
@@ -503,7 +503,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },

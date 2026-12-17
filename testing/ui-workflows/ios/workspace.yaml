@@ -24,6 +24,17 @@
       }
     },
     {
+      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the app menu.",
       "action": {
         "selector": {
@@ -63,7 +74,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.messages"
+            "label_contains": "Copy message"
           },
           "state": "present"
         },
@@ -146,7 +157,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.messages"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -205,7 +216,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -354,7 +365,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -373,7 +384,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -409,7 +420,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -561,7 +572,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -661,7 +672,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
@@ -700,7 +711,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "present"
         },
@@ -742,7 +753,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "absent"
         },
@@ -754,7 +765,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.thread.thr-ui-polish"
+            "accessibility_id": "machines.thread.raw.thr-ui-polish"
           },
           "state": "present"
         },
@@ -811,7 +822,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "absent"
         },
@@ -977,7 +988,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "inbox.reminder.sheet"
+            "accessibility_id": "inbox.reminder.title"
           },
           "state": "absent"
         },
@@ -1154,7 +1165,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1305,7 +1316,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1324,7 +1335,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "inbox.root"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
@@ -1360,7 +1371,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1440,7 +1451,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1579,7 +1590,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1598,7 +1609,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1634,7 +1645,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1724,7 +1735,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1819,7 +1830,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1874,9 +1885,6 @@
             "accessibility_id": "memory.detail.sources.empty",
             "label_contains": "No source messages available."
           },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
-          },
           "direction": "down"
         }
       },
@@ -1900,9 +1908,6 @@
           "selector": {
             "accessibility_id": "memory.detail.history.created",
             "label": "Created"
-          },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1938,9 +1943,6 @@
         "params": {
           "selector": {
             "accessibility_id": "memory.detail.edit"
-          },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2050,9 +2052,6 @@
             "accessibility_id": "memory.detail.history.created",
             "label": "Created"
           },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
-          },
           "direction": "down"
         }
       },
@@ -2087,9 +2086,6 @@
         "params": {
           "selector": {
             "accessibility_id": "memory.detail.edit"
-          },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2221,9 +2217,6 @@
             "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
           },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
-          },
           "direction": "down"
         }
       },
@@ -2246,9 +2239,6 @@
         "params": {
           "selector": {
             "accessibility_id": "memory.detail.close"
-          },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2307,8 +2297,8 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.detail.status.pending",
-            "visible": true
+            "visible": true,
+            "label": "Waiting for review"
           },
           "state": "present"
         },
@@ -2412,8 +2402,8 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.detail.status.pending",
-            "visible": true
+            "visible": true,
+            "label": "Waiting for review"
           },
           "state": "present"
         },
@@ -2487,7 +2477,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -2519,8 +2509,8 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.detail.status.pending",
-            "visible": true
+            "visible": true,
+            "label": "Waiting for review"
           },
           "state": "present"
         },
@@ -2594,9 +2584,6 @@
             "accessibility_id": "memory.detail.history.created",
             "label": "Created"
           },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
-          },
           "direction": "down"
         }
       },
@@ -2621,9 +2608,6 @@
             "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
           },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
-          },
           "direction": "down"
         }
       },
@@ -2646,9 +2630,6 @@
         "params": {
           "selector": {
             "accessibility_id": "memory.detail.close"
-          },
-          "container_selector": {
-            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }

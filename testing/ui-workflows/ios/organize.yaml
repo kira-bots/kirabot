@@ -81,7 +81,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -175,7 +175,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -390,7 +390,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -433,7 +433,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "absent"
         },
@@ -451,7 +451,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -537,7 +537,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "absent"
         },
@@ -555,7 +555,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },

@@ -25,6 +25,17 @@
       }
     },
     {
+      "summary": "Let initial store hydration settle after restart before opening the UIKit overflow menu.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
@@ -271,7 +282,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -320,7 +331,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -349,7 +360,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -431,7 +442,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "picker.section.openai"
+            "accessibility_id": "picker.configure.openai"
           },
           "state": "absent"
         },
@@ -502,7 +513,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
@@ -668,7 +679,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -755,7 +766,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -773,7 +784,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },

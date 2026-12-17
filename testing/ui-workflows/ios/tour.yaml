@@ -66,7 +66,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -112,7 +112,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
@@ -158,7 +158,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "inbox.root"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
@@ -204,7 +204,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -222,7 +222,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "voice.orb"
+            "accessibility_id": "voice.start"
           },
           "state": "present"
         },
@@ -269,7 +269,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -288,7 +288,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "search.root"
+            "accessibility_id": "search.input"
           },
           "state": "present"
         },
@@ -317,7 +317,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },

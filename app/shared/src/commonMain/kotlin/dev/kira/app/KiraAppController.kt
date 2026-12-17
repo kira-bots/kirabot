@@ -303,8 +303,8 @@ class KiraAppController(
      * Safe to call again after a failure: calls are serialized, a failed open changes no data, and a later
      * successful call builds the runtime exactly once (Issue #37).
      */
-    suspend fun start(seedPopulated: Boolean = false): KiraRuntime? =
-        startMutex.withLock { startLocked(seedPopulated) }
+    suspend fun start(seedPopulated: Boolean = false, seedVisualTour: Boolean = false): KiraRuntime? =
+        startMutex.withLock { startLocked(seedPopulated, seedVisualTour = seedVisualTour) }
 
     /** Shows the user-presence prompt and, once the user is verified, opens the locked store (AT-SEC-18). */
     private suspend fun startUnlocking(reason: String): KiraRuntime? =
@@ -424,11 +424,15 @@ class KiraAppController(
         }
     }
 
-    private suspend fun startLocked(seedPopulated: Boolean, unlockReason: String? = null): KiraRuntime? {
+    private suspend fun startLocked(
+        seedPopulated: Boolean,
+        unlockReason: String? = null,
+        seedVisualTour: Boolean = false,
+    ): KiraRuntime? {
         if (seedPopulated) seedRequested = true
         initializing?.let { pending ->
             val rt = pending.await()
-            if (seedPopulated) seedPopulatedWorkspace()
+            if (seedPopulated) seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour)
             return rt
         }
         val session = koin.get<StoreSession>()
@@ -449,13 +453,17 @@ class KiraAppController(
             return null
         }
         _ui.update { it.copy(storeIssue = null, unlockFailed = false) }
-        val init = scope.async { initialize(opened, seedPopulated) }
+        val init = scope.async { initialize(opened, seedPopulated, seedVisualTour) }
         initializing = init
         return init.await()
     }
 
     /** Wires the runtime on the open store and installs its workers and observers. Runs only inside [initializing]. */
-    private suspend fun initialize(opened: StoreSession.State.Ready, seedPopulated: Boolean): KiraRuntime {
+    private suspend fun initialize(
+        opened: StoreSession.State.Ready,
+        seedPopulated: Boolean,
+        seedVisualTour: Boolean = false,
+    ): KiraRuntime {
         val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope)
         runtime = rt
         rt.startup()
@@ -510,7 +518,7 @@ class KiraAppController(
             )
         }
         if (seedPopulated) {
-            seedPopulatedWorkspace()
+            seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour)
         } else {
             restoreVoiceDraft(rt)
             refreshAll()
@@ -572,7 +580,7 @@ class KiraAppController(
      * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
      * debug/uiTest visual verification (never exposed in release builds).
      */
-    fun seedPopulatedWorkspace() {
+    fun seedPopulatedWorkspace(includeVisualTourExtras: Boolean = false) {
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
@@ -606,9 +614,15 @@ class KiraAppController(
                     "text",
                     """
                     ## NativeCmpKit Boundary
-                    Kira keeps all NativeCmpKit imports inside `:ui:designsystem` so feature modules stay clean and portable:
+                    Kira keeps all NativeCmpKit imports inside `:ui:designsystem` so feature modules stay clean and portable [mem:ADR-020]:
                     - Use **`Modifier.kiraClickable`** for native haptics and press feedback across iOS, Android, and Desktop.
-                    - Wrap **`AdaptiveButton`**, **`AdaptiveDropDown`**, and **`AdaptiveBottomSheet`** once inside `KiraControls.kt`.
+                    - Wrap **`AdaptiveButton`**, **`AdaptiveDropDown`**, and **`AdaptiveBottomSheet`** once inside `KiraControls.kt` [doc:Kira-Architecture-Spec.pdf#p2].
+
+                    | Surface | Framework | Navigation |
+                    | --- | --- | --- |
+                    | Android | Compose + Material 3 | Slide-over Drawer |
+                    | iOS | Compose + NativeCmpKit | Slide-over Drawer |
+                    | Desktop | Compose Desktop | Persistent Rail |
 
                     ```kotlin
                     @Composable
@@ -625,8 +639,23 @@ class KiraAppController(
                     Both light and dark themes share the same **`#165DFC`** cobalt accent while maintaining WCAG AA contrast.
                     """.trimIndent(),
                 )
+                rt.store.messages.attachPart(
+                    a1.id,
+                    "reasoning_summary",
+                    "Inspected :ui:designsystem wrappers, Space knowledge chunks, and live T3 threads before drafting the architecture summary.",
+                )
+                rt.store.messages.attachPart(
+                    a1.id,
+                    "tool_call",
+                    """{"name":"knowledge_search","status":"ok","summary":"2 relevant chunks from Kira-Architecture-Spec.pdf"}""",
+                )
+                rt.store.messages.attachPart(
+                    a1.id,
+                    "tool_call",
+                    """{"name":"t3_list_threads","status":"ok","summary":"2 active threads on MacBook Pro M3"}""",
+                )
                 rt.store.messages.attachPart(a1.id, "citation", "ADR-020", "ADR-020 · NativeCmpKit")
-                rt.store.messages.attachPart(a1.id, "citation", "KiraControls.kt", "KiraControls.kt")
+                rt.store.messages.attachPart(a1.id, "citation", "Kira-Architecture-Spec.pdf#p2", "Kira-Architecture-Spec.pdf · p.2")
                 rt.store.messages.transition(a1.id, "streaming", "complete")
 
                 val u2 = rt.store.messages.insertUserMessage(
@@ -811,6 +840,124 @@ class KiraAppController(
                 rt.store.mcp.setPolicy(sid.value, "mcp-github", "list_pull_requests", "allow")
                 rt.store.mcp.setPolicy(sid.value, "mcp-github", "create_issue", "ask")
                 rt.store.mcp.setPolicy(sid.value, "mcp-github", "delete_branch", "deny")
+                rt.store.mcp.addServer(
+                    id = "mcp-legacy-docs",
+                    label = "Legacy Docs MCP",
+                    transport = "http",
+                    endpoint = "https://docs.legacy.example/mcp",
+                    authKind = "header",
+                    enabled = false,
+                )
+                rt.store.mcp.setQuarantined("mcp-legacy-docs", true)
+            }
+
+            if (rt.assistants.listAssistants().isEmpty()) {
+                rt.assistants.upsertAssistant(
+                    KiraAssistant(
+                        id = "",
+                        handle = "coder",
+                        name = "Staff KMP Engineer",
+                        systemPrompt = "Review Kotlin Multiplatform diffs, enforce clean module boundaries, and suggest crisp fixes.",
+                    ),
+                )
+                rt.assistants.upsertAssistant(
+                    KiraAssistant(
+                        id = "",
+                        handle = "researcher",
+                        name = "Deep Analyst",
+                        systemPrompt = "Synthesize Space PDFs, web docs, and T3 workspace logs with explicit citations.",
+                    ),
+                )
+            }
+            if (rt.assistants.listRoutines().isEmpty()) {
+                rt.assistants.upsertRoutine(
+                    KiraRoutine(
+                        id = "",
+                        name = "Morning Brief",
+                        steps = listOf(
+                            RoutineStep("s1", "Gather context", "Summarize today's reminders and active T3 threads."),
+                            RoutineStep("s2", "Action plan", "Turn {{prev}} into 3 prioritized next actions."),
+                        ),
+                    ),
+                )
+                rt.assistants.upsertRoutine(
+                    KiraRoutine(
+                        id = "",
+                        name = "Release Audit",
+                        steps = listOf(
+                            RoutineStep("s1", "Check diffs", "Inspect open changes across Android and iOS targets."),
+                            RoutineStep("s2", "Release notes", "Draft concise user-facing highlights from {{prev}}."),
+                        ),
+                    ),
+                )
+            }
+            if (rt.store.notes.listNotes(sid.value).isEmpty()) {
+                val qaNote = rt.store.notes.createNote(
+                    spaceId = sid.value,
+                    title = "Release QA Checklist",
+                    body = "Verify Dark & Light themes, RTL layout, offline queue recovery, and Linux darwinkit iOS run.",
+                )
+                rt.store.notes.addChecklistItem(sid.value, qaNote.id, "Android KVM 20-flow regression green")
+                rt.store.notes.addChecklistItem(sid.value, qaNote.id, "iOS x86sim darwinkit visual tour verified")
+            }
+            if (!rt.knowledgeIndex.hasDocuments(sid)) {
+                rt.knowledgeIndex.indexDocument(
+                    spaceId = sid,
+                    docId = "seed-doc-arch",
+                    title = "Kira-Architecture-Spec.pdf",
+                    pages = listOf(
+                        1 to "Page 1: Kira uses an encrypted local-first SQLCipher store, EffectBroker HITL approval gates, and a single EgressBroker choke point.",
+                        2 to "Page 2: NativeCmpKit wrappers live exclusively in :ui:designsystem while feature screens expose semantic testTags and WCAG AA contrast.",
+                    ),
+                )
+            }
+            if (rt.store.effects.inState("succeeded").none { it.space_id == sid.value }) {
+                val settled = rt.store.effects.propose(
+                    spaceId = sid.value,
+                    runId = null,
+                    kind = "t3.launch",
+                    target = "MacBook Pro M3 · kirabot",
+                    ceoJson = """{"tool":"t3_launch","args":{"machine":"mac-studio-1","prompt":"Run UI polish"}}""",
+                    ceoHash = "seed-settled-hash-1",
+                )
+                rt.store.effects.transition(settled.id, "proposed", "awaiting_approval")
+                val approvalId = rt.store.effects.recordDecision(settled.id, approved = true)
+                rt.store.effects.transition(settled.id, "awaiting_approval", "approved")
+                rt.store.effects.beginDispatch(settled.id, approvalId)
+                rt.store.effects.transition(settled.id, "dispatching", "succeeded")
+            }
+            if (includeVisualTourExtras) {
+                if (rt.store.effects.inState("awaiting_approval").none { it.space_id == sid.value }) {
+                    val pending = rt.store.effects.propose(
+                        spaceId = sid.value,
+                        runId = null,
+                        kind = "webhook.call",
+                        target = "https://hooks.kira.internal/release-notify",
+                        ceoJson = """{"tool":"webhook_call","args":{"url":"https://hooks.kira.internal/release-notify","method":"POST","body":"{\"release\":\"v1.0-rc2\"}"}}""",
+                        ceoHash = "seed-pending-approval-1",
+                    )
+                    rt.store.effects.transition(pending.id, "proposed", "awaiting_approval")
+                }
+                rt.store.settings.put("usage.budget.monthly_dollars", "25")
+                if (rt.usageService.aggregateSince(now - 30L * 86_400_000L).totalCalls == 0) {
+                    rt.store.usage.record(
+                        spaceId = sid.value,
+                        chatId = null,
+                        runId = null,
+                        accountId = "seed-openai",
+                        routeId = "seed-gpt41",
+                        modelId = "gpt-4.1-mini",
+                        tokensIn = 118_400L,
+                        tokensCached = 42_000L,
+                        tokensCacheWrite = 0L,
+                        tokensOut = 24_400L,
+                        audioInSeconds = 0.0,
+                        audioOutSeconds = 0.0,
+                        costMicros = 4_820_000L,
+                        estimated = false,
+                        priceVersion = "seed",
+                    )
+                }
             }
 
             if (rt.store.notifications.listReminders(sid.value).isEmpty()) {
@@ -2828,6 +2975,7 @@ class KiraAppController(
                     hasOfflineQueued = msgUis.any { it.stateLabel == "queued" },
                     savedDraft = savedDraft,
                     isIncognito = activeChat?.incognito != 0L && activeChat != null,
+                    assistantMentions = assistantUis.map { it.handle to it.name },
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),

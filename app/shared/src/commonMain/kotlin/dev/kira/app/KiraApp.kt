@@ -150,6 +150,7 @@ fun KiraApp(
     deepLinks: StateFlow<String?>? = null,
     showGallery: Boolean = false,
     seedPopulated: Boolean = false,
+    seedVisualTour: Boolean = false,
     guideFirstLaunch: Boolean = false,
     onDarkThemeChanged: ((Boolean) -> Unit)? = null,
     requestMicrophone: suspend () -> Boolean = { true },
@@ -238,8 +239,8 @@ fun KiraApp(
         if (route != KiraRoute.Settings) openModelSetupFromGuide = false
     }
 
-    LaunchedEffect(controller, seedPopulated) {
-        controller?.start(seedPopulated = seedPopulated)
+    LaunchedEffect(controller, seedPopulated, seedVisualTour) {
+        controller?.start(seedPopulated = seedPopulated, seedVisualTour = seedVisualTour)
     }
     val hasReminders = ui.inbox.reminders.isNotEmpty()
     LaunchedEffect(hasReminders) {
@@ -248,6 +249,11 @@ fun KiraApp(
     LaunchedEffect(deepLinks) {
         deepLinks?.collect { link ->
             if (link != null) {
+                if (showGallery && link.trim().equals("kira://seed-visual-tour", ignoreCase = true)) {
+                    controller?.seedPopulatedWorkspace(includeVisualTourExtras = true)
+                    navigation = KiraShellNavigation(KiraRoute.Chat())
+                    return@collect
+                }
                 val target = DeepLinkRouter.resolve(link).route
                 if (target is KiraRoute.Chat && target.chatId != null) {
                     controller?.selectChat(target.chatId)

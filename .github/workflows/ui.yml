@@ -41,17 +41,24 @@ on:
         description: "Run Desktop (macOS/Linux/Windows) UI workflows"
         type: boolean
         default: true
+      visual_tour:
+        description: "Run only the comprehensive Visual Screenshot Tour (Android + iOS)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
-  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}-${{ inputs.audit }}-${{ inputs.layout_locale }}-${{ inputs.layout_device }}
+  group: ui-${{ github.ref }}-${{ inputs.run_android }}-${{ inputs.run_ios }}-${{ inputs.run_desktop }}-${{ inputs.audit }}-${{ inputs.visual_tour }}-${{ inputs.layout_locale }}-${{ inputs.layout_device }}
   cancel-in-progress: true
 
 env:
   LAYOUT_LOCALE: ${{ inputs.layout_locale || 'off' }}
   LAYOUT_DEVICE: ${{ inputs.layout_device || 'compact' }}
+  VISUAL_TOUR_ONLY: ${{ inputs.visual_tour && 'true' || 'false' }}
+  DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
   UI_HARNESS_REF: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # ui-test-actions v5.4.3
   DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
@@ -191,6 +198,7 @@ jobs:
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start the observer
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         id: android_observer
         env:
           AUDIT: ${{ inputs.audit }}
@@ -213,6 +221,7 @@ jobs:
             testing/ci/ui-session.sh observe testing/ui-workflows/android/audit-00-a-first-launch.yaml testing/ui-workflows/android/smoke.yaml testing/ui-workflows/android/theme.yaml testing/ui-workflows/android/keyboard.yaml testing/ui-workflows/android/tour.yaml testing/ui-workflows/android/navigation-repeat.yaml testing/ui-workflows/android/gallery.yaml testing/ui-workflows/android/streaming.yaml testing/ui-workflows/android/recovery.yaml testing/ui-workflows/android/picker.yaml testing/ui-workflows/android/organize.yaml testing/ui-workflows/android/workspace.yaml testing/ui-workflows/android/turns.yaml testing/ui-workflows/android/attachments.yaml testing/ui-workflows/android/voice.yaml testing/ui-workflows/android/remote.yaml testing/ui-workflows/android/applock.yaml testing/ui-workflows/android/adaptive.yaml "--prepare=tablet=adb -s emulator-5554 shell wm size 1600x2560 && adb -s emulator-5554 shell wm density 280" testing/ui-workflows/android/tablet.yaml "--prepare=reminders=adb -s emulator-5554 shell wm size reset && adb -s emulator-5554 shell wm density reset && adb -s emulator-5554 shell pm revoke dev.kira.app.uitest android.permission.POST_NOTIFICATIONS" testing/ui-workflows/android/reminders.yaml
           fi
       - name: ui-test-actions session
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: android
@@ -238,39 +247,92 @@ jobs:
             fi
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Check the observer result
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && steps.android_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
       - name: Check the compact action bounds
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/ui-target-bounds.py verify
       - name: Check which model served the picker workflow
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
       - name: Check that the attached document reached the provider
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-attachment.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check that the voice message was transcribed and only its text reached the model
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-fixture-voice.py "$RUNNER_TEMP/kira-provider-requests.jsonl"
       - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Check the reminders fire with Kira killed, in Doze and after a reboot, and open the Inbox
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.android_observer.outcome == 'success' }}
         timeout-minutes: 15
         run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
+      - name: Prepare Android Visual Screenshot Tour
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        id: tour_session
+        run: |
+          rm -rf "$RUNNER_TEMP"/ui-session-*
+          testing/ci/ui-session.sh prepare
+          adb -s emulator-5554 shell wm size 1080x2400
+          adb -s emulator-5554 shell wm density reset
+          mkdir -p "$RUNNER_TEMP/kira-visual-tour/android"
+          (
+            set +e
+            python3 testing/ci/run-visual-tour.py \
+              --harness .ui-harness \
+              --token-file "$RUNNER_TEMP/kira-ui/token" \
+              --target android \
+              --device emulator-5554 \
+              --output "$RUNNER_TEMP/kira-visual-tour/android"
+            echo "$?" > "$RUNNER_TEMP/kira-visual-tour/android.exit"
+          ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
+      - name: ui-test-actions session (Android Visual Tour)
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        with:
+          target: android
+          device: emulator-5554
+          transport: local
+          android-a11y-daemon: "1"
+          token-sha256: ${{ steps.tour_session.outputs.digest }}
+          duration-minutes: "12"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          app-environment: '{"dev.kira.app.uitest":["notifications"]}'
+          launch: |
+            adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell pm clear dev.kira.app.uitest
+            adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell appops set dev.kira.app.uitest SCHEDULE_EXACT_ALARM allow
+            adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity --ez seed_populated true --ez seed_visual_tour true
+          ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
+      - name: Verify Android Visual Screenshot Tour
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        run: |
+          for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/android.exit" ]] && break; sleep 1; done
+          cat "$RUNNER_TEMP/kira-visual-tour/android.log" || true
+          test "$(cat "$RUNNER_TEMP/kira-visual-tour/android.exit" 2>/dev/null || echo 1)" = "0"
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |
           mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
           adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
       - name: Capture Kira in the light and dark emulator app drawer
-        if: ${{ !cancelled() && steps.android_observer.outcome == 'success' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && steps.android_observer.outcome == 'success' }}
         timeout-minutes: 3
         run: python3 testing/ci/mobile-launcher-capture.py android
       - name: Remove the bearer
         if: always()
         run: testing/ci/ui-session.sh cleanup
+      - name: Upload Android visual screenshot tour bundle
+        if: ${{ always() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-tour-android
+          path: ${{ runner.temp }}/kira-visual-tour/android/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload evidence
         if: always() # a job timeout cancels the run, and the evidence is needed most then
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -279,6 +341,8 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
+            ${{ runner.temp }}/kira-visual-tour/android/
+            ${{ runner.temp }}/kira-visual-tour/android.log
             ${{ runner.temp }}/kira-layout/*.yaml
             ${{ runner.temp }}/kira-streaming-fixture.log
             ${{ runner.temp }}/kira-chat-requests.jsonl
@@ -292,118 +356,100 @@ jobs:
     name: iOS app (Linux darwinkit x86sim, ui-test-actions)
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_ios }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       X86SIM_DATA: /mnt/x86sim/data
       X86SIM_CACHE: /mnt/x86sim/cache
       X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: "0"
       X86SIM_NO_AUTO_AOT: "1"
       X86SIM_APP_AOT: "0"
       A64_BOOTWATCH: "0"
       A64_DROP: com.apple.PosterBoard
+      UI_TEST_IOS_X86SIM_TEXT_MODE: software-targeted
       IOS_BUILD: "24B8117"
       UI_DEVICE: kira-ios-sim
     steps:
-      - name: Check Apple SDK secrets for Linux iOS build & x86sim
-        id: apple_inputs
-        env:
-          SDK_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
-          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
-        run: |
-          if [[ -n "$SDK_URL" && -n "$SYSRES_URL" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            {
-              echo "### iOS on Linux (darwinkit + x86sim) skipped — Apple SDK secrets not provisioned"
-              echo ""
-              echo "To enable Linux-hosted iOS builds and x86sim UI runs on \`ubuntu-24.04\`, configure:"
-              echo "- \`XCODE_SDK_TAR_ZST_URL\` (slim iPhoneSimulator SDK archive via \`darwinkit/scripts/create-slim-xcode-sdk.sh\`)"
-              echo "- \`XCODE_SYSTEM_RESOURCES_PKG_URL\` (authorized \`XcodeSystemResources.pkg\` URL)"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           repository: ui-test-actions/ui-test-actions
           ref: ${{ env.UI_HARNESS_REF }}
           path: .ui-harness
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           repository: ios-linux/darwinkit
           ref: ${{ env.DARWINKIT_REF }}
           path: .darwinkit
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           python-version: "3.12"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        if: steps.apple_inputs.outputs.ready == 'true'
         with:
           cache-read-only: true
+      - name: Prepare Ubuntu host for darwinkit and x86sim (Lavapipe, sysctl, LLVM 20)
+        run: |
+          set -euo pipefail
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM"
+          sudo sysctl -w vm.max_map_count=1048576
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 \( -name 'libclang-20.so*' -o -name 'libclang.so*' \) | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
       - name: Setup darwinkit toolchain (xtool + x86sim + rcodesign)
-        if: steps.apple_inputs.outputs.ready == 'true'
         uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
         with:
           install_xtool: "true"
           install_x86sim: "true"
           install_rcodesign: "true"
-      - name: Provision Apple iPhoneSimulator SDK on Linux
-        if: steps.apple_inputs.outputs.ready == 'true'
-        uses: ios-linux/darwinkit/actions/setup-apple-sdk@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
-        with:
-          platform: ios-simulator
-          sdk_mode: xcode-archive
-          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
-      - name: Prepare Ubuntu host for x86sim (Lavapipe + userns)
-        if: steps.apple_inputs.outputs.ready == 'true'
-        run: |
-          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers >/dev/null
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Pull strictly private GHCR Apple SDK package (zero skip)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_SYSTEM_RESOURCES: "true"
+        run: bash testing/ci/darwinkit-pull-private-sdk.sh "$DARWINKIT_SDK_OCI_REF" /mnt/darwinkit
       - name: Build Kira.app for iosSimulatorArm64 on Linux
-        if: steps.apple_inputs.outputs.ready == 'true'
         run: bash testing/ci/build-ios-linux.sh
       - name: Stage Apple simulator resources and boot x86sim
-        if: steps.apple_inputs.outputs.ready == 'true'
-        env:
-          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
         run: |
           set -euo pipefail
-          umask 077
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/XcodeSystemResources.pkg" "$SYSRES_URL"
-          x86sim ctl xip applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
-          rm -f "$RUNNER_TEMP/XcodeSystemResources.pkg"
+          test -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
           x86sim runtime fetch "$IOS_BUILD"
           x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" "$UI_DEVICE"
-          x86sim --phone "$UI_DEVICE" fidelity 1x
-          x86sim start "$UI_DEVICE" > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
-          x86sim --phone "$UI_DEVICE" wait home 600
+          x86sim fidelity "$UI_DEVICE" fast
+          timeout 300 x86sim start "$UI_DEVICE" --wait 120 > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
+          timeout 620 x86sim --phone "$UI_DEVICE" wait home 600
       - name: Prepare the session bearer
-        if: steps.apple_inputs.outputs.ready == 'true'
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         id: session
         run: testing/ci/ui-session.sh prepare
       - name: Start loopback fixtures
-        if: steps.apple_inputs.outputs.ready == 'true'
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
           KIRA_FIXTURE_STREAM_RELEASE_FILE="$RUNNER_TEMP/kira-streaming-release" KIRA_FIXTURE_STREAM_TAIL_SECONDS=15 KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
       - name: Start the observer
-        if: steps.apple_inputs.outputs.ready == 'true'
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         id: ios_observer
         run: |
           testing/ci/ui-session.sh observe \
@@ -420,7 +466,7 @@ jobs:
             "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/streaming/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
             testing/ui-workflows/ios/streaming-completion.yaml
       - name: ui-test-actions session (Linux x86sim)
-        if: steps.apple_inputs.outputs.ready == 'true'
+        if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: ios
@@ -429,32 +475,101 @@ jobs:
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
           duration-minutes: "45"
+          startup-timeout-seconds: "600"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             x86sim --phone "$UI_DEVICE" install "$KIRA_APP"
-            KIRA_UITEST_SEED=1 x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 &
-            sleep 4
-          ready: x86sim --phone "$UI_DEVICE" ps | grep -F dev.kira.app.uitest
+            x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest
+          ready: |
+            x86sim --phone "$UI_DEVICE" app-state dev.kira.app.uitest --json | grep -Eq '"running" *: *true'
       - name: Check the observer result
-        if: ${{ !cancelled() && steps.apple_inputs.outputs.ready == 'true' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' }}
         run: testing/ci/ui-session.sh verify
-      - name: Stop x86sim and scrub temporary Apple inputs
-        if: always() && steps.apple_inputs.outputs.ready == 'true'
+      - name: Prepare iOS Visual Screenshot Tour
+        if: ${{ !cancelled() }}
+        id: ios_tour_session
         run: |
-          x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
-          rm -rf /mnt/x86sim/data/applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" || true
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP"/ui-session-*
+          testing/ci/ui-session.sh prepare
+          TOUR_APP="$RUNNER_TEMP/kira-ios-linux/KiraTour.app"
+          rm -rf "$TOUR_APP"
+          cp -a "$KIRA_APP" "$TOUR_APP"
+          python3 - "$TOUR_APP/Info.plist" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          info = plistlib.loads(p.read_bytes())
+          info["KiraUiTestSeed"] = True
+          info["KiraVisualTour"] = True
+          p.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+          PY
+          rcodesign sign --entitlements-xml-path testing/ci/ios-uitest.entitlements "$TOUR_APP"
+          echo "KIRA_TOUR_APP=$TOUR_APP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kira-visual-tour/ios"
+          (
+            set +e
+            python3 testing/ci/run-visual-tour.py \
+              --harness .ui-harness \
+              --token-file "$RUNNER_TEMP/kira-ui/token" \
+              --target ios \
+              --device "$UI_DEVICE" \
+              --output "$RUNNER_TEMP/kira-visual-tour/ios"
+            echo "$?" > "$RUNNER_TEMP/kira-visual-tour/ios.exit"
+          ) > "$RUNNER_TEMP/kira-visual-tour/ios.log" 2>&1 &
+      - name: ui-test-actions session (iOS Visual Tour on Linux x86sim)
+        if: ${{ !cancelled() }}
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        with:
+          target: ios
+          ios-backend: x86sim
+          device: ${{ env.UI_DEVICE }}
+          transport: local
+          token-sha256: ${{ steps.ios_tour_session.outputs.digest }}
+          duration-minutes: "20"
+          startup-timeout-seconds: "600"
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_TOUR_APP }}"}'
+          launch: |
+            x86sim --phone "$UI_DEVICE" uninstall dev.kira.app.uitest || true
+            x86sim --phone "$UI_DEVICE" install "$KIRA_TOUR_APP"
+            x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest
+          ready: |
+            x86sim --phone "$UI_DEVICE" app-state dev.kira.app.uitest --json | grep -Eq '"running" *: *true'
+      - name: Verify iOS Visual Screenshot Tour
+        if: ${{ !cancelled() }}
+        run: |
+          for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/ios.exit" ]] && break; sleep 1; done
+          cat "$RUNNER_TEMP/kira-visual-tour/ios.log" || true
+          test "$(cat "$RUNNER_TEMP/kira-visual-tour/ios.exit" 2>/dev/null || echo 1)" = "0"
+      - name: Stop x86sim and scrub temporary Apple inputs
+        if: always()
+        run: |
+          timeout 30 x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
+          rm -rf /mnt/darwinkit /mnt/x86sim || true
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
           testing/ci/ui-session.sh cleanup || true
+      - name: Upload iOS visual screenshot tour bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-tour-ios
+          path: ${{ runner.temp }}/kira-visual-tour/ios/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload evidence
-        if: always() && steps.apple_inputs.outputs.ready == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-ios-x86sim
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-ios-console.log
+            ${{ runner.temp }}/kira-visual-tour/ios/
+            ${{ runner.temp }}/kira-visual-tour/ios.log
             ${{ runner.temp }}/x86sim-boot.log
             ${{ runner.temp }}/kira-provider-fixture.log
             ${{ runner.temp }}/kira-provider-requests.jsonl

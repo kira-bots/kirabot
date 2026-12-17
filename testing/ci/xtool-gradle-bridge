@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Gradle entry point xtool uses for the KiraShared static framework producer on Linux.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]]
+exec "${KOTLIN_LINUX_APPLE:?}/scripts/native-tool" gradle "$PWD/gradlew" "$@"

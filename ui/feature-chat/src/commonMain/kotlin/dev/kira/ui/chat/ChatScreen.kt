@@ -239,6 +239,8 @@ data class ChatScreenState(
     val savedDraft: String = "",
     /** True when the active chat is ephemeral/incognito (no memory loaded, saved, or backed up). */
     val isIncognito: Boolean = false,
+    /** Available custom assistants (`handle` to `displayName`) for `@` mention quick-insertion. */
+    val assistantMentions: List<Pair<String, String>> = emptyList(),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -891,6 +893,62 @@ fun ChatScreen(
                 modifier = Modifier.heightIn(max = attachmentTrayLimit).verticalScroll(rememberScrollState()).padding(top = 4.dp),
             )
             // Sleek single-row pill composer; while a voice message is recorded or transcribed, its bar takes the place.
+            // @assistant mention quick-trigger popover above the composer when typing `@...`.
+            val mentionMatch = Regex("(?:^|\\s)@([A-Za-z0-9_-]{0,24})$").find(draft.text)
+            if (slashQuery == null && mentionMatch != null && state.assistantMentions.isNotEmpty()) {
+                val query = mentionMatch.groupValues[1]
+                val matches = state.assistantMentions.filter { (handle, name) ->
+                    query.isEmpty() || handle.startsWith(query, ignoreCase = true) || name.contains(query, ignoreCase = true)
+                }.take(5)
+                if (matches.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                            .padding(vertical = 4.dp)
+                            .testTag("chat.mention.menu"),
+                    ) {
+                        matches.forEach { (handle, name) ->
+                            val applyMention = {
+                                val atIndex = draft.text.lastIndexOf('@')
+                                val prefix = if (atIndex >= 0) draft.text.substring(0, atIndex) else draft.text
+                                val updated = "$prefix@$handle "
+                                draft = TextFieldValue(updated, TextRange(updated.length))
+                                onDraftChanged(updated)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat.mention.$handle")
+                                    .kiraActionSemantics("@$handle — $name", Role.Button, onClick = applyMention)
+                                    .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button, onClick = applyMention)
+                                    .heightIn(min = 40.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "@$handle",
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = name,
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.voice.recording || state.voice.transcribing) {
                 VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
             } else {

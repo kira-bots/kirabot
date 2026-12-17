@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.uikit.LocalUIViewController
+import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -65,7 +66,13 @@ fun MainViewController(
     )
     registerResumeObservers()
     installNotificationHandling()
-    return ComposeUIViewController {
+    return ComposeUIViewController(
+        configure = {
+            // KiraMobileScaffold and sheets already consume WindowInsets.safeDrawing / imePadding();
+            // DoNothing prevents ComposeUIViewController from double-shifting the viewport and top bar off-screen.
+            onFocusBehavior = OnFocusBehavior.DoNothing
+        },
+    ) {
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
         remember(host) { iosOAuthBrowser.host = { host } }

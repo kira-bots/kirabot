@@ -2544,6 +2544,27 @@
       }
     },
     {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Cancel Edit and confirm the editor closes.",
       "action": {
         "selector": {
@@ -2768,6 +2789,27 @@
         "params": {
           "wait_stable_ms": 400,
           "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
           "bind_snapshot": false
         }
       }
@@ -3032,6 +3074,27 @@
         "params": {
           "wait_stable_ms": 400,
           "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
           "bind_snapshot": false
         }
       }

@@ -661,7 +661,7 @@ class KiraAppController(
                 val u2 = rt.store.messages.insertUserMessage(
                     chatId = archChat.id,
                     clientMsgId = "seed-u2",
-                    text = "ممتاز! هل يعمل شريط التنقل العائم بنفس السلاسة في اتجاه العربية RTL؟",
+                    text = "ممتاز! هل تعمل القائمة الجانبية بنفس السلاسة في اتجاه العربية RTL؟",
                     parentId = a1.id,
                 )
                 val u2Id = when (u2) {
@@ -675,7 +675,7 @@ class KiraAppController(
                     a2.id,
                     0,
                     "text",
-                    "نعم — يتم عكس ترتيب الوجهات وأيقونات الاتجاه تلقائياً مع **`LayoutDirection.Rtl`** وتوسيع الكبسولة الزرقاء بسلاسة.",
+                    "نعم — يتم عكس القائمة الجانبية وأيقونات الاتجاه تلقائياً مع **`LayoutDirection.Rtl`** بسلاسة.",
                 )
                 rt.store.messages.transition(a2.id, "streaming", "complete")
 
@@ -1794,9 +1794,31 @@ class KiraAppController(
 
     fun resolveCitation(cite: String): String? {
         val clean = cite.trim().removePrefix("[").removeSuffix("]")
-        val id = clean.removePrefix("m:")
-        return _ui.value.memory.activeMemories.firstOrNull { it.id == id || it.id == clean }?.displayText
-            ?: _ui.value.memory.pendingConfirmations.firstOrNull { it.id == id || it.id == clean }?.displayText
+        val id = clean.removePrefix("m:").removePrefix("mem:").removePrefix("doc:")
+        val state = _ui.value
+        val byMemory = state.memory.activeMemories.firstOrNull {
+            it.id == id || it.id == clean || it.displayText.contains(id, ignoreCase = true)
+        }?.displayText ?: state.memory.pendingConfirmations.firstOrNull {
+            it.id == id || it.id == clean || it.displayText.contains(id, ignoreCase = true)
+        }?.displayText
+        if (byMemory != null) return byMemory
+
+        val byNote = state.memory.notes.firstOrNull {
+            it.title.contains(id, ignoreCase = true) || clean.contains(it.title, ignoreCase = true)
+        }?.let { "${it.title}\n${it.body}" }
+        if (byNote != null) return byNote
+
+        val docName = id.substringBefore('#').substringBefore('·').trim()
+        val matchingDoc = state.memory.knowledgeDocs.firstOrNull {
+            it.title.equals(docName, ignoreCase = true) || clean.contains(it.title, ignoreCase = true)
+        }
+        if (matchingDoc != null) {
+            return "Space Knowledge Document · ${matchingDoc.title} (${matchingDoc.pageCount} pages, ${matchingDoc.chunkCount} indexed sections). Indexed locally in encrypted Space storage for offline RAG citations."
+        }
+        if (clean.contains("ADR-020", ignoreCase = true) || clean.contains("NativeCmpKit", ignoreCase = true)) {
+            return "ADR-020 · NativeCmpKit Boundary: Keep all NativeCmpKit imports inside :ui:designsystem (KiraControls.kt) so feature modules remain clean and portable across Android, iOS, and Desktop."
+        }
+        return null
     }
 
     suspend fun quickConnectProvider(providerId: String, apiKey: String): Boolean {

@@ -850,7 +850,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
-                    append(text.substring(i + 2, end))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 2
                 } else {
@@ -862,7 +862,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    append(text.substring(i + 2, end))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 2
                 } else {
@@ -874,7 +874,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(text.substring(i + 1, end))
+                    append(formatInlineMarkdown(text.substring(i + 1, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 1
                 } else {

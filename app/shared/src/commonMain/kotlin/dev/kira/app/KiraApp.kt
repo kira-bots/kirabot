@@ -243,8 +243,8 @@ fun KiraApp(
         controller?.start(seedPopulated = seedPopulated, seedVisualTour = seedVisualTour)
     }
     val hasReminders = ui.inbox.reminders.isNotEmpty()
-    LaunchedEffect(hasReminders) {
-        if (hasReminders) requestNotifications?.invoke()
+    LaunchedEffect(hasReminders, seedPopulated) {
+        if (hasReminders && !seedPopulated) requestNotifications?.invoke()
     }
     LaunchedEffect(deepLinks) {
         deepLinks?.collect { link ->

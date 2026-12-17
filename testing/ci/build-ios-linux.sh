@@ -88,6 +88,87 @@ echo "=== Installing slim Apple SDK into xtool ==="
 xtool sdk install --slim "$XCODE_APP"
 xtool sdk status
 
+# Workaround for ios-linux/darwinkit#55: OriginalHostCompiler promotes every LC_LINKER_OPTION
+# autolink framework from static KMP archives (including Xcode 26's header-only/SubFramework
+# UIUtilities) into a hard CLI `-framework <name>`. Wrap ld64.lld to add SubFrameworks if linkable
+# and drop non-linkable autolinked frameworks so ld64.lld keeps its normal warning behavior.
+REAL_XTOOL_LLD="$(find "$XDG_CONFIG_HOME/swiftpm" -name ld64.lld -type f 2>/dev/null | head -1 || true)"
+if [[ -z "$REAL_XTOOL_LLD" ]]; then
+  REAL_XTOOL_LLD="$WORK/tc/darwin-toolset/bin/ld64.lld"
+fi
+test -x "$REAL_XTOOL_LLD"
+XTOOL_LD_WRAP="$WORK/tc/xtool-ld-wrap/ld64.lld"
+mkdir -p "$(dirname "$XTOOL_LD_WRAP")"
+cat > "$XTOOL_LD_WRAP" <<EOF
+#!/usr/bin/env python3
+import os, shlex, sys
+
+real_lld = "${REAL_XTOOL_LLD}"
+
+def expand_args(raw):
+    out = []
+    for a in raw:
+        if a.startswith("@") and os.path.isfile(a[1:]):
+            with open(a[1:], "r", encoding="utf-8") as fh:
+                out.extend(shlex.split(fh.read()))
+        else:
+            out.append(a)
+    return out
+
+argv = expand_args(sys.argv[1:])
+syslibroot = None
+f_dirs = []
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a == "-syslibroot" and i + 1 < len(argv):
+        syslibroot = argv[i + 1]
+        i += 2
+        continue
+    if a == "-F" and i + 1 < len(argv):
+        f_dirs.append(argv[i + 1])
+        i += 2
+        continue
+    if a.startswith("-F") and len(a) > 2:
+        f_dirs.append(a[2:])
+    i += 1
+
+def has_linkable(base_dir: str, fw: str) -> bool:
+    fw_dir = os.path.join(base_dir, f"{fw}.framework")
+    return (
+        os.path.exists(os.path.join(fw_dir, f"{fw}.tbd"))
+        or os.path.exists(os.path.join(fw_dir, fw))
+    )
+
+search_dirs = list(f_dirs)
+if syslibroot:
+    search_dirs.append(os.path.join(syslibroot, "System/Library/Frameworks"))
+sub_dir = os.path.join(syslibroot, "System/Library/SubFrameworks") if syslibroot else None
+need_sub_f = False
+
+filtered = []
+i = 0
+while i < len(argv):
+    if argv[i] == "-framework" and i + 1 < len(argv):
+        fw = argv[i + 1]
+        if any(has_linkable(d, fw) for d in search_dirs):
+            filtered.extend(["-framework", fw])
+        elif sub_dir and has_linkable(sub_dir, fw):
+            need_sub_f = True
+            filtered.extend(["-framework", fw])
+        else:
+            sys.stderr.write(f"[workaround ios-linux/darwinkit#55] dropping non-linkable autolink -framework {fw}\n")
+        i += 2
+        continue
+    filtered.append(argv[i])
+    i += 1
+
+if need_sub_f and sub_dir:
+    filtered = ["-F", sub_dir] + filtered
+os.execv(real_lld, [real_lld] + filtered)
+EOF
+chmod 755 "$XTOOL_LD_WRAP"
+
 # 4. Generate temporary Info.plist + xtool.yml v2 (cleaned up on exit so repo stays spotless).
 cd "$ROOT"
 INFO_PLIST="$WORK/Info.plist"
@@ -171,6 +252,7 @@ host:
   buildVersion: "1"
   sources: ["app/ios/Kira/KiraIOSApp.swift"]
   debugSwiftDefines: ["DEBUG", "UI_TEST"]
+  extraSwiftFlags: ["-use-ld=lld", "-ld-path=${XTOOL_LD_WRAP}"]
   infoPath: "${INFO_PLIST}"
   entitlementsPath: "testing/ci/ios-uitest.entitlements"
   simulatorEntitlementsOverrides:

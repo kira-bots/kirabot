@@ -269,10 +269,11 @@ jobs:
         timeout-minutes: 15
         run: testing/ci/check-android-reminders.sh "$RUNNER_TEMP/kira-provider-requests.jsonl" "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Prepare Android Visual Screenshot Tour
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        if: ${{ success() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
         id: tour_session
         run: |
           rm -rf "$RUNNER_TEMP"/ui-session-*
+          testing/ci/ui-session.sh cleanup
           testing/ci/ui-session.sh prepare
           adb -s emulator-5554 shell wm size 1080x2400
           adb -s emulator-5554 shell wm density reset
@@ -288,7 +289,7 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/kira-visual-tour/android.exit"
           ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
       - name: ui-test-actions session (Android Visual Tour)
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        if: ${{ success() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
         uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: android
@@ -308,7 +309,7 @@ jobs:
             adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity --ez seed_populated true --ez seed_visual_tour true
           ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
       - name: Verify Android Visual Screenshot Tour
-        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit }}
+        if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
         run: |
           for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/android.exit" ]] && break; sleep 1; done
           cat "$RUNNER_TEMP/kira-visual-tour/android.log" || true
@@ -487,11 +488,12 @@ jobs:
         if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' }}
         run: testing/ci/ui-session.sh verify
       - name: Prepare iOS Visual Screenshot Tour
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         id: ios_tour_session
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP"/ui-session-*
+          testing/ci/ui-session.sh cleanup
           testing/ci/ui-session.sh prepare
           TOUR_APP="$RUNNER_TEMP/kira-ios-linux/KiraTour.app"
           rm -rf "$TOUR_APP"
@@ -519,7 +521,7 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/kira-visual-tour/ios.exit"
           ) > "$RUNNER_TEMP/kira-visual-tour/ios.log" 2>&1 &
       - name: ui-test-actions session (iOS Visual Tour on Linux x86sim)
-        if: ${{ !cancelled() }}
+        if: ${{ success() && steps.ios_tour_session.outcome == 'success' }}
         uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
         with:
           target: ios
@@ -538,7 +540,7 @@ jobs:
           ready: |
             x86sim --phone "$UI_DEVICE" app-state dev.kira.app.uitest --json | grep -Eq '"running" *: *true'
       - name: Verify iOS Visual Screenshot Tour
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ios_tour_session.outcome == 'success' }}
         run: |
           for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/ios.exit" ]] && break; sleep 1; done
           cat "$RUNNER_TEMP/kira-visual-tour/ios.log" || true

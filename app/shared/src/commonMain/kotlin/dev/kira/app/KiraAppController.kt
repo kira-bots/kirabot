@@ -912,28 +912,32 @@ class KiraAppController(
                 )
             }
             if (rt.store.effects.inState("succeeded").none { it.space_id == sid.value }) {
-                val settled = rt.store.effects.propose(
-                    spaceId = sid.value,
-                    runId = null,
-                    kind = "t3.launch",
-                    target = "MacBook Pro M3 · kirabot",
-                    ceoJson = """{"tool":"t3_launch","args":{"machine":"mac-studio-1","prompt":"Run UI polish"}}""",
-                    ceoHash = "seed-settled-hash-1",
-                )
-                rt.store.effects.transition(settled.id, "proposed", "awaiting_approval")
-                val approvalId = rt.store.effects.recordDecision(settled.id, approved = true)
-                rt.store.effects.transition(settled.id, "awaiting_approval", "approved")
-                rt.store.effects.beginDispatch(settled.id, approvalId)
-                rt.store.effects.transition(settled.id, "dispatching", "succeeded")
+                val expiresAt = now + 86_400_000L
+                rt.store.write {
+                    val settled = rt.store.effects.propose(
+                        spaceId = sid.value,
+                        runId = null,
+                        kind = "t3.launch",
+                        target = "MacBook Pro M3 · kirabot",
+                        ceoJson = """{"tool":"t3_launch","expires_at":$expiresAt,"taint":false,"args":{"machine":"mac-studio-1","prompt":"Run UI polish"}}""",
+                        ceoHash = "seed-settled-hash-1",
+                    )
+                    rt.store.effects.transition(settled.id, "proposed", "awaiting_approval")
+                    val approvalId = rt.store.effects.recordDecision(settled.id, approved = true)
+                    rt.store.effects.transition(settled.id, "awaiting_approval", "approved")
+                    rt.store.effects.beginDispatch(settled.id, approvalId)
+                    rt.store.effects.transition(settled.id, "dispatching", "succeeded")
+                }
             }
             if (includeVisualTourExtras) {
                 if (rt.store.effects.inState("awaiting_approval").none { it.space_id == sid.value }) {
+                    val expiresAt = now + 86_400_000L
                     val pending = rt.store.effects.propose(
                         spaceId = sid.value,
                         runId = null,
                         kind = "webhook.call",
                         target = "https://hooks.kira.internal/release-notify",
-                        ceoJson = """{"tool":"webhook_call","args":{"url":"https://hooks.kira.internal/release-notify","method":"POST","body":"{\"release\":\"v1.0-rc2\"}"}}""",
+                        ceoJson = """{"tool":"webhook_call","expires_at":$expiresAt,"taint":false,"args":{"url":"https://hooks.kira.internal/release-notify","method":"POST","body":"{\"release\":\"v1.0-rc2\"}"}}""",
                         ceoHash = "seed-pending-approval-1",
                     )
                     rt.store.effects.transition(pending.id, "proposed", "awaiting_approval")

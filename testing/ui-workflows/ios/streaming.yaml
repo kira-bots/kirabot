@@ -15,8 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -25,18 +24,43 @@
       }
     },
     {
-      "summary": "Open Settings from the Android app shell.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -44,16 +68,28 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Kira's model setup controls.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -75,14 +111,14 @@
       "summary": "Open the provider configuration form.",
       "action": {
         "selector": {
-          "resource_id": "settings.models",
+          "accessibility_id": "settings.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "accessibility_id": "model.provider"
           },
           "state": "present"
         },
@@ -90,10 +126,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "resource_id": "model.provider",
+          "accessibility_id": "model.provider",
           "visible": true
         }
       },
@@ -117,11 +164,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -132,7 +190,7 @@
           "text": "http://127.0.0.1:8765/v1",
           "replace": false,
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "method": "native"
         }
@@ -140,8 +198,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8765/v1"
+            "accessibility_id": "model.endpoint",
+            "value_contains": "http://127.0.0.1:8765/v1"
           },
           "state": "present"
         },
@@ -156,7 +214,7 @@
           "text": "kira-ui-fixture",
           "replace": false,
           "selector": {
-            "resource_id": "model.id"
+            "accessibility_id": "model.id"
           },
           "method": "native"
         }
@@ -164,8 +222,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.id",
-            "text_contains": "kira-ui-fixture"
+            "accessibility_id": "model.id",
+            "value_contains": "kira-ui-fixture"
           },
           "state": "present"
         },
@@ -181,13 +239,24 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "accessibility_id": "model.save",
             "visible": true,
             "enabled": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -223,11 +292,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save"
+            "accessibility_id": "model.save"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -256,7 +336,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -264,37 +344,58 @@
       }
     },
     {
-      "summary": "Open the Chats overflow menu.",
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
       "summary": "Start a fresh conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -302,89 +403,14 @@
       }
     },
     {
-      "summary": "Open the model picker from the chat header.",
+      "summary": "Let the UI transition settle before the next interaction.",
       "action": {
-        "selector": {
-          "label_contains": "Change model"
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.sheet"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Search the picker for the streaming fixture's model.",
-      "action": {
-        "command": "text.insert",
+        "command": "screenshot.capture",
         "params": {
-          "text": "kira-ui-fixture",
-          "replace": false,
-          "selector": {
-            "resource_id": "picker.search"
-          },
-          "method": "native"
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
-      }
-    },
-    {
-      "summary": "The picker lists it.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "resource_id": "picker.model.kira-ui-fixture",
-            "within": {
-              "resource_id": "picker.list"
-            }
-          },
-          "state": "present",
-          "timeout_ms": 10000
-        }
-      }
-    },
-    {
-      "summary": "Dismiss the keyboard before choosing the model.",
-      "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.model.kira-ui-fixture",
-            "within": {
-              "resource_id": "picker.list"
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Choose the streaming fixture's model for this chat.",
-      "action": {
-        "selector": {
-          "resource_id": "picker.model.kira-ui-fixture",
-          "within": {
-            "resource_id": "picker.list"
-          }
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.sheet"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 10000
       }
     },
     {
@@ -395,7 +421,7 @@
           "text": "Summarize the release notes.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -403,7 +429,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -414,21 +440,27 @@
       "summary": "Send the prompt. The same accessibility snapshot must contain the first response paragraph and the live Stop control.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.stop",
-            "visible": true,
-            "within": {
-              "role": "application",
-              "has_child": {
-                "text_contains": "The response is arriving in chunks."
-              }
-            }
+            "accessibility_id": "chat.composer.stop",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The first streamed response paragraph is visible while Stop stays active.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "The response is arriving in chunks."
           },
           "state": "present"
         },

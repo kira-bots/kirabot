@@ -21,7 +21,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },
@@ -69,11 +69,22 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
@@ -189,6 +200,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Return to Chats and verify the composer is reachable.",
       "action": {
         "selector": {
@@ -199,8 +221,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Voice",
-            "visible": true
+            "visible": true,
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -211,8 +233,8 @@
       "summary": "Open idle Live Voice from the composer.",
       "action": {
         "selector": {
-          "label": "Voice",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "chat.composer.voice"
         }
       },
       "expect": {

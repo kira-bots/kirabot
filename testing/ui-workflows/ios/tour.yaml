@@ -14,6 +14,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Start the tour from a fresh launch of the Kira shell.",
       "action": {
         "command": "element.wait",
@@ -56,17 +81,28 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -102,6 +138,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Select Agents in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
@@ -112,7 +159,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
@@ -148,17 +195,28 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Select Inbox in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
@@ -194,6 +252,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Return to Chats via the floating navigation bar.",
       "action": {
         "selector": {
@@ -204,7 +273,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -215,14 +284,14 @@
       "summary": "Launch Idle Live Voice from the compact composer.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.voice",
+          "accessibility_id": "chat.composer.voice",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "voice.orb"
+            "accessibility_id": "voice.start"
           },
           "state": "present"
         },
@@ -243,14 +312,14 @@
       "summary": "Starting Voice without a live model offers model setup.",
       "action": {
         "selector": {
-          "resource_id": "voice.start",
+          "accessibility_id": "voice.start",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "voice.setup",
+            "accessibility_id": "voice.setup",
             "visible": true
           },
           "state": "present"
@@ -262,14 +331,14 @@
       "summary": "Close Idle Live Voice back to Chat Home.",
       "action": {
         "selector": {
-          "resource_id": "voice.close",
+          "accessibility_id": "voice.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -288,7 +357,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "search.root"
+            "accessibility_id": "search.input"
           },
           "state": "present"
         },
@@ -317,7 +386,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },

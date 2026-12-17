@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.uikit.LocalUIViewController
+import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -43,7 +44,11 @@ import platform.UserNotifications.UNUserNotificationCenter
 /** Entry point used by the SwiftUI host in `app/ios`; starts Koin with real iOS platform services (Issue #7). */
 @Suppress("FunctionName", "unused")
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
-fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = false): UIViewController {
+fun MainViewController(
+    showGallery: Boolean = false,
+    seedPopulated: Boolean = false,
+    seedVisualTour: Boolean = false,
+): UIViewController {
     startKiraOnce(
         PlatformServices(
             driverFactory = NativeEncryptedDriverFactory(),
@@ -61,7 +66,13 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
     )
     registerResumeObservers()
     installNotificationHandling()
-    return ComposeUIViewController {
+    return ComposeUIViewController(
+        configure = {
+            // KiraMobileScaffold and sheets already consume WindowInsets.safeDrawing / imePadding();
+            // DoNothing prevents ComposeUIViewController from double-shifting the viewport and top bar off-screen.
+            onFocusBehavior = OnFocusBehavior.DoNothing
+        },
+    ) {
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
         remember(host) { iosOAuthBrowser.host = { host } }
@@ -83,6 +94,7 @@ fun MainViewController(showGallery: Boolean = false, seedPopulated: Boolean = fa
             guideFirstLaunch = true,
             showGallery = showGallery,
             seedPopulated = seedPopulated,
+            seedVisualTour = seedVisualTour,
             onDarkThemeChanged = { dark ->
                 val style = if (dark) {
                     UIUserInterfaceStyle.UIUserInterfaceStyleDark

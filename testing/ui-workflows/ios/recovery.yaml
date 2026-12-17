@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -24,17 +24,43 @@
       }
     },
     {
-      "summary": "Open the Chats menu (Stop). iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -42,22 +68,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -68,7 +115,7 @@
           "text": "Stop test: write the release notes.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -76,7 +123,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -87,7 +134,7 @@
       "summary": "Send it and wait for the first streamed chunk.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
@@ -105,7 +152,7 @@
       "summary": "Stop the reply while it is still streaming.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.stop",
+          "accessibility_id": "chat.composer.stop",
           "visible": true
         }
       },
@@ -136,7 +183,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },
@@ -157,7 +204,7 @@
       "summary": "Regenerate the stopped reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.regenerate",
+          "accessibility_id": "chat.message.regenerate",
           "visible": true
         }
       },
@@ -176,7 +223,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -188,7 +235,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.version",
+            "accessibility_id": "chat.message.reply.version",
             "text_contains": "2 / 2"
           },
           "state": "present"
@@ -197,17 +244,18 @@
       }
     },
     {
-      "summary": "Open the Chats menu (outage). iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -215,22 +263,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -241,7 +310,7 @@
           "text": "Outage test: list the open bugs.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -249,7 +318,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -260,14 +329,14 @@
       "summary": "Send it: the provider answers HTTP 500.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "present"
         },
@@ -312,7 +381,7 @@
       "summary": "Retry from the banner.",
       "action": {
         "selector": {
-          "resource_id": "chat.error.retry",
+          "accessibility_id": "chat.error.retry",
           "visible": true
         }
       },
@@ -331,7 +400,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },
@@ -343,7 +412,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -351,17 +420,18 @@
       }
     },
     {
-      "summary": "Open the Chats menu (dropped stream). iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -369,22 +439,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -395,7 +486,7 @@
           "text": "Dropped stream test: draft the update.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -403,7 +494,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -414,14 +505,14 @@
       "summary": "Send it: the provider sends one chunk, then the connection closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "present"
         },
@@ -478,7 +569,7 @@
       "summary": "Retry from the banner.",
       "action": {
         "selector": {
-          "resource_id": "chat.error.retry",
+          "accessibility_id": "chat.error.retry",
           "visible": true
         }
       },
@@ -497,7 +588,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },
@@ -509,7 +600,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.version",
+            "accessibility_id": "chat.message.reply.version",
             "text_contains": "2 / 2"
           },
           "state": "present"
@@ -529,12 +620,37 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -554,7 +670,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error.retry"
           },
           "state": "absent"
         },

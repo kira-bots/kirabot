@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
@@ -38,6 +41,9 @@ import dev.kira.ui.designsystem.resources.assistants_name_placeholder
 import dev.kira.ui.designsystem.resources.assistants_prompt_placeholder
 import dev.kira.ui.designsystem.resources.assistants_subtitle
 import dev.kira.ui.designsystem.resources.assistants_title
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.remove
 import dev.kira.ui.designsystem.resources.routines_add
 import dev.kira.ui.designsystem.resources.routines_name_placeholder
 import dev.kira.ui.designsystem.resources.routines_run
@@ -94,15 +100,36 @@ internal fun AssistantsRoutinesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .imePadding(),
         ) {
-            KiraSectionHeader(
-                title = stringResource(Res.string.assistants_title),
-                subtitle = stringResource(Res.string.assistants_subtitle),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraSectionHeader(
+                    title = stringResource(Res.string.assistants_title),
+                    subtitle = stringResource(Res.string.assistants_subtitle),
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    modifier = Modifier.testTag("assistants.close"),
+                )
+            }
+            KiraDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             state.assistants.forEach { a ->
                 KiraCard(containerColor = Kira.colors.surfaceVariant) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -113,7 +140,7 @@ internal fun AssistantsRoutinesSheet(
                         Text(a.systemPrompt.take(180), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                     }
                     KiraButton(
-                        text = strings.cancel,
+                        text = stringResource(Res.string.remove),
                         onClick = { onDeleteAssistant(a.id) },
                         style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("assistant.delete.${a.id}"),
@@ -178,7 +205,7 @@ internal fun AssistantsRoutinesSheet(
                             modifier = Modifier.testTag("routine.run.${r.id}"),
                         )
                         KiraButton(
-                            text = strings.cancel,
+                            text = stringResource(Res.string.remove),
                             onClick = { onDeleteRoutine(r.id) },
                             style = KiraButtonStyle.Secondary,
                         )
@@ -219,7 +246,8 @@ internal fun AssistantsRoutinesSheet(
                     modifier = Modifier.testTag("routine.save"),
                 )
             }
-            KiraButton(text = strings.cancel, onClick = close, style = KiraButtonStyle.Secondary)
+            KiraButton(text = stringResource(Res.string.done), onClick = close, style = KiraButtonStyle.Secondary)
+            }
         }
     }
 }

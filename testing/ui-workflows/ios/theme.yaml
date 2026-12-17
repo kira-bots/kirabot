@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -24,17 +24,44 @@
       }
     },
     {
-      "summary": "Open the app menu: it offers Light mode, so the app is dark.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer: its theme toggle offers Light mode, so the app is dark.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -42,18 +69,51 @@
       }
     },
     {
-      "summary": "Choose Light mode.",
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Choose Light mode from the drawer.",
       "action": {
         "selector": {
-          "label": "Light mode"
+          "accessibility_id": "drawer.theme",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Dark mode",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the drawer to inspect Chats in the light theme.",
+      "action": {
+        "selector": {
+          "accessibility_id": "shell.drawer.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -80,7 +140,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -89,17 +149,44 @@
       }
     },
     {
-      "summary": "Open the app menu: it offers Dark mode, so the light theme survived the restart.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the drawer: its theme toggle offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Dark mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Dark mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -107,18 +194,51 @@
       }
     },
     {
-      "summary": "Choose Dark mode.",
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Choose Dark mode from the drawer.",
       "action": {
         "selector": {
-          "label": "Dark mode"
+          "accessibility_id": "drawer.theme",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Dark mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close the drawer to inspect Chats in the dark theme.",
+      "action": {
+        "selector": {
+          "accessibility_id": "shell.drawer.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -145,7 +265,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -154,17 +274,44 @@
       }
     },
     {
-      "summary": "Open the app menu: it offers Light mode, so the dark theme survived the restart too.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the drawer: it offers Light mode, so the dark theme survived the restart too.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Light mode"
+            "accessibility_id": "drawer.theme",
+            "label": "Light mode",
+            "visible": true
           },
           "state": "present"
         },
@@ -172,16 +319,28 @@
       }
     },
     {
-      "summary": "Leave the menu through Settings.",
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Leave the drawer through Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -192,14 +351,15 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },

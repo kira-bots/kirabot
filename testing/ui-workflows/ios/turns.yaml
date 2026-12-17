@@ -14,6 +14,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Start the chat organize workflow from a fresh app shell.",
       "action": {
         "command": "element.wait",
@@ -30,8 +55,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -40,18 +64,18 @@
       }
     },
     {
-      "summary": "Open the Chats menu.",
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -59,22 +83,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -85,7 +130,7 @@
           "text": "Plan the organize test",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -93,7 +138,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -104,7 +149,7 @@
       "summary": "Send it and wait for the assistant reply row.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -158,7 +203,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.copy",
+            "accessibility_id": "chat.message.reply.copy",
             "visible": true
           },
           "state": "present"
@@ -170,7 +215,7 @@
       "summary": "Regenerate the existing reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.regenerate",
+          "accessibility_id": "chat.message.regenerate",
           "visible": true
         }
       }
@@ -194,7 +239,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           },
@@ -210,7 +255,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           }
@@ -234,14 +279,14 @@
       "summary": "Edit the original prompt.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.edit",
+          "accessibility_id": "chat.message.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           },
           "state": "present"
@@ -250,12 +295,23 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Clear the field, which opens holding the first prompt: iOS typing would append to it.",
       "action": {
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           }
         }
@@ -263,8 +319,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
-            "text_contains": "Plan the organize test"
+            "accessibility_id": "chat.message.edit_input",
+            "value_contains": "Plan the organize test"
           },
           "state": "absent"
         },
@@ -279,7 +335,7 @@
           "text": "Plan the edited branch",
           "replace": false,
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           },
           "method": "native"
@@ -288,8 +344,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
-            "text_contains": "Plan the edited branch"
+            "accessibility_id": "chat.message.edit_input",
+            "value_contains": "Plan the edited branch"
           },
           "state": "present"
         },
@@ -304,10 +360,42 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Paste / Select All callout covering Send edit.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Send edit.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Send the edited prompt on its own branch.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.edit_send",
+          "accessibility_id": "chat.message.edit_send",
           "visible": true
         }
       }
@@ -344,7 +432,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.message.prompt.previous",
+            "accessibility_id": "chat.message.prompt.previous",
             "visible": true,
             "enabled": true
           },
@@ -360,7 +448,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "chat.message.prompt.previous",
+            "accessibility_id": "chat.message.prompt.previous",
             "visible": true,
             "enabled": true
           }

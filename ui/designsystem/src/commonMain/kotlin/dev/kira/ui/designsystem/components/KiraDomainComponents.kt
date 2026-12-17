@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
@@ -424,6 +429,16 @@ fun KiraTextField(
     // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
     val sync = remember { TextFieldSync(value) }
     val shown = sync.shown(value)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val effectiveKeyboardOptions = keyboardOptions.let { opts ->
+        val typed = if (password) opts.copy(keyboardType = KeyboardType.Password) else opts
+        if (singleLine && typed.imeAction == ImeAction.Default) typed.copy(imeAction = ImeAction.Done) else typed
+    }
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -447,7 +462,11 @@ fun KiraTextField(
             maxLines = maxLines,
             textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
             cursorBrush = SolidColor(Kira.colors.primary),
-            keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
+            keyboardOptions = effectiveKeyboardOptions,
+            keyboardActions = KeyboardActions(
+                onDone = { dismissKeyboard() },
+                onSearch = { dismissKeyboard() },
+            ),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
             // The vertical padding sits inside the field, so its whole height takes focus (WCAG 2.5.8).
@@ -850,7 +869,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
-                    append(text.substring(i + 2, end))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 2
                 } else {
@@ -862,7 +881,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    append(text.substring(i + 2, end))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 2
                 } else {
@@ -874,7 +893,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(text.substring(i + 1, end))
+                    append(formatInlineMarkdown(text.substring(i + 1, end), codeBg, codeFg, linkColor))
                     pop()
                     i = end + 1
                 } else {
@@ -1338,43 +1357,47 @@ fun KiraMessageBubble(
                             MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
                             is MarkdownBlock.Table -> {
                                 val tableShape = RoundedCornerShape(KiraRadius.s)
-                                Column(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(tableShape)
                                         .border(1.dp, colors.borderSubtle, tableShape)
                                         .horizontalScroll(rememberScrollState()),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .background(colors.surfaceElevated)
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        block.headers.forEach { header ->
-                                            Text(
-                                                text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
-                                                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.onSurface,
-                                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
-                                            )
-                                        }
-                                    }
-                                    block.rows.forEachIndexed { rIdx, row ->
-                                        KiraDivider()
+                                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
                                         Row(
                                             modifier = Modifier
-                                                .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                .fillMaxWidth()
+                                                .background(colors.surfaceElevated)
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            block.headers.indices.forEach { cIdx ->
+                                            block.headers.forEach { header ->
                                                 Text(
-                                                    text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
-                                                    style = Kira.typography.caption,
+                                                    text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
+                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                                     color = colors.onSurface,
-                                                    modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
+                                                    modifier = Modifier.width(124.dp),
                                                 )
+                                            }
+                                        }
+                                        block.rows.forEachIndexed { rIdx, row ->
+                                            KiraDivider()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                block.headers.indices.forEach { cIdx ->
+                                                    Text(
+                                                        text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
+                                                        style = Kira.typography.caption,
+                                                        color = colors.onSurface,
+                                                        modifier = Modifier.width(124.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

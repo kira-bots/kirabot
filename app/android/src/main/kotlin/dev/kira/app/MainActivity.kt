@@ -123,6 +123,7 @@ class MainActivity : FragmentActivity() {
                     deepLinks = deepLinks,
                     showGallery = isDebuggable,
                     seedPopulated = isDebuggable && (intent?.getBooleanExtra("seed_populated", false) == true),
+                    seedVisualTour = isDebuggable && (intent?.getBooleanExtra("seed_visual_tour", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
                     voiceForeground = foreground,
                     pickFile = {

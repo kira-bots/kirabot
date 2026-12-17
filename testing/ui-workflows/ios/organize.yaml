@@ -14,12 +14,38 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Start the chat organize workflow from a fresh app shell.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present",
@@ -29,7 +55,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -38,17 +64,18 @@
       }
     },
     {
-      "summary": "Open the Chats menu.",
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -56,22 +83,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -82,7 +130,7 @@
           "text": "Plan the organize test",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -90,7 +138,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -101,7 +149,7 @@
       "summary": "Send it and wait for the assistant reply row.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -133,7 +181,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -143,7 +191,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 25000
@@ -154,14 +202,14 @@
       "summary": "Open the chat options.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -169,16 +217,35 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The untitled chat was named after its first prompt.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
-            "text_contains": "Plan the organize test"
+            "accessibility_id": "chat.actions.title",
+            "value_contains": "Plan the organize test"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      },
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions.title"
+          }
+        }
       }
     },
     {
@@ -187,15 +254,15 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "chat.actions.title"
+            "accessibility_id": "chat.actions.title"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
-            "text_contains": "Plan"
+            "accessibility_id": "chat.actions.title",
+            "value_contains": "Plan"
           },
           "state": "absent"
         },
@@ -210,7 +277,7 @@
           "text": "Organize evidence",
           "replace": false,
           "selector": {
-            "resource_id": "chat.actions.title"
+            "accessibility_id": "chat.actions.title"
           },
           "method": "native"
         }
@@ -218,8 +285,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
-            "text": "Organize evidence"
+            "accessibility_id": "chat.actions.title",
+            "value": "Organize evidence"
           },
           "state": "present"
         },
@@ -235,7 +302,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename"
+            "accessibility_id": "chat.actions.rename"
           },
           "state": "present"
         },
@@ -243,17 +310,60 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Press Return to clear text field focus via ImeAction.Done.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to dismiss any remaining iOS selection callout without closing the sheet.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before clicking Rename.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Rename the chat; the button disables once the name is saved.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.rename",
+          "accessibility_id": "chat.actions.rename",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename",
+            "accessibility_id": "chat.actions.rename",
             "enabled": false
           },
           "state": "present"
@@ -265,7 +375,7 @@
       "summary": "Pin the chat.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.pin",
+          "accessibility_id": "chat.actions.pin",
           "visible": true
         }
       },
@@ -283,14 +393,14 @@
       "summary": "Copy the chat as Markdown.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.export.md",
+          "accessibility_id": "chat.actions.export.md",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.copied",
+            "accessibility_id": "chat.actions.copied",
             "text_contains": "Markdown"
           },
           "state": "present"
@@ -302,14 +412,14 @@
       "summary": "Copy the chat as JSON.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.export.json",
+          "accessibility_id": "chat.actions.export.json",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.copied",
+            "accessibility_id": "chat.actions.copied",
             "text_contains": "JSON"
           },
           "state": "present"
@@ -338,12 +448,37 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Restart the app.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.actions",
+            "accessibility_id": "chat.actions",
             "visible": true
           },
           "state": "present",
@@ -353,7 +488,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions",
+            "accessibility_id": "chat.actions",
             "visible": true
           },
           "state": "present"
@@ -365,14 +500,14 @@
       "summary": "Open the chat options after the restart.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -380,16 +515,53 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The new name, exactly, survived the restart.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
-            "text": "Organize evidence"
+            "accessibility_id": "chat.actions.title",
+            "value": "Organize evidence"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      },
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions.title"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard after verifying the persisted chat title.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -408,14 +580,14 @@
       "summary": "Move the chat to the trash; the sheet closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.trash",
+          "accessibility_id": "chat.actions.trash",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "absent"
         },
@@ -423,21 +595,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the chat options for the next chat.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -456,14 +650,14 @@
       "summary": "Ask to delete it permanently.",
       "action": {
         "selector": {
-          "resource_id": "chat.trash.0.delete",
+          "accessibility_id": "chat.trash.0.delete",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.trash.0.warning"
+            "accessibility_id": "chat.trash.0.warning"
           },
           "state": "present"
         },
@@ -484,16 +678,13 @@
       "summary": "Confirm the permanent delete; the chat is gone from the trash.",
       "action": {
         "selector": {
-          "resource_id": "chat.trash.0.confirm",
+          "accessibility_id": "chat.trash.0.confirm",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "within": {
-              "resource_id": "chat.actions.sheet"
-            },
             "text_contains": "Organize evidence"
           },
           "state": "absent"
@@ -515,14 +706,14 @@
       "summary": "Archive the open chat; the sheet closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.archive",
+          "accessibility_id": "chat.actions.archive",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "absent"
         },
@@ -530,17 +721,28 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the chat options again.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.title"
           },
           "state": "present"
         },
@@ -548,11 +750,22 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The archived chat offers Restore.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.archived.0.restore"
+            "accessibility_id": "chat.archived.0.restore"
           },
           "state": "present"
         },
@@ -563,14 +776,14 @@
       "summary": "Restore it; the archive is empty again.",
       "action": {
         "selector": {
-          "resource_id": "chat.archived.0.restore",
+          "accessibility_id": "chat.archived.0.restore",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.archived.0.restore"
+            "accessibility_id": "chat.archived.0.restore"
           },
           "state": "absent"
         },

@@ -24,35 +24,36 @@
       }
     },
     {
-      "summary": "Open the app menu.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
       "action": {
-        "selector": {
-          "role": "button",
-          "label": "More options",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
+        "command": "element.wait",
+        "params": {
           "selector": {
-            "label": "Load sample workspace"
+            "accessibility_id": "chat.actions",
+            "visible": true
           },
-          "state": "present"
-        },
-        "timeout_ms": 8000
+          "state": "present",
+          "timeout_ms": 20000
+        }
       }
     },
     {
-      "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
+      "summary": "Let the hydrated top bar settle after store open.",
       "action": {
-        "selector": {
-          "label": "Load sample workspace"
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
-      },
+      }
+    },
+    {
+      "summary": "Verify the sample workspace (chats in English and Arabic, memories, reminders) is seeded.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.messages"
+            "label_contains": "Copy message"
           },
           "state": "present"
         },
@@ -71,11 +72,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "search.input"
+            "accessibility_id": "search.input"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let Search finish its entry transition before typing into the query field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -86,7 +98,7 @@
           "text": "Nativ",
           "replace": false,
           "selector": {
-            "resource_id": "search.input"
+            "accessibility_id": "search.input"
           },
           "method": "native"
         }
@@ -121,24 +133,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the hit; its chat is shown with the matching message. (On iOS the result row and its text node both match the label, ui 46813955260; index 0 is the row.)",
       "action": {
         "selector": {
           "label_contains": "separates NativeCmpKit",
-          "within": {
-            "resource_id": "search.results"
-          },
           "index": 0
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.messages"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -154,18 +185,18 @@
       }
     },
     {
-      "summary": "Open the app menu (make a backup).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -173,20 +204,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -195,14 +249,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -210,12 +264,13 @@
       }
     },
     {
-      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
       }
     },
@@ -226,7 +281,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -235,11 +290,25 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -250,7 +319,10 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }
@@ -280,7 +352,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.export",
+            "accessibility_id": "settings.backup.export",
             "visible": true,
             "enabled": true
           }
@@ -323,17 +395,28 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -348,11 +431,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -374,17 +468,28 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -392,10 +497,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -431,6 +547,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Confirm forgetting the workstation memory.",
       "action": {
         "command": "element.perform_action",
@@ -455,6 +582,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The workstation is no longer in the active memory count.",
       "expect": {
         "element": {
@@ -470,7 +608,7 @@
       "summary": "Show the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       }
@@ -508,6 +646,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the navigation drawer.",
       "action": {
         "selector": {
@@ -526,21 +689,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -559,7 +744,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -580,7 +765,7 @@
       "summary": "Show the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       }
@@ -626,6 +811,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Agents to inspect the seeded T3 source.",
       "action": {
         "selector": {
@@ -636,11 +832,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -649,14 +856,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "machines.thread.raw.thr-ui-polish"
+            "accessibility_id": "machines.thread.raw.thr-ui-polish"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.thread.raw.thr-ui-polish",
+            "accessibility_id": "machines.thread.raw.thr-ui-polish",
             "visible": true
           },
           "state": "present"
@@ -668,14 +875,14 @@
       "summary": "Open the cached source for this thread.",
       "action": {
         "selector": {
-          "resource_id": "machines.thread.raw.thr-ui-polish",
+          "accessibility_id": "machines.thread.raw.thr-ui-polish",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "present"
         },
@@ -683,11 +890,22 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Read position 18 from the local T3 projection.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.18"
+            "label_contains": "Item 18"
           },
           "state": "present"
         },
@@ -710,14 +928,14 @@
       "summary": "Dismiss the source and return to Workspaces.",
       "action": {
         "selector": {
-          "resource_id": "machines.raw.close",
+          "accessibility_id": "machines.raw.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "absent"
         },
@@ -725,11 +943,22 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The same thread remains reachable in the workspace list.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.thread.thr-ui-polish"
+            "accessibility_id": "machines.thread.raw.thr-ui-polish"
           },
           "state": "present"
         },
@@ -742,14 +971,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "machines.citation.thr-ui-polish.18"
+            "accessibility_id": "machines.citation.thr-ui-polish.18"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.citation.thr-ui-polish.18",
+            "accessibility_id": "machines.citation.thr-ui-polish.18",
             "visible": true
           },
           "state": "present"
@@ -761,7 +990,7 @@
       "summary": "Follow citation 18 to the original text.",
       "action": {
         "selector": {
-          "resource_id": "machines.citation.thr-ui-polish.18",
+          "accessibility_id": "machines.citation.thr-ui-polish.18",
           "visible": true
         }
       },
@@ -776,21 +1005,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Close the cited source.",
       "action": {
         "selector": {
-          "resource_id": "machines.raw.close",
+          "accessibility_id": "machines.raw.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.close"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -812,21 +1063,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.add"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -845,18 +1118,29 @@
       "summary": "New reminder opens the editor without scheduling anything.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.add",
+          "accessibility_id": "inbox.reminder.add",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.title"
+            "accessibility_id": "inbox.reminder.title"
           },
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the new reminder sheet finish opening before typing the title.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -866,7 +1150,7 @@
         "params": {
           "text": "Return library book",
           "selector": {
-            "resource_id": "inbox.reminder.title"
+            "accessibility_id": "inbox.reminder.title"
           },
           "method": "native"
         }
@@ -874,8 +1158,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.title",
-            "text_contains": "Return library book"
+            "accessibility_id": "inbox.reminder.title",
+            "value_contains": "Return library book"
           },
           "state": "present"
         },
@@ -891,7 +1175,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.tomorrow"
+            "accessibility_id": "inbox.reminder.tomorrow"
           },
           "state": "present"
         },
@@ -899,10 +1183,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Choose tomorrow morning and check the exact local time.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.tomorrow",
+          "accessibility_id": "inbox.reminder.tomorrow",
           "visible": true
         }
       },
@@ -922,14 +1217,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "inbox.reminder.save"
+            "accessibility_id": "inbox.reminder.save"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.save",
+            "accessibility_id": "inbox.reminder.save",
             "visible": true
           },
           "state": "present"
@@ -941,18 +1236,29 @@
       "summary": "Schedule the reminder and wait for the form to close.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.save",
+          "accessibility_id": "inbox.reminder.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.sheet"
+            "accessibility_id": "inbox.reminder.title"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1008,6 +1314,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the navigation drawer.",
       "action": {
         "selector": {
@@ -1026,21 +1357,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.add"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1086,18 +1439,18 @@
       }
     },
     {
-      "summary": "Open the app menu (wrong passphrase).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -1105,20 +1458,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1127,14 +1503,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1142,12 +1518,13 @@
       }
     },
     {
-      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
       }
     },
@@ -1158,7 +1535,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -1167,11 +1544,25 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1182,7 +1573,10 @@
           "text": "not-the-passphrase",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }
@@ -1212,7 +1606,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.restore",
+            "accessibility_id": "settings.backup.restore",
             "visible": true,
             "enabled": true
           }
@@ -1257,17 +1651,28 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1282,11 +1687,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1308,21 +1724,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1341,7 +1779,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -1359,18 +1797,18 @@
       }
     },
     {
-      "summary": "Open the app menu (restore).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -1378,20 +1816,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1400,14 +1861,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1415,12 +1876,13 @@
       }
     },
     {
-      "summary": "Wait for Settings to stop scrolling before activating the row.",
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
       "action": {
         "command": "screenshot.capture",
         "params": {
           "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
       }
     },
@@ -1431,7 +1893,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -1440,11 +1902,25 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1455,7 +1931,10 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }
@@ -1485,7 +1964,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.restore",
+            "accessibility_id": "settings.backup.restore",
             "visible": true,
             "enabled": true
           }
@@ -1518,17 +1997,28 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1543,11 +2033,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1569,21 +2070,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1602,7 +2125,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -1630,35 +2153,47 @@
       }
     },
     {
-      "summary": "Open the app menu (diagnostics).",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -1666,19 +2201,33 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Bring settings.diagnostics into view (iOS scrolls the settings list to the row).",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "resource_id": "settings.diagnostics"
-          }
+          "x": 200,
+          "y": 650,
+          "end_x": 200,
+          "end_y": 350,
+          "duration_ms": 450
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics"
+            "accessibility_id": "settings.diagnostics",
+            "visible": true
           },
           "state": "present"
         },
@@ -1702,7 +2251,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.diagnostics",
+            "accessibility_id": "settings.diagnostics",
             "visible": true,
             "enabled": true
           }
@@ -1753,7 +2302,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1761,10 +2310,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Show the seeded saved preference.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       },
@@ -1790,7 +2350,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Concise answers with runnable Kotlin examples"
           },
@@ -1800,16 +2360,24 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Read the source status for the seeded preference.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.sources.empty",
+            "accessibility_id": "memory.detail.sources.empty",
             "label_contains": "No source messages available."
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1817,7 +2385,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.sources.empty",
+            "accessibility_id": "memory.detail.sources.empty",
             "label_contains": "No source messages available.",
             "visible": true
           },
@@ -1832,11 +2400,8 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1844,7 +2409,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -1858,7 +2423,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited"
+            "accessibility_id": "memory.detail.history.edited"
           },
           "state": "absent"
         },
@@ -1871,10 +2436,7 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.edit"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.edit"
           },
           "direction": "up"
         }
@@ -1882,7 +2444,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.edit",
+            "accessibility_id": "memory.detail.edit",
             "visible": true
           },
           "state": "present"
@@ -1891,19 +2453,51 @@
       }
     },
     {
-      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row.",
+      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row. (open editor)",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.edit",
+          "accessibility_id": "memory.detail.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "accessibility_id": "memory.edit.value",
             "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "present"
         },
@@ -1917,7 +2511,7 @@
         "params": {
           "text": " temporary draft",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -1926,8 +2520,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "temporary draft"
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "temporary draft"
           },
           "state": "present"
         },
@@ -1942,17 +2536,49 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Cancel Edit and confirm the editor closes.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.cancel",
+          "accessibility_id": "memory.edit.cancel",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "state": "absent"
         },
@@ -1960,11 +2586,22 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Verify that cancelling kept the original value.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Concise answers with runnable Kotlin examples"
           },
@@ -1979,11 +2616,8 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1991,7 +2625,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -2005,7 +2639,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited"
+            "accessibility_id": "memory.detail.history.edited"
           },
           "state": "absent"
         },
@@ -2018,10 +2652,7 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.edit"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.edit"
           },
           "direction": "up"
         }
@@ -2029,7 +2660,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.edit",
+            "accessibility_id": "memory.detail.edit",
             "visible": true
           },
           "state": "present"
@@ -2038,19 +2669,51 @@
       }
     },
     {
-      "summary": "Reopen Edit and verify it starts with the stored display sentence.",
+      "summary": "Reopen Edit and verify it starts with the stored display sentence. (open editor)",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.edit",
+          "accessibility_id": "memory.detail.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "accessibility_id": "memory.edit.value",
             "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Reopen Edit and verify it starts with the stored display sentence. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
+            "visible": true,
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "present"
         },
@@ -2062,8 +2725,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "temporary draft"
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "temporary draft"
           },
           "state": "absent"
         },
@@ -2076,15 +2739,15 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "absent"
         },
@@ -2098,7 +2761,7 @@
         "params": {
           "text": "Prefer short answers with links.",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -2107,7 +2770,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "value": "Prefer short answers with links."
           },
           "state": "present"
@@ -2123,17 +2786,49 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Save the edit and read the revised value in Details.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.save",
+          "accessibility_id": "memory.edit.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Prefer short answers with links."
           },
@@ -2143,16 +2838,24 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Read the new edit entry in memory history.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2160,7 +2863,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited",
             "visible": true
           },
@@ -2175,10 +2878,7 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.close"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.close"
           },
           "direction": "up"
         }
@@ -2186,7 +2886,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.close",
+            "accessibility_id": "memory.detail.close",
             "visible": true
           },
           "state": "present"
@@ -2198,18 +2898,29 @@
       "summary": "Close Details to return to the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -2237,7 +2948,37 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
+            "visible": true,
+            "label": "Waiting for review"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Edit the pending sentence and verify the original visible wording. (open editor)",
+      "action": {
+        "selector": {
+          "accessibility_id": "memory.detail.edit",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "memory.edit.value",
             "visible": true
           },
           "state": "present"
@@ -2246,18 +2987,31 @@
       }
     },
     {
-      "summary": "Edit the pending sentence and verify the original visible wording.",
+      "summary": "Let the UI transition settle before the next interaction.",
       "action": {
-        "selector": {
-          "resource_id": "memory.detail.edit",
-          "visible": true
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Edit the pending sentence and verify the original visible wording. (focus to read prefilled value)",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "memory.edit.value"
+          }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal notes and reminders."
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "present"
         },
@@ -2270,15 +3024,15 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal notes and reminders."
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "absent"
         },
@@ -2292,7 +3046,7 @@
         "params": {
           "text": "Prefers Arabic summaries for personal reminders only.",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -2301,8 +3055,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
-            "text_contains": "Prefers Arabic summaries for personal reminders only."
+            "accessibility_id": "memory.edit.value",
+            "value_contains": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
         },
@@ -2317,17 +3071,49 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to clear focus and dismiss any iOS Select All / Paste callout covering Save or Cancel.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
+        }
+      }
+    },
+    {
+      "summary": "Let the iOS selection callout dismiss before tapping Save or Cancel.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Save the pending edit and read the revised value.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.save",
+          "accessibility_id": "memory.edit.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "label": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
@@ -2336,12 +3122,23 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Saving the edit leaves this memory waiting for review.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
-            "visible": true
+            "visible": true,
+            "label": "Waiting for review"
           },
           "state": "present"
         },
@@ -2352,18 +3149,29 @@
       "summary": "Close the pending memory details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -2387,6 +3195,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the navigation drawer.",
       "action": {
         "selector": {
@@ -2405,21 +3238,43 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory after restarting.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -2434,7 +3289,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "label": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
@@ -2443,12 +3298,23 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The revised memory still awaits explicit confirmation after restart.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
-            "visible": true
+            "visible": true,
+            "label": "Waiting for review"
           },
           "state": "present"
         },
@@ -2459,14 +3325,14 @@
       "summary": "Close the pending memory details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
@@ -2474,10 +3340,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Filter to Preferences and find the revised row.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       },
@@ -2504,7 +3381,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Prefer short answers with links."
           },
@@ -2514,16 +3391,24 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Verify that the original creation entry survives restart.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2531,7 +3416,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -2546,11 +3431,8 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2558,7 +3440,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited",
             "visible": true
           },
@@ -2573,10 +3455,7 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.close"
-          },
-          "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.close"
           },
           "direction": "up"
         }
@@ -2584,7 +3463,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.close",
+            "accessibility_id": "memory.detail.close",
             "visible": true
           },
           "state": "present"
@@ -2596,14 +3475,14 @@
       "summary": "Close the preference details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },

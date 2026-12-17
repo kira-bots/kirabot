@@ -14,6 +14,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The app shell is ready.",
       "action": {
         "command": "element.wait",
@@ -30,8 +55,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -58,6 +82,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Agents in the navigation bar.",
       "action": {
         "selector": {
@@ -68,7 +103,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.root"
+            "accessibility_id": "machines.add"
           },
           "state": "present"
         },
@@ -76,21 +111,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Add a machine: the pairing sheet opens (#55).",
       "action": {
         "selector": {
-          "resource_id": "machines.add",
+          "accessibility_id": "machines.add",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the sheet finish opening before typing into its form fields.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -101,7 +158,7 @@
           "text": "Studio",
           "replace": false,
           "selector": {
-            "resource_id": "machines.pair.name"
+            "accessibility_id": "machines.pair.name"
           },
           "method": "native"
         }
@@ -109,8 +166,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.name",
-            "text_contains": "Studio"
+            "accessibility_id": "machines.pair.name",
+            "value_contains": "Studio"
           },
           "state": "present"
         },
@@ -125,7 +182,7 @@
           "text": "http://studio.example.com:3773",
           "replace": false,
           "selector": {
-            "resource_id": "machines.pair.address"
+            "accessibility_id": "machines.pair.address"
           },
           "method": "native"
         }
@@ -133,7 +190,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.start",
+            "accessibility_id": "machines.pair.start",
             "enabled": true
           },
           "state": "present"
@@ -149,17 +206,28 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Choose Full access: Kira asks for confirmation first.",
       "action": {
         "selector": {
-          "resource_id": "machines.pair.mode.full_access",
+          "accessibility_id": "machines.pair.mode.full_access",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.confirm"
+            "accessibility_id": "machines.pair.confirm"
           },
           "state": "present"
         },
@@ -171,7 +239,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.start",
+            "accessibility_id": "machines.pair.start",
             "enabled": false
           },
           "state": "present"
@@ -183,14 +251,14 @@
       "summary": "Go back to Supervised.",
       "action": {
         "selector": {
-          "resource_id": "machines.pair.mode.supervised",
+          "accessibility_id": "machines.pair.mode.supervised",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.start",
+            "accessibility_id": "machines.pair.start",
             "enabled": true
           },
           "state": "present"
@@ -203,7 +271,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.confirm"
+            "accessibility_id": "machines.pair.confirm"
           },
           "state": "absent"
         },
@@ -224,14 +292,14 @@
       "summary": "Pair: a remote machine over plain http is refused before anything is sent.",
       "action": {
         "selector": {
-          "resource_id": "machines.pair.start",
+          "accessibility_id": "machines.pair.start",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.problem"
+            "accessibility_id": "machines.pair.problem"
           },
           "state": "present"
         },
@@ -264,7 +332,7 @@
       "summary": "Cancel pairing.",
       "action": {
         "selector": {
-          "resource_id": "machines.pair.cancel",
+          "accessibility_id": "machines.pair.cancel",
           "visible": true
         }
       }
@@ -275,7 +343,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "absent",
           "timeout_ms": 10000
@@ -284,7 +352,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.pair.sheet"
+            "accessibility_id": "machines.pair.address"
           },
           "state": "absent"
         },
@@ -292,17 +360,28 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Switch to MCP tools.",
       "action": {
         "selector": {
-          "resource_id": "agents.tab.1",
+          "accessibility_id": "agents.tab.1",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.root"
+            "accessibility_id": "mcp.add"
           },
           "state": "present"
         },
@@ -310,21 +389,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Add an MCP server: the sheet opens (#55).",
       "action": {
         "selector": {
-          "resource_id": "mcp.add",
+          "accessibility_id": "mcp.add",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the sheet finish opening before typing into its form fields.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -332,7 +433,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.start",
+            "accessibility_id": "mcp.add.start",
             "enabled": false
           },
           "state": "present"
@@ -348,7 +449,7 @@
           "text": "Notes",
           "replace": false,
           "selector": {
-            "resource_id": "mcp.add.name"
+            "accessibility_id": "mcp.add.name"
           },
           "method": "native"
         }
@@ -356,8 +457,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.name",
-            "text_contains": "Notes"
+            "accessibility_id": "mcp.add.name",
+            "value_contains": "Notes"
           },
           "state": "present"
         },
@@ -372,7 +473,7 @@
           "text": "notes server",
           "replace": false,
           "selector": {
-            "resource_id": "mcp.add.address"
+            "accessibility_id": "mcp.add.address"
           },
           "method": "native"
         }
@@ -380,7 +481,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.start",
+            "accessibility_id": "mcp.add.start",
             "enabled": true
           },
           "state": "present"
@@ -396,17 +497,28 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Connect: the address is refused before anything is sent.",
       "action": {
         "selector": {
-          "resource_id": "mcp.add.start",
+          "accessibility_id": "mcp.add.start",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.problem"
+            "accessibility_id": "mcp.add.problem"
           },
           "state": "present"
         },
@@ -439,7 +551,7 @@
       "summary": "Cancel adding the server.",
       "action": {
         "selector": {
-          "resource_id": "mcp.add.cancel",
+          "accessibility_id": "mcp.add.cancel",
           "visible": true
         }
       }
@@ -450,7 +562,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "absent",
           "timeout_ms": 10000
@@ -459,11 +571,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "mcp.add.sheet"
+            "accessibility_id": "mcp.add.address"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -485,6 +608,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Return to Chats for the next workflows.",
       "action": {
         "selector": {
@@ -495,7 +629,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },

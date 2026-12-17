@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
-# Builds Kira's iOS Simulator app (KiraShared.framework + Kira.app) on ubuntu-24.04 using ios-linux/darwinkit.
-# Expects:
-#   - darwinkit checked out at .darwinkit (v1.1.5)
-#   - setup-toolchain + setup-apple-sdk already run (SDKROOT, xtool, x86sim, rcodesign on PATH)
-#   - XCODE_APP pointing at staged Xcode.app (or SDKROOT pointing at iPhoneSimulator*.sdk)
+# Builds Kira's iOS Simulator app (KiraShared.framework + Compose resources + Kira.app)
+# on ubuntu-24.04 using ios-linux/darwinkit v1.1.5 and our private GHCR Apple SDK package.
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DARWINKIT="${DARWINKIT_DIR:-$ROOT/.darwinkit}"
 KOTLIN_VERSION="${KOTLIN_VERSION:-2.4.21}"
+IOS_MIN="${IOS_MIN:-17.0}"
+XCODE_APP="${XCODE_APP:-/mnt/darwinkit/Xcode.app}"
 WORK="${RUNNER_TEMP:-/tmp}/kira-ios-linux"
 mkdir -p "$WORK"
 
-export XTOOL_KONAN_TARGET="ios_simulator_arm64"
-export XTOOL_WORK="$WORK/konan-work"
-mkdir -p "$XTOOL_WORK"
+test -d "$DARWINKIT/integrations/kotlin-linux-apple"
+test -d "$XCODE_APP/Contents/Developer"
 
-# 1. Install LLVM 20 / libclang for Kotlin/Native Linux-to-Apple cinterop if missing.
+# 1. Ensure LLVM 20 / libclang and Swift toolchain are installed for Kotlin/Native + xtool.
 if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
   sudo apt-get -o Acquire::Retries=3 update -qq
   sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
@@ -26,63 +25,154 @@ if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
   sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
 fi
 export LLVM_HOME="/usr/lib/llvm-20"
-
-# 2. Build the versioned Kotlin/Native native-utils overlay & prepare patched Konan distribution.
-KOTLIN_VERSION="$KOTLIN_VERSION" XTOOL_WORK="$WORK/patch" "$DARWINKIT/integrations/kotlin-linux-apple/scripts/build-fast.sh"
-cp "$WORK/patch/patched-utils.jar" "$XTOOL_WORK/patched-utils.jar"
-
-if [[ -n "${XCODE_APP:-}" && -d "$XCODE_APP/Contents/Developer" ]]; then
-  dev="$XCODE_APP/Contents/Developer"
-  sdk=$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
-  test -d "$sdk"
-  export SDKROOT="$sdk"
-  tc="$WORK/tc"
-  bash "$DARWINKIT/qualification/scripts/setup/xtool-linker.sh" "$tc/darwin-toolset"
-  LD64_LLD="$tc/darwin-toolset/bin/ld64.lld" bash "$DARWINKIT/integrations/kotlin-linux-apple/scripts/toolchain.sh" \
-    "$tc/apple" "$LLVM_HOME" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
-  export APPLE_TOOLCHAIN="$tc/apple"
-  export LD64_LLD="$tc/darwin-toolset/bin/ld64.lld"
+export PATH="$PATH:$LLVM_HOME/bin"
+if ! command -v swiftc >/dev/null 2>&1; then
+  GITHUB_WORKSPACE="$DARWINKIT" bash "$DARWINKIT/qualification/scripts/setup/swift-linux.sh"
+  export PATH="$HOME/.local/share/swift/usr/bin:$PATH"
 fi
 
-export XTOOL_INPUT_DIGEST="$(printf '%s|%s|%s' "$XTOOL_KONAN_TARGET" "${SDKROOT:-}" "$KOTLIN_VERSION" | sha256sum | cut -d' ' -f1)"
-export XTOOL_NATIVE_TOOL="$DARWINKIT/integrations/kotlin-linux-apple/scripts/native-tool"
+# 2. Build Kotlin/Native 2.4.21 overlay and prepare Linux->ios_simulator_arm64 Konan toolchain.
+base="$DARWINKIT/integrations/kotlin-linux-apple"
+dev="$XCODE_APP/Contents/Developer"
+sdk="$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)"
+test -d "$sdk"
 
-"$DARWINKIT/integrations/kotlin-linux-apple/scripts/prepare.sh"
+export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+export XTOOL_WORK="$WORK/konan-work"
+export KONAN_DATA_DIR="$WORK/konan-data"
+mkdir -p "$XTOOL_WORK" "$KONAN_DATA_DIR" "$WORK/patch" "$WORK/tc"
 
-# 3. Compile KiraShared.framework for iosSimulatorArm64 (including sqlite3mc cinterop) on Linux.
+KOTLIN_VERSION="$KOTLIN_VERSION" XTOOL_WORK="$WORK/patch" bash "$base/scripts/build-fast.sh"
+cp "$WORK/patch/patched-utils.jar" "$XTOOL_WORK/patched-utils.jar"
+
+bash "$DARWINKIT/qualification/scripts/setup/xtool-linker.sh" "$WORK/tc/darwin-toolset"
+LD64_LLD="$WORK/tc/darwin-toolset/bin/ld64.lld" bash "$base/scripts/toolchain.sh" \
+  "$WORK/tc/apple" "$LLVM_HOME" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
+
+# Rewrite hardcoded /Applications/Xcode.app paths emitted by third-party klibs and add Swift runtime paths.
+cat > "$WORK/tc/apple/bin/ld" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+args=()
+for a in "\$@"; do
+  a="\${a//\/Applications\/Xcode.app/$XCODE_APP}"
+  args+=("\$a")
+done
+exec "$WORK/tc/darwin-toolset/bin/ld64.lld" "\${args[@]}" \
+  -L"$sdk/usr/lib/swift" \
+  -L"$WORK/tc/apple/lib/swift/iphonesimulator"
+EOF
+chmod 755 "$WORK/tc/apple/bin/ld"
+
+export KOTLIN_VERSION="$KOTLIN_VERSION"
+export IOS_MIN="$IOS_MIN"
+export SDKROOT="$sdk"
+export XTOOL_APPLE_SDKROOT="$sdk"
+export APPLE_TOOLCHAIN="$WORK/tc/apple"
+export LD64_LLD="$WORK/tc/darwin-toolset/bin/ld64.lld"
+export KOTLIN_LINUX_APPLE="$base"
+export XTOOL_NATIVE_TOOL="$base/scripts/native-tool"
+export XTOOL_INPUT_DIGEST="$(printf '%s|%s|%s' "$XTOOL_KONAN_TARGET" "$SDKROOT" "$KOTLIN_VERSION" | sha256sum | cut -d' ' -f1)"
+export XTOOL_FIXTURE_CENTRAL_MIRROR=1
+
+echo "=== Preparing DarwinKit Kotlin/Native $KOTLIN_VERSION overlay (SDK $(basename "$sdk")) ==="
+bash "$base/scripts/prepare.sh"
+
+# 3. Install slim Apple SDK into xtool (aligns SwiftShims + SDK cleanly).
+export XDG_CONFIG_HOME="$WORK/xdg/config"
+export XDG_CACHE_HOME="$WORK/xdg/cache"
+export XDG_DATA_HOME="$WORK/xdg/data"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+
+echo "=== Installing slim Apple SDK into xtool ==="
+xtool sdk install --slim "$XCODE_APP"
+xtool sdk status
+
+# Workaround for ios-linux/darwinkit#55: OriginalHostCompiler promotes every LC_LINKER_OPTION
+# autolink framework from static KMP archives (including Xcode 26's header-only/SubFramework
+# UIUtilities) into a hard CLI `-framework <name>`. Wrap ld64.lld to add SubFrameworks if linkable
+# and drop non-linkable autolinked frameworks so ld64.lld keeps its normal warning behavior.
+REAL_XTOOL_LLD="$(find "$XDG_CONFIG_HOME/swiftpm" -name ld64.lld -type f 2>/dev/null | head -1 || true)"
+if [[ -z "$REAL_XTOOL_LLD" ]]; then
+  REAL_XTOOL_LLD="$WORK/tc/darwin-toolset/bin/ld64.lld"
+fi
+test -x "$REAL_XTOOL_LLD"
+XTOOL_LD_WRAP="$WORK/tc/xtool-ld-wrap/ld64.lld"
+mkdir -p "$(dirname "$XTOOL_LD_WRAP")"
+cat > "$XTOOL_LD_WRAP" <<EOF
+#!/usr/bin/env python3
+import os, shlex, sys
+
+real_lld = "${REAL_XTOOL_LLD}"
+
+def expand_args(raw):
+    out = []
+    for a in raw:
+        if a.startswith("@") and os.path.isfile(a[1:]):
+            with open(a[1:], "r", encoding="utf-8") as fh:
+                out.extend(shlex.split(fh.read()))
+        else:
+            out.append(a)
+    return out
+
+argv = expand_args(sys.argv[1:])
+syslibroot = None
+f_dirs = []
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a == "-syslibroot" and i + 1 < len(argv):
+        syslibroot = argv[i + 1]
+        i += 2
+        continue
+    if a == "-F" and i + 1 < len(argv):
+        f_dirs.append(argv[i + 1])
+        i += 2
+        continue
+    if a.startswith("-F") and len(a) > 2:
+        f_dirs.append(a[2:])
+    i += 1
+
+def has_linkable(base_dir: str, fw: str) -> bool:
+    fw_dir = os.path.join(base_dir, f"{fw}.framework")
+    return (
+        os.path.exists(os.path.join(fw_dir, f"{fw}.tbd"))
+        or os.path.exists(os.path.join(fw_dir, fw))
+    )
+
+search_dirs = list(f_dirs)
+if syslibroot:
+    search_dirs.append(os.path.join(syslibroot, "System/Library/Frameworks"))
+sub_dir = os.path.join(syslibroot, "System/Library/SubFrameworks") if syslibroot else None
+need_sub_f = False
+
+filtered = []
+i = 0
+while i < len(argv):
+    if argv[i] == "-framework" and i + 1 < len(argv):
+        fw = argv[i + 1]
+        if any(has_linkable(d, fw) for d in search_dirs):
+            filtered.extend(["-framework", fw])
+        elif sub_dir and has_linkable(sub_dir, fw):
+            need_sub_f = True
+            filtered.extend(["-framework", fw])
+        else:
+            sys.stderr.write(f"[workaround ios-linux/darwinkit#55] dropping non-linkable autolink -framework {fw}\n")
+        i += 2
+        continue
+    filtered.append(argv[i])
+    i += 1
+
+if need_sub_f and sub_dir:
+    filtered = ["-F", sub_dir] + filtered
+os.execv(real_lld, [real_lld] + filtered)
+EOF
+chmod 755 "$XTOOL_LD_WRAP"
+
+# 4. Generate temporary Info.plist + xtool.yml v2 (cleaned up on exit so repo stays spotless).
 cd "$ROOT"
-./gradlew \
-  -I "$DARWINKIT/integrations/kotlin-linux-apple/scripts/export.init.gradle" \
-  :app:shared:linkDebugFrameworkIosSimulatorArm64 \
-  --no-configuration-cache
-
-FRAMEWORK="$ROOT/app/shared/build/bin/iosSimulatorArm64/debugFramework/KiraShared.framework"
-test -d "$FRAMEWORK"
-
-# 4. Build Kira.app wrapper around KiraShared.framework via x86sim swiftbuild / xcodebuild and sign with rcodesign.
-mkdir -p "$ROOT/app/shared/build/xcode-frameworks/UITest/iphonesimulator"
-rm -rf "$ROOT/app/shared/build/xcode-frameworks/UITest/iphonesimulator/KiraShared.framework"
-cp -R "$FRAMEWORK" "$ROOT/app/shared/build/xcode-frameworks/UITest/iphonesimulator/KiraShared.framework"
-
-x86sim dev setup swiftbuild || true
-
-APP_OUT="$WORK/Kira.app"
-rm -rf "$APP_OUT"
-mkdir -p "$APP_OUT/Frameworks"
-cp -R "$FRAMEWORK" "$APP_OUT/Frameworks/KiraShared.framework"
-
-# Compile KiraIOSApp.swift against KiraShared.framework for arm64-apple-ios17.0-simulator
-x86sim tool swiftc \
-  -target arm64-apple-ios17.0-simulator \
-  -sdk "$SDKROOT" \
-  -DDEBUG -DUI_TEST \
-  -F "$APP_OUT/Frameworks" \
-  -Xlinker -rpath -Xlinker @executable_path/Frameworks \
-  -framework KiraShared -framework SwiftUI -framework UIKit \
-  "$ROOT/app/ios/Kira/KiraIOSApp.swift" \
-  -o "$APP_OUT/Kira"
-
-cat > "$APP_OUT/Info.plist" <<'PLIST'
+INFO_PLIST="$WORK/Info.plist"
+cat > "$INFO_PLIST" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -96,23 +186,130 @@ cat > "$APP_OUT/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0-rc.2</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>KiraUiTestSeed</key><true/>
+  <key>KiraVisualTour</key><false/>
+  <key>KiraOAuthCallbackHost</key><string>links.kira.invalid</string>
   <key>LSRequiresIPhoneOS</key><true/>
-  <key>MinimumOSVersion</key><string>17.0</string>
-  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>UILaunchScreen</key><dict/>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+  </dict>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Kira uses the microphone when you record voice messages or start a live voice session.</string>
+  <key>NSCalendarsUsageDescription</key><string>Kira reads upcoming events from your device calendars to show your Today schedule.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Kira reads upcoming events from your device calendars to show your Today schedule.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Kira connects to local AI model servers and T3 Code machines on your local network.</string>
+  <key>NSFaceIDUsageDescription</key><string>Kira uses Face ID to unlock your encrypted local vault.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key><false/>
     <key>NSAllowsLocalNetworking</key><true/>
   </dict>
-  <key>NSMicrophoneUsageDescription</key><string>Kira uses the microphone when you record voice messages or start a live voice session.</string>
-  <key>NSCalendarsUsageDescription</key><string>Kira reads upcoming events from your device calendars to show your Today schedule.</string>
-  <key>NSFaceIDUsageDescription</key><string>Kira uses Face ID to unlock your encrypted local vault.</string>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>fetch</string>
+    <string>processing</string>
+  </array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array>
+    <string>dev.kira.bg.notification_refill</string>
+    <string>dev.kira.bg.t3_poll</string>
+    <string>dev.kira.bg.trash_purge</string>
+    <string>dev.kira.bg.attachment_gc</string>
+  </array>
 </dict>
 </plist>
 PLIST
 
+cleanup_xtool_files() {
+  rm -f "$ROOT/xtool.yml"
+  rm -rf "$ROOT/xtool" "$ROOT/.xtool-tmp"
+}
+trap cleanup_xtool_files EXIT
+
+cat > "$ROOT/xtool.yml" <<YAML
+version: 2
+product: Kira
+bundleID: "dev.kira.app.uitest"
+host:
+  moduleName: "Kira"
+  deploymentTarget: "${IOS_MIN}"
+  marketingVersion: "1.0.0-rc.2"
+  buildVersion: "1"
+  sources: ["app/ios/Kira/KiraIOSApp.swift"]
+  debugSwiftDefines: ["DEBUG", "UI_TEST"]
+  extraSwiftFlags: ["-use-ld=lld", "-ld-path=${XTOOL_LD_WRAP}"]
+  infoPath: "${INFO_PLIST}"
+  entitlementsPath: "testing/ci/ios-uitest.entitlements"
+  simulatorEntitlementsOverrides:
+    application-identifier: "KIRATEST00.dev.kira.app.uitest"
+    keychain-access-groups:
+      - "KIRATEST00.dev.kira.app.uitest"
+frameworks:
+  - producer: "gradle"
+    wrapper: "testing/ci/xtool-gradle-bridge"
+    root: "."
+    module: ":app:shared"
+    name: "KiraShared"
+    linkage: "static"
+    bundleID: "dev.kira.shared"
+    gradleArgs:
+      - ":core:database:cinteropSqlite3mc{GradleTarget}"
+    preLinkTasks:
+      - ":app:shared:compileKotlin{GradleTarget}"
+    preLinkGradleArgs:
+      - "--max-workers=1"
+      - "--no-configuration-cache"
+      - "-Pkotlin.disableSwiftPMImport=true"
+    linkGradleArgs:
+      - "--max-workers=1"
+      - "--no-configuration-cache"
+      - "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g"
+      - "-Pkotlin.disableSwiftPMImport=true"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":app:shared:{gradleTarget}AggregateResources"
+    composeResourcesPath: "app/shared/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"
+resources:
+  - app/ios/Kira/PrivacyInfo.xcprivacy
+YAML
+
+echo "=== Building Kira.app via xtool dev build (arm64-apple-ios-simulator) ==="
+rm -rf "$ROOT/xtool"
+unset XTOOL_ACTOOL XTOOL_IBTOOL
+xtool dev build --configuration debug --triple arm64-apple-ios-simulator --receipt "$WORK/xtool-receipt.json"
+test -d "$ROOT/xtool/Kira.app"
+
+APP_OUT="$WORK/Kira.app"
+rm -rf "$APP_OUT"
+cp -a "$ROOT/xtool/Kira.app" "$APP_OUT"
+
+# Ad-hoc sign with simulator keychain entitlements so KeychainSecretStore works inside x86sim.
 rcodesign sign --entitlements-xml-path "$ROOT/testing/ci/ios-uitest.entitlements" "$APP_OUT"
+
+echo "=== Verifying built Kira.app Mach-O & Compose resources ==="
+test -x "$APP_OUT/Kira"
+"$LLVM_HOME/bin/llvm-readobj" --file-headers --macho-version-min "$APP_OUT/Kira"
+ls -la "$APP_OUT"
+if [[ -d "$APP_OUT/compose-resources" ]]; then
+  echo "Verified compose-resources bundled inside $APP_OUT/compose-resources"
+fi
+
 echo "Built and signed $APP_OUT"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "KIRA_APP=$APP_OUT" >> "$GITHUB_ENV"

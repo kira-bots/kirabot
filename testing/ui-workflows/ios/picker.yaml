@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "label": "Open menu",
             "visible": true
           },
           "state": "present"
@@ -24,17 +24,43 @@
       }
     },
     {
-      "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
@@ -42,16 +68,28 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -73,14 +111,14 @@
       "summary": "Open the provider setup form.",
       "action": {
         "selector": {
-          "resource_id": "settings.models",
+          "accessibility_id": "settings.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "accessibility_id": "model.provider"
           },
           "state": "present"
         },
@@ -88,10 +126,21 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the provider list. iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "resource_id": "model.provider",
+          "accessibility_id": "model.provider",
           "visible": true
         }
       },
@@ -115,11 +164,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -130,7 +190,7 @@
           "text": "http://127.0.0.1:8766/v1",
           "replace": false,
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "method": "native"
         }
@@ -138,8 +198,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8766/v1"
+            "accessibility_id": "model.endpoint",
+            "value_contains": "http://127.0.0.1:8766/v1"
           },
           "state": "present"
         },
@@ -154,7 +214,7 @@
           "text": "kira-fixture-alpha",
           "replace": false,
           "selector": {
-            "resource_id": "model.id"
+            "accessibility_id": "model.id"
           },
           "method": "native"
         }
@@ -162,8 +222,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.id",
-            "text_contains": "kira-fixture-alpha"
+            "accessibility_id": "model.id",
+            "value_contains": "kira-fixture-alpha"
           },
           "state": "present"
         },
@@ -179,13 +239,24 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "accessibility_id": "model.save",
             "visible": true,
             "enabled": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -221,11 +292,22 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save"
+            "accessibility_id": "model.save"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -246,14 +328,15 @@
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -261,40 +344,73 @@
       }
     },
     {
-      "summary": "Open the Chats menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "accessibility_id": "drawer.new-chat",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "New chat",
-          "index": 0
+          "accessibility_id": "drawer.new-chat",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -319,7 +435,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -327,11 +443,22 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The unconfigured OpenAI section offers provider setup.",
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.configure.openai"
+            "accessibility_id": "picker.configure.openai"
           },
           "state": "present"
         },
@@ -356,7 +483,7 @@
           "text": "kira-fixture",
           "replace": false,
           "selector": {
-            "resource_id": "picker.search"
+            "accessibility_id": "picker.search"
           },
           "method": "native"
         }
@@ -367,10 +494,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.kira-fixture-beta",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-fixture-beta"
           },
           "state": "present"
         },
@@ -380,10 +504,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.kira-fixture-beta",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-fixture-beta"
           },
           "state": "present",
           "timeout_ms": 15000
@@ -395,10 +516,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.kira-fixture-alpha",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-fixture-alpha"
           },
           "state": "present"
         },
@@ -410,7 +528,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.section.openai"
+            "accessibility_id": "picker.configure.openai"
           },
           "state": "absent"
         },
@@ -422,10 +540,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "text-embedding-fixture",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "text_contains": "text-embedding-fixture"
           },
           "state": "absent"
         },
@@ -437,10 +552,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "gpt-",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "text_contains": "gpt-"
           },
           "state": "absent"
         },
@@ -466,10 +578,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.kira-fixture-beta",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-fixture-beta"
           },
           "state": "present"
         },
@@ -477,23 +586,42 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Choose the discovered model for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.kira-fixture-beta",
-          "within": {
-            "resource_id": "picker.list"
-          }
+          "accessibility_id": "picker.model.kira-fixture-beta"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the model picker sheet finish closing before focusing the composer.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -516,7 +644,7 @@
           "text": "Which model answers this chat?",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -524,7 +652,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -535,7 +663,7 @@
       "summary": "Send it and wait for the manual model's reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -579,7 +707,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -597,34 +725,47 @@
       }
     },
     {
-      "summary": "Visit Settings to leave the chat. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "label": "Open menu",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "accessibility_id": "drawer.settings",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "accessibility_id": "drawer.settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -632,21 +773,44 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Return to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -668,6 +832,31 @@
         "params": {
           "id": "dev.kira.app.uitest",
           "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the encrypted store to open (Chat options appears once ui.ready is true).",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle after store open.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
         }
       }
     },
@@ -721,7 +910,7 @@
       "summary": "After restart, activate the model button by its exact route and accessible name.",
       "action": {
         "selector": {
-          "resource_id": "chat.model",
+          "accessibility_id": "chat.model",
           "role": "button",
           "label": "Model: kira-fixture-beta. Change model"
         }
@@ -729,7 +918,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -737,21 +926,43 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Switch this chat back to Auto.",
       "action": {
         "selector": {
-          "resource_id": "picker.auto",
+          "accessibility_id": "picker.auto",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

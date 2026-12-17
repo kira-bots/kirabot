@@ -905,7 +905,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "machines.raw.18"
+            "label_contains": "Item 18"
           },
           "state": "present"
         },

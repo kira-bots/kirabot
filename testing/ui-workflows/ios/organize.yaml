@@ -321,11 +321,23 @@
       }
     },
     {
-      "summary": "Tap the sheet heading to clear text selection and dismiss any iOS Cut/Copy callout covering Rename.",
+      "summary": "Press Return to clear text field focus via ImeAction.Done.",
       "action": {
-        "selector": {
-          "label": "Chat options",
-          "visible": true
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
+      }
+    },
+    {
+      "summary": "Tap empty lower sheet area to dismiss any remaining iOS selection callout without closing the sheet.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 200,
+          "y": 740
         }
       }
     },

@@ -49,63 +49,6 @@
       }
     },
     {
-      "summary": "Open the model picker to clear any manual model left by an earlier workflow.",
-      "action": {
-        "selector": {
-          "label_contains": "Change model"
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "picker.auto"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Return to Auto routing before configuring the picker fixture.",
-      "action": {
-        "selector": {
-          "accessibility_id": "picker.auto",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "picker.auto"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the picker sheet finish closing before opening the drawer.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {

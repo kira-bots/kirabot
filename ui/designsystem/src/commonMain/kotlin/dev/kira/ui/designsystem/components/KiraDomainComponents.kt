@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
@@ -425,6 +429,16 @@ fun KiraTextField(
     // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
     val sync = remember { TextFieldSync(value) }
     val shown = sync.shown(value)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val effectiveKeyboardOptions = keyboardOptions.let { opts ->
+        val typed = if (password) opts.copy(keyboardType = KeyboardType.Password) else opts
+        if (singleLine && typed.imeAction == ImeAction.Default) typed.copy(imeAction = ImeAction.Done) else typed
+    }
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -448,7 +462,11 @@ fun KiraTextField(
             maxLines = maxLines,
             textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
             cursorBrush = SolidColor(Kira.colors.primary),
-            keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
+            keyboardOptions = effectiveKeyboardOptions,
+            keyboardActions = KeyboardActions(
+                onDone = { dismissKeyboard() },
+                onSearch = { dismissKeyboard() },
+            ),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
             // The vertical padding sits inside the field, so its whole height takes focus (WCAG 2.5.8).

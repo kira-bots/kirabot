@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +28,8 @@
       "summary": "Open the app menu: it offers Light mode, so the app is dark.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -39,6 +41,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -80,7 +93,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -92,7 +106,8 @@
       "summary": "Open the app menu: it offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -104,6 +119,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -145,7 +171,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -157,7 +184,8 @@
       "summary": "Open the app menu: it offers Light mode, so the dark theme survived the restart too.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -172,6 +200,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Leave the menu through Settings.",
       "action": {
         "selector": {
@@ -181,7 +220,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -192,14 +231,15 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "button", "label": "Back",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },

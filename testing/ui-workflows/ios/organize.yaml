@@ -19,7 +19,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present",
@@ -29,7 +30,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -41,7 +43,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -56,6 +59,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
@@ -67,7 +81,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -82,7 +96,7 @@
           "text": "Plan the organize test",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -90,7 +104,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -101,7 +115,7 @@
       "summary": "Send it and wait for the assistant reply row.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -133,7 +147,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -143,7 +157,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 25000
@@ -154,14 +168,14 @@
       "summary": "Open the chat options.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "present"
         },
@@ -173,7 +187,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
+            "accessibility_id": "chat.actions.title",
             "text_contains": "Plan the organize test"
           },
           "state": "present"
@@ -187,14 +201,14 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "chat.actions.title"
+            "accessibility_id": "chat.actions.title"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
+            "accessibility_id": "chat.actions.title",
             "text_contains": "Plan"
           },
           "state": "absent"
@@ -210,7 +224,7 @@
           "text": "Organize evidence",
           "replace": false,
           "selector": {
-            "resource_id": "chat.actions.title"
+            "accessibility_id": "chat.actions.title"
           },
           "method": "native"
         }
@@ -218,7 +232,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
+            "accessibility_id": "chat.actions.title",
             "text": "Organize evidence"
           },
           "state": "present"
@@ -229,13 +243,17 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename"
+            "accessibility_id": "chat.actions.rename"
           },
           "state": "present"
         },
@@ -246,14 +264,14 @@
       "summary": "Rename the chat; the button disables once the name is saved.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.rename",
+          "accessibility_id": "chat.actions.rename",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.rename",
+            "accessibility_id": "chat.actions.rename",
             "enabled": false
           },
           "state": "present"
@@ -265,7 +283,7 @@
       "summary": "Pin the chat.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.pin",
+          "accessibility_id": "chat.actions.pin",
           "visible": true
         }
       },
@@ -283,14 +301,14 @@
       "summary": "Copy the chat as Markdown.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.export.md",
+          "accessibility_id": "chat.actions.export.md",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.copied",
+            "accessibility_id": "chat.actions.copied",
             "text_contains": "Markdown"
           },
           "state": "present"
@@ -302,14 +320,14 @@
       "summary": "Copy the chat as JSON.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.export.json",
+          "accessibility_id": "chat.actions.export.json",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.copied",
+            "accessibility_id": "chat.actions.copied",
             "text_contains": "JSON"
           },
           "state": "present"
@@ -343,7 +361,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.actions",
+            "accessibility_id": "chat.actions",
             "visible": true
           },
           "state": "present",
@@ -353,7 +371,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions",
+            "accessibility_id": "chat.actions",
             "visible": true
           },
           "state": "present"
@@ -365,14 +383,14 @@
       "summary": "Open the chat options after the restart.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "present"
         },
@@ -384,7 +402,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.title",
+            "accessibility_id": "chat.actions.title",
             "text": "Organize evidence"
           },
           "state": "present"
@@ -408,14 +426,14 @@
       "summary": "Move the chat to the trash; the sheet closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.trash",
+          "accessibility_id": "chat.actions.trash",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "absent"
         },
@@ -426,14 +444,14 @@
       "summary": "Open the chat options for the next chat.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "present"
         },
@@ -456,14 +474,14 @@
       "summary": "Ask to delete it permanently.",
       "action": {
         "selector": {
-          "resource_id": "chat.trash.0.delete",
+          "accessibility_id": "chat.trash.0.delete",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.trash.0.warning"
+            "accessibility_id": "chat.trash.0.warning"
           },
           "state": "present"
         },
@@ -484,16 +502,13 @@
       "summary": "Confirm the permanent delete; the chat is gone from the trash.",
       "action": {
         "selector": {
-          "resource_id": "chat.trash.0.confirm",
+          "accessibility_id": "chat.trash.0.confirm",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "within": {
-              "resource_id": "chat.actions.sheet"
-            },
             "text_contains": "Organize evidence"
           },
           "state": "absent"
@@ -515,14 +530,14 @@
       "summary": "Archive the open chat; the sheet closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions.archive",
+          "accessibility_id": "chat.actions.archive",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "absent"
         },
@@ -533,14 +548,14 @@
       "summary": "Open the chat options again.",
       "action": {
         "selector": {
-          "resource_id": "chat.actions",
+          "accessibility_id": "chat.actions",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.actions.sheet"
+            "accessibility_id": "chat.actions.sheet"
           },
           "state": "present"
         },
@@ -552,7 +567,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.archived.0.restore"
+            "accessibility_id": "chat.archived.0.restore"
           },
           "state": "present"
         },
@@ -563,14 +578,14 @@
       "summary": "Restore it; the archive is empty again.",
       "action": {
         "selector": {
-          "resource_id": "chat.archived.0.restore",
+          "accessibility_id": "chat.archived.0.restore",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.archived.0.restore"
+            "accessibility_id": "chat.archived.0.restore"
           },
           "state": "absent"
         },

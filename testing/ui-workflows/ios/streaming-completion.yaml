@@ -9,7 +9,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -18,7 +18,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },

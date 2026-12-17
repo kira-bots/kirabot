@@ -59,6 +59,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
@@ -70,7 +81,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -85,7 +96,7 @@
           "text": "Plan the organize test",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -93,7 +104,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -104,7 +115,7 @@
       "summary": "Send it and wait for the assistant reply row.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -158,7 +169,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.copy",
+            "accessibility_id": "chat.message.reply.copy",
             "visible": true
           },
           "state": "present"
@@ -170,7 +181,7 @@
       "summary": "Regenerate the existing reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.regenerate",
+          "accessibility_id": "chat.message.regenerate",
           "visible": true
         }
       }
@@ -194,7 +205,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           },
@@ -210,7 +221,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           }
@@ -234,14 +245,14 @@
       "summary": "Edit the original prompt.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.edit",
+          "accessibility_id": "chat.message.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           },
           "state": "present"
@@ -255,7 +266,7 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           }
         }
@@ -263,7 +274,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "text_contains": "Plan the organize test"
           },
           "state": "absent"
@@ -279,7 +290,7 @@
           "text": "Plan the edited branch",
           "replace": false,
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "visible": true
           },
           "method": "native"
@@ -288,7 +299,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.edit_input",
+            "accessibility_id": "chat.message.edit_input",
             "text_contains": "Plan the edited branch"
           },
           "state": "present"
@@ -299,15 +310,17 @@
     {
       "summary": "Dismiss the software keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Edit message",
+          "visible": true
+        }
       }
     },
     {
       "summary": "Send the edited prompt on its own branch.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.edit_send",
+          "accessibility_id": "chat.message.edit_send",
           "visible": true
         }
       }
@@ -344,7 +357,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.message.prompt.previous",
+            "accessibility_id": "chat.message.prompt.previous",
             "visible": true,
             "enabled": true
           },
@@ -360,7 +373,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "chat.message.prompt.previous",
+            "accessibility_id": "chat.message.prompt.previous",
             "visible": true,
             "enabled": true
           }

@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -27,7 +28,8 @@
       "summary": "Open the Chats menu (Stop). iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -42,6 +44,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
@@ -53,7 +66,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -68,7 +81,7 @@
           "text": "Stop test: write the release notes.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -76,7 +89,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -87,7 +100,7 @@
       "summary": "Send it and wait for the first streamed chunk.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
@@ -105,7 +118,7 @@
       "summary": "Stop the reply while it is still streaming.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.stop",
+          "accessibility_id": "chat.composer.stop",
           "visible": true
         }
       },
@@ -136,7 +149,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -157,7 +170,7 @@
       "summary": "Regenerate the stopped reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.regenerate",
+          "accessibility_id": "chat.message.regenerate",
           "visible": true
         }
       },
@@ -176,7 +189,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -188,7 +201,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.version",
+            "accessibility_id": "chat.message.reply.version",
             "text_contains": "2 / 2"
           },
           "state": "present"
@@ -200,7 +213,8 @@
       "summary": "Open the Chats menu (outage). iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -215,6 +229,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
@@ -226,7 +251,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -241,7 +266,7 @@
           "text": "Outage test: list the open bugs.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -249,7 +274,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -260,14 +285,14 @@
       "summary": "Send it: the provider answers HTTP 500.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "present"
         },
@@ -312,7 +337,7 @@
       "summary": "Retry from the banner.",
       "action": {
         "selector": {
-          "resource_id": "chat.error.retry",
+          "accessibility_id": "chat.error.retry",
           "visible": true
         }
       },
@@ -331,7 +356,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -343,7 +368,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -354,7 +379,8 @@
       "summary": "Open the Chats menu (dropped stream). iOS shows it as a native menu, so items are matched by their labels.",
       "action": {
         "selector": {
-          "role": "button", "label": "More options",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -369,6 +395,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
@@ -380,7 +417,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -395,7 +432,7 @@
           "text": "Dropped stream test: draft the update.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -403,7 +440,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -414,14 +451,14 @@
       "summary": "Send it: the provider sends one chunk, then the connection closes.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "present"
         },
@@ -478,7 +515,7 @@
       "summary": "Retry from the banner.",
       "action": {
         "selector": {
-          "resource_id": "chat.error.retry",
+          "accessibility_id": "chat.error.retry",
           "visible": true
         }
       },
@@ -497,7 +534,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -509,7 +546,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.version",
+            "accessibility_id": "chat.message.reply.version",
             "text_contains": "2 / 2"
           },
           "state": "present"
@@ -529,7 +566,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button", "label": "More options",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -554,7 +592,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },

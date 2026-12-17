@@ -60,7 +60,7 @@ env:
   VISUAL_TOUR_ONLY: ${{ inputs.visual_tour && 'true' || 'false' }}
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # ui-test-actions v5.4.3
+  UI_HARNESS_REF: 3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # ui-test-actions v5.4.4
   DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
 
 jobs:
@@ -222,7 +222,7 @@ jobs:
           fi
       - name: ui-test-actions session
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # v5.4.4
         with:
           target: android
           device: emulator-5554
@@ -290,7 +290,7 @@ jobs:
           ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
       - name: ui-test-actions session (Android Visual Tour)
         if: ${{ success() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # v5.4.4
         with:
           target: android
           device: emulator-5554
@@ -468,7 +468,7 @@ jobs:
             testing/ui-workflows/ios/streaming-completion.yaml
       - name: ui-test-actions session (Linux x86sim)
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # v5.4.4
         with:
           target: ios
           ios-backend: x86sim
@@ -522,7 +522,7 @@ jobs:
           ) > "$RUNNER_TEMP/kira-visual-tour/ios.log" 2>&1 &
       - name: ui-test-actions session (iOS Visual Tour on Linux x86sim)
         if: ${{ success() && steps.ios_tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # v5.4.4
         with:
           target: ios
           ios-backend: x86sim
@@ -660,7 +660,7 @@ jobs:
           for f in testing/ui-workflows/linux/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@3a1e9f949554e8c39a2f9cf51fa7646ed2a4a49f # v5.4.4
         env:
           UI_TEST_LINUX_ATSPI_ACTION_CLICK: "1"
         with:

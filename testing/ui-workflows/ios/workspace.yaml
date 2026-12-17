@@ -43,6 +43,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Write the sample workspace (chats in English and Arabic, memories, reminders) into the encrypted store.",
       "action": {
         "selector": {
@@ -52,7 +63,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.messages"
+            "accessibility_id": "chat.messages"
           },
           "state": "present"
         },
@@ -71,7 +82,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "search.input"
+            "accessibility_id": "search.input"
           },
           "state": "present"
         },
@@ -86,7 +97,7 @@
           "text": "Nativ",
           "replace": false,
           "selector": {
-            "resource_id": "search.input"
+            "accessibility_id": "search.input"
           },
           "method": "native"
         }
@@ -116,8 +127,12 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
       }
     },
     {
@@ -125,16 +140,13 @@
       "action": {
         "selector": {
           "label_contains": "separates NativeCmpKit",
-          "within": {
-            "resource_id": "search.results"
-          },
           "index": 0
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.messages"
+            "accessibility_id": "chat.messages"
           },
           "state": "present"
         },
@@ -173,6 +185,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -182,7 +205,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -195,14 +218,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -226,7 +249,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -235,7 +258,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "state": "present"
         },
@@ -250,7 +273,7 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "method": "native"
         }
@@ -259,8 +282,10 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Encrypted backup",
+          "visible": true
+        }
       }
     },
     {
@@ -280,7 +305,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.export",
+            "accessibility_id": "settings.backup.export",
             "visible": true,
             "enabled": true
           }
@@ -323,13 +348,13 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -348,7 +373,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },
@@ -377,14 +402,14 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -395,7 +420,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -470,7 +495,7 @@
       "summary": "Show the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       }
@@ -529,14 +554,14 @@
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -559,7 +584,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -580,7 +605,7 @@
       "summary": "Show the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       }
@@ -636,7 +661,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.root"
+            "accessibility_id": "machines.root"
           },
           "state": "present"
         },
@@ -649,14 +674,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "machines.thread.raw.thr-ui-polish"
+            "accessibility_id": "machines.thread.raw.thr-ui-polish"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.thread.raw.thr-ui-polish",
+            "accessibility_id": "machines.thread.raw.thr-ui-polish",
             "visible": true
           },
           "state": "present"
@@ -668,14 +693,14 @@
       "summary": "Open the cached source for this thread.",
       "action": {
         "selector": {
-          "resource_id": "machines.thread.raw.thr-ui-polish",
+          "accessibility_id": "machines.thread.raw.thr-ui-polish",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.sheet"
           },
           "state": "present"
         },
@@ -687,7 +712,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.18"
+            "accessibility_id": "machines.raw.18"
           },
           "state": "present"
         },
@@ -710,14 +735,14 @@
       "summary": "Dismiss the source and return to Workspaces.",
       "action": {
         "selector": {
-          "resource_id": "machines.raw.close",
+          "accessibility_id": "machines.raw.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.sheet"
           },
           "state": "absent"
         },
@@ -729,7 +754,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.thread.thr-ui-polish"
+            "accessibility_id": "machines.thread.thr-ui-polish"
           },
           "state": "present"
         },
@@ -742,14 +767,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "machines.citation.thr-ui-polish.18"
+            "accessibility_id": "machines.citation.thr-ui-polish.18"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.citation.thr-ui-polish.18",
+            "accessibility_id": "machines.citation.thr-ui-polish.18",
             "visible": true
           },
           "state": "present"
@@ -761,7 +786,7 @@
       "summary": "Follow citation 18 to the original text.",
       "action": {
         "selector": {
-          "resource_id": "machines.citation.thr-ui-polish.18",
+          "accessibility_id": "machines.citation.thr-ui-polish.18",
           "visible": true
         }
       },
@@ -779,14 +804,14 @@
       "summary": "Close the cited source.",
       "action": {
         "selector": {
-          "resource_id": "machines.raw.close",
+          "accessibility_id": "machines.raw.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.raw.sheet"
+            "accessibility_id": "machines.raw.sheet"
           },
           "state": "absent"
         },
@@ -815,14 +840,14 @@
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.add"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
@@ -845,14 +870,14 @@
       "summary": "New reminder opens the editor without scheduling anything.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.add",
+          "accessibility_id": "inbox.reminder.add",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.title"
+            "accessibility_id": "inbox.reminder.title"
           },
           "state": "present"
         },
@@ -866,7 +891,7 @@
         "params": {
           "text": "Return library book",
           "selector": {
-            "resource_id": "inbox.reminder.title"
+            "accessibility_id": "inbox.reminder.title"
           },
           "method": "native"
         }
@@ -874,7 +899,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.title",
+            "accessibility_id": "inbox.reminder.title",
             "text_contains": "Return library book"
           },
           "state": "present"
@@ -885,13 +910,17 @@
     {
       "summary": "Dismiss the keyboard to reach the schedule controls.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.tomorrow"
+            "accessibility_id": "inbox.reminder.tomorrow"
           },
           "state": "present"
         },
@@ -902,7 +931,7 @@
       "summary": "Choose tomorrow morning and check the exact local time.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.tomorrow",
+          "accessibility_id": "inbox.reminder.tomorrow",
           "visible": true
         }
       },
@@ -922,14 +951,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "inbox.reminder.save"
+            "accessibility_id": "inbox.reminder.save"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.save",
+            "accessibility_id": "inbox.reminder.save",
             "visible": true
           },
           "state": "present"
@@ -941,14 +970,14 @@
       "summary": "Schedule the reminder and wait for the form to close.",
       "action": {
         "selector": {
-          "resource_id": "inbox.reminder.save",
+          "accessibility_id": "inbox.reminder.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.sheet"
+            "accessibility_id": "inbox.reminder.sheet"
           },
           "state": "absent"
         },
@@ -1029,14 +1058,14 @@
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.reminder.add"
+            "accessibility_id": "inbox.reminder.add"
           },
           "state": "present"
         },
@@ -1105,6 +1134,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1114,7 +1154,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -1127,14 +1167,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1158,7 +1198,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -1167,7 +1207,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "state": "present"
         },
@@ -1182,7 +1222,7 @@
           "text": "not-the-passphrase",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "method": "native"
         }
@@ -1191,8 +1231,10 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Encrypted backup",
+          "visible": true
+        }
       }
     },
     {
@@ -1212,7 +1254,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.restore",
+            "accessibility_id": "settings.backup.restore",
             "visible": true,
             "enabled": true
           }
@@ -1257,13 +1299,13 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -1282,7 +1324,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
+            "accessibility_id": "inbox.root"
           },
           "state": "present"
         },
@@ -1311,14 +1353,14 @@
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -1341,7 +1383,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -1378,6 +1420,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1387,7 +1440,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -1400,14 +1453,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1431,7 +1484,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup",
+            "accessibility_id": "settings.backup",
             "visible": true,
             "enabled": true
           }
@@ -1440,7 +1493,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "state": "present"
         },
@@ -1455,7 +1508,7 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "resource_id": "settings.backup.passphrase"
+            "accessibility_id": "settings.backup.passphrase"
           },
           "method": "native"
         }
@@ -1464,8 +1517,10 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Encrypted backup",
+          "visible": true
+        }
       }
     },
     {
@@ -1485,7 +1540,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.backup.restore",
+            "accessibility_id": "settings.backup.restore",
             "visible": true,
             "enabled": true
           }
@@ -1518,13 +1573,13 @@
       "summary": "Close the backup sheet.",
       "action": {
         "selector": {
-          "resource_id": "settings.backup.close"
+          "accessibility_id": "settings.backup.close"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -1543,7 +1598,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -1572,14 +1627,14 @@
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -1602,7 +1657,7 @@
       "summary": "Filter Memory to the workstation category.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.facts",
+          "accessibility_id": "memory.filter.facts",
           "visible": true
         }
       }
@@ -1649,6 +1704,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1658,7 +1724,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "accessibility_id": "settings.root"
           },
           "state": "present"
         },
@@ -1671,14 +1737,14 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "settings.diagnostics"
+            "accessibility_id": "settings.diagnostics"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.diagnostics"
+            "accessibility_id": "settings.diagnostics"
           },
           "state": "present"
         },
@@ -1702,7 +1768,7 @@
         "params": {
           "action": "click",
           "selector": {
-            "resource_id": "settings.diagnostics",
+            "accessibility_id": "settings.diagnostics",
             "visible": true,
             "enabled": true
           }
@@ -1753,7 +1819,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -1764,7 +1830,7 @@
       "summary": "Show the seeded saved preference.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       },
@@ -1790,7 +1856,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Concise answers with runnable Kotlin examples"
           },
@@ -1805,11 +1871,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.sources.empty",
+            "accessibility_id": "memory.detail.sources.empty",
             "label_contains": "No source messages available."
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1817,7 +1883,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.sources.empty",
+            "accessibility_id": "memory.detail.sources.empty",
             "label_contains": "No source messages available.",
             "visible": true
           },
@@ -1832,11 +1898,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1844,7 +1910,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -1858,7 +1924,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited"
+            "accessibility_id": "memory.detail.history.edited"
           },
           "state": "absent"
         },
@@ -1871,10 +1937,10 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.edit"
+            "accessibility_id": "memory.detail.edit"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -1882,7 +1948,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.edit",
+            "accessibility_id": "memory.detail.edit",
             "visible": true
           },
           "state": "present"
@@ -1894,14 +1960,14 @@
       "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.edit",
+          "accessibility_id": "memory.detail.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
             "visible": true
           },
@@ -1917,7 +1983,7 @@
         "params": {
           "text": " temporary draft",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -1926,7 +1992,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "temporary draft"
           },
           "state": "present"
@@ -1937,22 +2003,24 @@
     {
       "summary": "Dismiss the keyboard before cancelling the draft.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Memory details",
+          "visible": true
+        }
       }
     },
     {
       "summary": "Cancel Edit and confirm the editor closes.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.cancel",
+          "accessibility_id": "memory.edit.cancel",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "state": "absent"
         },
@@ -1964,7 +2032,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Concise answers with runnable Kotlin examples"
           },
@@ -1979,11 +2047,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -1991,7 +2059,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -2005,7 +2073,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited"
+            "accessibility_id": "memory.detail.history.edited"
           },
           "state": "absent"
         },
@@ -2018,10 +2086,10 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.edit"
+            "accessibility_id": "memory.detail.edit"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2029,7 +2097,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.edit",
+            "accessibility_id": "memory.detail.edit",
             "visible": true
           },
           "state": "present"
@@ -2041,14 +2109,14 @@
       "summary": "Reopen Edit and verify it starts with the stored display sentence.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.edit",
+          "accessibility_id": "memory.detail.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
             "visible": true
           },
@@ -2062,7 +2130,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "temporary draft"
           },
           "state": "absent"
@@ -2076,14 +2144,14 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."
           },
           "state": "absent"
@@ -2098,7 +2166,7 @@
         "params": {
           "text": "Prefer short answers with links.",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -2107,7 +2175,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "value": "Prefer short answers with links."
           },
           "state": "present"
@@ -2118,22 +2186,24 @@
     {
       "summary": "Dismiss the keyboard before saving the preference.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Memory details",
+          "visible": true
+        }
       }
     },
     {
       "summary": "Save the edit and read the revised value in Details.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.save",
+          "accessibility_id": "memory.edit.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Prefer short answers with links."
           },
@@ -2148,11 +2218,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2160,7 +2230,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited",
             "visible": true
           },
@@ -2175,10 +2245,10 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.close"
+            "accessibility_id": "memory.detail.close"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2186,7 +2256,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.close",
+            "accessibility_id": "memory.detail.close",
             "visible": true
           },
           "state": "present"
@@ -2198,14 +2268,14 @@
       "summary": "Close Details to return to the saved preferences.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
@@ -2237,7 +2307,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
+            "accessibility_id": "memory.detail.status.pending",
             "visible": true
           },
           "state": "present"
@@ -2249,14 +2319,14 @@
       "summary": "Edit the pending sentence and verify the original visible wording.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.edit",
+          "accessibility_id": "memory.detail.edit",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "present"
@@ -2270,14 +2340,14 @@
         "command": "text.clear",
         "params": {
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           }
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers Arabic summaries for personal notes and reminders."
           },
           "state": "absent"
@@ -2292,7 +2362,7 @@
         "params": {
           "text": "Prefers Arabic summaries for personal reminders only.",
           "selector": {
-            "resource_id": "memory.edit.value"
+            "accessibility_id": "memory.edit.value"
           },
           "replace": false,
           "method": "native"
@@ -2301,7 +2371,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.edit.value",
+            "accessibility_id": "memory.edit.value",
             "text_contains": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
@@ -2312,22 +2382,24 @@
     {
       "summary": "Dismiss the keyboard before saving the pending sentence.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "label": "Memory details",
+          "visible": true
+        }
       }
     },
     {
       "summary": "Save the pending edit and read the revised value.",
       "action": {
         "selector": {
-          "resource_id": "memory.edit.save",
+          "accessibility_id": "memory.edit.save",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "label": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
@@ -2340,7 +2412,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
+            "accessibility_id": "memory.detail.status.pending",
             "visible": true
           },
           "state": "present"
@@ -2352,14 +2424,14 @@
       "summary": "Close the pending memory details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
@@ -2408,14 +2480,14 @@
       "summary": "Open Memory after restarting.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -2434,7 +2506,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "label": "Prefers Arabic summaries for personal reminders only."
           },
           "state": "present"
@@ -2447,7 +2519,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.status.pending",
+            "accessibility_id": "memory.detail.status.pending",
             "visible": true
           },
           "state": "present"
@@ -2459,14 +2531,14 @@
       "summary": "Close the pending memory details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },
@@ -2477,7 +2549,7 @@
       "summary": "Filter to Preferences and find the revised row.",
       "action": {
         "selector": {
-          "resource_id": "memory.filter.preferences",
+          "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
       },
@@ -2504,7 +2576,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value",
+            "accessibility_id": "memory.detail.value",
             "visible": true,
             "label": "Prefer short answers with links."
           },
@@ -2519,11 +2591,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2531,7 +2603,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.created",
+            "accessibility_id": "memory.detail.history.created",
             "label": "Created",
             "visible": true
           },
@@ -2546,11 +2618,11 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "down"
         }
@@ -2558,7 +2630,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.history.edited",
+            "accessibility_id": "memory.detail.history.edited",
             "label": "Edited",
             "visible": true
           },
@@ -2573,10 +2645,10 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.detail.close"
+            "accessibility_id": "memory.detail.close"
           },
           "container_selector": {
-            "resource_id": "memory.detail.scroll"
+            "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up"
         }
@@ -2584,7 +2656,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.close",
+            "accessibility_id": "memory.detail.close",
             "visible": true
           },
           "state": "present"
@@ -2596,14 +2668,14 @@
       "summary": "Close the preference details.",
       "action": {
         "selector": {
-          "resource_id": "memory.detail.close",
+          "accessibility_id": "memory.detail.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.detail.value"
+            "accessibility_id": "memory.detail.value"
           },
           "state": "absent"
         },

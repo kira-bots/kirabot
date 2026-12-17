@@ -71,6 +71,11 @@ class TourDriver:
             self.warn(f"{step}: none of {len(selectors)} selectors matched ({selectors[0]})")
         return False
 
+    def dismiss_keyboard(self) -> None:
+        # ui-test-actions ios_x86sim omits keyboard.dismiss (ui-test-actions#142).
+        if self.target != "ios":
+            self.dismiss_keyboard()
+
     def insert_text(self, selectors: list[dict], text: str, clear_first: bool = True) -> bool:
         chosen = None
         for sel in selectors:
@@ -83,16 +88,15 @@ class TourDriver:
         if clear_first:
             self.cmd("text.clear", {"selector": chosen})
         if text == "":
-            self.cmd("keyboard.dismiss", {})
+            self.dismiss_keyboard()
             return True
-        # ui-test-actions on iOS (x86sim) rejects replace=True with HTTP 400 invalid_arguments;
-        # always clear first and insert with replace=False across both Android and iOS.
+        # ui-test-actions on iOS (x86sim) works reliably with clear_first + replace=False.
         res = self.cmd(
             "text.insert",
             {"text": text, "replace": False, "selector": chosen, "method": "native"},
         )
         if not res.get("ok", False):
-            self.cmd("keyboard.dismiss", {})
+            self.dismiss_keyboard()
             self.warn(f"text.insert({text!r}) failed: {res.get('error')}")
             return False
         return True
@@ -102,7 +106,7 @@ class TourDriver:
             if self.wait_for(sel, timeout_ms=1500):
                 self.cmd("text.clear", {"selector": sel})
                 break
-        self.cmd("keyboard.dismiss", {})
+        self.dismiss_keyboard()
 
     def scroll_any(self, selectors: list[dict], direction: str = "down", distance: float = 0.65, repeats: int = 1) -> bool:
         for sel in selectors:
@@ -128,17 +132,18 @@ class TourDriver:
         return bool(res.get("ok", False))
 
     def dismiss_sheet(self, sheet_id: str, close_selectors: list[dict]) -> None:
-        self.cmd("keyboard.dismiss", {})
+        self.dismiss_keyboard()
         self.click_any(close_selectors, timeout_ms=4500)
-        if self.wait_for({"resource_id": sheet_id}, timeout_ms=2500, state="absent"):
+        if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2500, state="absent"):
             time.sleep(0.35)
             return
         self.cmd("pointer.click", {"x": 200, "y": 90})
-        if self.wait_for({"resource_id": sheet_id}, timeout_ms=2000, state="absent"):
+        if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2000, state="absent"):
             time.sleep(0.35)
             return
-        self.cmd("keyboard.press", {"keys": ["escape"]})
-        self.wait_for({"resource_id": sheet_id}, timeout_ms=2000, state="absent")
+        if self.target != "ios":
+            self.cmd("keyboard.press", {"keys": ["escape"]})
+        self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2000, state="absent")
         time.sleep(0.35)
 
     def dismiss_system_alerts(self) -> None:
@@ -151,12 +156,12 @@ class TourDriver:
         # If the slide-over drawer is already open (its top bar is hidden on iOS while open), reuse it directly.
         if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1000):
             return True
-        if self.wait_for({"resource_id": "shell.drawer.close", "visible": True}, timeout_ms=600):
+        if self.wait_for({"accessibility_id": "shell.drawer.close", "visible": True}, timeout_ms=600):
             return True
-        self.cmd("keyboard.dismiss", {})
+        self.dismiss_keyboard()
         ok = self.click_any(
             [
-                {"resource_id": "shell.drawer", "visible": True},
+                {"accessibility_id": "shell.drawer", "visible": True},
                 {"label": "Open menu", "visible": True},
             ],
             timeout_ms=6000,
@@ -170,9 +175,9 @@ class TourDriver:
     def close_drawer(self) -> None:
         self.click_any(
             [
-                {"resource_id": "shell.drawer.close", "visible": True},
+                {"accessibility_id": "shell.drawer.close", "visible": True},
                 {"label": "Close menu", "visible": True},
-                {"resource_id": "shell.drawer.scrim", "visible": True},
+                {"accessibility_id": "shell.drawer.scrim", "visible": True},
             ],
             timeout_ms=3500,
         )
@@ -185,14 +190,14 @@ class TourDriver:
             return False
         ok = self.click_any(
             [
-                {"resource_id": nav_id, "visible": True},
+                {"accessibility_id": nav_id, "visible": True},
                 {"label_contains": label_contains, "visible": True},
             ],
             timeout_ms=6000,
             step=f"drawer->{nav_id}",
         )
         if ok:
-            self.wait_for({"resource_id": root_id}, timeout_ms=8000)
+            self.wait_for({"accessibility_id": root_id}, timeout_ms=8000)
             time.sleep(0.45)
         return ok
 
@@ -212,16 +217,16 @@ class TourDriver:
 
 
 COMPOSER_SELECTORS = [
-    {"resource_id": "chat.composer.input"},
+    {"accessibility_id": "chat.composer.input"},
     {"label_contains": "Message Kira"},
 ]
 
 
 def run_tour(tour: TourDriver) -> None:
     # Wait until Kira finishes seeding the full visual tour workspace (including HITL card).
-    tour.wait_for({"resource_id": "chat.composer.input"}, timeout_ms=25000)
+    tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
     tour.dismiss_system_alerts()
-    if not tour.wait_for({"resource_id": "chat.inline.approval"}, timeout_ms=20000):
+    if not tour.wait_for({"accessibility_id": "chat.inline.approval"}, timeout_ms=20000):
         tour.wait_for({"label_contains": "webhook.call"}, timeout_ms=8000)
     tour.dismiss_system_alerts()
     time.sleep(0.6)
@@ -238,24 +243,24 @@ def run_tour(tour: TourDriver) -> None:
         timeout_ms=4000,
         step="dismiss HITL card",
     ):
-        tour.wait_for({"resource_id": "chat.inline.memory"}, timeout_ms=5000)
+        tour.wait_for({"accessibility_id": "chat.inline.memory"}, timeout_ms=5000)
     tour.capture("02-chat-memory-confirm-card.png", "Inline Memory Confirmation Card Above Composer")
 
     # 3. Open Citation Sheet (tap ADR-020 citation chip -> resolved excerpt)
     if tour.click_any(
         [
-            {"resource_id": "chat.citation.0", "visible": True},
+            {"accessibility_id": "chat.citation.0", "visible": True},
             {"label_contains": "ADR-020", "visible": True},
         ],
         timeout_ms=5000,
         step="open citation sheet",
     ):
-        tour.wait_for({"resource_id": "chat.citation.sheet"}, timeout_ms=5000)
+        tour.wait_for({"accessibility_id": "chat.citation.sheet"}, timeout_ms=5000)
         tour.capture("03-chat-citation-sheet.png", "Citation Sheet Overlay (Resolved Excerpt)")
         tour.dismiss_sheet(
             "chat.citation.sheet",
             [
-                {"resource_id": "chat.citation.close", "visible": True},
+                {"accessibility_id": "chat.citation.close", "visible": True},
                 {"label": "Dismiss", "visible": True},
             ],
         )
@@ -265,14 +270,14 @@ def run_tour(tour: TourDriver) -> None:
         tour.scroll_into_view({"label_contains": "2 tools"}, direction="up")
     if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1500):
         tour.scroll_any(
-            [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
+            [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
             direction="up",
             distance=0.75,
             repeats=3,
         )
     if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1500):
         tour.scroll_any(
-            [{"resource_id": "chat.messages"}, {"resource_id": "chat.root"}],
+            [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
             direction="down",
             distance=0.75,
             repeats=3,
@@ -295,7 +300,7 @@ def run_tour(tour: TourDriver) -> None:
         tour.scroll_into_view({"label_contains": "Preview"}, direction="down")
     if not tour.wait_for({"label_contains": "Preview", "visible": True}, timeout_ms=1500):
         # On iOS, tapping the blue jump-to-bottom button or scrolling down brings the JSON code block into view
-        tour.click_any([{"resource_id": "chat.jump-bottom", "visible": True}], timeout_ms=1800)
+        tour.click_any([{"accessibility_id": "chat.jump-bottom", "visible": True}], timeout_ms=1800)
         time.sleep(0.35)
         tour.scroll_into_view({"label_contains": "Preview"}, direction="up")
     if tour.click_any(
@@ -306,12 +311,12 @@ def run_tour(tour: TourDriver) -> None:
         timeout_ms=5000,
         step="open artifact preview",
     ):
-        tour.wait_for({"resource_id": "artifact.sheet"}, timeout_ms=5000)
+        tour.wait_for({"accessibility_id": "artifact.sheet"}, timeout_ms=5000)
         tour.capture("05-chat-artifact-sheet.png", "KiraArtifactSheet Code Preview")
         tour.dismiss_sheet(
             "artifact.sheet",
             [
-                {"resource_id": "artifact.close", "visible": True},
+                {"accessibility_id": "artifact.close", "visible": True},
                 {"label": "Dismiss", "visible": True},
             ],
         )
@@ -324,14 +329,14 @@ def run_tour(tour: TourDriver) -> None:
     if tour.navigate_via_drawer("nav.memory", "Memory", "memory.root"):
         tour.capture("07-memory-brain-list.png", "Memory & Brain (Search, Filters, Active & Pending)")
         if not tour.scroll_into_view({"label_contains": "Kira-Architecture-Spec.pdf"}, direction="down"):
-            tour.scroll_any([{"resource_id": "memory.list"}, {"resource_id": "memory.root"}], direction="down", distance=0.75, repeats=2)
+            tour.scroll_any([{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}], direction="down", distance=0.75, repeats=2)
         tour.capture("08-memory-notes-pdf-rag.png", "Memory Notes & Lists + Space PDF/Document RAG")
 
     # 9 & 10. Inbox / Activity Feed (Today, Reminders, Inbox Alerts, Recent Actions)
     if tour.navigate_via_drawer("nav.inbox", "Inbox", "inbox.root"):
         tour.capture("09-inbox-today-reminders.png", "Inbox (Today Schedule & Reminders)")
         if not tour.scroll_into_view({"label_contains": "t3.launch"}, direction="down"):
-            tour.scroll_any([{"resource_id": "inbox.root"}], direction="down", distance=0.75, repeats=2)
+            tour.scroll_any([{"accessibility_id": "inbox.root"}], direction="down", distance=0.75, repeats=2)
         tour.capture("10-inbox-activity-feed.png", "Inbox Activity Feed & Recent Actions")
 
     # 11. Connections & T3 Code Bridge (MachinesScreen)
@@ -343,7 +348,7 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("12-live-voice-session.png", "Live Voice Session & Captions UI")
         tour.click_any(
             [
-                {"resource_id": "voice.close", "visible": True},
+                {"accessibility_id": "voice.close", "visible": True},
                 {"label": "Back", "visible": True},
                 {"label": "Close", "visible": True},
             ],
@@ -356,28 +361,28 @@ def run_tour(tour: TourDriver) -> None:
     if tour.open_drawer():
         if tour.click_any(
             [
-                {"resource_id": "drawer.settings", "visible": True},
+                {"accessibility_id": "drawer.settings", "visible": True},
                 {"label_contains": "Settings", "visible": True},
             ],
             timeout_ms=6000,
             step="open settings",
         ):
-            tour.wait_for({"resource_id": "settings.root"}, timeout_ms=8000)
+            tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=8000)
             tour.capture("13-settings-dark.png", "Settings (Dark Theme, Models, Security & Quiet Hours)")
 
             # 14. Onboarding & 1-Step Provider Quick Connect (Step 2)
             if tour.click_any(
                 [
-                    {"resource_id": "settings.onboarding", "visible": True},
+                    {"accessibility_id": "settings.onboarding", "visible": True},
                     {"label_contains": "Setup guide", "visible": True},
                 ],
                 timeout_ms=5000,
                 step="open onboarding",
             ):
-                tour.wait_for({"resource_id": "onboarding.root"}, timeout_ms=6000)
+                tour.wait_for({"accessibility_id": "onboarding.root"}, timeout_ms=6000)
                 tour.click_any(
                     [
-                        {"resource_id": "onboarding.next", "visible": True},
+                        {"accessibility_id": "onboarding.next", "visible": True},
                         {"label": "Continue", "visible": True},
                     ],
                     timeout_ms=4000,
@@ -386,64 +391,64 @@ def run_tour(tour: TourDriver) -> None:
                 tour.capture("14-onboarding-quick-connect.png", "Onboarding & Privacy / Quick Connect")
                 tour.click_any(
                     [
-                        {"resource_id": "onboarding.skip", "visible": True},
+                        {"accessibility_id": "onboarding.skip", "visible": True},
                         {"label_contains": "Skip", "visible": True},
                     ],
                     timeout_ms=4000,
                     step="skip onboarding",
                 )
                 time.sleep(0.45)
-                if not tour.wait_for({"resource_id": "settings.root"}, timeout_ms=3000):
+                if not tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=3000):
                     if tour.open_drawer():
                         tour.click_any(
                             [
-                                {"resource_id": "drawer.settings", "visible": True},
+                                {"accessibility_id": "drawer.settings", "visible": True},
                                 {"label_contains": "Settings", "visible": True},
                             ],
                             timeout_ms=5000,
                         )
-                        tour.wait_for({"resource_id": "settings.root"}, timeout_ms=6000)
+                        tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=6000)
 
             # 15. MCP Hub (Healthy & Quarantined Servers)
-            tour.scroll_into_view({"resource_id": "settings.mcp"}, direction="down")
+            tour.scroll_into_view({"accessibility_id": "settings.mcp"}, direction="down")
             if tour.click_any(
                 [
-                    {"resource_id": "settings.mcp", "visible": True},
+                    {"accessibility_id": "settings.mcp", "visible": True},
                     {"label_contains": "Tools", "visible": True},
                     {"label_contains": "MCP", "visible": True},
                 ],
                 timeout_ms=5000,
                 step="open mcp hub",
             ):
-                tour.wait_for({"resource_id": "mcp.root"}, timeout_ms=6000)
+                tour.wait_for({"accessibility_id": "mcp.root"}, timeout_ms=6000)
                 tour.capture("15-mcp-hub.png", "MCP Hub (Healthy & Quarantined Servers)")
                 tour.click_any(
                     [
-                        {"resource_id": "shell.back", "visible": True},
+                        {"accessibility_id": "shell.back", "visible": True},
                         {"label": "Back", "visible": True},
                     ],
                     timeout_ms=4000,
                 )
-                if not tour.wait_for({"resource_id": "settings.root"}, timeout_ms=4000):
+                if not tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=4000):
                     if tour.open_drawer():
                         tour.click_any(
                             [
-                                {"resource_id": "drawer.settings", "visible": True},
+                                {"accessibility_id": "drawer.settings", "visible": True},
                                 {"label_contains": "Settings", "visible": True},
                             ],
                             timeout_ms=5000,
                         )
-                        tour.wait_for({"resource_id": "settings.root"}, timeout_ms=6000)
+                        tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=6000)
 
             # 16. Usage & Spending + Monthly Budget Cap Dashboard
-            tour.scroll_into_view({"resource_id": "settings.usage.card"}, direction="down")
-            tour.scroll_any([{"resource_id": "settings.list"}, {"resource_id": "settings.root"}], direction="down", distance=0.5, repeats=1)
+            tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down")
+            tour.scroll_any([{"accessibility_id": "settings.list"}, {"accessibility_id": "settings.root"}], direction="down", distance=0.5, repeats=1)
             tour.capture("16-settings-usage-budget.png", "Usage & Spending + Monthly Budget Cap Dashboard")
 
             # Exit Settings back to main shell so drawer button is visible
             tour.click_any(
                 [
-                    {"resource_id": "shell.back", "visible": True},
+                    {"accessibility_id": "shell.back", "visible": True},
                     {"label": "Back", "visible": True},
                 ],
                 timeout_ms=4000,
@@ -455,7 +460,7 @@ def run_tour(tour: TourDriver) -> None:
     if tour.open_drawer():
         tour.click_any(
             [
-                {"resource_id": "drawer.theme", "visible": True},
+                {"accessibility_id": "drawer.theme", "visible": True},
                 {"label_contains": "Light", "visible": True},
                 {"label_contains": "Theme", "visible": True},
             ],
@@ -466,21 +471,21 @@ def run_tour(tour: TourDriver) -> None:
         if not tour.click_any(
             [
                 {"label_contains": "KMP Architecture Review", "visible": True},
-                {"resource_id": "nav.chat", "visible": True},
+                {"accessibility_id": "nav.chat", "visible": True},
                 {"label_contains": "Chat", "visible": True},
             ],
             timeout_ms=5000,
             step="return to chat in light theme",
         ):
             tour.close_drawer()
-        tour.wait_for({"resource_id": "chat.root"}, timeout_ms=6000)
+        tour.wait_for({"accessibility_id": "chat.root"}, timeout_ms=6000)
         tour.capture("17-chat-active-light.png", "Active Chat (Light Theme)")
 
         # Switch back to Dark Mode for composer popovers & Assistants Studio
         if tour.open_drawer():
             tour.click_any(
                 [
-                    {"resource_id": "drawer.theme", "visible": True},
+                    {"accessibility_id": "drawer.theme", "visible": True},
                     {"label_contains": "Dark", "visible": True},
                     {"label_contains": "Theme", "visible": True},
                 ],
@@ -491,37 +496,37 @@ def run_tour(tour: TourDriver) -> None:
 
     # 18. Slash Command Popover (`/`)
     if tour.insert_text(COMPOSER_SELECTORS, "/", clear_first=True):
-        tour.wait_for({"resource_id": "chat.slash.menu"}, timeout_ms=5000)
-        tour.cmd("keyboard.dismiss", {})
+        tour.wait_for({"accessibility_id": "chat.slash.menu"}, timeout_ms=5000)
+        tour.dismiss_keyboard()
         tour.capture("18-chat-slash-popover.png", "Slash Command Quick-Trigger Popover")
 
     # 19. @assistant Mention Popover (`@`)
     if tour.insert_text(COMPOSER_SELECTORS, "@", clear_first=True):
-        tour.wait_for({"resource_id": "chat.mention.menu"}, timeout_ms=5000)
-        tour.cmd("keyboard.dismiss", {})
+        tour.wait_for({"accessibility_id": "chat.mention.menu"}, timeout_ms=5000)
+        tour.dismiss_keyboard()
         tour.capture("19-chat-mention-popover.png", "@assistant Mention Quick-Insert Popover")
 
     # 20 & 21. Assistants & Routines Studio via `/assistants`
     if tour.insert_text(COMPOSER_SELECTORS, "/assist", clear_first=True):
-        tour.cmd("keyboard.dismiss", {})
+        tour.dismiss_keyboard()
         if tour.click_any(
             [
-                {"resource_id": "chat.slash.assistants", "visible": True},
+                {"accessibility_id": "chat.slash.assistants", "visible": True},
                 {"label_contains": "/assistants", "visible": True},
             ],
             timeout_ms=5000,
             step="open assistants studio",
         ):
-            tour.wait_for({"resource_id": "assistants.sheet"}, timeout_ms=6000)
-            tour.cmd("keyboard.dismiss", {})
+            tour.wait_for({"accessibility_id": "assistants.sheet"}, timeout_ms=6000)
+            tour.dismiss_keyboard()
             tour.capture("20-assistants-routines-studio.png", "Assistants & Routines Studio Sheet")
-            if not tour.scroll_into_view({"resource_id": "routine.save"}, direction="down"):
-                tour.scroll_any([{"resource_id": "assistants.sheet"}], direction="down", distance=0.75, repeats=1)
+            if not tour.scroll_into_view({"accessibility_id": "routine.save"}, direction="down"):
+                tour.scroll_any([{"accessibility_id": "assistants.sheet"}], direction="down", distance=0.75, repeats=1)
             tour.capture("21-assistants-routines-builder.png", "Routines List & Multi-Step Builder")
             tour.dismiss_sheet(
                 "assistants.sheet",
                 [
-                    {"resource_id": "assistants.close", "visible": True},
+                    {"accessibility_id": "assistants.close", "visible": True},
                     {"label": "Dismiss", "visible": True},
                     {"label": "Done", "visible": True},
                 ],
@@ -530,17 +535,17 @@ def run_tour(tour: TourDriver) -> None:
 
     # 22. Private / Ephemeral Chat via `/private`
     if tour.insert_text(COMPOSER_SELECTORS, "/priv", clear_first=True):
-        tour.cmd("keyboard.dismiss", {})
+        tour.dismiss_keyboard()
         if tour.click_any(
             [
-                {"resource_id": "chat.slash.private", "visible": True},
+                {"accessibility_id": "chat.slash.private", "visible": True},
                 {"label_contains": "/private", "visible": True},
             ],
             timeout_ms=5000,
             step="open private chat",
         ):
-            tour.cmd("keyboard.dismiss", {})
-            tour.wait_for({"resource_id": "chat.incognito.badge"}, timeout_ms=5000)
+            tour.dismiss_keyboard()
+            tour.wait_for({"accessibility_id": "chat.incognito.badge"}, timeout_ms=5000)
             tour.capture("22-chat-private-ephemeral.png", "Ephemeral / Private Chat Mode")
 
 

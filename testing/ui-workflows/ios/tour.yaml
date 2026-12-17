@@ -59,14 +59,14 @@
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.root"
           },
           "state": "present"
         },
@@ -112,7 +112,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "machines.root"
+            "accessibility_id": "machines.root"
           },
           "state": "present"
         },
@@ -151,14 +151,14 @@
       "summary": "Select Inbox in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
-          "label": "Inbox",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.inbox"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
+            "accessibility_id": "inbox.root"
           },
           "state": "present"
         },
@@ -204,7 +204,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },
@@ -215,14 +215,14 @@
       "summary": "Launch Idle Live Voice from the compact composer.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.voice",
+          "accessibility_id": "chat.composer.voice",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "voice.orb"
+            "accessibility_id": "voice.orb"
           },
           "state": "present"
         },
@@ -243,14 +243,14 @@
       "summary": "Starting Voice without a live model offers model setup.",
       "action": {
         "selector": {
-          "resource_id": "voice.start",
+          "accessibility_id": "voice.start",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "voice.setup",
+            "accessibility_id": "voice.setup",
             "visible": true
           },
           "state": "present"
@@ -262,14 +262,14 @@
       "summary": "Close Idle Live Voice back to Chat Home.",
       "action": {
         "selector": {
-          "resource_id": "voice.close",
+          "accessibility_id": "voice.close",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },
@@ -288,7 +288,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "search.root"
+            "accessibility_id": "search.root"
           },
           "state": "present"
         },
@@ -317,7 +317,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },

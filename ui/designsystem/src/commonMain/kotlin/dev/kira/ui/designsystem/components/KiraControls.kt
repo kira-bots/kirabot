@@ -3,6 +3,7 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
@@ -37,6 +38,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -352,11 +356,21 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
             latestDismiss()
         }
     }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() } }
     AdaptiveBottomSheet(
         onDismissRequest = dismissOnce,
         // UIKit's page sheet is taller than the form; Material keeps wrapping short content (#150).
-        modifier = modifier.kiraWindowSemantics().kiraSheetSurfaceSizing(),
+        modifier = modifier
+            .kiraWindowSemantics()
+            .kiraSheetSurfaceSizing()
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+            },
         adaptiveSheetState = state,
         containerColor = Kira.colors.surfaceElevated,
     ) { content(close) }

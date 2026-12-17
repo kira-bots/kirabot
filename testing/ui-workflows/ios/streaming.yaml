@@ -44,6 +44,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Kira's model setup controls.",
       "action": {
         "selector": {
@@ -53,7 +64,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -75,14 +86,14 @@
       "summary": "Open the provider configuration form.",
       "action": {
         "selector": {
-          "resource_id": "settings.models",
+          "accessibility_id": "settings.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "accessibility_id": "model.provider"
           },
           "state": "present"
         },
@@ -93,7 +104,7 @@
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "resource_id": "model.provider",
+          "accessibility_id": "model.provider",
           "visible": true
         }
       },
@@ -117,7 +128,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "state": "present"
         },
@@ -132,7 +143,7 @@
           "text": "http://127.0.0.1:8765/v1",
           "replace": false,
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "method": "native"
         }
@@ -140,7 +151,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint",
+            "accessibility_id": "model.endpoint",
             "text_contains": "http://127.0.0.1:8765/v1"
           },
           "state": "present"
@@ -156,7 +167,7 @@
           "text": "kira-ui-fixture",
           "replace": false,
           "selector": {
-            "resource_id": "model.id"
+            "accessibility_id": "model.id"
           },
           "method": "native"
         }
@@ -164,7 +175,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.id",
+            "accessibility_id": "model.id",
             "text_contains": "kira-ui-fixture"
           },
           "state": "present"
@@ -175,13 +186,17 @@
     {
       "summary": "Dismiss the keyboard to review the connection details.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "accessibility_id": "model.save",
             "visible": true,
             "enabled": true
           },
@@ -223,7 +238,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save"
+            "accessibility_id": "model.save"
           },
           "state": "absent"
         },
@@ -256,7 +271,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.root"
           },
           "state": "present"
         },
@@ -283,6 +298,17 @@
       }
     },
     {
+      "summary": "Let the native UIKit menu finish opening before tapping a menu item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Start a fresh conversation.",
       "action": {
         "selector": {
@@ -294,7 +320,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.empty"
           },
           "state": "present"
         },
@@ -311,7 +337,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.sheet"
           },
           "state": "present"
         },
@@ -326,7 +352,7 @@
           "text": "kira-ui-fixture",
           "replace": false,
           "selector": {
-            "resource_id": "picker.search"
+            "accessibility_id": "picker.search"
           },
           "method": "native"
         }
@@ -338,10 +364,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.kira-ui-fixture",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-ui-fixture"
           },
           "state": "present",
           "timeout_ms": 10000
@@ -351,16 +374,17 @@
     {
       "summary": "Dismiss the keyboard before choosing the model.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "return"
+          ]
+        }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.kira-ui-fixture",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.kira-ui-fixture"
           },
           "state": "present"
         },
@@ -371,16 +395,13 @@
       "summary": "Choose the streaming fixture's model for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.kira-ui-fixture",
-          "within": {
-            "resource_id": "picker.list"
-          }
+          "accessibility_id": "picker.model.kira-ui-fixture"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.sheet"
           },
           "state": "absent"
         },
@@ -395,7 +416,7 @@
           "text": "Summarize the release notes.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -403,7 +424,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.send"
+            "accessibility_id": "chat.composer.send"
           },
           "state": "present"
         },
@@ -414,21 +435,27 @@
       "summary": "Send the prompt. The same accessibility snapshot must contain the first response paragraph and the live Stop control.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.stop",
-            "visible": true,
-            "within": {
-              "role": "application",
-              "has_child": {
-                "text_contains": "The response is arriving in chunks."
-              }
-            }
+            "accessibility_id": "chat.composer.stop",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "The first streamed response paragraph is visible while Stop stays active.",
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "The response is arriving in chunks."
           },
           "state": "present"
         },

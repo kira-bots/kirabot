@@ -21,7 +21,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -33,7 +33,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -72,8 +72,8 @@
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
-          "label": "Memory",
-          "visible": true
+          "visible": true,
+          "accessibility_id": "nav.memory"
         }
       },
       "expect": {

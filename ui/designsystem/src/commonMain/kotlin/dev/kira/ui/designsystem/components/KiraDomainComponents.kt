@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1338,43 +1339,47 @@ fun KiraMessageBubble(
                             MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
                             is MarkdownBlock.Table -> {
                                 val tableShape = RoundedCornerShape(KiraRadius.s)
-                                Column(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(tableShape)
                                         .border(1.dp, colors.borderSubtle, tableShape)
                                         .horizontalScroll(rememberScrollState()),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .background(colors.surfaceElevated)
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        block.headers.forEach { header ->
-                                            Text(
-                                                text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
-                                                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.onSurface,
-                                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
-                                            )
-                                        }
-                                    }
-                                    block.rows.forEachIndexed { rIdx, row ->
-                                        KiraDivider()
+                                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
                                         Row(
                                             modifier = Modifier
-                                                .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                .fillMaxWidth()
+                                                .background(colors.surfaceElevated)
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            block.headers.indices.forEach { cIdx ->
+                                            block.headers.forEach { header ->
                                                 Text(
-                                                    text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
-                                                    style = Kira.typography.caption,
+                                                    text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
+                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                                     color = colors.onSurface,
-                                                    modifier = Modifier.widthIn(min = 72.dp, max = 180.dp),
+                                                    modifier = Modifier.width(124.dp),
                                                 )
+                                            }
+                                        }
+                                        block.rows.forEachIndexed { rIdx, row ->
+                                            KiraDivider()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                block.headers.indices.forEach { cIdx ->
+                                                    Text(
+                                                        text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
+                                                        style = Kira.typography.caption,
+                                                        color = colors.onSurface,
+                                                        modifier = Modifier.width(124.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

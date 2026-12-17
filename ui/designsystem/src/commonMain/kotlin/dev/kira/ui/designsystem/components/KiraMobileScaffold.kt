@@ -154,7 +154,7 @@ fun KiraMobileScaffold(
             contentColor = colors.onSurface,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                if (showTopBar && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
+                if (showTopBar && !(nativeBarsAreUIKit && drawerOpen) && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
                     val (leadingItems, trailingItems) = rememberNativeBarItems(
                         backLabel = backLabel,
                         onBack = onBack,

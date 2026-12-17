@@ -42,6 +42,8 @@ import dev.kira.ui.designsystem.resources.assistants_prompt_placeholder
 import dev.kira.ui.designsystem.resources.assistants_subtitle
 import dev.kira.ui.designsystem.resources.assistants_title
 import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.done
+import dev.kira.ui.designsystem.resources.remove
 import dev.kira.ui.designsystem.resources.routines_add
 import dev.kira.ui.designsystem.resources.routines_name_placeholder
 import dev.kira.ui.designsystem.resources.routines_run
@@ -98,13 +100,12 @@ internal fun AssistantsRoutinesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .imePadding(),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -120,6 +121,15 @@ internal fun AssistantsRoutinesSheet(
                     modifier = Modifier.testTag("assistants.close"),
                 )
             }
+            KiraDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             state.assistants.forEach { a ->
                 KiraCard(containerColor = Kira.colors.surfaceVariant) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -130,7 +140,7 @@ internal fun AssistantsRoutinesSheet(
                         Text(a.systemPrompt.take(180), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                     }
                     KiraButton(
-                        text = strings.cancel,
+                        text = stringResource(Res.string.remove),
                         onClick = { onDeleteAssistant(a.id) },
                         style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("assistant.delete.${a.id}"),
@@ -195,7 +205,7 @@ internal fun AssistantsRoutinesSheet(
                             modifier = Modifier.testTag("routine.run.${r.id}"),
                         )
                         KiraButton(
-                            text = strings.cancel,
+                            text = stringResource(Res.string.remove),
                             onClick = { onDeleteRoutine(r.id) },
                             style = KiraButtonStyle.Secondary,
                         )
@@ -236,7 +246,8 @@ internal fun AssistantsRoutinesSheet(
                     modifier = Modifier.testTag("routine.save"),
                 )
             }
-            KiraButton(text = strings.cancel, onClick = close, style = KiraButtonStyle.Secondary)
+            KiraButton(text = stringResource(Res.string.done), onClick = close, style = KiraButtonStyle.Secondary)
+            }
         }
     }
 }

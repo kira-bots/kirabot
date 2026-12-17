@@ -624,15 +624,11 @@ class KiraAppController(
                     | iOS | Compose + NativeCmpKit | Slide-over Drawer |
                     | Desktop | Compose Desktop | Persistent Rail |
 
-                    ```kotlin
-                    @Composable
-                    fun KiraPrimaryPillButton(text: String, onClick: () -> Unit) {
-                        AdaptiveButton(
-                            onClick = onClick,
-                            shape = RoundedCornerShape(999.dp),
-                        ) {
-                            Text(text, style = Kira.typography.label)
-                        }
+                    ```json
+                    {
+                      "boundary": ":ui:designsystem",
+                      "accent": "#165DFC",
+                      "surfaces": ["android", "ios", "desktop"]
                     }
                     ```
 
@@ -644,16 +640,22 @@ class KiraAppController(
                     "reasoning_summary",
                     "Inspected :ui:designsystem wrappers, Space knowledge chunks, and live T3 threads before drafting the architecture summary.",
                 )
-                rt.store.messages.attachPart(
-                    a1.id,
-                    "tool_call",
-                    """{"name":"knowledge_search","status":"ok","summary":"2 relevant chunks from Kira-Architecture-Spec.pdf"}""",
+                val seedRun = rt.store.runs.start(archChat.id, u1Id)
+                val tc1 = rt.store.runs.startToolCall(
+                    seedRun.id,
+                    "knowledge_search",
+                    """{"query":"NativeCmpKit boundary","doc":"Kira-Architecture-Spec.pdf"}""",
+                    tainted = false,
                 )
-                rt.store.messages.attachPart(
-                    a1.id,
-                    "tool_call",
-                    """{"name":"t3_list_threads","status":"ok","summary":"2 active threads on MacBook Pro M3"}""",
+                rt.store.runs.finishToolCall(tc1.id, sid.value, "succeeded", null, 184L)
+                val tc2 = rt.store.runs.startToolCall(
+                    seedRun.id,
+                    "t3_list_threads",
+                    """{"machine":"MacBook Pro M3"}""",
+                    tainted = false,
                 )
+                rt.store.runs.finishToolCall(tc2.id, sid.value, "succeeded", null, 240L)
+                rt.store.runs.transition(seedRun.id, "running", "completed")
                 rt.store.messages.attachPart(a1.id, "citation", "ADR-020", "ADR-020 · NativeCmpKit")
                 rt.store.messages.attachPart(a1.id, "citation", "Kira-Architecture-Spec.pdf#p2", "Kira-Architecture-Spec.pdf · p.2")
                 rt.store.messages.transition(a1.id, "streaming", "complete")
@@ -999,7 +1001,7 @@ class KiraAppController(
             _ui.update { prev ->
                 prev.copy(
                     voice = prev.voice.copy(
-                        captionsText = "You: Summarize what changed in the navigation redesign.\n\nKira: The bottom navigation is now a compact floating charcoal dock with an electric-cobalt active pill, outline inactive icons, smooth spring transitions, and full Arabic RTL mirroring.",
+                        captionsText = "You: Summarize what changed in the Kira mobile shell.\n\nKira: Chat is now the primary canvas with a clean slide-over drawer, inline tool work logs, rich Markdown tables, HITL approval cards, and full Arabic RTL mirroring.",
                     ),
                 )
             }

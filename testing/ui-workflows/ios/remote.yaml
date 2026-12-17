@@ -111,6 +111,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Add a machine: the pairing sheet opens (#55).",
       "action": {
         "selector": {
@@ -192,6 +203,17 @@
       "action": {
         "command": "keyboard.dismiss",
         "params": {}
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -338,6 +360,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Switch to MCP tools.",
       "action": {
         "selector": {
@@ -353,6 +386,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -453,6 +497,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Connect: the address is refused before anything is sent.",
       "action": {
         "selector": {
@@ -521,6 +576,17 @@
           "state": "absent"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

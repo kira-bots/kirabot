@@ -112,6 +112,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Type the first prompt.",
       "action": {
         "command": "text.insert",
@@ -206,6 +217,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The untitled chat was named after its first prompt.",
       "expect": {
         "element": {
@@ -285,6 +307,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -470,6 +503,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The new name, exactly, survived the restart.",
       "expect": {
         "element": {
@@ -513,6 +557,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the chat options for the next chat.",
       "action": {
         "selector": {
@@ -528,6 +583,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -617,6 +683,17 @@
       }
     },
     {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the chat options again.",
       "action": {
         "selector": {
@@ -632,6 +709,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before the next interaction.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

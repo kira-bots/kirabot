@@ -50,7 +50,10 @@ class TourDriver:
             return {"ok": False, "command": command, "error": f"{type(exc).__name__}: {exc}"}
 
     def settle(self, ms: int = 450) -> None:
-        self.cmd("screenshot.capture", {"wait_stable_ms": max(300, ms), "timeout_ms": 8000})
+        self.cmd(
+            "screenshot.capture",
+            {"wait_stable_ms": max(300, ms), "timeout_ms": 8000, "bind_snapshot": False},
+        )
 
     def wait_for(self, selector: dict, timeout_ms: int = 8000, state: str = "present") -> bool:
         res = self.cmd("element.wait", {"selector": selector, "state": state, "timeout_ms": timeout_ms})
@@ -143,16 +146,16 @@ class TourDriver:
         self.dismiss_keyboard()
         self.click_any(close_selectors, timeout_ms=4500)
         if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2500, state="absent"):
-            time.sleep(0.35)
+            self.settle(400)
             return
         self.cmd("pointer.click", {"x": 200, "y": 90})
         if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2000, state="absent"):
-            time.sleep(0.35)
+            self.settle(400)
             return
         if self.target != "ios":
             self.cmd("keyboard.press", {"keys": ["escape"]})
         self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2000, state="absent")
-        time.sleep(0.35)
+        self.settle(400)
 
     def dismiss_system_alerts(self) -> None:
         if self.target == "ios":
@@ -177,7 +180,7 @@ class TourDriver:
         )
         if ok:
             self.wait_for({"label": "Close menu"}, timeout_ms=5000)
-            time.sleep(0.35)
+            self.settle(400)
         return ok
 
     def close_drawer(self) -> None:
@@ -191,7 +194,7 @@ class TourDriver:
         )
         if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1200):
             self.cmd("pointer.click", {"x": 360, "y": 400})
-        time.sleep(0.35)
+        self.settle(400)
 
     def navigate_via_drawer(self, nav_id: str, label_contains: str, root_id: str) -> bool:
         if not self.open_drawer():
@@ -206,7 +209,7 @@ class TourDriver:
         )
         if ok:
             self.wait_for({"accessibility_id": root_id}, timeout_ms=8000)
-            time.sleep(0.45)
+            self.settle(400)
         return ok
 
     def capture(self, filename: str, title: str, note: str = "") -> None:

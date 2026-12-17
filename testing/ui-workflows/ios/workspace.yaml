@@ -231,6 +231,17 @@
       }
     },
     {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait for Settings to stop scrolling before activating the row.",
       "action": {
         "command": "screenshot.capture",
@@ -256,11 +267,25 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -271,7 +296,10 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }
@@ -950,6 +978,17 @@
       }
     },
     {
+      "summary": "Let the new reminder sheet finish opening before typing the title.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Enter a title and read back the field value.",
       "action": {
         "command": "text.insert",
@@ -1280,6 +1319,17 @@
       }
     },
     {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait for Settings to stop scrolling before activating the row.",
       "action": {
         "command": "screenshot.capture",
@@ -1305,11 +1355,25 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1320,7 +1384,10 @@
           "text": "not-the-passphrase",
           "replace": false,
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }
@@ -1576,6 +1643,17 @@
       }
     },
     {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait for Settings to stop scrolling before activating the row.",
       "action": {
         "command": "screenshot.capture",
@@ -1601,11 +1679,25 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the encrypted backup sheet finish opening before focusing the passphrase field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1616,7 +1708,10 @@
           "text": "kira-ui-backup-2026",
           "replace": false,
           "selector": {
-            "accessibility_id": "settings.backup.passphrase"
+            "role": "textfield",
+            "properties": {
+              "password": true
+            }
           },
           "method": "native"
         }

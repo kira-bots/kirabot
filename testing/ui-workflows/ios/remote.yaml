@@ -129,6 +129,17 @@
       }
     },
     {
+      "summary": "Let the sheet finish opening before typing into its form fields.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Name the machine.",
       "action": {
         "command": "text.insert",
@@ -360,6 +371,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the sheet finish opening before typing into its form fields.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

@@ -425,6 +425,17 @@
       }
     },
     {
+      "summary": "Let the model picker sheet finish closing before focusing the composer.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Type a request in the real composer.",
       "action": {
         "command": "text.insert",

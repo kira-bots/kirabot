@@ -72,9 +72,7 @@ class TourDriver:
         return False
 
     def dismiss_keyboard(self) -> None:
-        # ui-test-actions ios_x86sim omits keyboard.dismiss (ui-test-actions#142).
-        if self.target != "ios":
-            self.cmd("keyboard.dismiss", {})
+        self.cmd("keyboard.dismiss", {})
 
     def insert_text(self, selectors: list[dict], text: str, clear_first: bool = True) -> bool:
         chosen = None

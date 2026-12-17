@@ -14,6 +14,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Start the chat organize workflow from a fresh app shell.",
       "action": {
         "command": "element.wait",
@@ -180,6 +191,14 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      },
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions.title"
+          }
+        }
       }
     },
     {
@@ -220,7 +239,7 @@
         "element": {
           "selector": {
             "accessibility_id": "chat.actions.title",
-            "text": "Organize evidence"
+            "value": "Organize evidence"
           },
           "state": "present"
         },
@@ -230,12 +249,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       },
       "expect": {
         "element": {
@@ -343,6 +358,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Wait: Restart the app.",
       "action": {
         "command": "element.wait",
@@ -390,7 +416,7 @@
         "element": {
           "selector": {
             "accessibility_id": "chat.actions.title",
-            "text": "Organize evidence"
+            "value": "Organize evidence"
           },
           "state": "present"
         },

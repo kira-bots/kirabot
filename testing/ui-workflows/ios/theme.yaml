@@ -24,6 +24,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the navigation drawer: its theme toggle offers Light mode, so the app is dark.",
       "action": {
         "selector": {
@@ -113,6 +124,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the drawer: its theme toggle offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
@@ -199,6 +221,17 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
       }
     },
     {

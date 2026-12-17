@@ -24,6 +24,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Verify the sample workspace (chats in English and Arabic, memories, reminders) is seeded.",
       "expect": {
         "element": {
@@ -92,12 +103,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -237,10 +244,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "selector": {
-          "label": "Encrypted backup",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -485,6 +490,17 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -865,12 +881,8 @@
     {
       "summary": "Dismiss the keyboard to reach the schedule controls.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       },
       "expect": {
         "element": {
@@ -989,6 +1001,17 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
       }
     },
     {
@@ -1176,10 +1199,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "selector": {
-          "label": "Encrypted backup",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -1452,10 +1473,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "selector": {
-          "label": "Encrypted backup",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -1919,10 +1938,8 @@
     {
       "summary": "Dismiss the keyboard before cancelling the draft.",
       "action": {
-        "selector": {
-          "label": "Memory details",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -2096,10 +2113,8 @@
     {
       "summary": "Dismiss the keyboard before saving the preference.",
       "action": {
-        "selector": {
-          "label": "Memory details",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -2286,10 +2301,8 @@
     {
       "summary": "Dismiss the keyboard before saving the pending sentence.",
       "action": {
-        "selector": {
-          "label": "Memory details",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -2360,6 +2373,17 @@
           "state": "present"
         },
         "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
       }
     },
     {

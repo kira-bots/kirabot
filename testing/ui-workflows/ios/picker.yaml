@@ -24,6 +24,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the navigation drawer to reach Settings.",
       "action": {
         "selector": {
@@ -175,12 +186,8 @@
     {
       "summary": "Dismiss the keyboard.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       },
       "expect": {
         "element": {
@@ -452,12 +459,8 @@
     {
       "summary": "Dismiss the keyboard before choosing a model.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       },
       "expect": {
         "element": {
@@ -661,6 +664,17 @@
         "params": {
           "id": "dev.kira.app.uitest",
           "wait_ready": true
+        }
+      }
+    },
+    {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
         }
       }
     },

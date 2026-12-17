@@ -432,7 +432,9 @@ class KiraAppController(
         if (seedPopulated) seedRequested = true
         initializing?.let { pending ->
             val rt = pending.await()
-            if (seedPopulated) seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour)
+            if (seedPopulated) {
+                seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour, selectSampleChat = seedVisualTour)
+            }
             return rt
         }
         val session = koin.get<StoreSession>()
@@ -518,7 +520,7 @@ class KiraAppController(
             )
         }
         if (seedPopulated) {
-            seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour)
+            seedPopulatedWorkspace(includeVisualTourExtras = seedVisualTour, selectSampleChat = seedVisualTour)
         } else {
             restoreVoiceDraft(rt)
             refreshAll()
@@ -580,13 +582,14 @@ class KiraAppController(
      * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
      * debug/uiTest visual verification (never exposed in release builds).
      */
-    fun seedPopulatedWorkspace(includeVisualTourExtras: Boolean = false) {
+    fun seedPopulatedWorkspace(includeVisualTourExtras: Boolean = false, selectSampleChat: Boolean = true) {
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             val now = rt.clock.nowMillis()
             val existingChats = rt.store.chats.list(sid.value, state = "active", limit = 50)
-            if (existingChats.none { it.title == "KMP Architecture Review" }) {
+            val createdSampleChats = existingChats.none { it.title == "KMP Architecture Review" }
+            if (createdSampleChats) {
                 val archChat = rt.store.chats.create(sid.value, "KMP Architecture Review")
                 val u1 = rt.store.messages.insertUserMessage(
                     chatId = archChat.id,
@@ -698,14 +701,17 @@ class KiraAppController(
                 rt.store.messages.transition(aruId, "sending", "complete")
 
             }
-            // Loading the sample always opens its main chat, also when an earlier run already wrote it.
-            rt.store.chats.list(sid.value, state = "active", limit = 200)
-                .firstOrNull { it.title == "KMP Architecture Review" }
-                ?.let { sample ->
-                    conversationSelection.update { current ->
-                        if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
+            // Open the sample chat on explicit "Load sample workspace", visual tour, or first-time seeding,
+            // while preserving the active conversation across normal app restarts.
+            if (selectSampleChat || createdSampleChats) {
+                rt.store.chats.list(sid.value, state = "active", limit = 200)
+                    .firstOrNull { it.title == "KMP Architecture Review" }
+                    ?.let { sample ->
+                        conversationSelection.update { current ->
+                            if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
+                        }
                     }
-                }
+            }
 
             if (rt.memoryService.listActive(sid).isEmpty()) {
                 rt.store.memories.create(

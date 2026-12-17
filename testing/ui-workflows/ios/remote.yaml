@@ -14,6 +14,17 @@
       }
     },
     {
+      "summary": "Let the restarted app finish initial hydration before interacting.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 800,
+          "timeout_ms": 10000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "The app shell is ready.",
       "action": {
         "command": "element.wait",
@@ -143,12 +154,8 @@
     {
       "summary": "Dismiss the software keyboard.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {
@@ -394,12 +401,8 @@
     {
       "summary": "Dismiss the software keyboard.",
       "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       }
     },
     {

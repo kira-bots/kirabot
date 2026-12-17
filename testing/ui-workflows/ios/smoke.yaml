@@ -69,6 +69,17 @@
       }
     },
     {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
@@ -186,6 +197,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

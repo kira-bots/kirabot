@@ -457,15 +457,15 @@ jobs:
             testing/ui-workflows/ios/smoke.yaml \
             testing/ui-workflows/ios/theme.yaml \
             testing/ui-workflows/ios/tour.yaml \
-            testing/ui-workflows/ios/picker.yaml \
+            testing/ui-workflows/ios/streaming.yaml \
+            "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/streaming/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
+            testing/ui-workflows/ios/streaming-completion.yaml \
             testing/ui-workflows/ios/recovery.yaml \
+            testing/ui-workflows/ios/picker.yaml \
             testing/ui-workflows/ios/organize.yaml \
             testing/ui-workflows/ios/turns.yaml \
             testing/ui-workflows/ios/workspace.yaml \
-            testing/ui-workflows/ios/remote.yaml \
-            testing/ui-workflows/ios/streaming.yaml \
-            "--prepare=streaming-completion=jq -e '.status == \"passed\"' \"$RUNNER_TEMP/kira-ui/evidence/streaming/report.json\" && touch \"$RUNNER_TEMP/kira-streaming-release\"" \
-            testing/ui-workflows/ios/streaming-completion.yaml
+            testing/ui-workflows/ios/remote.yaml
       - name: ui-test-actions session (Linux x86sim)
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0

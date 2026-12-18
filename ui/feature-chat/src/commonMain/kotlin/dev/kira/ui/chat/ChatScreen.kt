@@ -501,7 +501,7 @@ fun ChatScreen(
             }
             if (!scrollControls) controls()
             if (state.messages.isEmpty()) {
-                val visibleRecents = if (showRecentChats) {
+                val visibleRecents = if (showRecentChats && !state.isIncognito) {
                     state.chats.filter { it.hasMessages || it.pinned }.take(5)
                 } else {
                     emptyList()
@@ -736,7 +736,7 @@ fun ChatScreen(
 
             // Inline Human-in-the-Loop approval card directly above the composer (t3code pattern).
             if (viewportMaxHeight >= 320.dp) {
-                state.pendingApprovals.firstOrNull()?.let { pending ->
+                state.pendingApprovals.takeUnless { state.isIncognito && state.messages.isEmpty() }?.firstOrNull()?.let { pending ->
                     Box(modifier = Modifier.heightIn(max = viewportMaxHeight * 0.34f).verticalScroll(rememberScrollState())) {
                         KiraApprovalCard(
                             effectId = pending.effectId,

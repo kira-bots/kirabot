@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Models"
+            "label_contains": "Model setup"
           },
           "state": "present"
         },
@@ -23,10 +23,10 @@
       }
     },
     {
-      "summary": "Open Models & providers setup.",
+      "summary": "Open Model setup.",
       "action": {
         "selector": {
-          "label_contains": "Models",
+          "label_contains": "Model setup",
           "visible": true,
           "index": 0
         }

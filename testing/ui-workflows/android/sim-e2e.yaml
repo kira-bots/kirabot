@@ -473,6 +473,13 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard so the full inline HITL approval card is visible.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
       "summary": "Wait for the inline HITL approval card.",
       "action": {
         "command": "element.wait",
@@ -482,6 +489,20 @@
           },
           "state": "present",
           "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Scroll Approve once into view if the compact viewport clips the approval card.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "text": "Approve once",
+            "within": {
+              "resource_id": "chat.inline.approval"
+            }
+          }
         }
       }
     },

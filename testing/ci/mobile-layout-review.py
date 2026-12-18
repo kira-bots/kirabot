@@ -225,7 +225,8 @@ class LayoutReview:
         if self.target == "android":
             self.appearance(dark)
         self.reveal("settings.applock")
-        self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", True)
+        self.scroll_to("Scroll back up to settings.models", tag("settings.models"), direction="up")
+        self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", False)
         if self.ios_phone and scale > 1.0:
             # iOS can report the Backup row visible even when its center is below the settings viewport.
             self.scroll_to("Scroll past the clipped Backup row", tag("settings.diagnostics"), step_distance=0.3)

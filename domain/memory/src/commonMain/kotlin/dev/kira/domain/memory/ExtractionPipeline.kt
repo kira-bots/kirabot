@@ -9,6 +9,8 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
+import dev.kira.domain.providers.DecisionProfile
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
@@ -868,6 +870,17 @@ class AutomaticMemoryExtractor(
             appendLine(existingSummary)
         }
         val isReasoning = route.capabilities.reasoning
+        val extractionOptions = buildJsonObject {
+            if (route.account.dialect == Dialect.GEMINI) {
+                val lower = route.route.modelId.lowercase()
+                when {
+                    lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
+                        put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, DecisionProfile.GEMINI_PLANNER_THINKING_LEVEL)
+                    lower.startsWith("gemini-2.5") ->
+                        put("thinking_budget", 0)
+                }
+            }
+        }
         val request = InferenceRequest(
             route = route.route,
             account = route.account,
@@ -875,6 +888,7 @@ class AutomaticMemoryExtractor(
             messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
             responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true)
                 .takeIf { inference.decisionProfile.supportsStructuredOutput },
+            options = extractionOptions,
             temperature = if (isReasoning) null else 0.0,
             maxOutputTokens = MAX_OUTPUT_TOKENS,
         )

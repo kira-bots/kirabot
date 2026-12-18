@@ -63,6 +63,15 @@ class VoiceMessagesTest {
             listOf(route("live", "g", "gemini-live", ModelRole.VOICE_LIVE), route("main", "g", "gemini-3.8-flash", ModelRole.MAIN)),
         )
         assertEquals("gemini-3.8-flash", gemini?.modelId)
+
+        val geminiFastPreferred = TranscriptionRouting.choose(
+            listOf(account("g", Dialect.GEMINI)),
+            listOf(
+                route("main", "g", "gemini-4-hydrogen", ModelRole.MAIN),
+                route("fast", "g", "gemini-3.5-flash-lite", ModelRole.FAST),
+            ),
+        )
+        assertEquals("gemini-3.5-flash-lite", geminiFastPreferred?.modelId)
     }
 
     @Test fun noProviderThatCanTranscribeMeansNoChoice() {

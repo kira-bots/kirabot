@@ -2,6 +2,8 @@
 
 package dev.kira.ui.chat
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import dev.kira.ui.designsystem.files.FileSaver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,6 +52,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -88,6 +93,8 @@ import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.LocalKiraChromeHidden
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -414,12 +421,34 @@ fun ChatScreen(
         val viewportMaxHeight = maxHeight
         val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = viewportMaxHeight * 0.30f
-        Column(
+        val overlayInsets = LocalKiraOverlayInsets.current
+        val chromeHidden = LocalKiraChromeHidden.current
+        val statusBarTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+        val topInset = maxOf(overlayInsets.calculateTopPadding(), statusBarTop)
+        val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+        val composerBottomPadding = if (imeBottom > 0.dp) {
+            imeBottom + 4.dp
+        } else {
+            (navBottom - 16.dp).coerceAtLeast(4.dp)
+        }
+        val keepControlsVisible = noModelConfigured || state.issue != null || state.isIncognito || state.messages.isEmpty()
+        val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
+        val controlsVisibility by animateFloatAsState(
+            targetValue = if (collapseControls) 0f else 1f,
+            animationSpec = tween(durationMillis = 180),
+            label = "chat-controls-collapse",
+        )
+        Box(
             modifier = Modifier
                 .widthIn(max = 780.dp)
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
         ) {
+            var topControlsHeightPx by remember { mutableStateOf(0) }
+            val topControlsHeight = with(density) { topControlsHeightPx.toDp() }
+            var bottomDockHeightPx by remember { mutableStateOf(0) }
+            val bottomDockHeight = with(density) { bottomDockHeightPx.toDp() }
             val controls: @Composable () -> Unit = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Honest warning banner when no model is configured (never a green pill)
@@ -543,10 +572,7 @@ fun ChatScreen(
                     }
                 }
             }
-            if (!scrollControls) controls()
-            var bottomDockHeightPx by remember { mutableStateOf(0) }
-            val bottomDockHeight = with(density) { bottomDockHeightPx.toDp() }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val effectiveTopClearance = if (scrollControls) topInset + 8.dp else maxOf(topControlsHeight, topInset) + 6.dp
             if (state.messages.isEmpty()) {
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
                     state.chats.filter { it.hasMessages || it.pinned }.take(5)
@@ -569,7 +595,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(top = 14.dp, bottom = bottomDockHeight + 14.dp),
+                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 14.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         if (scrollControls) controls()
@@ -703,7 +729,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .testTag("chat.messages"),
                         reverseLayout = true,
-                        contentPadding = PaddingValues(top = 8.dp, bottom = bottomDockHeight + 10.dp),
+                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
@@ -780,6 +806,29 @@ fun ChatScreen(
                 }
             }
 
+            if (!scrollControls) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { topControlsHeightPx = it.height }
+                        .graphicsLayer {
+                            alpha = controlsVisibility
+                            translationY = -(1f - controlsVisibility) * (size.height * 0.65f)
+                        }
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to colors.surface.copy(alpha = 0.90f),
+                                0.72f to colors.surface.copy(alpha = 0.68f),
+                                1.0f to Color.Transparent,
+                            ),
+                        )
+                        .padding(top = topInset, bottom = 6.dp),
+                ) {
+                    controls()
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -788,11 +837,11 @@ fun ChatScreen(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.62f to colors.surface.copy(alpha = 0.52f),
-                            1.0f to colors.surface.copy(alpha = 0.90f),
+                            0.55f to colors.surface.copy(alpha = 0.56f),
+                            1.0f to colors.surface.copy(alpha = 0.94f),
                         ),
                     )
-                    .padding(top = 6.dp),
+                    .padding(top = 6.dp, bottom = composerBottomPadding),
             ) {
             if (state.hasOfflineQueued) {
                 KiraActionBanner(
@@ -1050,9 +1099,8 @@ fun ChatScreen(
                         }
                     },
                     onStop = onStop,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                 )
-            }
             }
             }
         }

@@ -13,8 +13,10 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.PcmFrame
+import dev.kira.domain.voice.TranscriptionRequest
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
+import dev.kira.domain.voice.WavCodec
 import dev.kira.platform.audio.PcmResampler
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
@@ -177,6 +179,21 @@ class LiveGeminiFullAppTest {
                         PcmResampler.resampleMonoPcm16(spoken24k, 24_000, 16_000)
                     } else {
                         ByteArray(0)
+                    }
+
+                    // 5b. Live voice-to-text latency benchmark on Gemini (verifies FAST route + thinking=minimal speedup).
+                    if (spoken16k.isNotEmpty()) {
+                        val wavBytes = WavCodec.encode(spoken16k, 16_000)
+                        val t0 = kotlin.time.TimeSource.Monotonic.markNow()
+                        val txResult = rt.transcriber.transcribe(TranscriptionRequest(wavBytes, WavCodec.MIME_TYPE))
+                        val elapsedMs = t0.elapsedNow().inWholeMilliseconds
+                        val txText = (txResult as? Outcome.Success)?.value?.text.orEmpty()
+                        val txModel = rt.transcriber.current()?.modelId
+                        record(
+                            "gemini-voice-to-text-latency",
+                            txResult is Outcome.Success && txText.isNotBlank() && elapsedMs < 15_000L,
+                            "model=$txModel wavBytes=${wavBytes.size} elapsedMs=$elapsedMs transcript=\"${txText.take(80)}\"",
+                        )
                     }
 
                     // Now test KiraLiveVoice's EXACT 16 kHz 100 ms framing + ALL 13 production voice tools.

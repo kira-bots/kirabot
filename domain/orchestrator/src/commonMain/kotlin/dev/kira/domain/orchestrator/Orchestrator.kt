@@ -22,6 +22,8 @@ import dev.kira.domain.conversations.TurnExecutor
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.providers.AttachmentSource
 import dev.kira.domain.providers.CacheBreakpoint
+import dev.kira.domain.providers.DecisionProfile
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceHistory
@@ -59,7 +61,9 @@ data class OrchestratorLimits(
     val maxSteps: Int = 8,
     val maxWallClockMillis: Long = 5L * 60 * 1000,
     val maxRetriesPerTool: Int = 2,
-    val maxToolResultChars: Int = 6_000,
+    val maxToolResultChars: Int = 4_000,
+    /** Compact older tool outputs from 2+ steps ago down to this length to avoid O(N^2) multi-step token growth. */
+    val compactOlderToolResultChars: Int = 1_000,
     /** A model step that sends nothing for this long ends as a network failure; tool time is not counted. */
     val streamIdleMillis: Long = STREAM_IDLE_MILLIS,
     /** Upper bound for a single tool invocation or pre-approved effect dispatch so hung HTTP/MCP calls never freeze a turn. */
@@ -194,12 +198,40 @@ class Orchestrator(
                 }
                 step++
 
+                // Compact verbose tool results from 2+ steps ago so long multi-step MCP/T3 loops don't resend
+                // megabytes of stale JSON on every subsequent step while keeping the latest step's output verbatim.
+                if (step >= 3 && conversation.size >= 4) {
+                    val compactBeforeIdx = conversation.size - 2
+                    for (idx in 0 until compactBeforeIdx) {
+                        val msg = conversation[idx]
+                        if (msg.role != MessageRole.TOOL) continue
+                        var changed = false
+                        val updatedParts = msg.parts.map { part ->
+                            if (part is InferencePart.ToolResult && part.content.length > limits.compactOlderToolResultChars + 120) {
+                                changed = true
+                                part.copy(
+                                    content = part.content.take(limits.compactOlderToolResultChars) +
+                                        "\n...[compacted earlier tool result (${part.content.length} chars)]",
+                                )
+                            } else {
+                                part
+                            }
+                        }
+                        if (changed) conversation[idx] = msg.copy(parts = updatedParts)
+                    }
+                }
+
+                // Cap unbounded reasoning/thinking tokens on Gemini chat & tool-loop steps (thoughts are billed at
+                // full output token price and otherwise burn thousands of tokens per intermediate tool dispatch).
+                val stepOptions = buildGeminiChatOptions(route)
+
                 val request = InferenceRequest(
                     route = route.route,
                     account = route.account,
                     systemPrompt = effectiveSystemPrompt,
                     messages = conversation.toList(),
                     tools = toolDefs,
+                    options = stepOptions,
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
                     promptCacheKey = chatId.value,
                 )
@@ -613,6 +645,19 @@ class Orchestrator(
         put("error", code)
         put("message", message)
     }.toString()
+
+    private fun buildGeminiChatOptions(route: ResolvedRoute): JsonObject {
+        if (route.account.dialect != Dialect.GEMINI) return JsonObject(emptyMap())
+        val lower = route.route.modelId.lowercase()
+        return buildJsonObject {
+            when {
+                lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
+                    put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, "low")
+                lower.startsWith("gemini-2.5") ->
+                    put("thinking_budget", 1024)
+            }
+        }
+    }
 
     private fun capOutput(text: String, maxChars: Int): String =
         if (text.length <= maxChars) text else text.take(maxChars) + "\n...[truncated ${text.length - maxChars} chars]"

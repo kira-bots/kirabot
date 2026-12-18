@@ -296,6 +296,29 @@ class GeminiAdapterTest {
         assertTrue(remParams["properties"]!!.jsonObject.containsKey("title"), "property named 'title' must be preserved")
         assertEquals(listOf("title", "local_iso"), remParams["required"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertFalse(decls[1].jsonObject.containsKey("parameters"), "empty-object tool must omit parameters")
+
+        // Volatile per-turn suffixes (Retrieved Memories / Current Time) move onto the latest user message so
+        // systemInstruction stays byte-stable across turns for Gemini's 95% implicit prefix cache discount.
+        val cachedTurnBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                systemPrompt = "You are Kira.\n\n## User Profile\n- Speaks Arabic\n\n## Retrieved Memories\n- [m:1] Likes coffee\n\n## Current Time\nSaturday 2026-12-05, 12:30 (timezone Africa/Cairo).",
+                messages = listOf(
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("First"))),
+                    InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.Text("Reply"))),
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Second"))),
+                ),
+            ),
+        )
+        val sysText = cachedTurnBody["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue("You are Kira." in sysText && "## User Profile" in sysText)
+        assertFalse("## Current Time" in sysText, "volatile minute timestamp must not bust systemInstruction cache")
+        assertFalse("## Retrieved Memories" in sysText, "volatile retrieved memories must not bust systemInstruction cache")
+        val lastUserParts = cachedTurnBody["contents"]!!.jsonArray[2].jsonObject["parts"]!!.jsonArray
+        assertTrue("## Current Time" in lastUserParts[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals("Second", lastUserParts[1].jsonObject["text"]!!.jsonPrimitive.content)
+
         broker.close()
     }
 }

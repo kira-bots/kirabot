@@ -50,6 +50,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.TimeSource
 
 /**
  * Google Gemini API adapter (T-R1-PROV-04, architecture §7.1, ADR-019).
@@ -318,7 +319,16 @@ class GeminiAdapter(
     }
 
     internal fun buildGenerateRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
-        request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
+        // Keep systemInstruction byte-stable across turns so Gemini's implicit prefix cache (up to 95% input discount)
+        // hits on system + tools + earlier conversation turns. Any per-turn volatile suffix (Retrieved Memories,
+        // Memory Note, Current Time with HH:mm) is moved onto the latest user message instead.
+        val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
+        val (stableSystem, volatileTurnContext) = if (lastUserIdx >= 0) {
+            splitVolatileSystemSuffix(request.systemPrompt)
+        } else {
+            request.systemPrompt to null
+        }
+        stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
             put(
                 "systemInstruction",
                 buildJsonObject {
@@ -329,12 +339,15 @@ class GeminiAdapter(
         put(
             "contents",
             buildJsonArray {
-                request.messages.forEach { msg ->
+                request.messages.forEachIndexed { msgIdx, msg ->
                     val role = when (msg.role) {
                         MessageRole.ASSISTANT -> "model"
                         MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
                     }
                     val parts = buildJsonArray {
+                        if (msgIdx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
+                            add(buildJsonObject { put("text", volatileTurnContext) })
+                        }
                         msg.parts.forEach { part ->
                             when (part) {
                                 is InferencePart.Text -> add(buildJsonObject { put("text", part.text) })
@@ -524,6 +537,22 @@ class GeminiAdapter(
     private fun normalizeModelPath(modelId: String): String =
         if (modelId.startsWith("models/")) modelId else "models/$modelId"
 
+    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
+        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
+        val volatileMarkers = listOf(
+            "\n\n## Retrieved Memories",
+            "\n\n## Relevant Past Excerpts",
+            "\n\n## Memory Note",
+            "\n\n## Current Time",
+        )
+        val splitAt = volatileMarkers.mapNotNull { marker ->
+            systemPrompt.indexOf(marker).takeIf { it >= 0 }
+        }.minOrNull() ?: return systemPrompt to null
+        val stable = systemPrompt.substring(0, splitAt).trimEnd()
+        val volatile = systemPrompt.substring(splitAt).trim()
+        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
+    }
+
     companion object {
         /** [InferenceRequest.options] key: Gemini 3+ thinking level ("minimal", "low", "medium", "high"). */
         const val THINKING_LEVEL: String = "thinking_level"
@@ -573,9 +602,17 @@ class GeminiAudioTranscription(
         val modelPath = if (modelId.startsWith("models/")) modelId else "models/$modelId"
         val url = ProviderHttp.endpoint(account.baseUrl, "/v1beta/$modelPath:generateContent")
         val prompt = buildString {
-            append("Transcribe this audio verbatim. Output only the transcript text.")
+            append("Transcribe the speech verbatim in its original language. Output only the transcript text.")
             if (!languageHint.isNullOrBlank()) append(" Language hint: $languageHint.")
             if (!vocabularyPrompt.isNullOrBlank()) append(" Domain terms: $vocabularyPrompt.")
+        }
+        val lowerModel = modelId.lowercase()
+        val thinkingCfg = when {
+            lowerModel.startsWith("gemini-3") || lowerModel.startsWith("gemini-4") ->
+                buildJsonObject { put("thinkingLevel", "minimal") }
+            lowerModel.startsWith("gemini-2.5") ->
+                buildJsonObject { put("thinkingBudget", 0) }
+            else -> null
         }
         val body = buildJsonObject {
             put(
@@ -599,7 +636,16 @@ class GeminiAudioTranscription(
                     )
                 },
             )
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", 0.0)
+                    put("maxOutputTokens", 1024)
+                    thinkingCfg?.let { put("thinkingConfig", it) }
+                },
+            )
         }
+        val started = TimeSource.Monotonic.markNow()
         return try {
             val response = client.post(url) {
                 contentType(ContentType.Application.Json)
@@ -613,8 +659,14 @@ class GeminiAudioTranscription(
             val root = json.parseToJsonElement(text).jsonObject
             val candidate = root["candidates"]?.jsonArray?.firstOrNull() as? JsonObject
             val parts = (candidate?.get("content") as? JsonObject)?.get("parts")?.jsonArray.orEmpty()
-            val transcript = parts.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+            val transcript = parts
+                .filter { (it as? JsonObject)?.get("thought")?.jsonPrimitive?.booleanOrNull != true }
+                .mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
                 .joinToString("").trim()
+            KiraLog.i(
+                "GeminiAudioTranscription",
+                "transcribed model=$modelId mime=$mimeType b64Len=${audioBase64.length} ms=${started.elapsedNow().inWholeMilliseconds} chars=${transcript.length}",
+            )
             Outcome.Success(transcript)
         } catch (e: CancellationException) {
             throw e

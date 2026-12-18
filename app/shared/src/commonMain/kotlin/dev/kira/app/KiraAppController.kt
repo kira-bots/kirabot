@@ -2094,6 +2094,15 @@ class KiraAppController(
                 }
             }
 
+            val fastRoute = accountRoutes.filter { it.role == ModelRole.FAST }.minByOrNull { it.priority }
+            val preferredFast = pickBestGeminiFastModel(ids)
+            val deprecatedFast25 = fastRoute != null && fastRoute.modelId.startsWith("gemini-2.5-") && preferredFast != null && !preferredFast.startsWith("gemini-2.5-")
+            if (preferredFast != null && (fastRoute == null || fastRoute.modelId !in ids || deprecatedFast25)) {
+                if (fastRoute != null) rt.routes.removeRoute(fastRoute.id)
+                rt.routes.addRoute(account.id, preferredFast, role = ModelRole.FAST, priority = fastRoute?.priority ?: 0)
+                changed = true
+            }
+
             val liveRoute = accountRoutes.filter { it.role == ModelRole.VOICE_LIVE }.minByOrNull { it.priority }
             val preferredLive = pickBestGeminiLiveModel(ids) ?: DEFAULT_GEMINI_LIVE_MODEL
             val isOlderLive = liveRoute != null && (
@@ -2116,6 +2125,16 @@ class KiraAppController(
             rt.syncAllDestinations()
             refreshAll()
         }
+    }
+
+    private fun pickBestGeminiFastModel(ids: Set<String>): String? {
+        val preferred = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+        )
+        return preferred.firstOrNull { it in ids }
     }
 
     private fun pickBestGeminiChatModel(ids: Set<String>): String? {
@@ -2895,6 +2914,12 @@ class KiraAppController(
             if (rt.routes.addRoute(account.id, input.modelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
                 return false
             }
+            if (input.provider == ModelProvider.GEMINI) {
+                val hasFast = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.FAST && it.enabled }
+                if (!hasFast) {
+                    rt.routes.addRoute(account.id, DEFAULT_GEMINI_FAST_MODEL, role = ModelRole.FAST, priority = nextPriority(ModelRole.FAST))
+                }
+            }
             val effectiveLiveModelId = input.liveModelId.ifBlank {
                 when (input.provider) {
                     ModelProvider.GEMINI -> DEFAULT_GEMINI_LIVE_MODEL
@@ -3481,6 +3506,7 @@ internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
 }
 
 internal const val DEFAULT_GEMINI_CHAT_MODEL: String = "gemini-3.8-flash"
+internal const val DEFAULT_GEMINI_FAST_MODEL: String = "gemini-3.5-flash-lite"
 internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-4-live"
 internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
 

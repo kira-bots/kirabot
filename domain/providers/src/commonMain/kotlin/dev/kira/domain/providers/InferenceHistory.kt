@@ -50,15 +50,26 @@ object InferenceHistory {
                 var unavailable = false
                 for (part in attachmentParts) {
                     val sha256 = part.ref!!
+                    val fileName = part.body.ifBlank { sha256.take(12) }
                     when (val read = source.load(msg.spaceId, sha256)) {
-                        is Outcome.Success -> loaded += OutboundAttachment(
-                            sha256 = sha256,
-                            fileName = part.body.ifBlank { sha256.take(12) },
-                            mimeType = read.value.mimeType,
-                            bytes = read.value.bytes,
-                            extractedText = read.value.extractedText,
-                            pageCount = read.value.pageCount,
-                        )
+                        is Outcome.Success -> {
+                            val mime = read.value.mimeType.lowercase()
+                            val isBinaryMedia = mime.startsWith("image/") || mime == "application/pdf" || mime.startsWith("audio/")
+                            // Only send heavy binary payloads (screenshots/PDFs/audio) inline on the turn they were attached;
+                            // re-uploading old images on every subsequent step and future turn multiplies vision token costs.
+                            if (msg.id != current && isBinaryMedia) {
+                                parts += InferencePart.Text("[Earlier attachment: $fileName (${read.value.mimeType}, sha256=${sha256.take(12)}) — already sent in an earlier turn; call chat_attachments_list if you need to inspect or upload it.]")
+                            } else {
+                                loaded += OutboundAttachment(
+                                    sha256 = sha256,
+                                    fileName = fileName,
+                                    mimeType = read.value.mimeType,
+                                    bytes = read.value.bytes,
+                                    extractedText = read.value.extractedText,
+                                    pageCount = read.value.pageCount,
+                                )
+                            }
+                        }
                         is Outcome.Failure -> {
                             if (msg.id == current) return read
                             unavailable = true

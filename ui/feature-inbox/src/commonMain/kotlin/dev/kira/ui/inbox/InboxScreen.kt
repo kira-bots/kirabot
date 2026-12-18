@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
@@ -119,6 +121,7 @@ fun InboxScreen(
     val strings = LocalKiraStrings.current
     var editing by rememberSaveable { mutableStateOf(false) }
     val scheduled = state.scheduledReminderCount
+    val overlay = LocalKiraOverlayInsets.current
     Box(
         modifier = modifier.fillMaxSize().testTag("inbox.root"),
         contentAlignment = Alignment.TopCenter,
@@ -126,8 +129,13 @@ fun InboxScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 760.dp)
-                .fillMaxSize()
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+                .fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = KiraSpacing.l,
+                end = KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.m,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {

@@ -398,18 +398,19 @@ fun KiraCircleIconButton(
         active -> colors.primary
         else -> colors.onSurfaceVariant
     }
+    val visualSize = sizeDp.dp
     KiraIconButton(
         contentDescription = contentDescriptionText,
         onClick = onClick,
         enabled = enabled,
         contentColor = tint,
-        modifier = modifier.size(maxOf(48, sizeDp).dp),
+        modifier = modifier.size(visualSize),
     ) {
         Box(
-            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape),
+            modifier = Modifier.size(visualSize).background(bg, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * 0.50f).dp)
+            KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * 0.62f).dp)
         }
     }
 }
@@ -529,7 +530,7 @@ fun KiraComposerBox(
     onRecord: (() -> Unit)? = null,
 ) {
     val colors = Kira.colors
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(22.dp)
     val borderColor by animateColorAsState(
         targetValue = if (value.text.isNotBlank()) colors.navPill.copy(alpha = 0.55f) else colors.borderSubtle,
         animationSpec = tween(KiraMotion.SHORT_MS),
@@ -541,7 +542,7 @@ fun KiraComposerBox(
             .clip(shape)
             .background(colors.surfaceElevated)
             .border(1.dp, borderColor, shape)
-            .padding(horizontal = 3.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         // Keep a usable text column when three independently tappable controls would squeeze it.
         val stacked = LocalDensity.current.fontScale >= 1.5f && maxWidth < 380.dp
@@ -570,13 +571,13 @@ fun KiraComposerBox(
                 maxLines = if (stacked) 2 else 5,
                 modifier = placement.then(inputModifier)
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 42.dp)
                     .testTag("chat.composer.input")
                     .semantics { contentDescription = placeholder },
                 // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
                 decorationBox = { input ->
                     Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 6.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(

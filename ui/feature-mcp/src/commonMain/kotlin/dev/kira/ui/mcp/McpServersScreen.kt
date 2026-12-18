@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.mcp_disconnect_named
@@ -113,6 +115,7 @@ fun McpServersScreen(
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
+    val overlay = LocalKiraOverlayInsets.current
     Box(
         modifier = modifier.fillMaxSize().testTag("mcp.root"),
         contentAlignment = Alignment.TopCenter,
@@ -120,8 +123,13 @@ fun McpServersScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 760.dp)
-                .fillMaxSize()
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
+                .fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = KiraSpacing.l,
+                end = KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.s,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {

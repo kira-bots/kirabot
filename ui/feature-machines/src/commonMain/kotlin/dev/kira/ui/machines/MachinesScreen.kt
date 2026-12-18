@@ -55,6 +55,7 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.machine_mode_readonly
@@ -150,6 +151,7 @@ fun MachinesScreen(
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
     var machineToRemove by remember { mutableStateOf<String?>(null) }
+    val overlay = LocalKiraOverlayInsets.current
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
         contentAlignment = Alignment.TopCenter,
@@ -157,8 +159,13 @@ fun MachinesScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 760.dp)
-                .fillMaxSize()
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.s),
+                .fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = KiraSpacing.l,
+                end = KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.s,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {

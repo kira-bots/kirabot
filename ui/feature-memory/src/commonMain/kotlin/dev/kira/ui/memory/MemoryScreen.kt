@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +52,7 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.memory_add_action
@@ -206,6 +208,7 @@ fun MemoryScreen(
         matchesCategory && (q.isEmpty() || mem.displayText.contains(q, ignoreCase = true) || mem.type.contains(q, ignoreCase = true))
     }
 
+    val overlay = LocalKiraOverlayInsets.current
     Box(
         modifier = modifier.fillMaxSize().testTag("memory.root"),
         contentAlignment = Alignment.TopCenter,
@@ -214,8 +217,13 @@ fun MemoryScreen(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()
-                .padding(horizontal = KiraSpacing.l, vertical = KiraSpacing.m)
                 .testTag("memory.list"),
+            contentPadding = PaddingValues(
+                start = KiraSpacing.l,
+                end = KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.m,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {

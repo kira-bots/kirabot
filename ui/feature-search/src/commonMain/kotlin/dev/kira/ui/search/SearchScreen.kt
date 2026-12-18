@@ -23,6 +23,7 @@ import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
@@ -69,6 +70,7 @@ fun SearchScreen(
     val strings = LocalKiraStrings.current
     val userRoleLabel = stringResource(Res.string.chat_role_you)
     val assistantRoleLabel = stringResource(Res.string.chat_role_kira)
+    val overlay = LocalKiraOverlayInsets.current
     Box(
         modifier = modifier.fillMaxSize().testTag("search.root"),
         contentAlignment = Alignment.TopCenter,
@@ -76,7 +78,12 @@ fun SearchScreen(
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize()
                 .then(if (state.hits.isNotEmpty()) Modifier.testTag("search.results") else Modifier),
-            contentPadding = PaddingValues(horizontal = KiraSpacing.l, vertical = KiraSpacing.m),
+            contentPadding = PaddingValues(
+                start = KiraSpacing.l,
+                end = KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.m,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "search.query") {

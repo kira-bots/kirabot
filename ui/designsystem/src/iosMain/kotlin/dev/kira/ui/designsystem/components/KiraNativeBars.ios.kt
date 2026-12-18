@@ -21,6 +21,8 @@ import platform.UIKit.UIControlEventTouchDown
 import platform.UIKit.UIControlEventTouchUpInside
 import platform.UIKit.UIControlEventTouchUpOutside
 import platform.UIKit.UIControlStateNormal
+import platform.UIKit.UIImageSymbolConfiguration
+import platform.UIKit.UIImageSymbolWeightMedium
 import platform.UIKit.UINavigationBar
 import platform.UIKit.UIView
 import platform.UIKit.setAccessibilityLabel
@@ -55,15 +57,20 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                         // container ignores touches outside that, so a transparent 44 × 44 pt target on the bar itself,
                         // centred on it, takes the touches, the menu and the accessibility label (#137).
                         val visible = KiraBarButton()
-                        visible.setImage(item.image, forState = UIControlStateNormal)
+                        val symbolCfg = UIImageSymbolConfiguration.configurationWithPointSize(
+                            pointSize = 18.0,
+                            weight = UIImageSymbolWeightMedium,
+                        )
+                        val sizedImage = item.image?.imageByApplyingSymbolConfiguration(symbolCfg) ?: item.image
+                        visible.setImage(sizedImage, forState = UIControlStateNormal)
                         visible.enabled = item.enabled
                         visible.tintColor = bar.tintColor
                         visible.userInteractionEnabled = false
                         visible.setIsAccessibilityElement(false)
                         visible.translatesAutoresizingMaskIntoConstraints = false
                         NSLayoutConstraint.activateConstraints(listOf(
-                            visible.widthAnchor.constraintEqualToConstant(MIN_TARGET_PT),
-                            visible.heightAnchor.constraintEqualToConstant(MIN_TARGET_PT),
+                            visible.widthAnchor.constraintEqualToConstant(VISUAL_BUTTON_PT),
+                            visible.heightAnchor.constraintEqualToConstant(VISUAL_BUTTON_PT),
                         ))
                         val target = UIButton.buttonWithType(UIButtonTypeCustom)
                         target.tag = OVERLAY_TAG
@@ -121,7 +128,7 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
  * bar, centred on itself whenever it is laid out or moves, because the bar's item container may lay it out smaller
  * than the minimum and does not pass touches outside its own bounds (#137).
  */
-private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_PT, MIN_TARGET_PT)) {
+private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, VISUAL_BUTTON_PT, VISUAL_BUTTON_PT)) {
     var hostBar: WeakReference<UINavigationBar>? = null
     var overlay: UIView? = null
         set(value) {
@@ -162,5 +169,6 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
     }
 }
 
+private const val VISUAL_BUTTON_PT = 36.0
 private const val MIN_TARGET_PT = 44.0
 private const val OVERLAY_TAG = 0x4B495241L // "KIRA"

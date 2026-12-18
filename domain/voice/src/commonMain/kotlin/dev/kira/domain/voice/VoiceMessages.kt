@@ -76,8 +76,16 @@ object TranscriptionRouting {
             ?.let { return it }
         enabled.values.firstOrNull { it.dialect == Dialect.OPENAI_RESPONSES }?.let { return TranscriptionChoice(it, OPENAI_DEFAULT_MODEL) }
         enabled.values.filter { it.dialect == Dialect.GEMINI }.firstNotNullOfOrNull { account ->
+            // Prefer FAST (e.g. Flash-Lite / Flash) over heavy MAIN reasoning models so voice-to-text is
+            // 5-10x faster and far cheaper while falling back cleanly to MAIN if no FAST route exists.
             routes.filter { it.enabled && it.accountId == account.id && it.role != ModelRole.EMBEDDINGS && it.role != ModelRole.VOICE_LIVE }
-                .minByOrNull { if (it.role == ModelRole.MAIN) Int.MIN_VALUE else it.priority }
+                .minByOrNull {
+                    when (it.role) {
+                        ModelRole.FAST -> Int.MIN_VALUE
+                        ModelRole.MAIN -> Int.MIN_VALUE + 1
+                        else -> it.priority
+                    }
+                }
                 ?.let { TranscriptionChoice(account, it.modelId) }
         }?.let { return it }
         return null

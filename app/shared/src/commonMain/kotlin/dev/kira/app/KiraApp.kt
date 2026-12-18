@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +79,7 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.gallery.ComponentGallery
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -525,11 +528,17 @@ fun KiraApp(
                                     }
                                     is KiraRoute.Machines, KiraRoute.Mcp -> {
                                         val selectedTab = if (route is KiraRoute.Mcp) 1 else 0
+                                        val outerOverlay = LocalKiraOverlayInsets.current
                                         Column(modifier = Modifier.fillMaxSize()) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                    .padding(
+                                                        start = 16.dp,
+                                                        end = 16.dp,
+                                                        top = outerOverlay.calculateTopPadding() + 8.dp,
+                                                        bottom = 8.dp,
+                                                    ),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 KiraSegmentedControl(
@@ -542,31 +551,35 @@ fun KiraApp(
                                                     optionTagPrefix = "agents.tab",
                                                 )
                                             }
-                                            if (selectedTab == 0) {
-                                                MachinesScreen(
-                                                    state = ui.machines,
-                                                    onAddMachine = { controller?.openMachinePairing() },
-                                                    onRefreshMachine = { controller?.refreshMachine(it) },
-                                                    readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
-                                                    onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
-                                                    onRemoveMachine = { controller?.removeMachine(it) },
-                                                    onUnquarantineMachine = { controller?.unquarantineMachine(it) },
-                                                    onSetModeLimit = { mid, mode -> controller?.setMachineModeLimit(mid, mode) },
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            } else {
-                                                McpServersScreen(
-                                                    state = ui.mcp,
-                                                    onAddServer = { controller?.openMcpConnect() },
-                                                    onSetPolicy = { sid, tool, pol -> controller?.setMcpToolPolicy(sid, tool, pol) },
-                                                    onApproveDigest = { sid, tool -> controller?.approveMcpDigest(sid, tool) },
-                                                    onRemoveServer = { controller?.removeMcpServer(it) },
-                                                    onRefreshTools = { controller?.refreshMcpTools(it) },
-                                                    onReEnableServer = { controller?.reEnableMcpServer(it) },
-                                                    onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
-                                                    onSetServerTrusted = { sid, trusted -> controller?.setMcpServerTrusted(sid, trusted) },
-                                                    modifier = Modifier.weight(1f),
-                                                )
+                                            CompositionLocalProvider(
+                                                LocalKiraOverlayInsets provides PaddingValues(bottom = outerOverlay.calculateBottomPadding()),
+                                            ) {
+                                                if (selectedTab == 0) {
+                                                    MachinesScreen(
+                                                        state = ui.machines,
+                                                        onAddMachine = { controller?.openMachinePairing() },
+                                                        onRefreshMachine = { controller?.refreshMachine(it) },
+                                                        readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
+                                                        onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
+                                                        onRemoveMachine = { controller?.removeMachine(it) },
+                                                        onUnquarantineMachine = { controller?.unquarantineMachine(it) },
+                                                        onSetModeLimit = { mid, mode -> controller?.setMachineModeLimit(mid, mode) },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                } else {
+                                                    McpServersScreen(
+                                                        state = ui.mcp,
+                                                        onAddServer = { controller?.openMcpConnect() },
+                                                        onSetPolicy = { sid, tool, pol -> controller?.setMcpToolPolicy(sid, tool, pol) },
+                                                        onApproveDigest = { sid, tool -> controller?.approveMcpDigest(sid, tool) },
+                                                        onRemoveServer = { controller?.removeMcpServer(it) },
+                                                        onRefreshTools = { controller?.refreshMcpTools(it) },
+                                                        onReEnableServer = { controller?.reEnableMcpServer(it) },
+                                                        onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
+                                                        onSetServerTrusted = { sid, trusted -> controller?.setMcpServerTrusted(sid, trusted) },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1061,6 +1074,7 @@ fun KiraApp(
                                     drawerOpen = true
                                 },
                                 onCloseDrawer = { drawerOpen = false },
+                                reverseScrollCollapse = route is KiraRoute.Chat,
                                 drawerContent = {
                                     Column(
                                         modifier = Modifier

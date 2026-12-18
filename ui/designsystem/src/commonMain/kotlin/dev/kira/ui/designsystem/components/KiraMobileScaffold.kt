@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -37,7 +38,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -49,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -77,10 +81,21 @@ import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
 
 internal expect val nativeBarsAreUIKit: Boolean
 
+/**
+ * Floating top/bottom bar insets published by [KiraMobileScaffold] so scrollable screens run edge-to-edge
+ * underneath the translucent top chrome instead of being hard-clipped below a static bar.
+ */
+val LocalKiraOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
+
+/**
+ * True when the user has scrolled into content and collapsible top chrome should compact/tuck away.
+ */
+val LocalKiraChromeHidden = compositionLocalOf { false }
+
 @Composable
 internal expect fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>)
 
-/** AdaptiveScaffold owns system and native-bar insets. Consume its measured padding exactly once. */
+/** AdaptiveScaffold owns system and native-bar insets. Content runs full-bleed behind floating top chrome. */
 @Composable
 fun KiraMobileScaffold(
     title: String,
@@ -100,6 +115,7 @@ fun KiraMobileScaffold(
     onOpenDrawer: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit = {},
     drawerContent: (@Composable () -> Unit)? = null,
+    reverseScrollCollapse: Boolean = false,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
@@ -107,24 +123,26 @@ fun KiraMobileScaffold(
     val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
-    // Keep the single compact top bar pinned so the drawer button, search, and overflow remain reachable at any scroll position.
-    val collapse = false
+    val collapse = true
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }
-    var hiddenOnScroll by remember(selectedTab, showTopBar) { mutableStateOf(false) }
-    val threshold = with(LocalDensity.current) { 48.dp.toPx() }
-    // UIKit pins its bar to the host view and ignores Material scrollBehavior. Its observer
-    // never consumes the list's gesture; the native bar and its measured inset retire together.
-    val nativeScroll = remember(selectedTab, showTopBar, threshold) {
+    var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse) { mutableStateOf(false) }
+    val threshold = with(LocalDensity.current) { 36.dp.toPx() }
+    // Observe scroll deltas without consuming the list's gesture so top chrome collapses smoothly when reading
+    // content and reappears immediately when scrolling back. Supports both normal lists and reverseLayout chat.
+    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, threshold) {
         object : NestedScrollConnection {
             var travel = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
-                    val dy = if (hiddenOnScroll && available.y > 0) available.y else consumed.y
-                    if (dy != 0f) {
-                        if (dy * travel < 0f) travel = 0f
-                        travel = (travel + dy).coerceIn(-threshold, threshold)
+                    val rawDy = if (consumed.y != 0f) consumed.y else available.y
+                    // Normalize so negative `dir` always means "scrolling deeper into content" (collapse chrome)
+                    // and positive `dir` means "scrolling back toward anchor" (reveal chrome).
+                    val dir = if (reverseScrollCollapse) -rawDy else rawDy
+                    if (dir != 0f) {
+                        if (dir * travel < 0f) travel = 0f
+                        travel = (travel + dir).coerceIn(-threshold, threshold)
                         if (travel <= -threshold) hiddenOnScroll = true
                         if (travel >= threshold / 3f) hiddenOnScroll = false
                     }
@@ -188,7 +206,7 @@ fun KiraMobileScaffold(
                 when {
                     !collapse -> Modifier
                     nativeBarsAreUIKit -> Modifier.nestedScroll(nativeScroll)
-                    else -> Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                    else -> Modifier.nestedScroll(nativeScroll).nestedScroll(scrollBehavior.nestedScrollConnection)
                 },
             ),
             containerColor = colors.surface,
@@ -255,10 +273,10 @@ fun KiraMobileScaffold(
                             }
                         },
                         expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
-                        scrollBehavior = scrollBehavior.takeIf { collapse },
+                        scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface,
-                            scrolledContainerColor = colors.surface,
+                            containerColor = colors.surface.copy(alpha = 0.84f),
+                            scrolledContainerColor = colors.surface.copy(alpha = 0.88f),
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -273,7 +291,30 @@ fun KiraMobileScaffold(
                 if (destinations.isNotEmpty()) MobileTabs(destinations, compactTabLabels)
             },
         ) { inner: PaddingValues ->
-            content(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner))
+            val topInset = inner.calculateTopPadding()
+            CompositionLocalProvider(
+                LocalKiraOverlayInsets provides inner,
+                LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    content(Modifier.fillMaxSize())
+                    if (showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(topInset + 10.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to colors.surface.copy(alpha = 0.90f),
+                                        0.68f to colors.surface.copy(alpha = 0.52f),
+                                        1.0f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    }
+                }
+            }
         }
 
         if (drawerContent != null) {

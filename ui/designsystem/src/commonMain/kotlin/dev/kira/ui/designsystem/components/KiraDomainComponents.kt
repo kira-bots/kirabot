@@ -1465,8 +1465,8 @@ fun KiraMessageBubble(
                                                         .kiraClickable(shape = RoundedCornerShape(6.dp), role = Role.Button, onClick = {
                                                             onPreviewArtifact.invoke(block.language, block.content)
                                                         })
-                                                        .heightIn(min = 28.dp)
-                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        .heightIn(min = 36.dp)
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 ) {
@@ -1490,8 +1490,8 @@ fun KiraMessageBubble(
                                                         clipboard.setText(AnnotatedString(block.content))
                                                         copied = true
                                                     })
-                                                    .heightIn(min = 28.dp)
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    .heightIn(min = 36.dp)
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {

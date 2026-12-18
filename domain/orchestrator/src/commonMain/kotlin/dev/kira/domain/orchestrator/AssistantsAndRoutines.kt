@@ -540,7 +540,7 @@ fun webhookEffectExecutor(
     val secretRef = args["secret_ref"]?.jsonPrimitive?.contentOrNull
     val secretValue = secretRef?.let { secretLookup(it) }
     try {
-        val resp = broker.client(EgressPurpose.URL_READ, origin).request(url) {
+        val resp = broker.webhookClient(origin).request(url) {
             this.method = method
             if (!headerName.isNullOrBlank() && !secretValue.isNullOrBlank()) {
                 header(headerName, secretValue)

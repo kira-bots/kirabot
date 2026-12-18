@@ -54,7 +54,10 @@ internal class KiraJdbcSqliteDriver(
     override fun getConnection(): Connection {
         connections.get()?.let { return it }
         if (closed) throw IllegalStateException(CLOSED)
-        val connection = idle.pollFirst() ?: DriverManager.getConnection(url, properties).also { opened.incrementAndGet() }
+        val connection = idle.pollFirst() ?: DriverManager.getConnection(url, properties).also { conn ->
+            opened.incrementAndGet()
+            runCatching { conn.createStatement().use { it.execute("PRAGMA wal_autocheckpoint=4000") } }
+        }
         connections.set(connection)
         return connection
     }

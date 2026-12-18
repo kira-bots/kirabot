@@ -857,7 +857,7 @@ fun ChatScreen(
                                         onDraftChanged("")
                                         if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
                                     }
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 44.dp)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -925,7 +925,7 @@ fun ChatScreen(
                                     .testTag("chat.mention.$handle")
                                     .kiraActionSemantics("@$handle — $name", Role.Button, onClick = applyMention)
                                     .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button, onClick = applyMention)
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 44.dp)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),

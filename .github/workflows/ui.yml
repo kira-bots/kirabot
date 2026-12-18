@@ -163,12 +163,19 @@ jobs:
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port 18080 > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:18080/health
           adb -s emulator-5554 reverse tcp:8765 tcp:8765
       - name: Start the model picker provider fixture
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-provider-requests.jsonl" nohup python3 testing/ci/provider-fixture.py > "$RUNNER_TEMP/kira-provider-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
           adb -s emulator-5554 reverse tcp:8766 tcp:8766
+      - name: Start unified kira-sim-backend (Android loopback reverse)
+        run: |
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port 18080 > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:18080/health
+          adb -s emulator-5554 reverse tcp:18080 tcp:18080
       - name: Make sure the emulator is unlocked
         # wm dismiss-keyguard cannot clear a PIN keyguard, so a keyguard still showing is unlocked with the CI test PIN.
         # Run 46813955260 typed the PIN before the PIN pad was up and stayed locked: swipe the pad into view, clear it,
@@ -449,6 +456,8 @@ jobs:
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8766/health
           KIRA_FIXTURE_STREAM_RELEASE_FILE="$RUNNER_TEMP/kira-streaming-release" KIRA_FIXTURE_STREAM_TAIL_SECONDS=15 KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port 18080 > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:18080/health
       - name: Start the observer
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
         id: ios_observer
@@ -648,6 +657,8 @@ jobs:
         run: |
           KIRA_FIXTURE_LOG="$RUNNER_TEMP/kira-chat-requests.jsonl" nohup python3 testing/ci/streaming-fixture.py > "$RUNNER_TEMP/kira-streaming-fixture.log" 2>&1 < /dev/null &
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/health
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port 18080 > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:18080/health
       - name: Allow the workflow to restart Kira
         id: apps
         run: |

@@ -38,6 +38,10 @@ on:
         description: "Run the 100k-message search benchmark (AT-CHAT-05)"
         type: boolean
         default: true
+      run_sim_e2e:
+        description: "Run full-stack kira-sim-backend E2E verification across all 10 feature domains"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -365,4 +369,58 @@ jobs:
           path: |
             ${{ runner.temp }}/search-bench.md
             core/database/build/reports/tests/
+          retention-days: 14
+
+  sim-backend-e2e:
+    name: Unified simulator backend E2E (all 10 feature domains)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_sim_e2e }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIRA_SIM_PORT: "18080"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Self-test and start kira-sim-backend
+        run: |
+          python3 testing/sim/test_sim_backend.py
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port "$KIRA_SIM_PORT" \
+            > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused "http://127.0.0.1:${KIRA_SIM_PORT}/health"
+      - name: Run full-stack Kira E2E suites against kira-sim-backend
+        env:
+          KIRA_SIM_URL: http://127.0.0.1:${{ env.KIRA_SIM_PORT }}
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.SimBackendFullE2ETest' --rerun --no-build-cache
+      - name: Publish simulator summary
+        if: always()
+        run: |
+          curl -fsS "http://127.0.0.1:${KIRA_SIM_PORT}/sim/status" > "$RUNNER_TEMP/sim-status.json" || true
+          {
+            echo "### kira-sim-backend E2E evidence"
+            echo ""
+            if [ -s "$RUNNER_TEMP/sim-status.json" ]; then
+              jq -r '"- Requests observed: \(.request_count)\n- Webhooks received: \(.webhooks | length)\n- MCP issues created: \(.mcp_issues | length)\n- T3 environment: \(.t3_environment_id)"' "$RUNNER_TEMP/sim-status.json" || true
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-backend-e2e-evidence
+          path: |
+            ${{ runner.temp }}/kira-sim-backend.log
+            ${{ runner.temp }}/sim-status.json
+            app/shared/build/reports/tests/
+            app/shared/build/test-results/desktopTest/TEST-dev.kira.app.SimBackendFullE2ETest.xml
           retention-days: 14

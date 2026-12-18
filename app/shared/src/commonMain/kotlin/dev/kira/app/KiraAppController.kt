@@ -1523,6 +1523,21 @@ class KiraAppController(
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
         }
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(
+                    activeChatId = created.id,
+                    messages = emptyList(),
+                    streaming = false,
+                    pendingApprovals = emptyList(),
+                    pendingMemoryConfirmations = emptyList(),
+                    queuedFollowUp = null,
+                    savedDraft = "",
+                    isIncognito = false,
+                    issue = null,
+                ),
+            )
+        }
         scope.launch { refreshAll() }
     }
 
@@ -1533,6 +1548,21 @@ class KiraAppController(
         val created = rt.store.chats.create(sid.value, incognito = true)
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
+        }
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(
+                    activeChatId = created.id,
+                    messages = emptyList(),
+                    streaming = false,
+                    pendingApprovals = emptyList(),
+                    pendingMemoryConfirmations = emptyList(),
+                    queuedFollowUp = null,
+                    savedDraft = "",
+                    isIncognito = true,
+                    issue = null,
+                ),
+            )
         }
         scope.launch { refreshAll() }
     }
@@ -1825,8 +1855,25 @@ class KiraAppController(
         if (byNote != null) return byNote
 
         val docName = id.substringBefore('#').substringBefore('·').trim()
+        val pageNum = id.substringAfter('#', "")
+            .trim()
+            .removePrefix("p")
+            .removePrefix("P")
+            .toIntOrNull()
+        val sid = conversationSelection.value.spaceId
+        val rt = runtime
         val matchingDoc = state.memory.knowledgeDocs.firstOrNull {
             it.title.equals(docName, ignoreCase = true) || clean.contains(it.title, ignoreCase = true)
+        }
+        val excerpt = if (rt != null && sid != null) {
+            rt.knowledgeIndex.pageExcerpt(sid, matchingDoc?.title ?: docName, page = pageNum)
+        } else {
+            null
+        }
+        if (excerpt != null) {
+            val title = matchingDoc?.title ?: docName
+            val pageTag = pageNum?.let { " · p.$it" }.orEmpty()
+            return "$title$pageTag\n\n$excerpt"
         }
         if (matchingDoc != null) {
             return "Space Knowledge Document · ${matchingDoc.title} (${matchingDoc.pageCount} pages, ${matchingDoc.chunkCount} indexed sections). Indexed locally in encrypted Space storage for offline RAG citations."
@@ -2259,8 +2306,8 @@ class KiraAppController(
             when (result) {
                 is McpConnectFlow.Result.Connected -> {
                     rt.mcpService.syncToolsInto(rt.toolRegistry)
-                    _ui.update { it.copy(mcpConnect = null) }
                     refreshAll()
+                    _ui.update { it.copy(mcpConnect = null) }
                 }
                 is McpConnectFlow.Result.Failed -> {
                     rt.logs.log(LogLevel.INFO, "mcp", "connect stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
@@ -2435,7 +2482,14 @@ class KiraAppController(
     suspend fun readThreadItems(machineId: String, threadId: String): List<T3RawItemUi> {
         val rt = runtime ?: return emptyList()
         return withContext(Dispatchers.Default) {
-            rt.t3Projection.cachedItems(machineId, threadId).map { T3RawItemUi(it.position, it.role, it.text) }
+            val cached = rt.t3Projection.cachedItems(machineId, threadId)
+            val items = if (cached.isNotEmpty()) {
+                cached
+            } else {
+                rt.t3Projection.syncThread(machineId, threadId)
+                rt.t3Projection.cachedItems(machineId, threadId)
+            }
+            items.map { T3RawItemUi(it.position, it.role, it.text) }
         }
     }
 

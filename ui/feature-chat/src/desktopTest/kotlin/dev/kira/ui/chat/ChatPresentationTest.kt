@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
@@ -429,6 +432,57 @@ class ChatPresentationTest {
             onNodeWithTag("chat.slash.menu").assertIsDisplayed()
             onNodeWithTag("chat.slash.memory").performClick()
             assertEquals("memory", slashTarget)
+        }
+    }
+
+    @Test fun compact360dpLongUrlWideTableArabicRtlAndTouchTargets() {
+        val longUrl = "https://releases.kira-bots.example.invalid/artifacts/2026/12/v1-release-candidate/very_long_unbroken_identifier_segment_0123456789abcdefghijklmnopqrstuvwxyz"
+        val wideTable = "| Surface | Runner | Theme | Locale | Status |\n| --- | --- | --- | --- | --- |\n| Android | ubuntu-24.04 | Light/Dark | EN/AR | PASS |"
+        val rtlAndUrl = "مرحباً كيرة — تحقق من الرابط الطويل التالي:\n\n$longUrl\n\n$wideTable\n\n```json\n{\"ok\":true}\n```"
+        for (lang in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            runDesktopComposeUiTest(width = 360, height = 780) {
+                setContent {
+                    ProvideKiraLocale(lang) {
+                        KiraTheme(dark = lang == KiraLanguage.AR) {
+                            ChatScreen(
+                                state = ChatScreenState(
+                                    activeChatId = "c-compact",
+                                    assistantMentions = listOf("reviewer" to "Architecture Reviewer"),
+                                    messages = listOf(
+                                        ChatMessageUi(id = "u1", isUser = true, text = "Check $longUrl"),
+                                        ChatMessageUi(id = "a1", isUser = false, text = rtlAndUrl),
+                                    ),
+                                ),
+                                onSelectSpace = {},
+                                onSelectChat = {},
+                                onNewChat = {},
+                                onSend = {},
+                                onStop = {},
+                                onRetry = {},
+                            )
+                        }
+                    }
+                }
+                val rootBounds = onNodeWithTag("chat.composer.input").getUnclippedBoundsInRoot()
+                assertTrue(rootBounds.right <= 360.dp, "Composer overflowed 360dp in $lang: $rootBounds")
+                val copyBounds = onNodeWithTag("code.copy.3").getUnclippedBoundsInRoot()
+                assertTrue(copyBounds.height >= 36.dp, "Code copy touch target too small in $lang: ${copyBounds.height}")
+                assertTrue(copyBounds.right <= 360.dp, "Code copy overflowed 360dp in $lang: $copyBounds")
+
+                // Slash popover touch target >= 44dp at 360dp width
+                onNodeWithTag("chat.composer.input").performTextInput("/mem")
+                waitForIdle()
+                val slashBounds = onNodeWithTag("chat.slash.memory").getUnclippedBoundsInRoot()
+                assertTrue(slashBounds.height >= 44.dp, "Slash row touch target < 44dp in $lang: ${slashBounds.height}")
+                assertTrue(slashBounds.right <= 360.dp, "Slash row overflowed 360dp in $lang: $slashBounds")
+
+                // @mention popover touch target >= 44dp at 360dp width
+                onNodeWithTag("chat.composer.input").performTextReplacement("@rev")
+                waitForIdle()
+                val mentionBounds = onNodeWithTag("chat.mention.reviewer").getUnclippedBoundsInRoot()
+                assertTrue(mentionBounds.height >= 44.dp, "Mention row touch target < 44dp in $lang: ${mentionBounds.height}")
+                assertTrue(mentionBounds.right <= 360.dp, "Mention row overflowed 360dp in $lang: $mentionBounds")
+            }
         }
     }
 }

@@ -99,6 +99,7 @@ import dev.kira.domain.t3.T3Projection
 import dev.kira.domain.t3.T3RefreshedToken
 import dev.kira.domain.t3.T3Summarizer
 import dev.kira.domain.t3.T3TokenRefresher
+import dev.kira.domain.t3.T3TransportPort
 import dev.kira.domain.t3.registerT3Tools
 import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectBroker
@@ -219,6 +220,7 @@ class KiraRuntime(
     val orchestrator: Orchestrator,
     val conversationEngine: ConversationEngine,
     val mcpService: McpServerService,
+    val t3Transport: T3TransportPort,
     val t3Machines: MachineService,
     val t3Projection: T3Projection,
     val t3Summarizer: T3Summarizer,
@@ -750,6 +752,7 @@ class KiraRuntime(
                 orchestrator = orchestrator,
                 conversationEngine = conversationEngine,
                 mcpService = mcpService,
+                t3Transport = t3Transport,
                 t3Machines = t3Machines,
                 t3Projection = t3Projection,
                 t3Summarizer = t3Summarizer,

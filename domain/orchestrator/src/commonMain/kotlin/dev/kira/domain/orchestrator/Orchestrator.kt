@@ -534,6 +534,13 @@ class Orchestrator(
                                             buildJsonObject {
                                                 put("status", dispatched.value.state.wire)
                                                 put("effect_id", dispatched.value.id.value)
+                                                dispatched.value.lastError?.takeIf { it.isNotBlank() }?.let { note ->
+                                                    if (dispatched.value.state == EffectState.SUCCEEDED) {
+                                                        put("result", note)
+                                                    } else {
+                                                        put("error", note)
+                                                    }
+                                                }
                                             }.toString()
                                         }
                                         is Outcome.Failure -> buildJsonObject {

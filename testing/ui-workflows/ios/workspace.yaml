@@ -2217,9 +2217,9 @@
         "command": "pointer.swipe",
         "params": {
           "x": 200,
-          "y": 650,
+          "y": 720,
           "end_x": 200,
-          "end_y": 350,
+          "end_y": 240,
           "duration_ms": 450
         }
       },

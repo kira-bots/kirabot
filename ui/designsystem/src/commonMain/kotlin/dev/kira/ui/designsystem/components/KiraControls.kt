@@ -3,7 +3,6 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +64,7 @@ import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveButton
+import io.github.apdelrahman1911.kira.ui.button.AdaptiveIconButton
 import io.github.apdelrahman1911.kira.ui.datepicker.AdaptiveDatePicker
 import io.github.apdelrahman1911.kira.ui.datepicker.rememberAdaptiveDatePickerState
 import io.github.apdelrahman1911.kira.ui.dialog.AdaptiveAlertDialog
@@ -233,7 +233,7 @@ fun KiraPrimaryPillButton(
     }
 }
 
-/** A plain, borderless icon button (no iOS glass circle chrome around inline actions). [contentDescription] is required. */
+/** An icon button built on NativeCmpKit [AdaptiveIconButton]. [contentDescription] is required. */
 @Composable
 fun KiraIconButton(
     contentDescription: String,
@@ -244,11 +244,34 @@ fun KiraIconButton(
     contentColor: Color = Kira.colors.onSurfaceVariant,
     icon: @Composable () -> Unit,
 ) {
-    val resolvedContainer = if (enabled) containerColor else containerColor.copy(alpha = 0.45f)
+    AdaptiveIconButton(
+        onClick = onClick,
+        modifier = modifier
+            .clip(CircleShape)
+            .kiraActionSemantics(contentDescription, Role.Button, enabled = enabled, onClick = onClick),
+        enabled = enabled,
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = containerColor.copy(alpha = 0.45f),
+            disabledContentColor = contentColor.copy(alpha = 0.45f),
+        ),
+        content = icon,
+    )
+}
+
+/** A plain borderless icon button (no iOS glass circle chrome) for inline message actions. */
+@Composable
+fun KiraPlainIconButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: @Composable () -> Unit,
+) {
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(resolvedContainer, CircleShape)
             .kiraClickable(shape = CircleShape, role = Role.Button, enabled = enabled, onClick = onClick)
             .kiraActionSemantics(contentDescription, Role.Button, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,

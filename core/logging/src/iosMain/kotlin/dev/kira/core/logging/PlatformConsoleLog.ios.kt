@@ -1,7 +1,6 @@
 package dev.kira.core.logging
 
-import platform.Foundation.NSLog
-
 internal actual fun platformConsoleLog(level: LogLevel, tag: String, message: String) {
-    NSLog("%@", "[Kira/${level.name}/$tag] $message")
+    // Kotlin/Native println writes UTF-8 directly without C varargs / ObjC NSLog %@ bridging traps on arm64.
+    println("[Kira/${level.name}/$tag] $message")
 }

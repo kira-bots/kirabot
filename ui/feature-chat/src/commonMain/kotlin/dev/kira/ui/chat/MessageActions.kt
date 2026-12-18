@@ -50,9 +50,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
-import dev.kira.ui.designsystem.components.KiraCircleIconButton
-import dev.kira.ui.designsystem.components.KiraIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -174,28 +173,38 @@ internal fun MessageActionHost(
                 if (canModify) ActionIcon(action, actionIcon, actionTag, modifyMessage)
                 if (hasVersions) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        KiraCircleIconButton(
-                            icon = KiraIconKind.BACK,
-                            contentDescriptionText = previousLabel,
+                        val prevEnabled = enabled && previous != null
+                        KiraPlainIconButton(
+                            contentDescription = previousLabel,
                             onClick = { previous?.let(selectVersion) },
-                            enabled = enabled && previous != null,
-                            sizeDp = 48,
-                            modifier = Modifier.testTag("chat.message.$kind.previous"),
-                        )
+                            enabled = prevEnabled,
+                            modifier = Modifier.size(48.dp).testTag("chat.message.$kind.previous"),
+                        ) {
+                            KiraVectorIcon(
+                                kind = KiraIconKind.BACK,
+                                tint = if (prevEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.45f),
+                                size = 17.dp,
+                            )
+                        }
                         Text(
                             text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
                             style = Kira.typography.caption,
                             color = Kira.colors.onSurfaceVariant,
                             modifier = Modifier.testTag("chat.message.$kind.version"),
                         )
-                        KiraCircleIconButton(
-                            icon = KiraIconKind.CHEVRON_RIGHT,
-                            contentDescriptionText = nextLabel,
+                        val nextEnabled = enabled && next != null
+                        KiraPlainIconButton(
+                            contentDescription = nextLabel,
                             onClick = { next?.let(selectVersion) },
-                            enabled = enabled && next != null,
-                            sizeDp = 48,
-                            modifier = Modifier.testTag("chat.message.$kind.next"),
-                        )
+                            enabled = nextEnabled,
+                            modifier = Modifier.size(48.dp).testTag("chat.message.$kind.next"),
+                        ) {
+                            KiraVectorIcon(
+                                kind = KiraIconKind.CHEVRON_RIGHT,
+                                tint = if (nextEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.45f),
+                                size = 17.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -220,7 +229,7 @@ private fun ActionIcon(label: String, icon: KiraIconKind, tag: String, onClick: 
         state = rememberTooltipState(),
         modifier = Modifier.testTag(tag),
     ) {
-        KiraIconButton(
+        KiraPlainIconButton(
             contentDescription = label,
             onClick = onClick,
             modifier = Modifier.size(48.dp),

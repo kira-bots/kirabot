@@ -146,7 +146,7 @@ class IosAudioIO : AudioIOPort {
             standardFormatWithSampleRate = sampleRateHz.toDouble(),
             channels = 1u,
         )
-        lock.withLock {
+        val started = lock.withLock {
             if (!attached) {
                 engine.attachNode(playerNode)
                 engine.connect(playerNode, to = engine.mainMixerNode, format = format)
@@ -160,10 +160,12 @@ class IosAudioIO : AudioIOPort {
             }
             if (!engine.running) {
                 engine.prepare()
-                if (!engine.startAndReturnError(null)) return null
+                engine.startAndReturnError(null)
+            } else {
+                true
             }
         }
-        return format
+        return if (started) format else null
     }
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = callbackFlow {

@@ -1,6 +1,7 @@
 package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.Outcome
@@ -131,16 +132,23 @@ internal class KiraLiveVoice(
                     instructions = buildLiveVoiceInstructions(runtime, spaceId, chatId),
                     tools = runtime.voiceSessionManager.toolDeclarations(spaceId),
                 )
+                KiraLog.i("KiraLiveVoice", "starting session model=${resolved.route.modelId} dialect=${resolved.account.dialect.wire} tools=${config.tools.size}")
                 issue = withTimeout(config.maxDurationSeconds * 1000) {
                     runSession(runtime, resolved, config, selectedTransport)
                 }
+                if (issue != null) {
+                    KiraLog.w("KiraLiveVoice", "session ended with issue=$issue model=${resolved.route.modelId}")
+                }
             } catch (_: TimeoutCancellationException) {
+                KiraLog.w("KiraLiveVoice", "session hit duration limit")
                 issue = VoiceIssue.SESSION_LIMIT
             } catch (_: MicrophoneUnavailable) {
+                KiraLog.w("KiraLiveVoice", "microphone unavailable")
                 issue = VoiceIssue.MICROPHONE
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                KiraLog.e("KiraLiveVoice", "unhandled voice session error", t)
                 issue = VoiceIssue.CONNECTION
             } finally {
                 currentTransport.value = null

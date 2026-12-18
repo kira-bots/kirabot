@@ -1,5 +1,6 @@
 package dev.kira.providers.gemini
 
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -127,12 +128,17 @@ class GeminiAdapter(
         val modelPath = normalizeModelPath(request.route.modelId)
         val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:streamGenerateContent?alt=sse")
         val payload = buildGenerateRequestBody(request).toString()
+        KiraLog.i(
+            "GeminiAdapter",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${request.tools.size} webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
+        )
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
         var sawTerminalEvent = false
         var callSeq = 0
         var failed = false
+        var textChars = 0
 
         try {
             client.preparePost(url) {
@@ -144,8 +150,13 @@ class GeminiAdapter(
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
+                    val mapped = ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)
+                    KiraLog.e(
+                        "GeminiAdapter",
+                        "stream HTTP ${response.status.value} model=${request.route.modelId} tools=${request.tools.map { it.name }} detail=${mapped.detail}",
+                    )
                     failed = true
-                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
+                    send(InferenceEvent.Failed(mapped))
                     return@execute
                 }
                 response.bodyAsChannel().parseSseEvents().collect { sse ->
@@ -178,7 +189,10 @@ class GeminiAdapter(
                         val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
                         if (!text.isNullOrEmpty()) {
                             if (isThought) send(InferenceEvent.ReasoningSummaryDelta(text))
-                            else send(InferenceEvent.TextDelta(text))
+                            else {
+                                textChars += text.length
+                                send(InferenceEvent.TextDelta(text))
+                            }
                         }
                         (part["functionCall"] as? JsonObject)?.let { fc ->
                             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
@@ -217,8 +231,10 @@ class GeminiAdapter(
             }
             if (!failed) {
                 if (!sawTerminalEvent) {
+                    KiraLog.w("GeminiAdapter", "stream truncated model=${request.route.modelId} textChars=$textChars calls=$callSeq")
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
+                    KiraLog.i("GeminiAdapter", "stream done model=${request.route.modelId} stop=$stopReason textChars=$textChars calls=$callSeq")
                     lastUsage?.let { send(InferenceEvent.Usage(it)) }
                     send(InferenceEvent.Completed(stopReason))
                 }
@@ -226,6 +242,7 @@ class GeminiAdapter(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            KiraLog.e("GeminiAdapter", "stream exception model=${request.route.modelId}", t)
             send(InferenceEvent.Failed(t.toKiraError()))
         }
     }
@@ -457,14 +474,30 @@ class GeminiAdapter(
                     val filtered = buildMap<String, kotlinx.serialization.json.JsonElement> {
                         element.forEach { (k, v) ->
                             if (k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) return@forEach
-                            if (k == "properties" && v is JsonObject && v.isEmpty()) return@forEach
+                            if (k == "properties" && v is JsonObject) {
+                                if (v.isEmpty()) return@forEach
+                                // Keys inside "properties" are parameter names (e.g. "title", "default"), not schema keywords.
+                                put(k, JsonObject(v.mapValues { (_, propSchema) -> sanitizeForGeminiSchema(propSchema, isRoot = false) }))
+                                return@forEach
+                            }
                             put(k, sanitizeForGeminiSchema(v, isRoot = false))
                         }
+                    }.toMutableMap()
+                    val propsObj = filtered["properties"] as? JsonObject
+                    val reqArr = filtered["required"] as? kotlinx.serialization.json.JsonArray
+                    if (reqArr != null) {
+                        val validReq = reqArr.filter { reqEl ->
+                            val name = (reqEl as? JsonPrimitive)?.contentOrNull
+                            name != null && propsObj?.containsKey(name) == true
+                        }
+                        if (validReq.isEmpty()) filtered.remove("required")
+                        else filtered["required"] = kotlinx.serialization.json.JsonArray(validReq)
                     }
                     // Gemini rejects any nested OBJECT schema with empty/missing properties (HTTP 400 INVALID_ARGUMENT).
                     val typeName = (filtered["type"] as? JsonPrimitive)?.contentOrNull
-                    val hasProps = (filtered["properties"] as? JsonObject)?.isNotEmpty() == true
+                    val hasProps = propsObj?.isNotEmpty() == true
                     if (!isRoot && typeName.equals("object", ignoreCase = true) && !hasProps) {
+                        filtered.remove("required")
                         JsonObject(filtered + ("type" to JsonPrimitive("string")))
                     } else {
                         JsonObject(filtered)

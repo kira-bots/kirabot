@@ -7,6 +7,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.domain.providers)
+            implementation(projects.core.logging)
             implementation(libs.ktor.client.core)
             implementation(libs.kotlinx.serialization.json)
         }

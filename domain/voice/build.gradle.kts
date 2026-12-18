@@ -14,6 +14,7 @@ kotlin {
             api(projects.domain.orchestrator)
             api(projects.domain.usage)
             implementation(projects.core.database)
+            implementation(projects.core.logging)
             implementation(libs.ktor.client.core)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)

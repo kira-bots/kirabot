@@ -1,5 +1,6 @@
 package dev.kira.domain.voice
 
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.KiraError
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressPurpose
@@ -193,6 +194,7 @@ class OpenAiRealtimeTransport(
                 sessionMutex.withLock { session = null }
                 throw e
             } catch (t: Throwable) {
+                KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller
@@ -396,6 +398,7 @@ class GeminiLiveTransport(
         }
         val wsScheme = if (origin.scheme == "http") "ws" else "wss"
         val wsUrl = "$wsScheme://${origin.host}:${origin.port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        KiraLog.i("GeminiLive", "connect model=${config.route.modelId} tools=${config.tools.size}")
         sessionMutex.withLock { closedByCaller = false }
         val client = broker.client(EgressPurpose.VOICE, origin)
         var attempt = 0
@@ -436,8 +439,10 @@ class GeminiLiveTransport(
                 if (!ready) {
                     // The server's close reason says why (an unknown model, a refused key), so it travels with the error.
                     val reason = runCatching { ws.closeReason.await() }.getOrNull()
+                    KiraLog.e("GeminiLive", "setup refused model=${config.route.modelId} code=${reason?.code} reason=${reason?.message.orEmpty()}")
                     throw SetupRefused("Gemini Live closed before setupComplete: ${reason?.code} ${reason?.message.orEmpty()}".trim())
                 }
+                KiraLog.i("GeminiLive", "setupComplete model=${config.route.modelId}")
                 userTranscript.setLength(0)
                 sessionMutex.withLock { session = ws }
                 emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
@@ -460,6 +465,7 @@ class GeminiLiveTransport(
                 sessionMutex.withLock { session = null }
                 throw e
             } catch (t: Throwable) {
+                KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller
@@ -582,19 +588,40 @@ internal object VoiceToolDeclarations {
         ),
     )
 
-    // Gemini refuses additionalProperties, $schema, and any OBJECT schema with empty/missing properties.
+    private val UNSUPPORTED_KEYS = setOf(
+        "\$schema", "\$defs", "definitions", "\$id", "additionalProperties",
+        "default", "examples", "title", "const", "exclusiveMinimum", "exclusiveMaximum",
+    )
+
+    // Gemini refuses unsupported JSON Schema keywords and any OBJECT schema with empty/missing properties.
     private fun geminiSchema(element: JsonElement, isRoot: Boolean = false): JsonElement = when (element) {
         is JsonObject -> {
             val filtered = buildMap<String, JsonElement> {
                 element.forEach { (k, v) ->
-                    if (k == "additionalProperties" || k == "\$schema") return@forEach
-                    if (k == "properties" && v is JsonObject && v.isEmpty()) return@forEach
+                    if (k in UNSUPPORTED_KEYS) return@forEach
+                    if (k == "properties" && v is JsonObject) {
+                        if (v.isEmpty()) return@forEach
+                        // Keys inside "properties" are parameter names (e.g. "title", "default"), not schema keywords.
+                        put(k, JsonObject(v.mapValues { (_, propSchema) -> geminiSchema(propSchema, isRoot = false) }))
+                        return@forEach
+                    }
                     put(k, geminiSchema(v, isRoot = false))
                 }
+            }.toMutableMap()
+            val propsObj = filtered["properties"] as? JsonObject
+            val reqArr = filtered["required"] as? JsonArray
+            if (reqArr != null) {
+                val validReq = reqArr.filter { reqEl ->
+                    val name = (reqEl as? JsonPrimitive)?.contentOrNull
+                    name != null && propsObj?.containsKey(name) == true
+                }
+                if (validReq.isEmpty()) filtered.remove("required")
+                else filtered["required"] = JsonArray(validReq)
             }
             val typeName = (filtered["type"] as? JsonPrimitive)?.contentOrNull
-            val hasProps = (filtered["properties"] as? JsonObject)?.isNotEmpty() == true
+            val hasProps = propsObj?.isNotEmpty() == true
             if (!isRoot && typeName.equals("object", ignoreCase = true) && !hasProps) {
+                filtered.remove("required")
                 JsonObject(filtered + ("type" to JsonPrimitive("string")))
             } else {
                 JsonObject(filtered)

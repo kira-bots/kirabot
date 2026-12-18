@@ -36,6 +36,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -251,6 +253,49 @@ class GeminiAdapterTest {
         val params = toolBody["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject["parameters"]!!.jsonObject
         assertFalse(params.containsKey("additionalProperties"))
         assertEquals("string", params["properties"]!!.jsonObject["city"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+
+        // Parameter names inside `properties` (like "title" or "default") must NEVER be stripped as schema keywords,
+        // empty-property object tools omit `parameters`, and `required` only keeps keys present in `properties`.
+        val fullToolsBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("هاي")))),
+                tools = listOf(
+                    ToolDefinition(
+                        "reminder_create",
+                        "Create a reminder.",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("title", "ReminderSchemaTitle")
+                            put("properties", buildJsonObject {
+                                put("title", buildJsonObject { put("type", "string") })
+                                put("local_iso", buildJsonObject { put("type", "string") })
+                            })
+                            put("required", buildJsonArray {
+                                add(JsonPrimitive("title"))
+                                add(JsonPrimitive("local_iso"))
+                                add(JsonPrimitive("ghost_field"))
+                            })
+                        },
+                    ),
+                    ToolDefinition(
+                        "note_list",
+                        "List notes.",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("properties", buildJsonObject {})
+                        },
+                    ),
+                ),
+            ),
+        )
+        val decls = fullToolsBody["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
+        val remParams = decls[0].jsonObject["parameters"]!!.jsonObject
+        assertFalse(remParams.containsKey("title"), "schema-level title metadata must be stripped")
+        assertTrue(remParams["properties"]!!.jsonObject.containsKey("title"), "property named 'title' must be preserved")
+        assertEquals(listOf("title", "local_iso"), remParams["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(decls[1].jsonObject.containsKey("parameters"), "empty-object tool must omit parameters")
         broker.close()
     }
 }

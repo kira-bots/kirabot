@@ -451,6 +451,7 @@ fun KiraTextField(
         if (leadingIcon != null) {
             KiraVectorIcon(kind = leadingIcon, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
         }
+        val rtlText = textDirection == TextDirection.Content && isFirstStrongRtl(shown)
         BasicTextField(
             value = shown,
             onValueChange = {
@@ -460,7 +461,11 @@ fun KiraTextField(
             enabled = enabled,
             singleLine = singleLine,
             maxLines = maxLines,
-            textStyle = Kira.typography.body.copy(color = Kira.colors.onSurface, textDirection = textDirection),
+            textStyle = Kira.typography.body.copy(
+                color = Kira.colors.onSurface,
+                textDirection = if (rtlText) TextDirection.Rtl else textDirection,
+                textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
+            ),
             cursorBrush = SolidColor(Kira.colors.primary),
             keyboardOptions = effectiveKeyboardOptions,
             keyboardActions = KeyboardActions(
@@ -471,11 +476,15 @@ fun KiraTextField(
             modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
             // The vertical padding sits inside the field, so its whole height takes focus (WCAG 2.5.8).
             decorationBox = { input ->
-                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    contentAlignment = if (rtlText) Alignment.CenterEnd else Alignment.CenterStart,
+                    propagateMinConstraints = true,
+                ) {
                     if (shown.isEmpty()) {
                         Text(
                             text = placeholder,
-                            modifier = Modifier.clearAndSetSemantics {},
+                            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                             style = Kira.typography.body,
                             color = Kira.colors.onSurfaceVariant,
                         )
@@ -488,6 +497,16 @@ fun KiraTextField(
             Box(modifier = Modifier.padding(vertical = 10.dp)) { trailingAction() }
         }
     }
+}
+
+private fun isFirstStrongRtl(text: String): Boolean {
+    for (ch in text) {
+        val code = ch.code
+        val isRtl = code in 0x0590..0x08FF || code in 0xFB1D..0xFDFF || code in 0xFE70..0xFEFF
+        if (isRtl) return true
+        if (ch.isLetter()) return false
+    }
+    return false
 }
 
 /** A compact composer with a full-width text field above its actions when type needs more space. */
@@ -542,13 +561,14 @@ fun KiraComposerBox(
             }
         }
         val field: @Composable (Modifier) -> Unit = { placement ->
+            val rtlText = isFirstStrongRtl(value.text)
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 textStyle = Kira.typography.body.copy(
                     color = colors.onSurface,
-                    textDirection = TextDirection.Content,
-                    textAlign = TextAlign.Start,
+                    textDirection = if (rtlText) TextDirection.Rtl else TextDirection.Content,
+                    textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
                 ),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = if (stacked) 2 else 5,
@@ -560,18 +580,22 @@ fun KiraComposerBox(
                 // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
                 decorationBox = { input ->
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (value.text.isEmpty()) {
-                            Text(
-                                text = placeholder,
-                                modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                                style = Kira.typography.body,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = if (rtlText) Alignment.CenterEnd else Alignment.CenterStart,
+                            propagateMinConstraints = true,
+                        ) {
+                            if (value.text.isEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+                                    style = Kira.typography.body,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
                             input()
                         }
                     }

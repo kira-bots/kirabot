@@ -6,6 +6,7 @@ import dev.kira.core.database.KiraStore
 import dev.kira.core.database.UserMessageInsert
 import dev.kira.core.database.storeDispatcher
 import dev.kira.core.database.toModel
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.ClientMessageId
 import dev.kira.core.model.KiraError
@@ -927,6 +928,10 @@ class ConversationEngine(
                             }
                             is InferenceEvent.Failed -> {
                                 failedError = event.error
+                                KiraLog.e(
+                                    "ConversationEngine",
+                                    "turn failed chat=${chatId.value} model=${candidate.route.modelId} dialect=${candidate.account.dialect.wire} err=${event.error::class.simpleName} key=${event.error.messageKey} detail=${event.error.detail.orEmpty()}",
+                                )
                                 terminalState = if (event.error is KiraError.Network || event.error is KiraError.ProviderUnavailable) {
                                     MessageState.INTERRUPTED
                                 } else {

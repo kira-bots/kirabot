@@ -19,6 +19,7 @@ import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
@@ -797,7 +798,7 @@ fun foundationModule(platform: PlatformServices): Module = module {
     single { platform.shareIntake }
     single { platform.userPresence }
     single { DestinationPolicy() }
-    single { LogRingBuffer() }
+    single { LogRingBuffer().also { KiraLog.attach(it) } }
     single { InMemoryEgressLog() }
     single<StoreKeySource> { StoreKeyProvider(get(), platform.userPresence) }
     single { StoreKeyLock(get(), platform.userPresence) }

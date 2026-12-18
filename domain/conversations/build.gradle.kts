@@ -12,6 +12,7 @@ kotlin {
             api(projects.domain.usage)
             api(projects.domain.memory)
             implementation(projects.core.database)
+            implementation(projects.core.logging)
             api(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.datetime)

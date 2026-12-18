@@ -1,6 +1,7 @@
 package dev.kira.platform.audio
 
 import dev.kira.core.common.SimpleLock
+import dev.kira.core.logging.KiraLog
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
@@ -85,6 +86,9 @@ class IosAudioIO : AudioIOPort {
             error = null,
         )
         val okActive = okCategory && session.setActive(true, error = null)
+        if (!okActive) {
+            KiraLog.w("IosAudioIO", "configureSession failed okCategory=$okCategory okActive=$okActive")
+        }
         if (okActive) {
             lock.withLock { installSessionObserversLocked() }
             refreshRoute()
@@ -165,6 +169,9 @@ class IosAudioIO : AudioIOPort {
                 true
             }
         }
+        if (!started) {
+            KiraLog.e("IosAudioIO", "ensurePlayerAttached failed to start engine sampleRateHz=$sampleRateHz")
+        }
         return if (started) format else null
     }
 
@@ -191,9 +198,11 @@ class IosAudioIO : AudioIOPort {
             hwFormat = inputNode.outputFormatForBus(0u)
         }
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
+            KiraLog.w("IosAudioIO", "startCapture invalid hwFormat sr=${hwFormat.sampleRate} ch=${hwFormat.channelCount} after reset")
             close()
             return@callbackFlow
         }
+        KiraLog.i("IosAudioIO", "startCapture hwFormat sr=${hwFormat.sampleRate} ch=${hwFormat.channelCount} targetSr=$sampleRateHz")
         val fallbackHwRate = hwFormat.sampleRate.toInt().coerceAtLeast(8_000)
         var ts = 0L
         val started = lock.withLock {
@@ -228,6 +237,7 @@ class IosAudioIO : AudioIOPort {
             }
         }
         if (!started) {
+            KiraLog.e("IosAudioIO", "startCapture engine.start failed")
             stopCapture()
             close()
             return@callbackFlow

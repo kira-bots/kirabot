@@ -881,6 +881,14 @@ jobs:
           KIRA_LIVE_MODEL: ${{ inputs.model }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-report.md
         run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.ProviderLiveSmokeTest' --rerun --no-build-cache
+      - name: Run the full-app Gemini E2E test (all production tools + chat + Live voice)
+        if: ${{ matrix.provider == 'gemini' }}
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_GEMINI_APP: "1"
+          KIRA_DIAG_LOG: "1"
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveGeminiFullAppTest' --rerun --no-build-cache
       - name: Publish the report to the run summary
         if: always()
         env:

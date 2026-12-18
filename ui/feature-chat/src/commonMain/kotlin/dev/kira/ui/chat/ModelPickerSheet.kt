@@ -73,6 +73,7 @@ import dev.kira.ui.designsystem.resources.picker_chip_description
 import dev.kira.ui.designsystem.resources.picker_chip_unavailable
 import dev.kira.ui.designsystem.resources.picker_compatible_section
 import dev.kira.ui.designsystem.resources.picker_configure
+import dev.kira.ui.designsystem.resources.picker_connect_more_providers
 import dev.kira.ui.designsystem.resources.picker_context_k
 import dev.kira.ui.designsystem.resources.picker_context_m
 import dev.kira.ui.designsystem.resources.picker_discovery_auth
@@ -380,7 +381,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                         shownSelection = true
                         listState.scrollToItem(0)
                     } else if (!shownSelection) {
-                        selectedModelIndex(picker.sections)?.let {
+                        selectedModelIndex(picker.sections.filter { it.configured })?.let {
                             listState.scrollToItem(it + 1)
                             shownSelection = true
                         }
@@ -447,7 +448,9 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             }
                         }
                     }
-                    if (picker.sections.isEmpty()) {
+                    val configuredSections = picker.sections.filter { it.configured }
+                    val unconfiguredSections = picker.sections.filterNot { it.configured }
+                    if (configuredSections.isEmpty() && unconfiguredSections.isEmpty()) {
                         // A search or filter matched no provider and no model.
                         item(key = "no-match") {
                             Text(
@@ -458,12 +461,12 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             )
                         }
                     }
-                    picker.sections.forEach { section ->
+                    configuredSections.forEach { section ->
                         item(key = "section:${section.id}") { SectionHeader(section, onConfigure = { actions.configure(section.id) }) }
                         if (section.models.isEmpty()) {
                             item(key = "empty:${section.id}") {
                                 Text(
-                                    text = stringResource(if (section.configured) Res.string.picker_empty else Res.string.picker_none_configured),
+                                    text = stringResource(Res.string.picker_empty),
                                     style = Kira.typography.caption,
                                     color = Kira.colors.onSurfaceVariant,
                                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
@@ -472,6 +475,21 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                         }
                         items(section.models, key = { "model:${it.key}" }) { model ->
                             ModelRow(model, onClick = { actions.choose(model.key) })
+                        }
+                    }
+                    if (unconfiguredSections.isNotEmpty()) {
+                        item(key = "unconfigured-providers-heading") {
+                            Text(
+                                text = stringResource(Res.string.picker_connect_more_providers),
+                                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 10.dp, start = 4.dp, bottom = 2.dp),
+                            )
+                        }
+                        unconfiguredSections.forEach { section ->
+                            item(key = "section:${section.id}") {
+                                SectionHeader(section, onConfigure = { actions.configure(section.id) })
+                            }
                         }
                     }
                     item(key = "price-note") {

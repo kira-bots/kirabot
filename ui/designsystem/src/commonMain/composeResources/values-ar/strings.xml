@@ -125,6 +125,9 @@
     <string name="live_voice">المحادثة الصوتية</string>
     <string name="live_voice_model_id_optional">معرّف نموذج الصوت المباشر (اختياري)</string>
     <string name="load_sample_workspace">بيانات تجريبية للمعاينة</string>
+    <string name="clear_sample_workspace">إزالة مساحة العمل التجريبية</string>
+    <string name="hide_keyboard">إخفاء لوحة المفاتيح</string>
+    <string name="picker_connect_more_providers">ربط مزوّد آخر</string>
     <string name="lock_unlock_reason">افتح قفل كيرا</string>
     <string name="lock_unlock_to_continue">افتح القفل للمتابعة</string>
     <string name="locked_title">كيرا مقفل</string>

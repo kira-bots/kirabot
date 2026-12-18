@@ -101,6 +101,7 @@ import dev.kira.ui.designsystem.resources.inspector_agents_count
 import dev.kira.ui.designsystem.resources.inspector_memory_count
 import dev.kira.ui.designsystem.resources.inspector_today_count
 import dev.kira.ui.designsystem.resources.light_mode
+import dev.kira.ui.designsystem.resources.clear_sample_workspace
 import dev.kira.ui.designsystem.resources.load_sample_workspace
 import dev.kira.ui.designsystem.resources.lock_not_verified
 import dev.kira.ui.designsystem.resources.lock_unlock_reason
@@ -566,7 +567,10 @@ fun KiraApp(
                                         onEndSession = { controller?.endVoiceSession() },
                                         onBargeIn = { controller?.triggerVoiceBargeIn() },
                                         onToggleMicrophone = { controller?.toggleVoiceMicrophone() },
-                                        onOpenSettings = { navigate(KiraRoute.Settings) },
+                                        onOpenSettings = {
+                                            openModelSetupFromGuide = true
+                                            navigate(KiraRoute.Settings)
+                                        },
                                         onClose = goBack,
                                     )
                                     is KiraRoute.Inbox -> InboxScreen(
@@ -994,6 +998,20 @@ fun KiraApp(
                                             },
                                         ),
                                     )
+                                    if (ui.hasSampleWorkspace) {
+                                        add(
+                                            KiraMenuItem(
+                                                title = stringResource(Res.string.clear_sample_workspace),
+                                                destructive = true,
+                                                icon = KiraIconKind.DELETE,
+                                                testTag = "debug.clear-sample",
+                                                onClick = {
+                                                    controller?.clearSampleWorkspace()
+                                                    navigate(KiraRoute.Chat())
+                                                },
+                                            ),
+                                        )
+                                    }
                                     add(
                                         KiraMenuItem(
                                             title = strings.galleryLabel,
@@ -1018,7 +1036,7 @@ fun KiraApp(
                                 backLabel = stringResource(Res.string.back),
                                 searchLabel = strings.tabSearch,
                                 moreLabel = stringResource(Res.string.more_options),
-                                showTopBar = route != KiraRoute.Voice && !(keyboardVisible && route is KiraRoute.Chat),
+                                showTopBar = route != KiraRoute.Voice,
                                 onBack = if (isSecondaryFullScreen) goBack else null,
                                 onSearch = if (route is KiraRoute.Search) null else ({ navigate(KiraRoute.Search()) }),
                                 menu = menuItems,
@@ -1224,6 +1242,18 @@ fun KiraApp(
                                             }
                                         }
                                         KiraDivider()
+                                        if (ui.hasSampleWorkspace) {
+                                            KiraNavItem(
+                                                label = stringResource(Res.string.clear_sample_workspace),
+                                                icon = KiraIconKind.DELETE,
+                                                selected = false,
+                                                onClick = {
+                                                    controller?.clearSampleWorkspace()
+                                                    navigate(KiraRoute.Chat())
+                                                },
+                                                modifier = Modifier.testTag("drawer.clear-sample"),
+                                            )
+                                        }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,

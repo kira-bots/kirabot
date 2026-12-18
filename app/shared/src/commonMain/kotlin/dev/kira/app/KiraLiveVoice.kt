@@ -51,26 +51,57 @@ internal class KiraLiveVoice(
         requestMicrophone: suspend () -> Boolean,
     ) {
         if (sessionJob?.isCompleted == false) return
-        val resolved = runtime.routeSelector.resolveAll()
+        val existingResolved = runtime.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && it.account.dialect in voiceDialects }
             .minByOrNull { it.route.priority }
-        if (resolved == null) {
+        val fallbackAccount = if (existingResolved == null) {
+            runtime.accounts.listCached().firstOrNull { it.enabled && it.dialect in voiceDialects }
+        } else {
+            null
+        }
+        if (existingResolved == null && fallbackAccount == null) {
             update { it.copy(issue = VoiceIssue.NEEDS_SETUP) }
             return
         }
+
+        val initialRouteLabel = existingResolved?.let { "${it.account.label} · ${it.route.displayName}" }
+            ?: fallbackAccount?.let { acc ->
+                val model = if (acc.dialect == Dialect.GEMINI) DEFAULT_GEMINI_LIVE_MODEL else DEFAULT_OPENAI_LIVE_MODEL
+                "${acc.label} · $model"
+            }.orEmpty()
 
         muted.value = false
         update {
             VoiceScreenState(
                 sessionState = "Connecting",
                 active = true,
-                routeLabel = "${resolved.account.label} · ${resolved.route.displayName}",
+                routeLabel = initialRouteLabel,
             )
         }
         sessionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var issue: VoiceIssue? = null
             var transport: VoiceTransport? = null
             try {
+                val resolved = existingResolved ?: run {
+                    val acc = fallbackAccount ?: run {
+                        issue = VoiceIssue.NEEDS_SETUP
+                        return@launch
+                    }
+                    val defaultLiveModel = if (acc.dialect == Dialect.GEMINI) {
+                        DEFAULT_GEMINI_LIVE_MODEL
+                    } else {
+                        DEFAULT_OPENAI_LIVE_MODEL
+                    }
+                    runtime.routes.addRoute(acc.id, defaultLiveModel, role = ModelRole.VOICE_LIVE, priority = 0)
+                    runtime.syncAllDestinations()
+                    runtime.routeSelector.resolveAll()
+                        .filter { it.route.role == ModelRole.VOICE_LIVE && it.account.dialect in voiceDialects }
+                        .minByOrNull { it.route.priority }
+                        ?: run {
+                            issue = VoiceIssue.NEEDS_SETUP
+                            return@launch
+                        }
+                }
                 if (!requestMicrophone()) {
                     issue = VoiceIssue.MICROPHONE
                     return@launch

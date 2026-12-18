@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -141,7 +143,46 @@ fun KiraMobileScaffold(
         }
     }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Box(modifier = Modifier.fillMaxSize()) {
+    val swipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val latestOpenDrawer by rememberUpdatedState(onOpenDrawer)
+    val latestCloseDrawer by rememberUpdatedState(onCloseDrawer)
+    val canSwipeOpenDrawer = drawerContent != null && !drawerOpen && onOpenDrawer != null && onBack == null
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(canSwipeOpenDrawer, isRtl, swipeThresholdPx) {
+                if (!canSwipeOpenDrawer) return@pointerInput
+                var totalDrag = 0f
+                var triggered = false
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        totalDrag = 0f
+                        triggered = false
+                    },
+                    onDragEnd = {
+                        totalDrag = 0f
+                        triggered = false
+                    },
+                    onDragCancel = {
+                        totalDrag = 0f
+                        triggered = false
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (triggered) return@detectHorizontalDragGestures
+                        val directed = if (isRtl) -dragAmount else dragAmount
+                        if (directed > 0f) {
+                            totalDrag += directed
+                            if (totalDrag >= swipeThresholdPx) {
+                                triggered = true
+                                latestOpenDrawer?.invoke()
+                            }
+                        } else {
+                            totalDrag = (totalDrag + directed).coerceAtLeast(0f)
+                        }
+                    },
+                )
+            },
+    ) {
         AdaptiveScaffold(
             modifier = Modifier.fillMaxSize().then(
                 when {
@@ -268,6 +309,37 @@ fun KiraMobileScaffold(
                     modifier = Modifier
                         .fillMaxHeight()
                         .widthIn(min = 260.dp, max = 312.dp)
+                        .pointerInput(isRtl, swipeThresholdPx) {
+                            var totalDrag = 0f
+                            var triggered = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    totalDrag = 0f
+                                    triggered = false
+                                },
+                                onDragEnd = {
+                                    totalDrag = 0f
+                                    triggered = false
+                                },
+                                onDragCancel = {
+                                    totalDrag = 0f
+                                    triggered = false
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (triggered) return@detectHorizontalDragGestures
+                                    val directed = if (isRtl) dragAmount else -dragAmount
+                                    if (directed > 0f) {
+                                        totalDrag += directed
+                                        if (totalDrag >= swipeThresholdPx) {
+                                            triggered = true
+                                            latestCloseDrawer()
+                                        }
+                                    } else {
+                                        totalDrag = (totalDrag + directed).coerceAtLeast(0f)
+                                    }
+                                },
+                            )
+                        }
                         .testTag("shell.drawer.panel"),
                     color = colors.surfaceVariant,
                     contentColor = colors.onSurface,

@@ -125,6 +125,9 @@
     <string name="live_voice">Live voice</string>
     <string name="live_voice_model_id_optional">Live voice model ID (optional)</string>
     <string name="load_sample_workspace">Load sample workspace</string>
+    <string name="clear_sample_workspace">Remove sample workspace</string>
+    <string name="hide_keyboard">Hide keyboard</string>
+    <string name="picker_connect_more_providers">Connect another provider</string>
     <string name="lock_unlock_reason">Unlock Kira</string>
     <string name="lock_unlock_to_continue">Unlock to continue</string>
     <string name="locked_title">Kira is locked</string>

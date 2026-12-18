@@ -1,6 +1,7 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 /**
@@ -10,6 +11,10 @@ import androidx.compose.ui.Modifier
  * (issue #150). Material represents the sheet as a wrap-height panel, so it keeps the default.
  */
 internal expect val sheetFillsPresentationSurface: Boolean
+
+/** Configures native sheet detents (e.g. UIKit medium + large detents so sheets open at half-screen on iOS). */
+@Composable
+internal expect fun ConfigureKiraSheetPresentation(preferHalfHeight: Boolean)
 
 /**
  * Sizes the surface [KiraSheet] renders its content on.

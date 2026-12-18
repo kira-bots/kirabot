@@ -5,6 +5,7 @@ package dev.kira.ui.chat
 import dev.kira.ui.designsystem.files.FileSaver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,10 +15,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,7 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -85,6 +94,7 @@ import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_cancel_queued
 import dev.kira.ui.designsystem.resources.chat_citation_title
+import dev.kira.ui.designsystem.resources.hide_keyboard
 import dev.kira.ui.designsystem.resources.chat_inline_memory_prompt
 import dev.kira.ui.designsystem.resources.chat_jump_to_latest
 import dev.kira.ui.designsystem.resources.chat_offline_queued_banner
@@ -361,7 +371,25 @@ fun ChatScreen(
         onSharedTextUsed()
     }
     val composerFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    val scrollDismissConnection = remember(keyboardVisible) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (keyboardVisible && source == NestedScrollSource.UserInput && available.y > 12f) {
+                    dismissKeyboard()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val noModelConfigured = !state.modelConfigured
 
@@ -457,6 +485,15 @@ fun ChatScreen(
                                 }
                             }
                         }
+                        if (keyboardVisible) {
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.CHEVRON_DOWN,
+                                contentDescriptionText = stringResource(Res.string.hide_keyboard),
+                                onClick = dismissKeyboard,
+                                sizeDp = 30,
+                                modifier = Modifier.testTag("chat.composer.dismiss-keyboard"),
+                            )
+                        }
                         if (state.activeChatId != null && chatActions !== ChatActions.None) {
                             KiraCircleIconButton(
                                 icon = KiraIconKind.MORE,
@@ -510,6 +547,9 @@ fun ChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures { dismissKeyboard() }
+                        }
                         .testTag("chat.empty"),
                     contentAlignment = Alignment.TopCenter,
                 ) {
@@ -640,7 +680,15 @@ fun ChatScreen(
                 val showJumpToBottom by remember(listState, scrollControls) {
                     derivedStateOf { listState.firstVisibleItemIndex > if (scrollControls) 2 else 1 }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .nestedScroll(scrollDismissConnection)
+                        .pointerInput(Unit) {
+                            detectTapGestures { dismissKeyboard() }
+                        },
+                ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier

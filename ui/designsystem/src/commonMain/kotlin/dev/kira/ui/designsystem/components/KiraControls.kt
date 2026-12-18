@@ -346,7 +346,12 @@ fun KiraDialog(
 
 /** A modal bottom sheet built on NativeCmpKit [AdaptiveBottomSheet]. */
 @Composable
-fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+fun KiraSheet(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    preferHalfHeight: Boolean = true,
+    content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+) {
     RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -376,6 +381,7 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
         adaptiveSheetState = state,
         containerColor = Kira.colors.surfaceElevated,
     ) {
+        ConfigureKiraSheetPresentation(preferHalfHeight)
         if (sheetFillsPresentationSurface) Spacer(Modifier.height(14.dp))
         content(close)
     }

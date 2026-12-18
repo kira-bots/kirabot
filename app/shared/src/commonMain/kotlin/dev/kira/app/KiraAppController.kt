@@ -183,6 +183,7 @@ data class KiraUiSnapshot(
     val storeRecovery: StoreRecoveryUi? = null,
     val offerOnboarding: Boolean = false,
     val onboardingStep: Int = 0,
+    val hasSampleWorkspace: Boolean = false,
 )
 
 /** The restore sheet shown when the store's key is lost (#128). */
@@ -472,6 +473,7 @@ class KiraAppController(
         rt.startOutbox(scope)
         // Memories saved while memory search was off, or before an update, are embedded in the background.
         scope.launch { rt.syncMemoryEmbeddings() }
+        scope.launch { reconcileGeminiRoutes(rt) }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
             scope.launch {
                 refreshAll()
@@ -1012,11 +1014,86 @@ class KiraAppController(
                 priority = "high",
             )
 
+            rt.store.settings.put("ui.sample_workspace", "1")
             _ui.update { prev ->
                 prev.copy(
                     voice = prev.voice.copy(
                         captionsText = "You: Summarize what changed in the Kira mobile shell.\n\nKira: Chat is now the primary canvas with a clean slide-over drawer, inline tool work logs, rich Markdown tables, HITL approval cards, and full Arabic RTL mirroring.",
                     ),
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    /** Removes all sample workspace items created by [seedPopulatedWorkspace] without touching user API keys or real chats. */
+    fun clearSampleWorkspace() {
+        val rt = runtime ?: return
+        scope.launch {
+            val sid = conversationSelection.value.spaceId ?: return@launch
+            val sampleChatTitles = setOf("KMP Architecture Review", "Q4 Release Checklist", "ملاحظات اجتماع التصميم")
+            rt.store.chats.list(sid.value, state = "active", limit = 200)
+                .filter { it.title in sampleChatTitles }
+                .forEach { chat ->
+                    rt.store.chats.trash(chat.id)
+                    rt.store.chats.deleteTrashedNow(chat.id)
+                }
+
+            val sampleMemoryTexts = setOf(
+                "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+                "Primary development workstation runs macOS 15 with Android Studio and Xcode.",
+                "Share the Q4 release summary and screenshots with the team before Friday 5 PM.",
+                "Prefers Arabic summaries for personal notes and reminders.",
+            )
+            (rt.memoryService.listActive(sid) + rt.memoryService.listPendingConfirmation(sid))
+                .filter { it.displayText in sampleMemoryTexts }
+                .forEach { mem -> rt.memoryService.forget(mem.id) }
+
+            listOf("mac-studio-1", "linux-builder-1").forEach { mid ->
+                runCatching { rt.store.t3.removeMachine(mid) }
+            }
+            listOf("mcp-github", "mcp-legacy-docs").forEach { mcpId ->
+                runCatching { rt.mcpService.removeServer(mcpId) }
+            }
+            runCatching { rt.mcpService.syncToolsInto(rt.toolRegistry) }
+
+            val sampleAssistants = setOf("coder" to "Staff KMP Engineer", "researcher" to "Deep Analyst")
+            rt.assistants.listAssistants()
+                .filter { (it.handle to it.name) in sampleAssistants }
+                .forEach { rt.assistants.deleteAssistant(it.id) }
+
+            val sampleRoutines = setOf("Morning Brief", "Release Audit")
+            rt.assistants.listRoutines()
+                .filter { it.name in sampleRoutines }
+                .forEach { rt.assistants.deleteRoutine(it.id) }
+
+            rt.store.notes.listNotes(sid.value)
+                .filter { it.title == "Release QA Checklist" }
+                .forEach { rt.store.notes.deleteNote(it.id) }
+
+            val sampleReminders = setOf("Review Android & Desktop screenshots", "Sync with design on v1.0 ship list")
+            rt.store.notifications.listReminders(sid.value)
+                .filter { it.title in sampleReminders }
+                .forEach { rt.reminderService.markDone(it.id) }
+
+            val sampleInbox = setOf("Cross-platform UI review ready", "Release notes due before 5 PM")
+            rt.store.notifications.listActiveInbox()
+                .filter { it.title in sampleInbox }
+                .forEach { rt.store.notifications.dismissInboxItem(it.id) }
+
+            rt.store.settings.delete("ui.sample_workspace")
+
+            val remaining = rt.store.chats.list(sid.value, state = "active", limit = 50)
+            val nextChat = remaining.firstOrNull { it.title == "General" }
+                ?: remaining.firstOrNull()
+                ?: rt.store.chats.create(sid.value, "General")
+            conversationSelection.value = ConversationSelection(sid, ChatId(nextChat.id))
+
+            _ui.update { prev ->
+                val clearCaptions = prev.voice.captionsText.startsWith("You: Summarize what changed in the Kira mobile shell.")
+                prev.copy(
+                    hasSampleWorkspace = false,
+                    voice = if (clearCaptions) prev.voice.copy(captionsText = "") else prev.voice,
                 )
             }
             refreshAll()
@@ -1893,7 +1970,7 @@ class KiraAppController(
                 endpoint = "https://api.openai.com/v1",
                 apiKey = trimmed,
                 modelId = "gpt-5.4",
-                liveModelId = "",
+                liveModelId = DEFAULT_OPENAI_LIVE_MODEL,
             )
             "anthropic" -> ModelSetupInput(
                 provider = ModelProvider.ANTHROPIC,
@@ -1906,8 +1983,8 @@ class KiraAppController(
                 provider = ModelProvider.GEMINI,
                 endpoint = "https://generativelanguage.googleapis.com",
                 apiKey = trimmed,
-                modelId = "gemini-2.5-pro",
-                liveModelId = "",
+                modelId = DEFAULT_GEMINI_CHAT_MODEL,
+                liveModelId = DEFAULT_GEMINI_LIVE_MODEL,
             )
             "deepseek" -> ModelSetupInput(
                 provider = ModelProvider.DEEPSEEK,
@@ -1925,7 +2002,97 @@ class KiraAppController(
             )
             else -> return false
         }
-        return configureModel(input)
+        val ok = configureModel(input)
+        if (ok && providerId == "gemini") {
+            runtime?.let { rt -> reconcileGeminiRoutes(rt) }
+        }
+        return ok
+    }
+
+    /**
+     * Reconciles saved Gemini chat and live-voice routes against Google's `/v1beta/models` list for the user's
+     * actual API key so deprecated or unavailable defaults (e.g. `gemini-2.5-pro` on newer keys) automatically
+     * switch to a working model that this key can serve.
+     */
+    private suspend fun reconcileGeminiRoutes(rt: KiraRuntime) {
+        val port = rt.dialects.port(Dialect.GEMINI) ?: return
+        val geminiAccounts = rt.accounts.listCached()
+            .filter { it.enabled && it.dialect == Dialect.GEMINI && it.baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true) }
+        if (geminiAccounts.isEmpty()) return
+        var changed = false
+        for (account in geminiAccounts) {
+            val remoteModels = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                (port.listModels(account) as? Outcome.Success)?.value
+            } ?: continue
+            val ids = remoteModels.map { it.id }.toSet()
+            if (ids.isEmpty()) continue
+
+            val accountRoutes = rt.routes.listCached().filter { it.accountId == account.id && it.enabled }
+            val mainRoute = accountRoutes.filter { it.role == ModelRole.MAIN }.minByOrNull { it.priority }
+            if (mainRoute != null && mainRoute.modelId !in ids) {
+                val chosen = pickBestGeminiChatModel(ids)
+                if (chosen != null) {
+                    rt.routes.removeRoute(mainRoute.id)
+                    rt.routes.addRoute(account.id, chosen, role = ModelRole.MAIN, priority = mainRoute.priority)
+                    changed = true
+                }
+            }
+
+            val liveRoute = accountRoutes.filter { it.role == ModelRole.VOICE_LIVE }.minByOrNull { it.priority }
+            val preferredLive = pickBestGeminiLiveModel(ids)
+            if (liveRoute == null && preferredLive != null) {
+                rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = 0)
+                changed = true
+            } else if (liveRoute != null && liveRoute.modelId !in ids && preferredLive != null) {
+                rt.routes.removeRoute(liveRoute.id)
+                rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = liveRoute.priority)
+                changed = true
+            }
+        }
+        if (changed) {
+            rt.syncAllDestinations()
+            refreshAll()
+        }
+    }
+
+    private fun pickBestGeminiChatModel(ids: Set<String>): String? {
+        val preferred = listOf(
+            "gemini-3.8-flash",
+            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+        )
+        preferred.firstOrNull { it in ids }?.let { return it }
+        return ids.firstOrNull { id ->
+            val lower = id.lowercase()
+            lower.startsWith("gemini-") &&
+                "embedding" !in lower &&
+                "imagen" !in lower &&
+                "veo" !in lower &&
+                "tts" !in lower &&
+                "aqa" !in lower &&
+                "live" !in lower &&
+                "native-audio" !in lower &&
+                "robotics" !in lower
+        }
+    }
+
+    private fun pickBestGeminiLiveModel(ids: Set<String>): String? {
+        val preferred = listOf(
+            "gemini-3.8-live",
+            "gemini-2.5-flash-native-audio-latest",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-native-audio-preview-09-2025",
+            "gemini-2.0-flash-live-001",
+        )
+        preferred.firstOrNull { it in ids }?.let { return it }
+        return ids.firstOrNull { id ->
+            val lower = id.lowercase()
+            lower.startsWith("gemini-") && ("native-audio" in lower || "-live" in lower)
+        }
     }
 
     fun sendMessageAsync(text: String) {
@@ -2038,6 +2205,7 @@ class KiraAppController(
             "error.rate_limit" -> ChatIssue.RATE_LIMIT
             "error.provider_unavailable" -> ChatIssue.PROVIDER_UNAVAILABLE
             "error.auth", "error.quota", "error.policy" -> ChatIssue.PROVIDER_SETTINGS
+            "error.invalid_request" -> ChatIssue.MODEL_UNAVAILABLE
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
@@ -2621,9 +2789,16 @@ class KiraAppController(
             if (rt.routes.addRoute(account.id, input.modelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
                 return false
             }
-            if (input.liveModelId.isNotBlank() && rt.routes.addRoute(
+            val effectiveLiveModelId = input.liveModelId.ifBlank {
+                when (input.provider) {
+                    ModelProvider.GEMINI -> DEFAULT_GEMINI_LIVE_MODEL
+                    ModelProvider.OPENAI -> DEFAULT_OPENAI_LIVE_MODEL
+                    else -> ""
+                }
+            }
+            if (effectiveLiveModelId.isNotBlank() && rt.routes.addRoute(
                     account.id,
-                    input.liveModelId,
+                    effectiveLiveModelId,
                     role = ModelRole.VOICE_LIVE,
                     priority = nextPriority(ModelRole.VOICE_LIVE),
                 ) !is Outcome.Success
@@ -3091,6 +3266,9 @@ class KiraAppController(
                     assistants = assistantUis,
                     routines = routineUis,
                 ),
+                hasSampleWorkspace = rt.store.settings.get("ui.sample_workspace") == "1" ||
+                    rt.store.chats.list(sid.value, state = "active", limit = 200).any { it.title == "KMP Architecture Review" } ||
+                    rt.store.t3.listMachines().any { it.id == "mac-studio-1" },
                 machines = MachinesScreenState(machineUis, threadUis),
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(
@@ -3168,6 +3346,10 @@ internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
     val main = (rt.routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value?.account
     return eligible.firstOrNull { it.id == main?.id } ?: eligible.firstOrNull()
 }
+
+internal const val DEFAULT_GEMINI_CHAT_MODEL: String = "gemini-3.8-flash"
+internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-3.8-live"
+internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
 
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L

@@ -1309,7 +1309,11 @@ private fun DesktopContextInspector(
         KiraCard(containerColor = Kira.colors.surfaceElevated) {
             KiraListRow(
                 title = stringResource(Res.string.tab_memory),
-                subtitle = stringResource(Res.string.inspector_memory_count, ui.memory.activeMemories.size, ui.memory.pendingApprovals.size),
+                subtitle = stringResource(
+                    Res.string.inspector_memory_count,
+                    ui.memory.activeMemories.size,
+                    ui.memory.pendingApprovals.size + ui.memory.pendingConfirmations.size,
+                ),
                 leadingIcon = KiraIconKind.MEMORY,
                 iconTint = Kira.colors.primary,
                 onClick = onOpenMemory,

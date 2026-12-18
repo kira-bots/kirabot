@@ -162,7 +162,10 @@ class LayoutReview:
     def tab(self, key, control, expected):
         if self.sidebar:
             self.reveal(control)
-        self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
+            self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
+        else:
+            self.tap("Open navigation drawer", tag("shell.drawer"), tag("shell.drawer.panel"))
+            self.tap("Navigate to " + key.removeprefix("tab_"), tag(control), tag(expected))
 
     def settings(self, bind_starting_labels=False):
         if self.sidebar:
@@ -222,7 +225,8 @@ class LayoutReview:
         if self.target == "android":
             self.appearance(dark)
         self.reveal("settings.applock")
-        self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", True)
+        self.scroll_to("Scroll back up to settings.models", tag("settings.models"), direction="up")
+        self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", False)
         if self.ios_phone and scale > 1.0:
             # iOS can report the Backup row visible even when its center is below the settings viewport.
             self.scroll_to("Scroll past the clipped Backup row", tag("settings.diagnostics"), step_distance=0.3)
@@ -313,7 +317,17 @@ class LayoutReview:
                 {"label": "Cross-platform UI regression suite"},
                 step_distance=0.3,
             )
-        self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
+        if not self.sidebar and self.target == "android" and scale > 1.0:
+            self.reveal("machines.thread.raw.thr-ui-polish")
+            self.command(
+                "Center raw activity button above gesture bar",
+                "element.scroll",
+                {"selector": tag("machines.root"), "direction": "down", "distance": 0.35},
+                on_screen(tag("machines.thread.raw.thr-ui-polish")),
+            )
+            self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", False)
+        else:
+            self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
         if self.ios_phone and scale > 1.0:
             self.reveal("machines.add")
             # The leading edge of Pair Device can be visible behind the tab strip after closing activity.

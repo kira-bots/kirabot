@@ -2990,9 +2990,7 @@ class KiraAppController(
                             ?.body
                             ?.lineSequence()
                             ?.firstOrNull { it.isNotBlank() }
-                            ?.trim()
-                            ?.trimStart('#', ' ')
-                            ?.trim()
+                            ?.let(::stripMarkdownPreview)
                             ?.take(72)
                     }.orEmpty()
                     val hasAny = lastMessage != null
@@ -3173,3 +3171,16 @@ internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
 
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L
+
+private val PREVIEW_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val PREVIEW_CITATION_REGEX = Regex("""\[(?:m|mem|doc):[^\]]+]""")
+private val PREVIEW_MD_TOKENS_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+)""")
+private val PREVIEW_WHITESPACE_REGEX = Regex("""\s+""")
+
+/** Strips inline Markdown markers and citation tags so recent-conversation previews never leak raw syntax. */
+internal fun stripMarkdownPreview(raw: String): String = raw
+    .replace(PREVIEW_CITATION_REGEX, "")
+    .replace(PREVIEW_LINK_REGEX, "$1")
+    .replace(PREVIEW_MD_TOKENS_REGEX, "")
+    .replace(PREVIEW_WHITESPACE_REGEX, " ")
+    .trim()

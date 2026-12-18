@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -373,7 +375,10 @@ fun KiraSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
             },
         adaptiveSheetState = state,
         containerColor = Kira.colors.surfaceElevated,
-    ) { content(close) }
+    ) {
+        if (sheetFillsPresentationSurface) Spacer(Modifier.height(14.dp))
+        content(close)
+    }
 }
 
 /** One menu entry. On iOS menus render natively from these values via NativeCmpKit [AdaptiveDropDown]. */

@@ -1,0 +1,371 @@
+{
+  "version": 1,
+  "target": "linux",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Open Settings from the desktop sidebar.",
+      "action": {
+        "selector": {
+          "role": "push button",
+          "label": "Settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Model setup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Model setup.",
+      "action": {
+        "selector": {
+          "label_contains": "Model setup",
+          "visible": true,
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the provider list.",
+      "action": {
+        "selector": {
+          "label_contains": "Change provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "OpenAI-compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose OpenAI-compatible.",
+      "action": {
+        "selector": {
+          "label": "OpenAI-compatible",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Server base URL"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Focus the Server base URL field.",
+      "action": {
+        "selector": {
+          "label_contains": "Server base URL",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Enter the kira-sim-backend base URL.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/v1",
+          "replace": false
+        }
+      }
+    },
+    {
+      "summary": "Focus the Chat model ID field.",
+      "action": {
+        "selector": {
+          "label_contains": "Chat model ID",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Enter kira-sim-main.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-sim-main",
+          "replace": false
+        }
+      }
+    },
+    {
+      "summary": "Save kira-sim-backend as the active provider.",
+      "action": {
+        "selector": {
+          "label": "Save provider",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the provider sheet to close.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Connect a model provider"
+          },
+          "state": "absent",
+          "timeout_ms": 15000
+        }
+      }
+    },
+    {
+      "summary": "Open Tools (MCP Hub) from Settings.",
+      "action": {
+        "selector": {
+          "label_contains": "Manage connected tool servers",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Connect tool"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Add MCP server sheet.",
+      "action": {
+        "selector": {
+          "label_contains": "Connect tool",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Add an MCP server"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Focus the MCP server name field.",
+      "action": {
+        "selector": {
+          "label_contains": "Name (optional)",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Name the server Sim MCP.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Sim MCP",
+          "replace": false
+        }
+      }
+    },
+    {
+      "summary": "Focus the MCP server address field.",
+      "action": {
+        "selector": {
+          "label_contains": "Address, such as https://mcp.example.com/mcp",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Enter the kira-sim-backend MCP endpoint.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/mcp/tools",
+          "replace": false
+        }
+      }
+    },
+    {
+      "summary": "Connect to Sim MCP.",
+      "action": {
+        "selector": {
+          "label": "Connect",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for create_issue to appear in the MCP Hub.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "create_issue"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the Desktop MCP Hub connected to kira-sim-backend.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Start a new chat from the desktop sidebar.",
+      "action": {
+        "selector": {
+          "label": "New chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Message Kira"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Focus the Message Kira composer.",
+      "action": {
+        "selector": {
+          "label_contains": "Message Kira",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Type the MCP create issue prompt.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "MCP create issue",
+          "replace": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send the prompt.",
+      "action": {
+        "selector": {
+          "label": "Send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the inline HITL approval Approve once button.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label": "Approve once",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the Desktop inline HITL approval card.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Approve the MCP create_issue action.",
+      "action": {
+        "selector": {
+          "label": "Approve once",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the HITL approval card to settle after dispatching to kira-sim-backend.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label": "Approve once"
+          },
+          "state": "absent",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Wait for the completed tool reply.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Tool completed successfully"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the completed Desktop MCP HITL tool reply.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 600,
+          "timeout_ms": 10000
+        }
+      }
+    }
+  ]
+}

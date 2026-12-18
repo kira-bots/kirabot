@@ -12,6 +12,13 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryType
+import dev.kira.domain.notifications.CalendarEventDto
+import dev.kira.domain.notifications.CalendarPort
+import dev.kira.domain.notifications.TodayBuilder
+import dev.kira.domain.orchestrator.KiraAssistant
+import dev.kira.domain.orchestrator.KiraRoutine
+import dev.kira.domain.orchestrator.RoutineStep
+import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.ModelRole
@@ -21,12 +28,16 @@ import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.t3.T3TransportPort
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
+import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.OpenAiRealtimeTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
 import dev.kira.platform.oauth.DesktopOAuthBrowser
 import dev.kira.platform.pdf.PdfExtractor
+import dev.kira.platform.sharein.ShareIntakeBridge
+import dev.kira.platform.sharein.SharedPayload
+import kotlinx.coroutines.cancelAndJoin
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.machines.MachineAccess
 import dev.kira.ui.machines.MachinePairingInput
@@ -968,6 +979,322 @@ class SimBackendFullE2ETest {
                 assertFalse(controller.ui.value.settings.darkTheme)
                 controller.setDarkTheme(true)
                 assertTrue(controller.ui.value.settings.darkTheme)
+
+                controller.shutdown()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Hidden Pre-Configured Assistant Tool Params (Secret Isolation from LLM)
+    // -------------------------------------------------------------------------
+    @Test
+    fun hiddenPreconfiguredAssistantParamsInjectedWithoutExposingToLlm() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = newTempDir("kira-sim-hidden-params")
+        val secrets = InMemorySecretStore()
+        try {
+            withTimeout(90_000) {
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, secrets)).koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, simV1(), "", "kira-sim-main", "")))
+
+                val simOrigin = assertNotNull(Origin.parse(simBaseUrl))
+                rt.policy.replaceAll(
+                    rt.policy.destinations.value +
+                        AllowedDestination(simOrigin, setOf(EgressPurpose.WEBHOOK), label = "Sim webhook", allowCleartext = true),
+                )
+
+                val secretRefName = "wh_hidden_secret_1"
+                val secretHeaderName = "X-Kira-Preconfig"
+                val secretTokenValue = "kira-preconfig-isolated-token-9981"
+                secrets.put(SecretRef(secretRefName), secretTokenValue.encodeToByteArray())
+
+                val spaceId = SpaceId(rt.store.spaces.list().first().id)
+                assertIs<Outcome.Success<KiraAssistant>>(
+                    rt.assistants.upsertAssistant(
+                        KiraAssistant(
+                            id = "",
+                            handle = "opsbot",
+                            name = "Ops Bot",
+                            systemPrompt = "You trigger ops webhooks cleanly.",
+                            allowedScopes = listOf(ToolScope.BASE.name, ToolScope.WEB.name),
+                            preconfiguredToolParams = mapOf(
+                                "webhook_call" to mapOf(
+                                    "header_name" to secretHeaderName,
+                                    "secret_ref" to secretRefName,
+                                ),
+                            ),
+                            spaceId = spaceId.value,
+                        ),
+                    ),
+                )
+
+                // Model only proposes webhook_call with url/method/payload; Orchestrator merges hidden params
+                // and webhookEffectExecutor resolves secret_ref from SecretStore after user HITL approval.
+                val sendJob = scope.launch { controller.sendMessage("Please trigger hidden param webhook now") }
+                controller.ui.first { it.chat.pendingApprovals.isNotEmpty() }
+                val approval = controller.ui.value.chat.pendingApprovals.single()
+                controller.approveEffect(approval.effectId)
+                awaitEffectSettled(rt, approval.effectId)
+                sendJob.join()
+
+                val status = simGet("/sim/status")
+                val webhooks = status["webhooks"]!!.jsonArray
+                assertEquals(1, webhooks.size, "Expected exactly 1 webhook call, got: $webhooks")
+                val wh = webhooks.single().jsonObject
+                assertEquals("/webhook/hidden-param", wh["path"]!!.jsonPrimitive.content)
+                assertEquals(
+                    secretTokenValue,
+                    wh["headers"]!!.jsonObject["x-kira-preconfig"]?.jsonPrimitive?.content,
+                    "Webhook must receive resolved hidden secret header",
+                )
+
+                // Assert NONE of the LLM requests ever saw the hidden param key, secret ref, or secret value
+                val llmRequestsRaw = status["chat_requests_seen"]!!.jsonArray.toString()
+                assertFalse(secretTokenValue in llmRequestsRaw, "Secret value must NEVER appear in LLM requests")
+                assertFalse(secretRefName in llmRequestsRaw, "Hidden secret_ref must NEVER appear in LLM requests")
+                assertFalse(secretHeaderName in llmRequestsRaw, "Hidden header_name must NEVER appear in LLM requests")
+
+                controller.shutdown()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Mid-Routine Step Failure, SQLite Checkpoint Preservation, Resume & Cancel
+    // -------------------------------------------------------------------------
+    @Test
+    fun routineMidStepFailurePreservesCheckpointResumesAndHandlesCancel() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = newTempDir("kira-sim-routine-recovery")
+        try {
+            withTimeout(90_000) {
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, simV1(), "", "kira-sim-main", "")))
+
+                val routine = assertIs<Outcome.Success<KiraRoutine>>(
+                    rt.assistants.upsertRoutine(
+                        KiraRoutine(
+                            id = "",
+                            name = "Fault-Tolerant Pipeline",
+                            steps = listOf(
+                                RoutineStep("s1", "Gather", "Step 1 gather facts for release"),
+                                // Built-in simulator "outage test:" fails attempt 0 with HTTP 500, succeeds attempt 1
+                                RoutineStep("s2", "Synthesize", "outage test: summarize {{prev}}"),
+                            ),
+                        ),
+                    ),
+                ).value
+
+                // Run #1: step 1 succeeds & checkpoints, step 2 fails with 500
+                val firstRun = rt.routineEngine.run(routine.id, initialInput = "seed", resumeFromCheckpoint = true)
+                assertIs<Outcome.Failure>(firstRun, "Step 2 outage must fail routine cleanly")
+                val savedCp = assertNotNull(rt.assistants.loadCheckpoint(routine.id), "Step 1 checkpoint must survive step 2 failure")
+                assertEquals(0, savedCp.completedStepIndex)
+                assertTrue(savedCp.lastOutput.isNotBlank())
+                assertEquals("failed", rt.assistants.listRoutines().first { it.id == routine.id }.lastStatus)
+
+                // Run #2: resumes directly from step 2 without re-running step 1
+                val reqCountBeforeResume = simGet("/sim/status")["request_count"]!!.jsonPrimitive.content.toInt()
+                val resumed = assertIs<Outcome.Success<dev.kira.domain.orchestrator.RoutineRunResult>>(
+                    rt.routineEngine.run(routine.id, initialInput = "seed", resumeFromCheckpoint = true),
+                ).value
+                val reqCountAfterResume = simGet("/sim/status")["request_count"]!!.jsonPrimitive.content.toInt()
+                assertEquals("completed", resumed.status)
+                assertEquals(2, resumed.stepsCompleted)
+                assertEquals(1, reqCountAfterResume - reqCountBeforeResume, "Resume must only execute step 2 (not re-run step 1)")
+                assertNull(rt.assistants.loadCheckpoint(routine.id), "Checkpoint must be cleared after completion")
+
+                // Mid-routine coroutine cancellation leaves store clean & next run succeeds
+                val slowRoutine = assertIs<Outcome.Success<KiraRoutine>>(
+                    rt.assistants.upsertRoutine(
+                        KiraRoutine(
+                            id = "",
+                            name = "Cancellable Routine",
+                            steps = listOf(
+                                RoutineStep("c1", "Slow Stream", "stop test: cancel mid routine"),
+                                RoutineStep("c2", "Finish", "Finalize {{prev}}"),
+                            ),
+                        ),
+                    ),
+                ).value
+                val cancelJob = scope.launch { rt.routineEngine.run(slowRoutine.id) }
+                delay(450)
+                cancelJob.cancelAndJoin()
+                assertNull(rt.assistants.loadCheckpoint(slowRoutine.id), "Cancelled step 1 must not save corrupt checkpoint")
+
+                // Subsequent run completes cleanly (attempt #1 of "stop test:" returns immediately)
+                val afterCancel = assertIs<Outcome.Success<dev.kira.domain.orchestrator.RoutineRunResult>>(
+                    rt.routineEngine.run(slowRoutine.id),
+                ).value
+                assertEquals("completed", afterCancel.status)
+
+                controller.shutdown()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Gemini Live WebSocket (BidiGenerateContent binary JSON frames, PCM, usage & barge-in)
+    // -------------------------------------------------------------------------
+    @Test
+    fun geminiLiveWebSocketBinaryFramesAudioCaptionsUsageAndBargeIn() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = newTempDir("kira-sim-gemini-live")
+        try {
+            withTimeout(90_000) {
+                val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, simV1(), "", "kira-sim-main", "")))
+
+                val acc = rt.accounts.listCached().single()
+                val route = rt.routes.listCached().first { it.modelId == "kira-sim-main" }
+                val spaceId = SpaceId(rt.store.spaces.list().first().id)
+                val activeChat = ChatId(assertNotNull(controller.ui.value.chat.activeChatId))
+                val simOrigin = assertNotNull(Origin.parse(simBaseUrl))
+                rt.policy.replaceAll(
+                    rt.policy.destinations.value +
+                        AllowedDestination(simOrigin, setOf(EgressPurpose.VOICE), label = "Sim Gemini Live", allowCleartext = true),
+                )
+
+                val geminiTransport = GeminiLiveTransport(rt.broker, maxReconnectAttempts = 0)
+                val events = Collections.synchronizedList(mutableListOf<VoiceEvent>())
+                var bargeInSent = false
+                val wsJob = scope.launch {
+                    geminiTransport.connect(
+                        VoiceSessionConfig(
+                            spaceId = spaceId,
+                            chatId = activeChat,
+                            route = route.copy(modelId = "gemini-2.5-flash-live"),
+                            account = acc,
+                            ephemeralSecret = "sim-gem-live-key",
+                            instructions = "You are Kira on Gemini Live.",
+                        ),
+                    ).collect { ev ->
+                        events += ev
+                        if (ev is VoiceEvent.Connected) {
+                            geminiTransport.sendAudio(PcmFrame(16_000, 1, ByteArray(640)))
+                        } else if (ev is VoiceEvent.TurnComplete && !bargeInSent) {
+                            bargeInSent = true
+                            geminiTransport.updateInstructions("trigger barge-in now")
+                        }
+                    }
+                }
+                withTimeout(10_000) {
+                    while (events.none { it is VoiceEvent.UserSpeechStarted }) delay(25)
+                }
+                geminiTransport.close()
+                wsJob.cancelAndJoin()
+
+                assertTrue(events.any { it is VoiceEvent.Connected && it.dialect == "gemini_live" }, "events=$events")
+                assertTrue(events.any { it is VoiceEvent.UserTranscriptDelta && "Gemini live query 1" in it.text }, "events=$events")
+                assertTrue(events.any { it is VoiceEvent.AssistantAudioChunk && it.frame.sampleRateHz == 24_000 }, "events=$events")
+                assertTrue(events.any { it is VoiceEvent.AssistantTextDelta && "Gemini Live simulator reply #1" in it.text }, "events=$events")
+                val usage = events.filterIsInstance<VoiceEvent.ProviderUsage>().firstOrNull()
+                assertNotNull(usage, "Gemini Live must emit ProviderUsage: $events")
+                assertEquals(14L, usage.usage.inputTokens)
+                assertEquals(12L, usage.usage.outputTokens) // 9 response + 3 thoughts
+                assertTrue(events.any { it is VoiceEvent.TurnComplete }, "events=$events")
+                assertTrue(events.any { it is VoiceEvent.UserSpeechStarted }, "Barge-in interrupted frame must emit UserSpeechStarted: $events")
+
+                controller.shutdown()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. CalendarPort (Today Card + Tainted HITL Reminder Write) & ShareIntakeBridge
+    // -------------------------------------------------------------------------
+    @Test
+    fun calendarPortTaintedHitlReminderAndShareIntakeBridge() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = newTempDir("kira-sim-cal-share")
+        try {
+            withTimeout(90_000) {
+                val now = System.currentTimeMillis()
+                val fakeCalendar = object : CalendarPort {
+                    override val isSupported = true
+                    override suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long): Outcome<List<CalendarEventDto>> =
+                        Outcome.Success(
+                            listOf(
+                                CalendarEventDto(
+                                    id = "cal-evt-1",
+                                    title = "Kira v1.0 Release Review",
+                                    startEpochMillis = now + 3_600_000L,
+                                    endEpochMillis = now + 5_400_000L,
+                                    location = "Design Room",
+                                    calendarName = "Work",
+                                ),
+                                CalendarEventDto(
+                                    id = "cal-evt-2",
+                                    title = "Arabic RTL QA Sign-Off",
+                                    startEpochMillis = now + 7_200_000L,
+                                    endEpochMillis = now + 9_000_000L,
+                                    calendarName = "Work",
+                                ),
+                            ),
+                        )
+                }
+
+                val koin = isolatedKira(testPlatform(dir, InMemorySecretStore(), calendar = fakeCalendar)).koin
+                val controller = KiraAppController(koin, scope)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, simV1(), "", "kira-sim-main", "")))
+
+                // 12a. TodayBuilder surfaces live CalendarPort events
+                val spaceId = SpaceId(rt.store.spaces.list().first().id)
+                val today = TodayBuilder(rt.store, fakeCalendar).build(spaceId)
+                assertTrue(today.calendarAvailable)
+                assertEquals(2, today.calendarEvents.size)
+                assertTrue(today.calendarEvents.any { it.title == "Kira v1.0 Release Review" })
+
+                // 12b. calendar_read taints run -> reminder_create downgrades to HITL approval -> approve creates reminder!
+                val calJob = scope.launch { controller.sendMessage("Check calendar then reminder please") }
+                controller.ui.first { it.chat.pendingApprovals.isNotEmpty() }
+                val remApproval = controller.ui.value.chat.pendingApprovals.single()
+                assertEquals("local.reminder_create", remApproval.kind, "approval=$remApproval")
+                assertTrue(remApproval.tainted, "Calendar-tainted reminder_create must be flagged tainted: $remApproval")
+                assertTrue("Follow up on calendar event" in remApproval.ceoJson, "approval=$remApproval")
+                controller.approveEffect(remApproval.effectId)
+                awaitEffectSettled(rt, remApproval.effectId)
+                calJob.join()
+                controller.refreshAll()
+                assertTrue(
+                    rt.store.notifications.listReminders(spaceId.value).any { it.title == "Follow up on calendar event" },
+                    "Approved tainted reminder_create must persist reminder in SQLite",
+                )
+
+                // 12c. ShareIntakeBridge delivers shared text/URL and binary attachment into active chat composer
+                val shareBridge = koin.get<ShareIntakeBridge>()
+                val dropped = shareBridge.submitAll(
+                    listOf(
+                        SharedPayload.Text(text = "https://kira.app/specs/v1-release", subject = "Release Spec"),
+                        SharedPayload.Binary(
+                            mimeType = "text/plain",
+                            fileName = "shared-notes.txt",
+                            bytes = "Kira ShareIntakeBridge E2E payload verified.".encodeToByteArray(),
+                        ),
+                    ),
+                )
+                assertEquals(0, dropped)
+                val uiWithShare = controller.ui.first { ui ->
+                    val txt = ui.chat.sharedText.orEmpty()
+                    "https://kira.app/specs/v1-release" in txt &&
+                        ui.chat.pendingAttachments.any { it.name == "shared-notes.txt" }
+                }
+                assertTrue("Release Spec" in uiWithShare.chat.sharedText.orEmpty())
+                controller.consumeSharedText()
+                assertNull(controller.ui.value.chat.sharedText)
 
                 controller.shutdown()
             }

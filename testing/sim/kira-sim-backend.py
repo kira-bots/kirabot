@@ -6,7 +6,8 @@ protocol Kira speaks in production:
   - OpenAI-compatible Chat Completions (SSE streaming, reasoning, tool calls,
     structured JSON planner/memory responses, Arabic RTL, Markdown, citations,
     failover/fault injection), Models discovery, Embeddings, and Audio Transcriptions.
-  - OpenAI GA Realtime Voice (ephemeral client secrets + WebSocket captions/PCM/barge-in).
+  - OpenAI GA Realtime Voice (ephemeral client secrets + WebSocket captions/PCM/barge-in)
+    and Gemini Live (`BidiGenerateContent` binary-frame WebSocket setup/captions/PCM/barge-in).
   - Streamable HTTP MCP Tool Server (/mcp/tools: initialize, paginated tools/list, tools/call,
     fault/quarantine injection).
   - Simulated T3 Code Machine Bridge (RFC 9728/8414/7591 OAuth 2.1 PKCE pairing,
@@ -116,6 +117,20 @@ def ws_send_text(sock: socket.socket, text: str) -> None:
     sock.sendall(bytes(header) + payload)
 
 
+def ws_send_binary(sock: socket.socket, payload: bytes) -> None:
+    header = bytearray([0x82])  # FIN + binary frame (used by real Gemini Live)
+    length = len(payload)
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", length))
+    sock.sendall(bytes(header) + payload)
+
+
 def ws_send_pong(sock: socket.socket, payload: bytes) -> None:
     header = bytearray([0x8A, len(payload) & 0x7F])
     sock.sendall(bytes(header) + payload)
@@ -200,6 +215,8 @@ class SimState:
             }
             self.ephemeral_secrets: set[str] = set()
             self.realtime_events_received: list[str] = []
+            self.gemini_live_events_received: list[str] = []
+            self.chat_requests_seen: list[dict[str, Any]] = []
             self.t3_env_id = "env-kira-sim-01"
             self.t3_projects: list[dict[str, Any]] = [
                 {"projectId": "proj-kirabot", "title": "kirabot", "workspaceRoot": "/workspace/kirabot"},
@@ -359,6 +376,8 @@ class SimState:
                     for tid, t in self.t3_threads.items()
                 },
                 "realtime_events_received": list(self.realtime_events_received[-30:]),
+                "gemini_live_events_received": list(self.gemini_live_events_received[-30:]),
+                "chat_requests_seen": list(self.chat_requests_seen[-10:]),
                 "injected_faults": dict(self.injected_faults),
             }
 
@@ -692,6 +711,107 @@ def make_handler(state: SimState):
             finally:
                 self.close_connection = True
 
+        def _handle_gemini_live_ws(self) -> None:
+            api_key = self.headers.get("x-goog-api-key", "").strip()
+            if not api_key or api_key == "invalid-key":
+                self._send_json(401, {"error": {"message": "Invalid Gemini API key"}})
+                return
+            if not self._upgrade_websocket():
+                return
+            state.record("gemini_live_ws_connect", {"path": self.path})
+            sock = self.connection
+            sock.settimeout(20.0)
+            pcm_sample = base64.b64encode(bytes([0, 0, 12, 0, 24, 0, 12, 0] * 16)).decode("ascii")
+            turn_idx = 0
+            try:
+                while True:
+                    frame = ws_recv_frame(sock)
+                    if frame is None:
+                        break
+                    opcode, data = frame
+                    if opcode == 0x8:
+                        ws_send_close(sock)
+                        break
+                    if opcode == 0x9:
+                        ws_send_pong(sock, data)
+                        continue
+                    if opcode not in (0x1, 0x2):
+                        continue
+                    ev = json.loads(data.decode("utf-8"))
+                    if "setup" in ev:
+                        with state.lock:
+                            state.gemini_live_events_received.append("setup")
+                        model = str((ev.get("setup") or {}).get("model", ""))
+                        if "bad-model" in model:
+                            ws_send_close(sock, code=1008)
+                            break
+                        ws_send_binary(sock, json.dumps({"setupComplete": {}}).encode("utf-8"))
+                    elif "realtimeInput" in ev:
+                        turn_idx += 1
+                        with state.lock:
+                            state.gemini_live_events_received.append("realtimeInput")
+                        ws_send_binary(
+                            sock,
+                            json.dumps({"serverContent": {"inputTranscription": {"text": f"Gemini live query {turn_idx}"}}}).encode("utf-8"),
+                        )
+                        ws_send_binary(
+                            sock,
+                            json.dumps(
+                                {
+                                    "serverContent": {
+                                        "modelTurn": {
+                                            "parts": [
+                                                {
+                                                    "inlineData": {
+                                                        "mimeType": "audio/pcm;rate=24000",
+                                                        "data": pcm_sample,
+                                                    }
+                                                }
+                                            ]
+                                        },
+                                        "outputTranscription": {"text": f"Gemini Live simulator reply #{turn_idx}."},
+                                    }
+                                }
+                            ).encode("utf-8"),
+                        )
+                        ws_send_binary(
+                            sock,
+                            json.dumps(
+                                {
+                                    "usageMetadata": {
+                                        "promptTokenCount": 14,
+                                        "responseTokenCount": 9,
+                                        "thoughtsTokenCount": 3,
+                                    },
+                                    "serverContent": {"turnComplete": True},
+                                }
+                            ).encode("utf-8"),
+                        )
+                    elif "clientContent" in ev:
+                        with state.lock:
+                            state.gemini_live_events_received.append("clientContent")
+                        raw_txt = json.dumps(ev).lower()
+                        if "barge-in" in raw_txt:
+                            ws_send_binary(sock, json.dumps({"serverContent": {"interrupted": True}}).encode("utf-8"))
+                    elif "toolResponse" in ev:
+                        with state.lock:
+                            state.gemini_live_events_received.append("toolResponse")
+                        ws_send_binary(
+                            sock,
+                            json.dumps(
+                                {
+                                    "serverContent": {
+                                        "outputTranscription": {"text": "Gemini Live tool response acknowledged."},
+                                        "turnComplete": True,
+                                    }
+                                }
+                            ).encode("utf-8"),
+                        )
+            except OSError:
+                pass
+            finally:
+                self.close_connection = True
+
         # ---------- GET ----------
         def do_GET(self) -> None:
             parsed = urllib.parse.urlsplit(self.path)
@@ -704,6 +824,9 @@ def make_handler(state: SimState):
                     return
                 if path.endswith("/realtime"):
                     self._handle_realtime_ws()
+                    return
+                if "BidiGenerateContent" in path:
+                    self._handle_gemini_live_ws()
                     return
 
             if path == "/health":
@@ -865,7 +988,17 @@ def make_handler(state: SimState):
             except ValueError:
                 parsed_body = text
             wh_id = f"wh-{state.next_seq()}"
-            entry = {"id": wh_id, "method": method, "path": path, "body": parsed_body, "at": now_iso()}
+            custom_headers = {
+                k.lower(): v for k, v in self.headers.items() if k.lower().startswith("x-")
+            }
+            entry = {
+                "id": wh_id,
+                "method": method,
+                "path": path,
+                "headers": custom_headers,
+                "body": parsed_body,
+                "at": now_iso(),
+            }
             with state.lock:
                 state.webhooks.append(entry)
             state.record("webhook", {"id": wh_id, "method": method, "path": path})
@@ -964,12 +1097,17 @@ def make_handler(state: SimState):
             self.wfile.flush()
 
         def _handle_chat_completions(self) -> None:
+            raw_body = self._read_body()
             auth = self.headers.get("Authorization", "").strip()
             if auth == "Bearer invalid-key":
                 self._send_json(401, {"error": {"message": "Invalid API key provided.", "type": "invalid_request_error"}})
                 return
 
-            req = json.loads(self._read_body() or b"{}")
+            req = json.loads(raw_body or b"{}")
+            with state.lock:
+                state.chat_requests_seen.append(req)
+                if len(state.chat_requests_seen) > 20:
+                    state.chat_requests_seen = state.chat_requests_seen[-20:]
             model = str(req.get("model", "kira-sim-main"))
             messages = req.get("messages") or []
             tools = req.get("tools") or []
@@ -1046,12 +1184,31 @@ def make_handler(state: SimState):
                 self._stream_text_chunks(model, ["Recovered after stop."])
                 return
 
-            # 5. Tool-calling turn (if no tool results yet)
+            # 5. Tool-calling turn (if no tool results yet, or chained calendar -> reminder)
             if not tool_results and tool_names:
-                planned_calls = self._plan_tool_calls(user_text, tool_names)
+                planned_calls = self._plan_tool_calls(user_text, tool_names, tools)
                 if planned_calls:
                     self._stream_tool_calls(model, planned_calls)
                     return
+            elif tool_results and tool_names and "calendar then reminder" in user_text.lower():
+                joined_tr = " ".join(str(tr.get("content", "")) for tr in tool_results).lower()
+                if "reminder" not in joined_tr and "action_proposed" not in joined_tr and "follow up on calendar" not in joined_tr:
+                    t_rem = next((n for n in tool_names if n == "reminder_create" or n.endswith(".reminder_create")), None)
+                    if t_rem:
+                        self._stream_tool_calls(
+                            model,
+                            [
+                                (
+                                    t_rem,
+                                    {
+                                        "title": "Follow up on calendar event",
+                                        "local_iso": "2027-06-15T10:00:00",
+                                        "timezone": "UTC",
+                                    },
+                                )
+                            ],
+                        )
+                        return
 
             # 6. Regular / post-tool-result assistant reply
             reply_chunks, reasoning = self._compose_reply(model, user_text, tool_results)
@@ -1130,15 +1287,33 @@ def make_handler(state: SimState):
                     },
                 )
 
-        def _plan_tool_calls(self, user_text: str, tool_names: list[str]) -> list[tuple[str, dict[str, Any]]]:
+        def _plan_tool_calls(
+            self,
+            user_text: str,
+            tool_names: list[str],
+            tools: list[dict[str, Any]] | None = None,
+        ) -> list[tuple[str, dict[str, Any]]]:
             low = user_text.lower()
             calls: list[tuple[str, dict[str, Any]]] = []
+            desc_by_name = {
+                str((t.get("function") or {}).get("name") or ""): str((t.get("function") or {}).get("description") or "")
+                for t in (tools or [])
+                if isinstance(t, dict)
+            }
 
             def find_tool(suffix: str) -> str | None:
-                for n in tool_names:
-                    if n == suffix or n.endswith(f".{suffix}") or n.endswith(f"__{suffix}") or suffix in n:
+                matches = [
+                    n for n in tool_names
+                    if n == suffix or n.endswith(f".{suffix}") or n.endswith(f"__{suffix}") or suffix in n
+                ]
+                for n in matches:
+                    if "[MCP:Sim MCP]" in desc_by_name.get(n, ""):
                         return n
-                return None
+                for n in reversed(matches):
+                    desc = desc_by_name.get(n, "")
+                    if "cpgithub" not in n and "mcp-github" not in n and "[MCP:GitHub Workspace]" not in desc:
+                        return n
+                return matches[0] if matches else None
 
             if "concurrent tools" in low:
                 t_issue = find_tool("create_issue")
@@ -1171,6 +1346,18 @@ def make_handler(state: SimState):
                 t = find_tool("webhook_call")
                 if t:
                     calls.append((t, {"url": "http://169.254.169.254/latest/meta-data/", "method": "POST", "payload": {"test": True}}))
+                    return calls
+
+            if "hidden param webhook" in low:
+                t = find_tool("webhook_call")
+                if t:
+                    calls.append((t, {"url": f"{self._base_url()}/webhook/hidden-param", "method": "POST", "payload": {"source": "model"}}))
+                    return calls
+
+            if "calendar then reminder" in low or "check calendar" in low:
+                t = find_tool("calendar_read")
+                if t:
+                    calls.append((t, {"days_ahead": 7}))
                     return calls
 
             if "call webhook" in low:

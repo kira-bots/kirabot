@@ -165,21 +165,26 @@ class TourDriver:
 
     def open_drawer(self) -> bool:
         # If the slide-over drawer is already open (its top bar is hidden on iOS while open), reuse it directly.
-        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1000):
+        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=700):
             return True
-        if self.wait_for({"accessibility_id": "shell.drawer.close", "visible": True}, timeout_ms=600):
+        if self.wait_for({"label": "إغلاق القائمة", "visible": True}, timeout_ms=500):
+            return True
+        if self.wait_for({"accessibility_id": "shell.drawer.close", "visible": True}, timeout_ms=500):
             return True
         self.dismiss_keyboard()
         ok = self.click_any(
             [
                 {"accessibility_id": "shell.drawer", "visible": True},
                 {"label": "Open menu", "visible": True},
+                {"label": "فتح القائمة", "visible": True},
             ],
             timeout_ms=6000,
             step="open_drawer",
         )
         if ok:
-            self.wait_for({"label": "Close menu"}, timeout_ms=5000)
+            if not self.wait_for({"accessibility_id": "shell.drawer.close"}, timeout_ms=2500):
+                if not self.wait_for({"label": "Close menu"}, timeout_ms=1500):
+                    self.wait_for({"label": "إغلاق القائمة"}, timeout_ms=1500)
             self.settle(400)
         return ok
 
@@ -188,11 +193,14 @@ class TourDriver:
             [
                 {"accessibility_id": "shell.drawer.close", "visible": True},
                 {"label": "Close menu", "visible": True},
+                {"label": "إغلاق القائمة", "visible": True},
                 {"accessibility_id": "shell.drawer.scrim", "visible": True},
             ],
             timeout_ms=3500,
         )
-        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=1200):
+        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=800) or self.wait_for(
+            {"label": "إغلاق القائمة", "visible": True}, timeout_ms=600
+        ):
             self.cmd("pointer.click", {"x": 360, "y": 400})
         self.settle(400)
 
@@ -561,6 +569,117 @@ def run_tour(tour: TourDriver) -> None:
             tour.capture("22-chat-private-ephemeral.png", "Ephemeral / Private Chat Mode")
 
 
+def run_arabic_rtl_tour(tour: TourDriver) -> None:
+    """Switch Kira to Arabic RTL in Settings and capture every major surface in RTL layout."""
+    tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
+    tour.dismiss_system_alerts()
+    time.sleep(0.5)
+
+    # Open Settings and switch interface language to Arabic (settings.lang.1)
+    if tour.open_drawer():
+        tour.click_any(
+            [
+                {"accessibility_id": "drawer.settings", "visible": True},
+                {"label": "Settings", "visible": True},
+            ],
+            timeout_ms=6000,
+            step="rtl->settings",
+        )
+        tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=8000)
+        tour.settle(400)
+        tour.scroll_into_view({"accessibility_id": "settings.lang.1"}, direction="down")
+        tour.click_any(
+            [
+                {"accessibility_id": "settings.lang.1", "visible": True},
+                {"label": "العربية", "visible": True},
+            ],
+            timeout_ms=6000,
+            step="rtl->arabic",
+        )
+        tour.settle(600)
+
+    # 1. Settings (Arabic RTL, Dark)
+    tour.capture("ar-01-settings-rtl-dark.png", "Settings (Arabic RTL, Dark)")
+
+    # 2. Settings Usage & Monthly Spending Cap (Arabic RTL)
+    if not tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down"):
+        tour.scroll_any([{"accessibility_id": "settings.list"}, {"accessibility_id": "settings.root"}], direction="down", distance=0.7, repeats=2)
+    tour.capture("ar-02-settings-usage-budget-rtl.png", "Settings Usage & Spending Cap (Arabic RTL)")
+
+    # 3. MCP Tools Hub (Arabic RTL)
+    tour.scroll_into_view({"accessibility_id": "settings.mcp"}, direction="up")
+    if tour.click_any([{"accessibility_id": "settings.mcp", "visible": True}], timeout_ms=5000, step="rtl->mcp"):
+        tour.wait_for({"accessibility_id": "mcp.root"}, timeout_ms=8000)
+        tour.capture("ar-03-mcp-hub-rtl.png", "MCP Hub (Arabic RTL)")
+
+    # 4. Navigation Drawer (Arabic RTL — right-aligned drawer & mirrored icons)
+    if tour.open_drawer():
+        tour.capture("ar-04-navigation-drawer-rtl-dark.png", "Slide-Over Navigation Drawer (Arabic RTL)")
+        tour.click_any(
+            [{"accessibility_id": "nav.chat", "visible": True}, {"label": "المحادثات", "visible": True}],
+            timeout_ms=6000,
+            step="rtl->chat",
+        )
+        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=8000)
+
+    # 5. Active Chat + Inline HITL Approval Card (Arabic RTL, Dark)
+    tour.capture("ar-05-chat-hitl-rtl-dark.png", "Active Chat + Inline HITL Card (Arabic RTL, Dark)")
+
+    # 6. Memory Brain (Arabic RTL)
+    if tour.navigate_via_drawer("nav.memory", "الذاكرة", "memory.root"):
+        tour.capture("ar-06-memory-brain-rtl.png", "Memory Brain & Confirmations (Arabic RTL)")
+
+    # 7. Inbox & Reminders (Arabic RTL)
+    if tour.navigate_via_drawer("nav.inbox", "الوارد", "inbox.root"):
+        tour.capture("ar-07-inbox-reminders-rtl.png", "Inbox & Reminders (Arabic RTL)")
+
+    # 8. Workspaces / T3 Bridge (Arabic RTL)
+    if tour.navigate_via_drawer("nav.machines", "الوكلاء", "machines.root"):
+        tour.capture("ar-08-workspaces-t3-rtl.png", "Workspaces & T3 Bridge (Arabic RTL)")
+
+    # 9. Live Voice (Arabic RTL)
+    if tour.open_drawer():
+        if tour.click_any(
+            [{"accessibility_id": "nav.voice", "visible": True}, {"label": "الصوت", "visible": True}],
+            timeout_ms=5000,
+            step="rtl->voice",
+        ):
+            tour.wait_for({"accessibility_id": "voice.root"}, timeout_ms=8000)
+            tour.capture("ar-09-live-voice-rtl.png", "Live Voice Session (Arabic RTL)")
+            tour.click_any([{"accessibility_id": "voice.close", "visible": True}], timeout_ms=4000)
+
+    # 10. Active Chat (Arabic RTL, Light Theme)
+    if tour.open_drawer():
+        tour.click_any([{"accessibility_id": "drawer.theme", "visible": True}], timeout_ms=4000, step="rtl->light")
+        time.sleep(0.45)
+        if not tour.click_any([{"accessibility_id": "nav.chat", "visible": True}, {"label": "المحادثات", "visible": True}], timeout_ms=5000):
+            tour.close_drawer()
+        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
+        tour.capture("ar-10-chat-rtl-light.png", "Active Chat (Arabic RTL, Light Theme)")
+        if tour.open_drawer():
+            tour.click_any([{"accessibility_id": "drawer.theme", "visible": True}], timeout_ms=4000)
+            time.sleep(0.35)
+            tour.close_drawer()
+
+    # 11. Assistants & Routines Studio (Arabic RTL)
+    if tour.insert_text(COMPOSER_SELECTORS, "/assist", clear_first=True):
+        tour.dismiss_keyboard()
+        if tour.click_any([{"accessibility_id": "chat.slash.assistants", "visible": True}], timeout_ms=5000, step="rtl->assistants"):
+            tour.wait_for({"accessibility_id": "assistants.close"}, timeout_ms=6000)
+            tour.dismiss_keyboard()
+            tour.capture("ar-11-assistants-routines-rtl.png", "Assistants & Routines Studio (Arabic RTL)")
+            tour.dismiss_sheet("assistants.close", [{"accessibility_id": "assistants.close", "visible": True}])
+    tour.clear_text(COMPOSER_SELECTORS)
+
+    # 12. Private Chat (Arabic RTL — verifying no pending memory confirm card leaks)
+    if tour.insert_text(COMPOSER_SELECTORS, "/priv", clear_first=True):
+        tour.dismiss_keyboard()
+        if tour.click_any([{"accessibility_id": "chat.slash.private", "visible": True}], timeout_ms=5000, step="rtl->private"):
+            tour.dismiss_keyboard()
+            tour.settle(500)
+            tour.capture("ar-12-chat-private-rtl.png", "Private / Ephemeral Chat (Arabic RTL)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--harness", type=Path, required=True)
@@ -568,6 +687,7 @@ def main() -> int:
     parser.add_argument("--target", choices=["android", "ios"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default=None)
+    parser.add_argument("--locale", choices=["en", "ar"], default="en")
     parser.add_argument("--wait-seconds", type=int, default=900)
     args = parser.parse_args()
 
@@ -583,9 +703,14 @@ def main() -> int:
     exit_code = 0
     error_text = None
     try:
-        run_tour(tour)
-        if len(tour.records) < 18:
-            error_text = f"too few screenshots captured ({len(tour.records)}/22)"
+        if args.locale == "ar":
+            run_arabic_rtl_tour(tour)
+            min_shots = 10
+        else:
+            run_tour(tour)
+            min_shots = 18
+        if len(tour.records) < min_shots:
+            error_text = f"too few screenshots captured ({len(tour.records)}/{min_shots})"
             exit_code = 1
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"

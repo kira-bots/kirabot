@@ -2095,13 +2095,17 @@ class KiraAppController(
 
             val liveRoute = accountRoutes.filter { it.role == ModelRole.VOICE_LIVE }.minByOrNull { it.priority }
             val preferredLive = pickBestGeminiLiveModel(ids) ?: DEFAULT_GEMINI_LIVE_MODEL
-            val isLegacyLive = liveRoute != null &&
-                (liveRoute.modelId.startsWith("gemini-2.0-") || liveRoute.modelId.startsWith("gemini-2.5-"))
+            val isOlderLive = liveRoute != null && (
+                liveRoute.modelId.startsWith("gemini-2.0-") ||
+                    liveRoute.modelId.startsWith("gemini-2.5-") ||
+                    liveRoute.modelId.startsWith("gemini-3.1-") ||
+                    liveRoute.modelId == "gemini-3.8-live"
+                )
             val missingFromCatalog = liveRoute != null && liveRoute.modelId !in ids && liveRoute.modelId != DEFAULT_GEMINI_LIVE_MODEL
             if (liveRoute == null) {
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = 0)
                 changed = true
-            } else if (liveRoute.modelId != preferredLive && (isLegacyLive || missingFromCatalog)) {
+            } else if (liveRoute.modelId != preferredLive && (isOlderLive || missingFromCatalog)) {
                 rt.routes.removeRoute(liveRoute.id)
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = liveRoute.priority)
                 changed = true
@@ -2139,22 +2143,24 @@ class KiraAppController(
     }
 
     private fun pickBestGeminiLiveModel(ids: Set<String>): String? {
-        val liveIds = ids.filter { id ->
-            val lower = id.lowercase()
-            lower.startsWith("gemini-") && ("native-audio" in lower || "-live" in lower)
-        }
-        // Prefer any Gemini 4+ live model if Google publishes one, then gemini-3.8-live, then newer 3.x live models.
-        liveIds.filter { it.lowercase().startsWith("gemini-4") }.sortedDescending().firstOrNull()?.let { return it }
         val preferred = listOf(
+            "gemini-4-live",
             "gemini-3.8-live",
+            "gemini-3.1-flash-live-preview",
             "gemini-2.5-flash-native-audio-latest",
             "gemini-2.5-flash-native-audio-preview-12-2025",
             "gemini-2.5-flash-native-audio-preview-09-2025",
             "gemini-2.0-flash-live-001",
         )
         preferred.firstOrNull { it in ids }?.let { return it }
-        liveIds.filter { it.lowercase().startsWith("gemini-3") }.sortedDescending().firstOrNull()?.let { return it }
-        return liveIds.sortedDescending().firstOrNull()
+        val conversationalLive = ids.filter { id ->
+            val lower = id.lowercase()
+            lower.startsWith("gemini-") &&
+                ("native-audio" in lower || "-live" in lower) &&
+                "translate" !in lower &&
+                "transcribe" !in lower
+        }
+        return conversationalLive.sortedDescending().firstOrNull()
     }
 
     fun sendMessageAsync(text: String) {
@@ -3443,7 +3449,7 @@ internal fun memorySearchAccount(rt: KiraRuntime): ProviderAccount? {
 }
 
 internal const val DEFAULT_GEMINI_CHAT_MODEL: String = "gemini-3.8-flash"
-internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-3.8-live"
+internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-4-live"
 internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
 
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */

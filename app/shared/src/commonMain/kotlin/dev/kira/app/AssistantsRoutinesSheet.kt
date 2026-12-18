@@ -98,7 +98,7 @@ internal fun AssistantsRoutinesSheet(
     var step1 by remember { mutableStateOf("") }
     var step2 by remember { mutableStateOf("") }
 
-    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("assistants.sheet")) { close ->
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("assistants.sheet")) { close ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -46,10 +46,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -541,6 +544,9 @@ fun ChatScreen(
                 }
             }
             if (!scrollControls) controls()
+            var bottomDockHeightPx by remember { mutableStateOf(0) }
+            val bottomDockHeight = with(density) { bottomDockHeightPx.toDp() }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.messages.isEmpty()) {
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
                     state.chats.filter { it.hasMessages || it.pinned }.take(5)
@@ -549,22 +555,21 @@ fun ChatScreen(
                 }
                 BoxWithConstraints(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .pointerInput(Unit) {
                             detectTapGestures { dismissKeyboard() }
                         }
                         .testTag("chat.empty"),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    val viewportHeight = maxHeight
+                    val viewportHeight = (maxHeight - bottomDockHeight).coerceAtLeast(160.dp)
                     Column(
                         modifier = Modifier
                             .widthIn(max = 520.dp)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(vertical = 14.dp),
+                            .padding(top = 14.dp, bottom = bottomDockHeight + 14.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         if (scrollControls) controls()
@@ -686,8 +691,7 @@ fun ChatScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .nestedScroll(scrollDismissConnection)
                         .pointerInput(Unit) {
                             detectTapGestures { dismissKeyboard() }
@@ -699,7 +703,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .testTag("chat.messages"),
                         reverseLayout = true,
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = bottomDockHeight + 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
@@ -769,13 +773,27 @@ fun ChatScreen(
                             sizeDp = 36,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 6.dp, bottom = 8.dp)
+                                .padding(end = 6.dp, bottom = bottomDockHeight + 8.dp)
                                 .testTag("chat.jump-bottom"),
                         )
                     }
                 }
             }
 
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { bottomDockHeightPx = it.height }
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.62f to colors.surface.copy(alpha = 0.52f),
+                            1.0f to colors.surface.copy(alpha = 0.90f),
+                        ),
+                    )
+                    .padding(top = 6.dp),
+            ) {
             if (state.hasOfflineQueued) {
                 KiraActionBanner(
                     text = stringResource(Res.string.chat_offline_queued_banner),
@@ -1002,7 +1020,7 @@ fun ChatScreen(
             }
 
             if (state.voice.recording || state.voice.transcribing) {
-                VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+                VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
             } else {
                 KiraComposerBox(
                     value = draft,
@@ -1032,8 +1050,10 @@ fun ChatScreen(
                         }
                     },
                     onStop = onStop,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                 )
+            }
+            }
             }
         }
         ChatModelPickerHost(modelPicker, modelActions)

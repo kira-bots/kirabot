@@ -1,9 +1,11 @@
 package dev.kira.testing.fixtures
 
+import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
+import dev.kira.core.model.SpaceId
 import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
@@ -27,12 +29,20 @@ import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.ToolDefinition
+import dev.kira.domain.voice.GeminiLiveTransport
+import dev.kira.domain.voice.PcmFrame
+import dev.kira.domain.voice.VoiceEvent
+import dev.kira.domain.voice.VoiceSessionConfig
 import dev.kira.providers.anthropic.AnthropicMessagesAdapter
 import dev.kira.providers.gemini.GeminiAdapter
 import dev.kira.providers.openaicompat.OpenAiCompatAdapter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -72,7 +82,7 @@ class ProviderLiveSmokeTest {
                 }
                 val origin = Origin.parse(spec.baseUrl) ?: fail("bad base URL")
                 val broker = EgressBroker(
-                    DestinationPolicy(listOf(AllowedDestination(origin, setOf(EgressPurpose.PROVIDER), label = spec.label))),
+                    DestinationPolicy(listOf(AllowedDestination(origin, setOf(EgressPurpose.PROVIDER, EgressPurpose.VOICE), label = spec.label))),
                     InMemoryEgressLog(),
                 )
                 try {
@@ -139,19 +149,51 @@ class ProviderLiveSmokeTest {
                     if (text.any { it is InferenceEvent.Failed } || textOut.isBlank()) failures += "streamed text returned no text"
                     if (text.filterIsInstance<InferenceEvent.Usage>().none { it.usage.inputTokens > 0 }) failures += "streamed text reported no usage"
 
-                    // 3. Forced tool call, as the orchestrator sends tools.
+                    // 3. Forced tool call, as the orchestrator sends tools (including empty-object built-in tools for Gemini).
                     val schema = buildJsonObject {
                         put("type", "object")
                         put("additionalProperties", false)
                         put("properties", buildJsonObject { put("city", buildJsonObject { put("type", "string") }) })
                         put("required", buildJsonArray { add(JsonPrimitive("city")) })
                     }
+                    val smokeTools = buildList {
+                        add(ToolDefinition("get_weather", "Get the current weather for a city.", schema, strict = true))
+                        if (spec.dialect == Dialect.GEMINI) {
+                            add(
+                                ToolDefinition(
+                                    name = "note_list",
+                                    description = "List all saved notes in the current space.",
+                                    inputSchema = buildJsonObject {
+                                        put("type", "object")
+                                        put("properties", JsonObject(emptyMap()))
+                                    },
+                                ),
+                            )
+                            add(
+                                ToolDefinition(
+                                    name = "webhook_call",
+                                    description = "Call a webhook endpoint.",
+                                    inputSchema = buildJsonObject {
+                                        put("type", "object")
+                                        put(
+                                            "properties",
+                                            buildJsonObject {
+                                                put("url", buildJsonObject { put("type", "string") })
+                                                put("payload", buildJsonObject { put("type", "object") })
+                                            },
+                                        )
+                                        put("required", buildJsonArray { add(JsonPrimitive("url")) })
+                                    },
+                                ),
+                            )
+                        }
+                    }
                     val tool = adapter.stream(
                         InferenceRequest(
                             route = route,
                             account = live,
-                            messages = userText("What is the weather in Cairo? Use the tool."),
-                            tools = listOf(ToolDefinition("get_weather", "Get the current weather for a city.", schema, strict = true)),
+                            messages = userText("What is the weather in Cairo? Use get_weather."),
+                            tools = smokeTools,
                             toolChoice = ToolChoice.Required,
                             maxOutputTokens = spec.toolCap,
                             temperature = 0.0,
@@ -181,6 +223,64 @@ class ProviderLiveSmokeTest {
                     val failed = bogus.filterIsInstance<InferenceEvent.Failed>().firstOrNull()
                     report.append("### 5. Invalid key\n\n- Result: ${failed?.error?.let { it::class.simpleName } ?: "no failure event"}\n\n")
                     if (failed == null || bogus.any { it is InferenceEvent.TextDelta }) failures += "an invalid key did not fail cleanly"
+
+                    // 6. Gemini Live voice WebSocket setup + audio frame + clean close (key-only, no OpenAI dependency).
+                    if (spec.dialect == Dialect.GEMINI) {
+                        val liveRoute = route.copy(id = RouteId("live-voice-route"), modelId = "gemini-3.8-live", displayName = "gemini-3.8-live", role = ModelRole.VOICE_LIVE)
+                        val liveConfig = VoiceSessionConfig(
+                            spaceId = SpaceId("smoke"),
+                            chatId = ChatId("smoke"),
+                            route = liveRoute,
+                            account = live,
+                            ephemeralSecret = key,
+                            instructions = "You are a concise voice assistant.",
+                            tools = smokeTools,
+                        )
+                        val transport = GeminiLiveTransport(broker, maxReconnectAttempts = 0)
+                        val liveEvents = java.util.Collections.synchronizedList(mutableListOf<VoiceEvent>())
+                        val liveJob = async {
+                            withTimeoutOrNull(30_000) {
+                                transport.connect(liveConfig).takeWhile { ev ->
+                                    liveEvents += ev
+                                    ev !is VoiceEvent.Failed && ev !is VoiceEvent.Ended
+                                }.collect {}
+                            }
+                        }
+                        withTimeoutOrNull(20_000) {
+                            while (liveEvents.none { it is VoiceEvent.Connected || it is VoiceEvent.Failed || it is VoiceEvent.Ended }) delay(50)
+                        }
+                        val connected = liveEvents.any { it is VoiceEvent.Connected }
+                        if (connected) {
+                            transport.sendAudio(PcmFrame(24_000, 1, ByteArray(24_000 * 2 / 10)))
+                            delay(250)
+                        }
+                        transport.close()
+                        liveJob.await()
+                        val liveFailure = liveEvents.filterIsInstance<VoiceEvent.Failed>().firstOrNull()
+                        report.append("### 6. Gemini Live WebSocket (`gemini-3.8-live`)\n\n- Connected: `$connected`, failure: `${liveFailure?.error ?: "none"}`\n\n")
+                        if (!connected || liveFailure != null) {
+                            failures += "Gemini Live WebSocket failed: ${liveFailure?.error ?: "did not reach setupComplete"}"
+                        }
+
+                        // 7. Real chat turn on gemini-4-hydrogen with empty-schema built-in tools (matches real iPhone flow).
+                        val hydrogenRoute = route.copy(id = RouteId("live-hydrogen-route"), modelId = "gemini-4-hydrogen", displayName = "Gemini 4 Hydrogen")
+                        val hydrogen = adapter.stream(
+                            InferenceRequest(
+                                route = hydrogenRoute,
+                                account = live,
+                                systemPrompt = "You are Kira, a helpful assistant. Reply briefly in Arabic.",
+                                messages = userText("اهلا هايدروجين، قل مرحبا"),
+                                tools = smokeTools,
+                                toolChoice = ToolChoice.Auto,
+                                maxOutputTokens = 256,
+                            ),
+                        ).toList()
+                        val hydrogenOut = hydrogen.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text }
+                        report.append("### 7. Gemini 4 Hydrogen Arabic chat with built-in tools\n\n- Output: `${hydrogenOut.take(80)}`\n- Events: ${summary(hydrogen)}\n\n")
+                        if (hydrogen.any { it is InferenceEvent.Failed } || hydrogenOut.isBlank()) {
+                            failures += "gemini-4-hydrogen chat with built-in tools failed: ${summary(hydrogen)}"
+                        }
+                    }
                 } finally {
                     broker.close()
                 }

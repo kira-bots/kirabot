@@ -6,12 +6,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -382,8 +387,20 @@ fun KiraSheet(
         containerColor = Kira.colors.surfaceElevated,
     ) {
         ConfigureKiraSheetPresentation(preferHalfHeight)
-        if (sheetFillsPresentationSurface) Spacer(Modifier.height(14.dp))
-        content(close)
+        if (sheetFillsPresentationSurface) {
+            // UIKit's UISheetPresentationController already adjusts the sheet for the keyboard;
+            // consume IME insets so inner .imePadding() modifiers never add a double white gap.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .consumeWindowInsets(WindowInsets.ime),
+            ) {
+                Spacer(Modifier.height(16.dp))
+                content(close)
+            }
+        } else {
+            content(close)
+        }
     }
 }
 

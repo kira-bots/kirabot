@@ -279,9 +279,9 @@ def main() -> int:
     try:
         driver.start()
         print("Connected to physical iPhone. Installing signed IPA...", flush=True)
-        # Over Tailscale WAN/DERP, uploading a ~28 MiB IPA plus iOS installation_proxy unpack can exceed 180s.
+        # Over Tailscale WAN/DERP, uploading a ~28 MiB IPA plus iOS installation_proxy unpack can exceed 420s.
         _orig_run = driver._loop_thread.run
-        driver._loop_thread.run = lambda coro, timeout=60.0: _orig_run(coro, timeout=max(float(timeout), 420.0))
+        driver._loop_thread.run = lambda coro, timeout=60.0: _orig_run(coro, timeout=max(float(timeout), 900.0))
         try:
             install_res = driver.execute("app.install", {"id": bundle_id})
         finally:

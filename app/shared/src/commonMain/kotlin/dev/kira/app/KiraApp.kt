@@ -564,6 +564,7 @@ fun KiraApp(
                                                     onRefreshTools = { controller?.refreshMcpTools(it) },
                                                     onReEnableServer = { controller?.reEnableMcpServer(it) },
                                                     onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
+                                                    onSetServerTrusted = { sid, trusted -> controller?.setMcpServerTrusted(sid, trusted) },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }

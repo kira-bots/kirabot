@@ -1065,4 +1065,74 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun hungToolCallTimesOutCleanlyInsteadOfFreezingTurn() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-timeout-test").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val broker = EffectBroker(store, clock, taint)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Timeout").id)
+
+            val hungTool = object : KiraTool {
+                override val name = "hung_tool"
+                override val description = "Never finishes"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.READ
+                override val scope = ToolScope.BASE
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                    kotlinx.coroutines.delay(30_000L)
+                    return ToolOutcome.Result(buildJsonObject { put("ok", true) }, "ok")
+                }
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "hung_tool"),
+                        InferenceEvent.ToolCallArgsDelta("c1", "{}"),
+                        InferenceEvent.ToolCallEnd("c1"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(
+                        InferenceEvent.TextDelta("Tool timed out."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(listOf(hungTool)),
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                limits = OrchestratorLimits(toolCallTimeoutMillis = 150L),
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+            )
+            val userMsg = Message(
+                id = MessageId("m-to"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm-to"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "Run hung tool", null)), createdAt = 1L, updatedAt = 1L,
+            )
+
+            val events = orchestrator.execute(spaceId, chatId, userMsg, MessageId("a-to"), resolved, listOf(userMsg), "System").toList()
+            val toolResult = port.capturedRequests[1].messages.flatMap { it.parts }.filterIsInstance<InferencePart.ToolResult>().single()
+            assertTrue(toolResult.isError)
+            assertTrue("tool_timeout" in toolResult.content, "expected tool_timeout error, got ${toolResult.content}")
+            assertEquals(StopReason.END_TURN, (events.last() as InferenceEvent.Completed).stopReason)
+            val run = store.runs.forChat(chatId.value).single()
+            assertEquals("failed", store.runs.toolCalls(run.id).single().status)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

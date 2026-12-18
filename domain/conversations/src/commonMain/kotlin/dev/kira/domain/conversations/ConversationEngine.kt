@@ -507,12 +507,50 @@ class ConversationEngine(
         Outcome.Success(assistant)
     }
 
-    /** Cancels any active stream in [chatId]; closes the HTTP stream and marks the partial message `stopped`. */
+    /**
+     * Cancels any active stream in [chatId], closes the HTTP stream, and guarantees every stuck
+     * `streaming` / `sending` message row in [chatId] transitions to `stopped` even if the job is
+     * slow to unwind or was already dropped from [activeTurns].
+     */
     suspend fun cancel(chatId: ChatId): Boolean {
-        val turn = activeLock.withLock { activeTurns[chatId] } ?: return false
-        turn.job.cancel()
-        turn.job.join()
-        return true
+        val turn = activeLock.withLock {
+            val removed = activeTurns.remove(chatId)
+            if (removed != null) {
+                _streamingChats.value = activeTurns.keys.toSet()
+            }
+            removed
+        }
+        if (turn != null) {
+            turn.job.cancel()
+            // Wait on the real-time IO dispatcher so virtual-clock tests never cut short NonCancellable flushParts(),
+            // while still bounding cancellation wait on a truly hung network/tool call to 1.5 s wall time.
+            withContext(io) {
+                withTimeoutOrNull(1_500L) { turn.job.join() }
+            }
+        }
+        var cleanedRows = false
+        withContext(io) {
+            val stuckMessages = store.messages.list(chatId.value).filter {
+                it.state == MessageState.STREAMING.wire || it.state == MessageState.SENDING.wire
+            }
+            for (msg in stuckMessages) {
+                cleanedRows = true
+                val liveText = _liveReplies.value[msg.id]
+                if (!liveText.isNullOrEmpty()) {
+                    runCatching { store.messages.checkpoint(msg.id, 0, PartKind.TEXT.wire, liveText) }
+                }
+                _liveReplies.update { it - msg.id }
+                runCatching {
+                    store.messages.transition(msg.id, msg.state, MessageState.STOPPED.wire)
+                }
+            }
+            store.runs.forChat(chatId.value)
+                .filter { it.state == "running" }
+                .forEach { run ->
+                    runCatching { store.runs.transition(run.id, "running", "stopped") }
+                }
+        }
+        return turn != null || cleanedRows
     }
 
     /** Awaits completion of the active stream in [chatId] (primarily for tests and deterministic workflows). */

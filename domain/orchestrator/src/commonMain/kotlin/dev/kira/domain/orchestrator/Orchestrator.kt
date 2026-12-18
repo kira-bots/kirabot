@@ -39,11 +39,15 @@ import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.RunTaintTracker
 import dev.kira.domain.tools.effects.TaintSource
 import dev.kira.domain.usage.CostCalculator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -58,6 +62,8 @@ data class OrchestratorLimits(
     val maxToolResultChars: Int = 6_000,
     /** A model step that sends nothing for this long ends as a network failure; tool time is not counted. */
     val streamIdleMillis: Long = STREAM_IDLE_MILLIS,
+    /** Upper bound for a single tool invocation or pre-approved effect dispatch so hung HTTP/MCP calls never freeze a turn. */
+    val toolCallTimeoutMillis: Long = 60_000L,
 )
 
 /**
@@ -432,8 +438,10 @@ class Orchestrator(
             }
         }
 
-        val inherentlyTainted = tool.effectClass == EffectClass.EXTERNAL_READ ||
-            (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
+        val inherentlyTainted = tool.untrustedByDefault && (
+            tool.effectClass == EffectClass.EXTERNAL_READ ||
+                (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
+            )
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
         val privateDataAccessedNow = stateLock.withLock {
@@ -454,7 +462,10 @@ class Orchestrator(
         )
 
         return try {
-            when (val outcome = tool.invoke(ctx, parsedArgs)) {
+            val outcome = withContext(Dispatchers.Default) {
+                withTimeout(limits.toolCallTimeoutMillis) { tool.invoke(ctx, parsedArgs) }
+            }
+            when (outcome) {
                 is ToolOutcome.Result -> {
                     // Enforce invariant: EXTERNAL_WRITE tools MUST propose effects, never return Result (Issue #4).
                     if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
@@ -525,7 +536,10 @@ class Orchestrator(
                                 val exec = preApprovedExecutor(p.effect.kind)
                                 var unknownOutcome = false
                                 val statusJson = if (exec != null) {
-                                    when (val dispatched = effectBroker.dispatch(p.effect.id, exec)) {
+                                    val dispatched = withContext(Dispatchers.Default) {
+                                        withTimeout(limits.toolCallTimeoutMillis) { effectBroker.dispatch(p.effect.id, exec) }
+                                    }
+                                    when (dispatched) {
                                         is Outcome.Success -> {
                                             if (dispatched.value.state == EffectState.OUTCOME_UNKNOWN) {
                                                 unknownOutcome = true
@@ -554,7 +568,7 @@ class Orchestrator(
                                         put("effect_id", p.effect.id.value)
                                     }.toString()
                                 }
-                                store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, duration)
+                                store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, clock.nowMillis() - t0)
                                 ToolExecResult(call.callId, call.name, statusJson, isError = unknownOutcome)
                             }
                         }
@@ -571,6 +585,15 @@ class Orchestrator(
                     ToolExecResult(call.callId, call.name, errJson, isError = true)
                 }
             }
+        } catch (_: TimeoutCancellationException) {
+            stateLock.withLock { toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1 }
+            store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
+            ToolExecResult(
+                call.callId,
+                call.name,
+                errorJson("tool_timeout", "Tool ${call.name} timed out after ${limits.toolCallTimeoutMillis / 1000}s"),
+                isError = true,
+            )
         } catch (e: CancellationException) {
             runCatching { store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.CANCELLED.wire, null, clock.nowMillis() - t0) }
             throw e

@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -156,6 +159,121 @@ class KiraSheetSurfaceSizingTest {
         val (arMin, arMax) = brightTextSpanInTextColumn("composer.ar")
         assertTrue(enMin < enImg.width * 0.26, "English 'hello' must start near the left edge, got $enMin..$enMax of ${enImg.width}")
         assertTrue(arMax > enImg.width * 0.72, "Arabic 'هاي' must start near the right edge (not middle), got $arMin..$arMax of ${enImg.width}")
+    }
+
+    @Test fun workLogToolCardKeepsUntrustedPillHorizontalWithoutOverlappingDuration() = runComposeUiTest {
+        setContent {
+            KiraTheme(dark = true) {
+                Surface(
+                    color = Kira.colors.surface,
+                    modifier = Modifier.width(360.dp).padding(12.dp).testTag("worklog.proof"),
+                ) {
+                    KiraWorkLogAccordion(
+                        messageId = "m-tool-1",
+                        reasoningSummary = null,
+                        toolCalls = listOf(
+                            WorkLogToolItem(
+                                id = "tc-1",
+                                tool = "mcp_01kpj95y8_t3_attachment_prepare_upload",
+                                status = "succeeded",
+                                durationMs = 1717L,
+                                tainted = true,
+                                argsPreview = """{"mimeType":"image/png","sizeBytes":248192}""",
+                            ),
+                            WorkLogToolItem(
+                                id = "tc-2",
+                                tool = "mcp_01kpj95y8_t3_thread_send_attachments",
+                                status = "succeeded",
+                                durationMs = 412L,
+                                tainted = false,
+                                argsPreview = """{"threadId":"th_99"}""",
+                            ),
+                        ),
+                        streaming = false,
+                    )
+                }
+            }
+        }
+
+        // Expand the accordion to inspect the rendered tool call cards.
+        onNodeWithTag("chat.msg.m-tool-1.worklog").performClick()
+        waitForIdle()
+
+        val pillBounds = onNodeWithText("Untrusted context").getBoundsInRoot()
+        val durationBounds = onNodeWithText("1717ms").getBoundsInRoot()
+        val pillHeight = (pillBounds.bottom - pillBounds.top).value
+        val pillWidth = (pillBounds.right - pillBounds.left).value
+
+        assertTrue(
+            pillHeight < 30f,
+            "Untrusted context pill must stay single-line horizontal (height=$pillHeight dp, width=$pillWidth dp)",
+        )
+        assertTrue(
+            pillWidth > 70f,
+            "Untrusted context pill must not squeeze vertically (width=$pillWidth dp)",
+        )
+        val overlaps = pillBounds.left < durationBounds.right &&
+            pillBounds.right > durationBounds.left &&
+            pillBounds.top < durationBounds.bottom &&
+            pillBounds.bottom > durationBounds.top
+        assertFalse(overlaps, "Untrusted context ($pillBounds) must never overlap duration ($durationBounds)")
+
+        val proofPath = System.getenv("KIRA_PROOF_DIR")
+        if (!proofPath.isNullOrBlank()) {
+            val out = File(proofPath, "worklog-proof.png").apply { parentFile?.mkdirs() }
+            ImageIO.write(onNodeWithTag("worklog.proof").captureToImage().toAwtImage(), "png", out)
+        }
+    }
+
+    @Test fun markdownIsolatesInlineCodeAndRendersMixedArabicEnglishCleanly() = runComposeUiTest {
+        assertTrue(isFirstStrongRtl("`t3_attachment_prepare_upload` يجهّز رابط الرفع"))
+        assertFalse(isFirstStrongRtl("`t3_attachment_prepare_upload` prepares the upload URL"))
+
+        val formatted = formatInlineMarkdown(
+            text = "استخدم أداة `chat_attachment_upload` لرفع الصورة (POST /api/upload) ثم أرسلها (ملاحظة مهمة).",
+            codeBg = Color.DarkGray,
+            codeFg = Color.White,
+            linkColor = Color.Cyan,
+        ).text
+        assertTrue("\u2066\u202Fchat_attachment_upload\u202F\u2069" in formatted, "inline code must be LTR-isolated: $formatted")
+        assertTrue("\u2066(POST /api/upload)\u2069" in formatted, "LTR parenthetical in Arabic prose must be LTR-isolated: $formatted")
+        assertTrue("(ملاحظة مهمة)" in formatted, "Arabic parenthetical must stay natural RTL: $formatted")
+        assertFalse("\u2066(ملاحظة مهمة)\u2069" in formatted)
+
+        val mixedReply = """
+            ### خطوات رفع الصورة إلى T3 Code
+
+            نعم، يمكنني الآن إرسال الصورة مباشرة باستخدام الخطوات التالية:
+
+            1. أستدعي `chat_attachments_list` للحصول على بيانات الصورة (`sha256` و `sizeBytes`).
+            2. أطلب رابط رفع من `t3_attachment_prepare_upload` (HTTP POST).
+              - يتم التحقق من أن الخادم موثوق (`Trusted server`).
+              - تُرفع البايتات الخام بدقة دون تعديل.
+            3. أربط المرفق بالمحادثة عبر `t3_thread_send_attachments`.
+        """.trimIndent()
+
+        setContent {
+            KiraTheme(dark = true) {
+                Surface(
+                    color = Kira.colors.surface,
+                    modifier = Modifier.width(360.dp).padding(12.dp).testTag("markdown.proof"),
+                ) {
+                    KiraMessageBubble(
+                        roleLabel = "Kira",
+                        text = mixedReply,
+                        isUser = false,
+                        messageId = "m-bidi-1",
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        val proofPath = System.getenv("KIRA_PROOF_DIR")
+        if (!proofPath.isNullOrBlank()) {
+            val out = File(proofPath, "markdown-bidi-proof.png").apply { parentFile?.mkdirs() }
+            ImageIO.write(onNodeWithTag("markdown.proof").captureToImage().toAwtImage(), "png", out)
+        }
     }
 }
 

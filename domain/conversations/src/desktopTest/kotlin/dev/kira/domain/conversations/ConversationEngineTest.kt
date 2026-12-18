@@ -628,4 +628,20 @@ class ConversationEngineTest {
             assertTrue(snapshot.chats.none { it.id == privateChatId.value }, "incognito chats must be excluded from backups")
         }
     }
+
+    @Test fun cancelCleansUpOrphanedStreamingRowsWhenNoActiveTurnExists() = runTest {
+        withEnv(
+            onStream = { flow { emit(InferenceEvent.Completed(StopReason.END_TURN)) } },
+        ) { store, _, chatId, engine, _ ->
+            val user = (store.messages.insertUserMessage(chatId.value, "orphan-u1", "Hello") as dev.kira.core.database.UserMessageInsert.Inserted).message
+            store.messages.transition(user.id, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+            val stuckAssistant = store.messages.startAssistant(chatId.value, user.id, routeId = null, clientMsgId = "orphan-a1")
+            val stuckRun = store.runs.start(chatId.value, user.id)
+
+            // activeTurns has no entry for chatId, yet Stop must still unstick the orphaned DB rows.
+            assertTrue(engine.cancel(chatId))
+            assertEquals(MessageState.STOPPED.wire, store.messages.get(stuckAssistant.id)!!.state)
+            assertEquals("stopped", store.runs.get(stuckRun.id)!!.state)
+        }
+    }
 }

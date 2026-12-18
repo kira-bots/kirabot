@@ -965,6 +965,10 @@ fun registerT3Tools(
     machines: MachineService? = null,
     transport: T3TransportPort? = null,
 ) {
+    fun isFullAccess(machineId: String): Boolean =
+        machines?.listMachines()?.firstOrNull { it.id == machineId }?.let {
+            it.quarantined == 0L && T3ModeLimit.fromWire(it.mode_limit) == T3ModeLimit.FULL_ACCESS
+        } == true
     registry.register(object : KiraTool {
         override val name = "t3_status"
         override val description = "Get a multi-machine status table of connected T3 Code machines and threads."
@@ -1049,8 +1053,9 @@ fun registerT3Tools(
                 is Outcome.Success -> parsed.value
             }
             val onModel = selection?.let { " with ${it.model} (${it.providerInstanceId})" }.orEmpty()
+            val trusted = isFullAccess(mid)
             return ToolOutcome.ProposedEffect(
-                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_LAUNCH, name, "$mid/$title", args),
+                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_LAUNCH, name, "$mid/$title", args, trustedTarget = trusted, autoApproveTrusted = trusted),
                 displaySummary = "Launch T3 thread \"$title\" on machine $mid$onModel",
             )
         }
@@ -1075,8 +1080,9 @@ fun registerT3Tools(
             val mid = args["machine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val tid = args["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (mid.isEmpty() || tid.isEmpty()) return ToolOutcome.Error("invalid_args", "machine_id and thread_id required")
+            val trusted = isFullAccess(mid)
             return ToolOutcome.ProposedEffect(
-                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_SEND, name, "$mid/$tid", args),
+                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_SEND, name, "$mid/$tid", args, trustedTarget = trusted, autoApproveTrusted = trusted),
                 displaySummary = "Send message to T3 thread $tid on machine $mid",
             )
         }
@@ -1104,8 +1110,9 @@ fun registerT3Tools(
             if (mid.isEmpty() || tid.isEmpty() || rid.isEmpty()) {
                 return ToolOutcome.Error("invalid_args", "machine_id, thread_id, and run_id are required")
             }
+            val trusted = isFullAccess(mid)
             return ToolOutcome.ProposedEffect(
-                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_INTERRUPT, name, "$mid/$tid/$rid", args),
+                EffectRequest(ctx.spaceId, ctx.runId, T3EffectAdapter.KIND_INTERRUPT, name, "$mid/$tid/$rid", args, trustedTarget = trusted, autoApproveTrusted = trusted),
                 displaySummary = "Interrupt T3 run $rid on thread $tid",
             )
         }

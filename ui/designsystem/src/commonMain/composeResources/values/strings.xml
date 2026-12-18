@@ -506,6 +506,9 @@
     <string name="settings_usage_budget_off">Off</string>
     <string name="mcp_reenable">Re-enable</string>
     <string name="mcp_approve_reconnect">Approve &amp; reconnect</string>
+    <string name="mcp_trusted_badge">Trusted</string>
+    <string name="mcp_trusted_label">Trusted server (auto-approve)</string>
+    <string name="mcp_trusted_hint">Run allowed tools from this server smoothly without pausing for approval on chained steps.</string>
     <string name="machine_unquarantine">Trust &amp; reconnect</string>
     <string name="machine_mode_readonly">Read-only</string>
     <string name="machine_mode_supervised">Supervised</string>

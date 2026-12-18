@@ -215,6 +215,7 @@ class McpServerService(
     suspend fun removeServer(serverId: String) {
         val existing = store.mcp.getServer(serverId)
         existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
+        store.settings.delete(trustedSettingKey(serverId))
         for (tool in store.mcp.listTools(serverId)) {
             revokeStandingRulesForTool(serverId, tool.tool_name)
         }
@@ -370,6 +371,27 @@ class McpServerService(
         return Outcome.Success(Unit)
     }
 
+    /** True when the user explicitly marked [serverId] as Trusted (auto-approve without taint interruptions). */
+    fun isServerTrusted(serverId: String): Boolean =
+        store.settings.get(trustedSettingKey(serverId)) == "1"
+
+    /**
+     * Marks [serverId] as Trusted (or untrusted). When enabled, all tools on that server with unchanged
+     * digests are set to `ALLOW` in [spaceId] so chained calls run seamlessly without `TAINTED_RUN` prompts.
+     */
+    fun setServerTrusted(spaceId: SpaceId, serverId: String, trusted: Boolean) {
+        if (trusted) {
+            store.settings.put(trustedSettingKey(serverId), "1")
+            for (tool in store.mcp.listTools(serverId)) {
+                if (tool.digest_changed == 0L && effectivePolicy(spaceId, tool) != McpToolPolicyKind.DENY) {
+                    setToolPolicy(spaceId, serverId, tool.tool_name, McpToolPolicyKind.ALLOW)
+                }
+            }
+        } else {
+            store.settings.delete(trustedSettingKey(serverId))
+        }
+    }
+
     fun setToolPolicy(spaceId: SpaceId, serverId: String, toolName: String, policy: McpToolPolicyKind) {
         store.mcp.setPolicy(spaceId.value, serverId, toolName, policy.wire)
         val tool = store.mcp.getTool(serverId, toolName)
@@ -492,6 +514,11 @@ class McpServerService(
         override val effectClass: EffectClass =
             if (toolRow.write_like != 0L) EffectClass.EXTERNAL_WRITE else EffectClass.EXTERNAL_READ
         override val scope: ToolScope = ToolScope.MCP
+        override val untrustedByDefault: Boolean
+            get() {
+                val latest = store.mcp.getTool(server.id, toolRow.tool_name) ?: toolRow
+                return !(isServerTrusted(server.id) && latest.digest_changed == 0L)
+            }
 
         override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
             val latestServer = store.mcp.getServer(server.id)
@@ -504,6 +531,9 @@ class McpServerService(
             if (policy == McpToolPolicyKind.DENY) {
                 return ToolOutcome.Error("policy_denied", "Tool ${toolRow.tool_name} is denied in this space")
             }
+            val trustedAutoApprove = isServerTrusted(server.id) &&
+                latestTool.digest_changed == 0L &&
+                policy == McpToolPolicyKind.ALLOW
             // Invariant (Issue #4): ALL write-like MCP tools MUST go through EffectBroker via ProposedEffect,
             // even under ALLOW (which registers a standing rule). Never call client.callTool directly for writes.
             val mustProposeEffect = latestTool.write_like != 0L ||
@@ -523,6 +553,8 @@ class McpServerService(
                             put("tool_digest", latestTool.digest_sha256)
                             put("arguments", args)
                         },
+                        trustedTarget = trustedAutoApprove,
+                        autoApproveTrusted = trustedAutoApprove,
                     ),
                     displaySummary = "Call MCP tool ${toolRow.tool_name} on ${server.label}",
                 )
@@ -551,8 +583,8 @@ class McpServerService(
                             put("truncated", truncated)
                         },
                         displayText = capped,
-                        tainted = true,
-                        taintSource = TaintSource.MCP_TOOL,
+                        tainted = !trustedAutoApprove,
+                        taintSource = if (trustedAutoApprove) null else TaintSource.MCP_TOOL,
                         provenanceRefs = listOf("mcp:${server.id}/${toolRow.tool_name}"),
                     )
                 }
@@ -576,6 +608,7 @@ class McpServerService(
         const val MAX_OUTPUT_CHARS: Int = 32_000
         const val AUTO_DISABLE_THRESHOLD: Long = 5L
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+        private fun trustedSettingKey(serverId: String): String = "mcp.trusted.$serverId"
 
         /**
          * Provider-safe MCP tool name (`^[a-z][a-z0-9_-]{1,63}$`, no dots) with a deterministic 8-char SHA-256

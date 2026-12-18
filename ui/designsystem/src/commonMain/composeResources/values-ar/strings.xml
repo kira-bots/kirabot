@@ -506,6 +506,9 @@
     <string name="settings_usage_budget_off">إيقاف</string>
     <string name="mcp_reenable">إعادة التفعيل</string>
     <string name="mcp_approve_reconnect">الموافقة وإعادة الاتصال</string>
+    <string name="mcp_trusted_badge">موثوق</string>
+    <string name="mcp_trusted_label">خادم موثوق (موافقة تلقائية)</string>
+    <string name="mcp_trusted_hint">تشغيل الأدوات المسموحة من هذا الخادم بسلاسة دون إيقاف لطلب الموافقة في الخطوات المتتالية.</string>
     <string name="machine_unquarantine">الوثوق وإعادة الاتصال</string>
     <string name="machine_mode_readonly">قراءة فقط</string>
     <string name="machine_mode_supervised">بموافقتي</string>

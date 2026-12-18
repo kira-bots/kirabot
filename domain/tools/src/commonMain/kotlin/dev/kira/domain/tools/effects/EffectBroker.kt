@@ -49,6 +49,17 @@ data class EffectRequest(
     val args: JsonObject,
     /** The effect this one replaces, for a re-proposal after expiry or an unknown outcome. */
     val supersedes: EffectId? = null,
+    /**
+     * True only when the target belongs to an MCP server the user explicitly marked Trusted
+     * (or a paired T3 machine with explicit `FULL_ACCESS`), allowing standing rules to hold across
+     * chained calls and user-attached screenshots without repeated `TAINTED_RUN` HITL prompts.
+     */
+    val trustedTarget: Boolean = false,
+    /**
+     * When true alongside [trustedTarget], pre-approves the audited effect without requiring a prior
+     * standing rule (used for attachment uploads to a user-trusted T3/MCP server).
+     */
+    val autoApproveTrusted: Boolean = false,
 )
 
 /** Why the user must decide. Shown on the approval sheet. */
@@ -208,7 +219,7 @@ class EffectBroker(
                 ceoHash = Sha256.hex(canonical),
                 supersedes = request.supersedes?.value,
             )
-            val rule = if (tainted) {
+            val rule = if (tainted && !request.trustedTarget) {
                 null
             } else {
                 store.effects.standingRules(request.spaceId.value, request.tool, now)
@@ -218,6 +229,10 @@ class EffectBroker(
                 store.effects.recordDecision(row.id, approved = true, standingRuleId = rule.id)
                 transitionOrFail(row.id, EffectState.PROPOSED, EffectState.APPROVED)
                 Proposal.PreApproved(load(EffectId(row.id)).toModel(), rule.id)
+            } else if (request.trustedTarget && request.autoApproveTrusted) {
+                store.effects.recordDecision(row.id, approved = true, standingRuleId = "trusted:${request.target}")
+                transitionOrFail(row.id, EffectState.PROPOSED, EffectState.APPROVED)
+                Proposal.PreApproved(load(EffectId(row.id)).toModel(), "trusted:${request.target}")
             } else {
                 transitionOrFail(row.id, EffectState.PROPOSED, EffectState.AWAITING_APPROVAL)
                 val reason = if (tainted) ApprovalReason.TAINTED_RUN else ApprovalReason.EXTERNAL_WRITE

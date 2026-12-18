@@ -264,6 +264,7 @@ class KiraAppController(
     private val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
     private val queuedFollowUps = mutableMapOf<String, String>()
+    private val activeSendJobs = mutableMapOf<String, Job>()
     @Volatile
     private var cachedBackupAvailable: Boolean? = null
     private var seedRequested = false
@@ -2172,13 +2173,26 @@ class KiraAppController(
             _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = trimmed)) }
             return
         }
-        scope.launch { sendMessage(text) }
+        val key = cid?.value
+        val job = scope.launch { sendMessage(text) }
+        if (key != null) {
+            draftLock.withLock { activeSendJobs[key] = job }
+            job.invokeOnCompletion {
+                draftLock.withLock {
+                    if (activeSendJobs[key] === job) activeSendJobs.remove(key)
+                }
+            }
+        }
     }
 
     fun stopActiveTurn() {
         val rt = runtime ?: return
         val cid = conversationSelection.value.chatId ?: return
-        draftLock.withLock { queuedFollowUps.remove(cid.value) }
+        val pendingSend = draftLock.withLock {
+            queuedFollowUps.remove(cid.value)
+            activeSendJobs.remove(cid.value)
+        }
+        pendingSend?.cancel()
         _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
         scope.launch {
             rt.conversationEngine.cancel(cid)
@@ -2655,6 +2669,15 @@ class KiraAppController(
         val rt = runtime ?: return
         scope.launch {
             rt.mcpService.approveDigest(serverId, toolName)
+            refreshAll()
+        }
+    }
+
+    fun setMcpServerTrusted(serverId: String, trusted: Boolean) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            rt.mcpService.setServerTrusted(sid, serverId, trusted)
             refreshAll()
         }
     }
@@ -3202,7 +3225,16 @@ class KiraAppController(
                 val pol = rt.mcpService.effectivePolicy(sid, t).wire
                 McpToolUi(srv.id, t.tool_name, t.description, pol, t.digest_changed != 0L)
             }
-            McpServerUi(srv.id, srv.label, srv.transport, srv.endpoint, srv.enabled != 0L, srv.quarantined != 0L, tools)
+            McpServerUi(
+                id = srv.id,
+                label = srv.label,
+                transport = srv.transport,
+                endpoint = srv.endpoint,
+                enabled = srv.enabled != 0L,
+                quarantined = srv.quarantined != 0L,
+                tools = tools,
+                trusted = rt.mcpService.isServerTrusted(srv.id),
+            )
         }
 
         fun listItems(state: String) = rt.store.chats.list(sid.value, state = state, limit = 50).map {

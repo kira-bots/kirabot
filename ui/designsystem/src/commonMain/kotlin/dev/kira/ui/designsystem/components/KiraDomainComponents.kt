@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,8 +50,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -169,6 +172,9 @@ fun KiraStatusPill(
             text = text,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = fg,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -499,16 +505,6 @@ fun KiraTextField(
     }
 }
 
-private fun isFirstStrongRtl(text: String): Boolean {
-    for (ch in text) {
-        val code = ch.code
-        val isRtl = code in 0x0590..0x08FF || code in 0xFB1D..0xFDFF || code in 0xFE70..0xFEFF
-        if (isRtl) return true
-        if (ch.isLetter()) return false
-    }
-    return false
-}
-
 /** A compact composer with a full-width text field above its actions when type needs more space. */
 @Composable
 fun KiraComposerBox(
@@ -798,12 +794,67 @@ fun KiraErrorBanner(
 private sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
     data class Heading(val level: Int, val text: String) : MarkdownBlock
-    data class Bullet(val text: String) : MarkdownBlock
-    data class OrderedItem(val number: String, val text: String) : MarkdownBlock
+    data class Bullet(val text: String, val indentLevel: Int = 0) : MarkdownBlock
+    data class OrderedItem(val number: String, val text: String, val indentLevel: Int = 0) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     data object HorizontalRule : MarkdownBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data class Code(val language: String, val content: String) : MarkdownBlock
+}
+
+private const val LRI = '\u2066' // Unicode Left-to-Right Isolate
+private const val PDI = '\u2069' // Unicode Pop Directional Isolate
+private const val NARROW_NBSP = '\u202F'
+
+private fun isStrongRtlChar(c: Char): Boolean {
+    val code = c.code
+    return code in 0x0590..0x08FF ||
+        code in 0xFB1D..0xFDFF ||
+        code in 0xFE70..0xFEFF
+}
+
+private fun isStrongLtrChar(c: Char): Boolean = !isStrongRtlChar(c) && c.isLetter()
+
+/**
+ * Determines whether a markdown line/paragraph is naturally RTL.
+ * Skips inline backtick code spans first so an Arabic sentence starting with `` `code` ``
+ * is still laid out right-to-left instead of flipping to LTR.
+ */
+internal fun isFirstStrongRtl(text: String): Boolean {
+    fun scan(s: String): Boolean? {
+        for (c in s) {
+            if (isStrongRtlChar(c)) return true
+            if (isStrongLtrChar(c)) return false
+        }
+        return null
+    }
+    val withoutInlineCode = buildString(text.length) {
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '`') {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    i = end + 1
+                    continue
+                }
+            }
+            append(text[i])
+            i++
+        }
+    }
+    return scan(withoutInlineCode) ?: scan(text) ?: false
+}
+
+private fun leadingIndentLevel(line: String): Int {
+    var spaces = 0
+    for (c in line) {
+        when (c) {
+            ' ' -> spaces++
+            '\t' -> spaces += 2
+            else -> break
+        }
+    }
+    return (spaces / 2).coerceIn(0, 3)
 }
 
 private val ORDERED_ITEM_REGEX = Regex("""^(\d{1,3})\.\s+(.*)$""")
@@ -870,12 +921,16 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             blocks += MarkdownBlock.Table(headers, rows)
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
             flushPara()
-            blocks += MarkdownBlock.Bullet(trimmed.drop(2).trim())
+            blocks += MarkdownBlock.Bullet(trimmed.drop(2).trim(), indentLevel = leadingIndentLevel(line))
             i++
         } else if (ORDERED_ITEM_REGEX.matches(trimmed)) {
             flushPara()
             val match = ORDERED_ITEM_REGEX.matchEntire(trimmed)!!
-            blocks += MarkdownBlock.OrderedItem(match.groupValues[1], match.groupValues[2].trim())
+            blocks += MarkdownBlock.OrderedItem(
+                number = match.groupValues[1],
+                text = match.groupValues[2].trim(),
+                indentLevel = leadingIndentLevel(line),
+            )
             i++
         } else if (trimmed.isEmpty()) {
             flushPara()
@@ -890,11 +945,12 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     return blocks
 }
 
-private fun formatInlineMarkdown(
+internal fun formatInlineMarkdown(
     text: String,
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    paragraphIsRtl: Boolean = isFirstStrongRtl(text),
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     while (i < text.length) {
@@ -903,7 +959,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
-                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor, paragraphIsRtl))
                     pop()
                     i = end + 2
                 } else {
@@ -915,7 +971,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor))
+                    append(formatInlineMarkdown(text.substring(i + 2, end), codeBg, codeFg, linkColor, paragraphIsRtl))
                     pop()
                     i = end + 2
                 } else {
@@ -927,7 +983,7 @@ private fun formatInlineMarkdown(
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(formatInlineMarkdown(text.substring(i + 1, end), codeBg, codeFg, linkColor))
+                    append(formatInlineMarkdown(text.substring(i + 1, end), codeBg, codeFg, linkColor, paragraphIsRtl))
                     pop()
                     i = end + 1
                 } else {
@@ -968,20 +1024,47 @@ private fun formatInlineMarkdown(
             text[i] == '`' -> {
                 val end = text.indexOf('`', i + 1)
                 if (end > i + 1) {
+                    val codeText = text.substring(i + 1, end)
+                    // Isolate inline code as LTR so technical identifiers & symbols never scramble
+                    // surrounding RTL (Arabic) prose or flip parentheses.
+                    append(LRI)
                     pushStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
+                            fontSize = 13.5.sp,
                             background = codeBg,
                             color = codeFg,
                         ),
                     )
-                    append(" ${text.substring(i + 1, end)} ")
+                    append(NARROW_NBSP)
+                    append(codeText)
+                    append(NARROW_NBSP)
                     pop()
+                    append(PDI)
                     i = end + 1
                 } else {
                     append('`')
                     i++
                 }
+            }
+            paragraphIsRtl && text[i] == '(' -> {
+                val closeParen = text.indexOf(')', i + 1)
+                if (closeParen > i + 1) {
+                    val inner = text.substring(i + 1, closeParen)
+                    val pureLtrInner = '\n' !in inner && '(' !in inner &&
+                        inner.any(::isStrongLtrChar) && inner.none(::isStrongRtlChar)
+                    if (pureLtrInner) {
+                        append(LRI)
+                        append('(')
+                        append(formatInlineMarkdown(inner, codeBg, codeFg, linkColor, paragraphIsRtl = false))
+                        append(')')
+                        append(PDI)
+                        i = closeParen + 1
+                        continue
+                    }
+                }
+                append('(')
+                i++
             }
             else -> {
                 append(text[i])
@@ -1156,59 +1239,63 @@ fun KiraWorkLogAccordion(
                         "awaiting_approval" -> colors.warning
                         else -> colors.success
                     }
-                    Row(
+                    val statusBadge = when (tc.status) {
+                        "running" -> stringResource(Res.string.worklog_tool_running)
+                        "failed", "error" -> stringResource(Res.string.worklog_tool_failed)
+                        "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
+                        else -> tc.durationMs?.let { "${it}ms" }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(colors.surface.copy(alpha = 0.7f))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = tc.tool,
-                                    style = Kira.typography.caption.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (tc.tainted) {
-                                    KiraStatusPill(
-                                        text = stringResource(Res.string.approval_untrusted),
-                                        tone = KiraPillTone.WARNING,
-                                    )
-                                }
-                            }
-                            if (tc.argsPreview.isNotBlank()) {
-                                Text(
-                                    text = tc.argsPreview,
-                                    style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        val statusBadge = when (tc.status) {
-                            "running" -> stringResource(Res.string.worklog_tool_running)
-                            "failed", "error" -> stringResource(Res.string.worklog_tool_failed)
-                            "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
-                            else -> tc.durationMs?.let { "${it}ms" }
-                        }
-                        if (statusBadge != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
                             Text(
-                                text = statusBadge,
-                                style = Kira.typography.caption,
-                                color = statusColor,
+                                text = tc.tool,
+                                style = Kira.typography.caption.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (statusBadge != null) {
+                                Text(
+                                    text = statusBadge,
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                    color = statusColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (tc.tainted) {
+                            Box(modifier = Modifier.padding(start = 15.dp)) {
+                                KiraStatusPill(
+                                    text = stringResource(Res.string.approval_untrusted),
+                                    tone = KiraPillTone.WARNING,
+                                )
+                            }
+                        }
+                        if (tc.argsPreview.isNotBlank()) {
+                            Text(
+                                text = tc.argsPreview,
+                                style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                color = colors.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 15.dp),
                             )
                         }
                     }
@@ -1275,9 +1362,10 @@ fun KiraMessageBubble(
     } else {
         val isStreaming = streaming
         val blocks = remember(text) { parseMarkdownBlocks(text) }
-        val inlineCodeBg = colors.surfaceVariant
-        val inlineCodeFg = colors.primary
+        val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
+        val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
         val linkColor = colors.primary
+        val assistantBodyStyle = Kira.typography.body.copy(lineHeight = 24.sp)
         @Suppress("DEPRECATION")
         val clipboard = LocalClipboardManager.current
 
@@ -1319,74 +1407,117 @@ fun KiraMessageBubble(
             SelectionContainer {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     blocks.forEachIndexed { idx, block ->
                         when (block) {
-                            is MarkdownBlock.Heading -> Text(
-                                text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
-                                style = Kira.typography.title.copy(
-                                    fontSize = when (block.level) {
-                                        1 -> 17.sp
-                                        2 -> 15.5.sp
-                                        else -> 14.5.sp
-                                    },
-                                    textDirection = TextDirection.Content,
-                                ),
-                                color = colors.onSurface,
-                            )
-                            is MarkdownBlock.Bullet -> Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Text("•", style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = colors.primary)
-                                Text(
-                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
-                                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                                    color = colors.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            is MarkdownBlock.Heading -> {
+                                val isRtl = isFirstStrongRtl(block.text)
+                                CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                    Text(
+                                        text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                        style = Kira.typography.title.copy(
+                                            fontSize = when (block.level) {
+                                                1 -> 17.5.sp
+                                                2 -> 16.sp
+                                                else -> 15.sp
+                                            },
+                                            lineHeight = 24.sp,
+                                            textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                        ),
+                                        color = colors.onSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = if (idx > 0) 6.dp else 0.dp, bottom = 2.dp),
+                                    )
+                                }
                             }
-                            is MarkdownBlock.OrderedItem -> Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Text(
-                                    text = "${block.number}.",
-                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
-                                    color = colors.primary,
-                                )
-                                Text(
-                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
-                                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                                    color = colors.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            is MarkdownBlock.Bullet -> {
+                                val isRtl = isFirstStrongRtl(block.text)
+                                CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (block.indentLevel * 16).dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Text(
+                                            text = if (block.indentLevel > 0) "◦" else "•",
+                                            style = assistantBodyStyle.copy(
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                            ),
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                            style = assistantBodyStyle.copy(
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                            ),
+                                            color = colors.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
-                            is MarkdownBlock.Quote -> Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .heightIn(min = 18.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(colors.primary.copy(alpha = 0.7f)),
-                                )
-                                Text(
-                                    text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
-                                    style = Kira.typography.body.copy(
-                                        fontStyle = FontStyle.Italic,
-                                        textDirection = TextDirection.Content,
-                                    ),
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            is MarkdownBlock.OrderedItem -> {
+                                val isRtl = isFirstStrongRtl(block.text)
+                                CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (block.indentLevel * 16).dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Text(
+                                            text = "${block.number}.",
+                                            style = assistantBodyStyle.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                            ),
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                            style = assistantBodyStyle.copy(
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                            ),
+                                            color = colors.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                            is MarkdownBlock.Quote -> {
+                                val isRtl = isFirstStrongRtl(block.text)
+                                CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceVariant.copy(alpha = 0.55f))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .heightIn(min = 18.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(colors.primary.copy(alpha = 0.7f)),
+                                        )
+                                        Text(
+                                            text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                            style = assistantBodyStyle.copy(
+                                                fontStyle = FontStyle.Italic,
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                            ),
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                             MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
                             is MarkdownBlock.Table -> {
@@ -1437,11 +1568,19 @@ fun KiraMessageBubble(
                                     }
                                 }
                             }
-                            is MarkdownBlock.Paragraph -> Text(
-                                text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
-                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                                color = colors.onSurface,
-                            )
+                            is MarkdownBlock.Paragraph -> {
+                                val isRtl = isFirstStrongRtl(block.text)
+                                CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                    Text(
+                                        text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                        style = assistantBodyStyle.copy(
+                                            textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                        ),
+                                        color = colors.onSurface,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                             is MarkdownBlock.Code -> {
                                 var copied by remember(block.content) { mutableStateOf(false) }
                                 LaunchedEffect(copied) {

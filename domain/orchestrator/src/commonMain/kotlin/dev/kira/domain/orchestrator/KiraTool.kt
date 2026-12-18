@@ -75,6 +75,11 @@ interface KiraTool {
     val inputSchema: JsonObject
     val effectClass: EffectClass
     val scope: ToolScope
+    /**
+     * When true (default), external reads from MCP/T3/Web/Calendar taint the run.
+     * User-trusted MCP servers and `FULL_ACCESS` paired T3 machines may override to false.
+     */
+    val untrustedByDefault: Boolean get() = true
 
     suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome
 }

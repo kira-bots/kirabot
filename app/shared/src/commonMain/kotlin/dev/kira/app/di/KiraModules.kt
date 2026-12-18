@@ -1,10 +1,13 @@
 package dev.kira.app.di
 
+import dev.kira.app.KIND_CHAT_ATTACHMENT_UPLOAD
 import dev.kira.app.KiraAppController
 import dev.kira.app.LocalBackupVault
 import dev.kira.app.LoopbackOAuthSignIn
 import dev.kira.app.McpConnectFlow
 import dev.kira.app.T3PairingFlow
+import dev.kira.app.chatAttachmentUploadExecutor
+import dev.kira.app.registerChatAttachmentTools
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.common.UlidFactory
@@ -659,6 +662,11 @@ class KiraRuntime(
                 },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
+            effectDispatcher.registerExecutor(
+                KIND_CHAT_ATTACHMENT_UPLOAD,
+                chatAttachmentUploadExecutor(attachmentStore, broker, mcpService, t3Machines),
+            )
+            registerChatAttachmentTools(toolRegistry, store, mcpService, t3Machines)
             val pdfTexts = PdfTextCache()
             val orchestrator = Orchestrator(
                 store = store,

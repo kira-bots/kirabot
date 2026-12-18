@@ -42,6 +42,7 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.mcp_disconnect_named
@@ -59,6 +60,9 @@ import dev.kira.ui.designsystem.resources.mcp_policy_ask
 import dev.kira.ui.designsystem.resources.mcp_policy_deny
 import dev.kira.ui.designsystem.resources.mcp_reenable
 import dev.kira.ui.designsystem.resources.mcp_refresh_tools
+import dev.kira.ui.designsystem.resources.mcp_trusted_badge
+import dev.kira.ui.designsystem.resources.mcp_trusted_hint
+import dev.kira.ui.designsystem.resources.mcp_trusted_label
 import dev.kira.ui.designsystem.resources.no_external_tools_connected
 import dev.kira.ui.designsystem.resources.off
 import dev.kira.ui.designsystem.resources.paused
@@ -84,6 +88,7 @@ data class McpServerUi(
     val enabled: Boolean,
     val quarantined: Boolean,
     val tools: List<McpToolUi> = emptyList(),
+    val trusted: Boolean = false,
 )
 
 @Immutable
@@ -104,6 +109,7 @@ fun McpServersScreen(
     onRefreshTools: (String) -> Unit = {},
     onReEnableServer: ((String) -> Unit)? = null,
     onUnquarantineServer: ((String) -> Unit)? = null,
+    onSetServerTrusted: ((String, Boolean) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
@@ -174,6 +180,9 @@ fun McpServersScreen(
                                     srv.enabled -> KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS, showDot = true)
                                     else -> KiraStatusPill(stringResource(Res.string.off), tone = KiraPillTone.WARNING)
                                 }
+                                if (srv.trusted && !srv.quarantined) {
+                                    KiraStatusPill(stringResource(Res.string.mcp_trusted_badge), tone = KiraPillTone.ACCENT)
+                                }
                             }
                         }
                         Text(
@@ -181,6 +190,38 @@ fun McpServersScreen(
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
                         )
+                        if (onSetServerTrusted != null) {
+                            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.mcp_trusted_label),
+                                            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Kira.colors.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(Res.string.mcp_trusted_hint),
+                                            style = Kira.typography.caption,
+                                            color = Kira.colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    KiraSwitch(
+                                        checked = srv.trusted,
+                                        onCheckedChange = { onSetServerTrusted(srv.id, it) },
+                                        enabled = !srv.quarantined,
+                                        label = stringResource(Res.string.mcp_trusted_label),
+                                        modifier = Modifier.testTag("mcp.trusted.${srv.id}"),
+                                    )
+                                }
+                            }
+                        }
                         if (srv.tools.isNotEmpty()) {
                             KiraCard(containerColor = Kira.colors.surfaceVariant) {
                                 srv.tools.forEachIndexed { tIdx, t ->

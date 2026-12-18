@@ -51,6 +51,9 @@ object StoreVerifier {
         }
         val journal = driver.queryString("PRAGMA journal_mode=WAL").orEmpty().lowercase()
         driver.execute(null, "PRAGMA synchronous=FULL", 0)
+        // Raise WAL autocheckpoint from 1000 pages (~4 MiB) to 4000 pages (~16 MiB) so multi-tool bursts
+        // don't stall every ~8 turns on synchronous full-WAL checkpoints while preserving synchronous=FULL durability.
+        driver.execute(null, "PRAGMA wal_autocheckpoint=4000", 0)
         val synchronous = driver.queryString("PRAGMA synchronous")?.toIntOrNull() ?: -1
         if (journal != "wal" || synchronous != 2) {
             throw StoreOpenException(KiraError.Storage("durability settings rejected: journal=$journal synchronous=$synchronous"))

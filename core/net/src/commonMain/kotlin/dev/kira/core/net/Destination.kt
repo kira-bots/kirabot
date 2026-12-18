@@ -24,6 +24,9 @@ enum class EgressPurpose {
 
     /** The `url_read` tool: untrusted, model- or user-supplied URLs behind the SSRF guard. */
     URL_READ,
+
+    /** User-approved outgoing webhooks from `webhook_call` (HITL-gated and SSRF-checked). */
+    WEBHOOK,
 }
 
 /** Scheme, canonical host and effective port. Paths never matter for egress decisions. */

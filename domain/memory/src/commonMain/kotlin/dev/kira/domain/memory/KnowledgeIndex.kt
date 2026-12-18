@@ -129,6 +129,22 @@ class KnowledgeIndex(
         saveChunks(spaceId, kept)
     }
 
+    /** Returns an excerpt from the matching document (and optional 1-based [page]) for citation previews. */
+    fun pageExcerpt(spaceId: SpaceId, titleOrDocId: String, page: Int? = null, maxChars: Int = 500): String? {
+        val clean = titleOrDocId.trim()
+        if (clean.isEmpty()) return null
+        val chunks = loadChunks(spaceId).filter {
+            it.title.equals(clean, ignoreCase = true) || it.docId.equals(clean, ignoreCase = true)
+        }
+        if (chunks.isEmpty()) return null
+        val scoped = if (page != null) chunks.filter { it.page == page }.ifEmpty { chunks } else chunks
+        val combined = scoped.sortedWith(compareBy({ it.page }, { it.chunkIndex }))
+            .joinToString("\n\n") { it.text.trim() }
+            .trim()
+        if (combined.isEmpty()) return null
+        return if (combined.length <= maxChars) combined else combined.take(maxChars - 1).trimEnd() + "…"
+    }
+
     override fun hasDocuments(spaceId: SpaceId): Boolean = !store.settings.get(storageKey(spaceId)).isNullOrBlank()
 
     override fun search(

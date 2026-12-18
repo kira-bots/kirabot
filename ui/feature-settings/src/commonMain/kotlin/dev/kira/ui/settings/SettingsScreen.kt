@@ -365,7 +365,7 @@ fun SettingsScreen(
                                     .bringIntoViewRequester(diagnosticsResultPosition)
                                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                             )
-                            LaunchedEffect(revealDiagnosticsResult) {
+                            LaunchedEffect(revealDiagnosticsResult, result) {
                                 if (revealDiagnosticsResult) {
                                     diagnosticsResultPosition.bringIntoView()
                                     revealDiagnosticsResult = false

@@ -51,6 +51,7 @@ class EgressBroker(
     private val guardedEngine by lazy { engines.create(guard = guard) }
     private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
     private var cachedUrlReaderClient: HttpClient? = null
+    private var cachedWebhookClient: HttpClient? = null
     private val lock = SimpleLock()
 
     /**
@@ -75,6 +76,36 @@ class EgressBroker(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Client for HITL-approved outgoing webhooks (`webhook_call`).
+     *
+     * Destinations explicitly allowlisted for [EgressPurpose.WEBHOOK] (for example a local test sink or
+     * trusted LAN receiver) use the allowlisted client; all other HTTPS origins go through the SSRF-guarded
+     * engine so cloud metadata and private networks stay unreachable even after user approval.
+     */
+    fun webhookClient(origin: Origin): HttpClient {
+        if (policy.decide(EgressPurpose.WEBHOOK, origin) is EgressDecision.Allowed) {
+            return client(EgressPurpose.WEBHOOK, origin)
+        }
+        return lock.withLock {
+            cachedWebhookClient ?: HttpClient(guardedEngine) {
+                configureCommon(streaming = false)
+                install(
+                    egressPlugin(EgressPurpose.WEBHOOK) { target ->
+                        if (target.isCleartext) {
+                            EgressDecision.Denied(DenialReason.CLEARTEXT_NOT_ALLOWED, target.toString())
+                        } else {
+                            when (val r = guard.checkBlocking(target)) {
+                                is GuardResult.Allowed -> EgressDecision.Allowed
+                                is GuardResult.Blocked -> EgressDecision.Denied(r.reason, r.detail)
+                            }
+                        }
+                    },
+                )
+            }.also { cachedWebhookClient = it }
         }
     }
 
@@ -108,7 +139,9 @@ class EgressBroker(
     }
 
     internal fun cachedClientCount(): Int = lock.withLock {
-        cachedClients.size + if (cachedUrlReaderClient != null) 1 else 0
+        cachedClients.size +
+            (if (cachedUrlReaderClient != null) 1 else 0) +
+            (if (cachedWebhookClient != null) 1 else 0)
     }
 
     override fun close() {
@@ -117,6 +150,8 @@ class EgressBroker(
             cachedClients.clear()
             cachedUrlReaderClient?.let { all += it }
             cachedUrlReaderClient = null
+            cachedWebhookClient?.let { all += it }
+            cachedWebhookClient = null
             all
         }
         toClose.forEach { it.close() }

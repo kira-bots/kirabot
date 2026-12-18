@@ -162,7 +162,10 @@ class LayoutReview:
     def tab(self, key, control, expected):
         if self.sidebar:
             self.reveal(control)
-        self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
+            self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
+        else:
+            self.tap("Open navigation drawer", tag("shell.drawer"), tag("shell.drawer.panel"))
+            self.tap("Navigate to " + key.removeprefix("tab_"), tag(control), tag(expected))
 
     def settings(self, bind_starting_labels=False):
         if self.sidebar:

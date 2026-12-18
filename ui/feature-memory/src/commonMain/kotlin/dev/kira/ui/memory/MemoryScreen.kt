@@ -382,6 +382,12 @@ fun MemoryScreen(
                                 stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal),
                                 tone = KiraPillTone.NEUTRAL,
                             )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             if (onTogglePinMemory != null) {
                                 KiraChip(
                                     label = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),

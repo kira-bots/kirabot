@@ -47,6 +47,8 @@ import dev.kira.ui.designsystem.resources.remove
 import dev.kira.ui.designsystem.resources.routines_add
 import dev.kira.ui.designsystem.resources.routines_name_placeholder
 import dev.kira.ui.designsystem.resources.routines_run
+import dev.kira.ui.designsystem.resources.routines_step_count_one
+import dev.kira.ui.designsystem.resources.routines_step_count_other
 import dev.kira.ui.designsystem.resources.routines_step_placeholder
 import dev.kira.ui.designsystem.resources.routines_title
 import dev.kira.ui.designsystem.theme.Kira
@@ -147,7 +149,7 @@ internal fun AssistantsRoutinesSheet(
                     )
                 }
             }
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard(containerColor = Kira.colors.surface) {
                 Text(stringResource(Res.string.assistants_add), style = Kira.typography.label, color = Kira.colors.onSurface)
                 KiraTextField(
                     value = handle,
@@ -189,7 +191,13 @@ internal fun AssistantsRoutinesSheet(
                 KiraCard(containerColor = Kira.colors.surfaceVariant) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(r.name, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
-                        KiraStatusPill("${r.stepCount} steps")
+                        KiraStatusPill(
+                            if (r.stepCount == 1) {
+                                stringResource(Res.string.routines_step_count_one)
+                            } else {
+                                stringResource(Res.string.routines_step_count_other, r.stepCount)
+                            },
+                        )
                         r.lastStatus?.let { st ->
                             KiraStatusPill(st, tone = if (st == "completed") KiraPillTone.SUCCESS else KiraPillTone.WARNING)
                         }
@@ -212,7 +220,7 @@ internal fun AssistantsRoutinesSheet(
                     }
                 }
             }
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard(containerColor = Kira.colors.surface) {
                 Text(stringResource(Res.string.routines_add), style = Kira.typography.label, color = Kira.colors.onSurface)
                 KiraTextField(
                     value = routineName,

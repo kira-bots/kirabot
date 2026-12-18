@@ -186,6 +186,47 @@ def run_all() -> None:
         finally:
             rt_sock.close()
 
+        # 5b. Gemini Live WebSocket (BidiGenerateContent binary JSON frames + setupComplete + barge-in)
+        gem_sock, gem_left = ws_connect(
+            "127.0.0.1",
+            port,
+            "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+            headers={"x-goog-api-key": "sim-gem-key"},
+        )
+        gem_buf = bytearray(gem_left)
+        try:
+            ws_client_send_text(gem_sock, json.dumps({"setup": {"model": "models/gemini-2.5-flash-live"}}))
+            op, data = ws_recv_from_buf(gem_sock, gem_buf)
+            assert op == 0x2 and "setupComplete" in json.loads(data)
+            ws_client_send_text(
+                gem_sock,
+                json.dumps(
+                    {
+                        "realtimeInput": {
+                            "audio": {
+                                "mimeType": "audio/pcm;rate=16000",
+                                "data": base64.b64encode(b"\x00\x01" * 16).decode("ascii"),
+                            }
+                        }
+                    }
+                ),
+            )
+            gem_seen = []
+            for _ in range(6):
+                op, d = ws_recv_from_buf(gem_sock, gem_buf)
+                assert op == 0x2
+                ev = json.loads(d)
+                gem_seen.append(ev)
+                if (ev.get("serverContent") or {}).get("turnComplete"):
+                    break
+            assert any((e.get("serverContent") or {}).get("outputTranscription") for e in gem_seen)
+            assert any("usageMetadata" in e for e in gem_seen)
+            ws_client_send_text(gem_sock, json.dumps({"clientContent": {"turns": [{"role": "user", "parts": [{"text": "barge-in"}]}]}}))
+            _, d = ws_recv_from_buf(gem_sock, gem_buf)
+            assert (json.loads(d).get("serverContent") or {}).get("interrupted") is True
+        finally:
+            gem_sock.close()
+
         # 6. Streamable HTTP MCP Tool Server (/mcp/tools) + pagination + quarantine fault
         st, hdrs, raw = http_req(f"{base}/mcp/tools", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         assert st == 200

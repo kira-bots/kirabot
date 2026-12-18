@@ -751,7 +751,7 @@ fun ChatScreen(
                             modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.approval"),
                         )
                     }
-                } ?: state.pendingMemoryConfirmations.firstOrNull()?.let { mem ->
+                } ?: state.pendingMemoryConfirmations.takeUnless { state.isIncognito }?.firstOrNull()?.let { mem ->
                     KiraCard(
                         modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.memory"),
                         containerColor = colors.surfaceElevated,

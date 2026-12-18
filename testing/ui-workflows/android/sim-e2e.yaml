@@ -1,0 +1,602 @@
+{
+  "version": 1,
+  "target": "android",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the unified kira-sim-backend GUI E2E workflow from a fresh app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the app menu to configure the simulator provider.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the model provider setup sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the provider dropdown.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.provider.compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select OpenAI-compatible provider.",
+      "action": {
+        "selector": {
+          "resource_id": "model.provider.compatible",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Point the provider at kira-sim-backend.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/v1",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.endpoint"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Enter the simulator main model ID.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-sim-main",
+          "replace": true,
+          "selector": {
+            "resource_id": "model.id"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "model.save",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Save kira-sim-backend as the active model provider.",
+      "action": {
+        "selector": {
+          "resource_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "text_contains": "kira-sim-main"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Scroll Settings to set the monthly spending cap.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.budget.25"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.budget.25",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Select the $25 monthly spending cap.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.budget.25",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Capture Settings with kira-sim-main and $25 monthly spending cap.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Scroll back up to Tools in Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.mcp"
+          },
+          "direction": "up"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.mcp",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open MCP Tools from Settings.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.mcp",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Add MCP server sheet.",
+      "action": {
+        "selector": {
+          "resource_id": "mcp.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.sheet"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Name the simulated MCP server.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Sim MCP",
+          "replace": true,
+          "selector": {
+            "resource_id": "mcp.add.name"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Enter the kira-sim-backend Streamable HTTP MCP address.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/mcp/tools",
+          "replace": true,
+          "selector": {
+            "resource_id": "mcp.add.address"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "mcp.add.start",
+            "visible": true,
+            "enabled": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Connect to Sim MCP.",
+      "action": {
+        "selector": {
+          "resource_id": "mcp.add.start",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for Sim MCP tools to be discovered.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "create_issue"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture MCP Hub connected to kira-sim-backend with discovered tools.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to return to Chat.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.drawer",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Chats.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open the Chats menu to start a fresh conversation.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.more",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "menu.new-chat"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
+      }
+    },
+    {
+      "summary": "Start a new chat.",
+      "action": {
+        "selector": {
+          "resource_id": "menu.new-chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.empty"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Ask Kira to call the Sim MCP create_issue tool (requires HITL approval).",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "MCP create issue",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send the MCP tool request.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the inline HITL approval card.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.inline.approval"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the live inline HITL approval card for Sim MCP create_issue.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Approve the proposed MCP tool action.",
+      "action": {
+        "selector": {
+          "text": "Approve once",
+          "within": {
+            "resource_id": "chat.inline.approval"
+          },
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the assistant reply confirming the MCP tool executed.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Tool completed successfully"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the completed MCP tool execution reply.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "summary": "Trigger a simulated 500 outage to verify live error recovery.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Outage test: verify sim recovery",
+          "replace": true,
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Send the outage prompt.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the chat error banner and Retry action.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.error.retry",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Tap Retry on the error banner.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.error.retry",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the recovered reply after retry.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "text_contains": "Recovered after the outage."
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the recovered chat after retry.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    }
+  ]
+}

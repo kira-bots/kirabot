@@ -75,6 +75,7 @@ import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
 import dev.kira.ui.designsystem.resources.settings_usage_budget_label
 import dev.kira.ui.designsystem.resources.settings_usage_budget_off
 import dev.kira.ui.designsystem.resources.settings_usage_cached
+import dev.kira.ui.designsystem.resources.settings_usage_call_tokens_one
 import dev.kira.ui.designsystem.resources.settings_usage_calls_tokens
 import dev.kira.ui.designsystem.resources.settings_usage_subtitle
 import dev.kira.ui.designsystem.resources.settings_usage_title
@@ -570,7 +571,11 @@ private fun UsageWindowMetric(
             color = Kira.colors.onSurface,
         )
         Text(
-            text = stringResource(Res.string.settings_usage_calls_tokens, calls, formatCompactTokens(tokens)),
+            text = stringResource(
+                if (calls == 1) Res.string.settings_usage_call_tokens_one else Res.string.settings_usage_calls_tokens,
+                calls,
+                formatCompactTokens(tokens),
+            ),
             style = Kira.typography.caption,
             color = Kira.colors.onSurfaceVariant,
         )

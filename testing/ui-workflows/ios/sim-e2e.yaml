@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "target": "ios",
+  "inputs": [],
+  "steps": [
+    {
+      "summary": "Start the unified kira-sim-backend GUI E2E workflow from a fresh iOS app shell.",
+      "action": {
+        "command": "app.restart",
+        "params": {
+          "id": "dev.kira.app.uitest",
+          "wait_ready": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Wait for the encrypted store to open.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the hydrated top bar settle.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to reach Settings.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "drawer.settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the drawer finish sliding in.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open Settings.",
+      "action": {
+        "selector": {
+          "accessibility_id": "drawer.settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let Settings settle before tapping.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open model setup.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "model.provider"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the model setup sheet settle.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the provider picker.",
+      "action": {
+        "selector": {
+          "accessibility_id": "model.provider",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "OpenAI-compatible"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose OpenAI-compatible.",
+      "action": {
+        "selector": {
+          "label": "OpenAI-compatible"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "model.endpoint"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the endpoint field appear.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Clear any existing endpoint text.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "accessibility_id": "model.endpoint"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Enter the kira-sim-backend base URL.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/v1",
+          "replace": false,
+          "selector": {
+            "accessibility_id": "model.endpoint"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Clear any existing model ID text.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "accessibility_id": "model.id"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Enter kira-sim-main.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "kira-sim-main",
+          "replace": false,
+          "selector": {
+            "accessibility_id": "model.id"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Save kira-sim-backend as the active provider.",
+      "action": {
+        "selector": {
+          "accessibility_id": "model.save",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "kira-sim-main"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Let Settings settle after saving the provider.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Scroll down to Tools and Usage in Settings.",
+      "action": {
+        "command": "pointer.swipe",
+        "params": {
+          "x": 200,
+          "y": 640,
+          "end_x": 200,
+          "end_y": 240,
+          "duration_ms": 380
+        }
+      }
+    },
+    {
+      "summary": "Set the $25 monthly spending cap.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.budget.25",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Capture Settings with $25 spending cap on iOS.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open MCP Tools from Settings.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.mcp",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "mcp.add"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let MCP Hub settle.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open Add MCP server sheet.",
+      "action": {
+        "selector": {
+          "accessibility_id": "mcp.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "mcp.add.address"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the Add MCP server sheet settle.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Name the simulated MCP server.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "Sim MCP",
+          "replace": false,
+          "selector": {
+            "accessibility_id": "mcp.add.name"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Enter the kira-sim-backend MCP endpoint.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "http://127.0.0.1:18080/mcp/tools",
+          "replace": false,
+          "selector": {
+            "accessibility_id": "mcp.add.address"
+          },
+          "method": "native"
+        }
+      }
+    },
+    {
+      "summary": "Dismiss the keyboard.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Connect Sim MCP.",
+      "action": {
+        "selector": {
+          "accessibility_id": "mcp.add.start",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for create_issue tool to be discovered.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "create_issue"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture MCP Hub connected to kira-sim-backend on iOS.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to return to Chat.",
+      "action": {
+        "selector": {
+          "label": "Open menu",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "New chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the drawer finish sliding in.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Start a new chat from the drawer.",
+      "action": {
+        "selector": {
+          "label": "New chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the new chat canvas settle.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Ask Kira to call the Sim MCP create_issue tool.",
+      "action": {
+        "command": "text.insert",
+        "params": {
+          "text": "MCP create issue",
+          "replace": false,
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          },
+          "method": "native"
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.send"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Send the MCP tool prompt.",
+      "action": {
+        "selector": {
+          "accessibility_id": "chat.composer.send",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the inline HITL approval card.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label": "Approve once",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the inline HITL approval card on iOS.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Approve the MCP create_issue action.",
+      "action": {
+        "selector": {
+          "label": "Approve once",
+          "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Wait for the assistant reply confirming MCP tool execution.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label_contains": "Tool completed successfully"
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Capture the completed MCP tool execution reply on iOS.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    }
+  ]
+}

@@ -13,6 +13,10 @@ on:
         description: "Capture a launch verification screenshot via native iOS 27 CoreDevice"
         type: boolean
         default: true
+      pull_crash_logs_only:
+        description: "Skip build/install and pull recent Kira .ips crash logs from the iPhone over Tailscale (~45s)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,6 +68,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.pull_crash_logs_only }}
         with:
           repository: ios-linux/darwinkit
           ref: ${{ env.DARWINKIT_REF }}
@@ -71,6 +76,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: ${{ !inputs.pull_crash_logs_only }}
         with:
           distribution: temurin
           java-version: "21"
@@ -80,10 +86,12 @@ jobs:
           python-version: "3.12"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: ${{ !inputs.pull_crash_logs_only }}
         with:
           cache-read-only: true
 
       - name: Prepare Ubuntu host for Linux iOS device build
+        if: ${{ !inputs.pull_crash_logs_only }}
         run: |
           set -euo pipefail
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
@@ -97,7 +105,12 @@ jobs:
           fi
           python3 -m pip install --no-cache-dir "pymobiledevice3==11.69.1" "Pillow>=10.0.0"
 
+      - name: Install pymobiledevice3 for crash-log inspection
+        if: ${{ inputs.pull_crash_logs_only }}
+        run: python3 -m pip install --no-cache-dir "pymobiledevice3==11.69.1"
+
       - name: Setup darwinkit toolchain (xtool + rcodesign)
+        if: ${{ !inputs.pull_crash_logs_only }}
         uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
         with:
           install_xtool: "true"
@@ -105,12 +118,14 @@ jobs:
           install_rcodesign: "true"
 
       - name: Pull strictly private GHCR Apple SDK package
+        if: ${{ !inputs.pull_crash_logs_only }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KEEP_SYSTEM_RESOURCES: "false"
         run: bash testing/ci/darwinkit-pull-private-sdk.sh "$DARWINKIT_SDK_OCI_REF" /mnt/darwinkit
 
       - name: Build KiraBot Debug (arm64-apple-ios) on Linux
+        if: ${{ !inputs.pull_crash_logs_only }}
         env:
           IOS_TARGET_MODE: device
           IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
@@ -131,7 +146,17 @@ jobs:
           set -euo pipefail
           tailscale ping --c 3 --timeout 10s "$IOS_DEVICE_IP" >/dev/null 2>&1 || true
 
+      - name: Pull recent Kira crash logs from physical iPhone
+        if: ${{ inputs.pull_crash_logs_only }}
+        env:
+          IOS_DEVICE_IP: ${{ vars.IOS_DEVICE_IP }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          UITA_IOS_PAIRING_BUNDLE: ${{ secrets.UITA_IOS_PAIRING_BUNDLE }}
+          UI_HARNESS_DIR: .ui-harness
+        run: python3 testing/ci/pull-ios-crash-logs.py
+
       - name: Sign IPA with Apple Development cert & install/launch via RemotePhysicalIosDriver
+        if: ${{ !inputs.pull_crash_logs_only }}
         env:
           IOS_DEVICE_IP: ${{ vars.IOS_DEVICE_IP }}
           IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
@@ -146,8 +171,17 @@ jobs:
           UI_HARNESS_DIR: .ui-harness
         run: python3 testing/ci/sign-and-install-ios-tailscale.py
 
+      - name: Upload iPhone crash logs
+        if: always() && inputs.pull_crash_logs_only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iphone-crash-logs
+          path: ${{ runner.temp }}/iphone-crashes/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload iPhone launch verification screenshot
-        if: always() && inputs.capture_screenshot
+        if: always() && !inputs.pull_crash_logs_only && inputs.capture_screenshot
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iphone-debug-launch

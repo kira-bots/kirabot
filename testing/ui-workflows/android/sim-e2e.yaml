@@ -577,12 +577,12 @@
       }
     },
     {
-      "summary": "Wait for the streamed Markdown showcase heading.",
+      "summary": "Wait for the streamed Markdown showcase content.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Release Readiness Showcase"
+            "text_contains": "Long unbroken link check"
           },
           "state": "present",
           "timeout_ms": 20000

@@ -42,7 +42,7 @@ targets:
     info:
       path: Kira/Info.plist
       properties:
-        CFBundleDisplayName: Kira
+        CFBundleDisplayName: "$(KIRA_DISPLAY_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         KiraOAuthCallbackHost: "$(KIRA_OAUTH_CALLBACK_HOST)"
@@ -87,12 +87,17 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kira.app
+        KIRA_DISPLAY_NAME: Kira
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
       configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: dev.kira.app.debug
+          KIRA_DISPLAY_NAME: KiraBot Debug
         UITest:
           PRODUCT_BUNDLE_IDENTIFIER: dev.kira.app.uitest
+          KIRA_DISPLAY_NAME: Kira
     preBuildScripts:
       - name: Build Kotlin framework
         basedOnDependencyAnalysis: false

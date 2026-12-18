@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Builds Kira's iOS Simulator app (KiraShared.framework + Compose resources + Kira.app)
+# Builds Kira's iOS app (KiraShared.framework + Compose resources + Kira.app)
 # on ubuntu-24.04 using ios-linux/darwinkit v1.1.5 and our private GHCR Apple SDK package.
+# Set IOS_TARGET_MODE=device for arm64-apple-ios (physical iPhone .app ready for signing),
+# or leave default IOS_TARGET_MODE=simulator for arm64-apple-ios-simulator (x86sim).
 set -euo pipefail
 umask 077
 
@@ -9,8 +11,38 @@ DARWINKIT="${DARWINKIT_DIR:-$ROOT/.darwinkit}"
 KOTLIN_VERSION="${KOTLIN_VERSION:-2.4.21}"
 IOS_MIN="${IOS_MIN:-17.0}"
 XCODE_APP="${XCODE_APP:-/mnt/darwinkit/Xcode.app}"
+IOS_TARGET_MODE="${IOS_TARGET_MODE:-simulator}"
 WORK="${RUNNER_TEMP:-/tmp}/kira-ios-linux"
 mkdir -p "$WORK"
+
+case "$IOS_TARGET_MODE" in
+  simulator)
+    KONAN_TARGET="ios_simulator_arm64"
+    PLATFORM_DIR="iPhoneSimulator.platform"
+    SDK_GLOB="iPhoneSimulator[0-9]*.sdk"
+    SWIFT_SUBDIR="iphonesimulator"
+    XTOOL_TRIPLE="arm64-apple-ios-simulator"
+    BUNDLE_ID="${IOS_BUNDLE_ID:-dev.kira.app.uitest}"
+    DISPLAY_NAME="${IOS_DISPLAY_NAME:-Kira}"
+    SWIFT_DEFINES='["DEBUG", "UI_TEST"]'
+    UITEST_SEED_XML="<true/>"
+    ;;
+  device)
+    KONAN_TARGET="ios_arm64"
+    PLATFORM_DIR="iPhoneOS.platform"
+    SDK_GLOB="iPhoneOS[0-9]*.sdk"
+    SWIFT_SUBDIR="iphoneos"
+    XTOOL_TRIPLE="arm64-apple-ios"
+    BUNDLE_ID="${IOS_BUNDLE_ID:-dev.kira.app.debug}"
+    DISPLAY_NAME="${IOS_DISPLAY_NAME:-KiraBot Debug}"
+    SWIFT_DEFINES='["DEBUG"]'
+    UITEST_SEED_XML="<false/>"
+    ;;
+  *)
+    echo "Unsupported IOS_TARGET_MODE: $IOS_TARGET_MODE (expected simulator or device)" >&2
+    exit 2
+    ;;
+esac
 
 test -d "$DARWINKIT/integrations/kotlin-linux-apple"
 test -d "$XCODE_APP/Contents/Developer"
@@ -31,13 +63,13 @@ if ! command -v swiftc >/dev/null 2>&1; then
   export PATH="$HOME/.local/share/swift/usr/bin:$PATH"
 fi
 
-# 2. Build Kotlin/Native 2.4.21 overlay and prepare Linux->ios_simulator_arm64 Konan toolchain.
+# 2. Build Kotlin/Native 2.4.21 overlay and prepare Linux->Apple Konan toolchain.
 base="$DARWINKIT/integrations/kotlin-linux-apple"
 dev="$XCODE_APP/Contents/Developer"
-sdk="$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)"
+sdk="$(find "$dev/Platforms/$PLATFORM_DIR/Developer/SDKs" -maxdepth 1 -name "$SDK_GLOB" | sort -V | tail -1)"
 test -d "$sdk"
 
-export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+export XTOOL_KONAN_TARGET="$KONAN_TARGET"
 export XTOOL_WORK="$WORK/konan-work"
 export KONAN_DATA_DIR="$WORK/konan-data"
 mkdir -p "$XTOOL_WORK" "$KONAN_DATA_DIR" "$WORK/patch" "$WORK/tc"
@@ -60,7 +92,7 @@ for a in "\$@"; do
 done
 exec "$WORK/tc/darwin-toolset/bin/ld64.lld" "\${args[@]}" \
   -L"$sdk/usr/lib/swift" \
-  -L"$WORK/tc/apple/lib/swift/iphonesimulator"
+  -L"$WORK/tc/apple/lib/swift/$SWIFT_SUBDIR"
 EOF
 chmod 755 "$WORK/tc/apple/bin/ld"
 
@@ -171,25 +203,61 @@ chmod 755 "$XTOOL_LD_WRAP"
 
 # 4. Generate temporary Info.plist + xtool.yml v2 (cleaned up on exit so repo stays spotless).
 cd "$ROOT"
+SDK_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["Version"])' "$sdk/SDKSettings.json")"
 INFO_PLIST="$WORK/Info.plist"
-cat > "$INFO_PLIST" <<'PLIST'
+DEVICE_PLIST_FIELDS=""
+if [[ "$IOS_TARGET_MODE" == "device" ]]; then
+  DEVICE_PLIST_FIELDS=$(cat <<EOF
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>iPhoneOS</string>
+  </array>
+  <key>DTPlatformName</key><string>iphoneos</string>
+  <key>DTSDKName</key><string>iphoneos${SDK_VERSION}</string>
+  <key>MinimumOSVersion</key><string>${IOS_MIN}</string>
+  <key>UIDeviceFamily</key>
+  <array>
+    <integer>1</integer>
+    <integer>2</integer>
+  </array>
+  <key>UIRequiredDeviceCapabilities</key>
+  <array>
+    <string>arm64</string>
+  </array>
+  <key>CFBundleIcons</key>
+  <dict>
+    <key>CFBundlePrimaryIcon</key>
+    <dict>
+      <key>CFBundleIconFiles</key>
+      <array>
+        <string>AppIcon60x60</string>
+      </array>
+      <key>CFBundleIconName</key><string>AppIcon</string>
+    </dict>
+  </dict>
+EOF
+)
+fi
+
+cat > "$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>Kira</string>
+  <key>CFBundleDisplayName</key><string>${DISPLAY_NAME}</string>
   <key>CFBundleExecutable</key><string>Kira</string>
-  <key>CFBundleIdentifier</key><string>dev.kira.app.uitest</string>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Kira</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0-rc.2</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>KiraUiTestSeed</key><true/>
+  <key>KiraUiTestSeed</key>${UITEST_SEED_XML}
   <key>KiraVisualTour</key><false/>
   <key>KiraOAuthCallbackHost</key><string>links.kira.invalid</string>
   <key>LSRequiresIPhoneOS</key><true/>
+${DEVICE_PLIST_FIELDS}
   <key>UILaunchScreen</key><dict/>
   <key>UIApplicationSceneManifest</key>
   <dict>
@@ -241,24 +309,32 @@ cleanup_xtool_files() {
 }
 trap cleanup_xtool_files EXIT
 
+SIM_ENTITLEMENTS_YAML=""
+if [[ "$IOS_TARGET_MODE" == "simulator" ]]; then
+  SIM_ENTITLEMENTS_YAML=$(cat <<EOF
+  entitlementsPath: "testing/ci/ios-uitest.entitlements"
+  simulatorEntitlementsOverrides:
+    application-identifier: "KIRATEST00.${BUNDLE_ID}"
+    keychain-access-groups:
+      - "KIRATEST00.${BUNDLE_ID}"
+EOF
+)
+fi
+
 cat > "$ROOT/xtool.yml" <<YAML
 version: 2
 product: Kira
-bundleID: "dev.kira.app.uitest"
+bundleID: "${BUNDLE_ID}"
 host:
   moduleName: "Kira"
   deploymentTarget: "${IOS_MIN}"
   marketingVersion: "1.0.0-rc.2"
   buildVersion: "1"
   sources: ["app/ios/Kira/KiraIOSApp.swift"]
-  debugSwiftDefines: ["DEBUG", "UI_TEST"]
+  debugSwiftDefines: ${SWIFT_DEFINES}
   extraSwiftFlags: ["-use-ld=lld", "-ld-path=${XTOOL_LD_WRAP}"]
   infoPath: "${INFO_PLIST}"
-  entitlementsPath: "testing/ci/ios-uitest.entitlements"
-  simulatorEntitlementsOverrides:
-    application-identifier: "KIRATEST00.dev.kira.app.uitest"
-    keychain-access-groups:
-      - "KIRATEST00.dev.kira.app.uitest"
+${SIM_ENTITLEMENTS_YAML}
 frameworks:
   - producer: "gradle"
     wrapper: "testing/ci/xtool-gradle-bridge"
@@ -289,18 +365,34 @@ resources:
   - app/ios/Kira/PrivacyInfo.xcprivacy
 YAML
 
-echo "=== Building Kira.app via xtool dev build (arm64-apple-ios-simulator) ==="
+echo "=== Building Kira.app via xtool dev build (${XTOOL_TRIPLE}) ==="
 rm -rf "$ROOT/xtool"
 unset XTOOL_ACTOOL XTOOL_IBTOOL
-xtool dev build --configuration debug --triple arm64-apple-ios-simulator --receipt "$WORK/xtool-receipt.json"
+xtool dev build --configuration debug --triple "$XTOOL_TRIPLE" --receipt "$WORK/xtool-receipt.json"
 test -d "$ROOT/xtool/Kira.app"
 
 APP_OUT="$WORK/Kira.app"
 rm -rf "$APP_OUT"
 cp -a "$ROOT/xtool/Kira.app" "$APP_OUT"
 
-# Ad-hoc sign with simulator keychain entitlements so KeychainSecretStore works inside x86sim.
-rcodesign sign --entitlements-xml-path "$ROOT/testing/ci/ios-uitest.entitlements" "$APP_OUT"
+if [[ "$IOS_TARGET_MODE" == "device" ]]; then
+  # Bundle AppIcon PNGs from Assets.xcassets so KiraBot Debug shows a crisp Home Screen icon.
+  python3 - "$ROOT/app/ios/Kira/Assets.xcassets/AppIcon.appiconset/Kira-default.png" "$APP_OUT" <<'PY'
+import os, shutil, sys
+src, app_dir = sys.argv[1], sys.argv[2]
+if os.path.isfile(src):
+    try:
+        from PIL import Image
+        img = Image.open(src).convert("RGBA")
+        for name, sz in (("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152)):
+            img.resize((sz, sz), Image.Resampling.LANCZOS).save(os.path.join(app_dir, name))
+    except Exception:
+        shutil.copy2(src, os.path.join(app_dir, "AppIcon60x60@3x.png"))
+PY
+else
+  # Ad-hoc sign with simulator keychain entitlements so KeychainSecretStore works inside x86sim.
+  rcodesign sign --entitlements-xml-path "$ROOT/testing/ci/ios-uitest.entitlements" "$APP_OUT"
+fi
 
 echo "=== Verifying built Kira.app Mach-O & Compose resources ==="
 test -x "$APP_OUT/Kira"

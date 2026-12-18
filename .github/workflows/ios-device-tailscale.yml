@@ -1,0 +1,156 @@
+# Build, sign, and install KiraBot Debug (dev.kira.app.debug) onto a physical iPhone over Tailscale
+# strictly on ubuntu-24.04 using ios-linux/darwinkit v1.1.5 + rcodesign + ui-test-actions v5.5.0.
+name: ios-device-tailscale
+
+on:
+  workflow_dispatch:
+    inputs:
+      launch_after_install:
+        description: "Launch KiraBot Debug on the iPhone right after installing"
+        type: boolean
+        default: true
+      capture_screenshot:
+        description: "Capture a launch verification screenshot via native iOS 27 CoreDevice"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+concurrency:
+  group: ios-device-tailscale-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+  UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # ui-test-actions v5.5.0
+  DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
+
+jobs:
+  install-ios-debug:
+    name: Build, sign & install KiraBot Debug on physical iPhone (Linux + Tailscale)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: physical-devices
+    timeout-minutes: 45
+    steps:
+      - name: Mask physical iPhone Tailscale IP in logs
+        env:
+          IOS_DEVICE_IP: ${{ vars.IOS_DEVICE_IP }}
+        run: |
+          python3 - <<'PY'
+          import ipaddress, os
+          raw = os.environ.get("IOS_DEVICE_IP", "").strip().strip("[]")
+          if not raw:
+              raise SystemExit("ERROR: vars.IOS_DEVICE_IP is empty.")
+          if any(ch in raw for ch in ("\n", "\r", "\x00")):
+              raise SystemExit("ERROR: vars.IOS_DEVICE_IP contains forbidden control characters.")
+          addr = ipaddress.ip_address(raw)
+          print(f"::add-mask::{addr}")
+          PY
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UI_HARNESS_REF }}
+          path: .ui-harness
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ios-linux/darwinkit
+          ref: ${{ env.DARWINKIT_REF }}
+          path: .darwinkit
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Prepare Ubuntu host for Linux iOS device build
+        run: |
+          set -euo pipefail
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 \( -name 'libclang-20.so*' -o -name 'libclang.so*' \) | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          python3 -m pip install --no-cache-dir "pymobiledevice3==11.69.1" "Pillow>=10.0.0"
+
+      - name: Setup darwinkit toolchain (xtool + rcodesign)
+        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
+        with:
+          install_xtool: "true"
+          install_x86sim: "false"
+          install_rcodesign: "true"
+
+      - name: Pull strictly private GHCR Apple SDK package
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_SYSTEM_RESOURCES: "false"
+        run: bash testing/ci/darwinkit-pull-private-sdk.sh "$DARWINKIT_SDK_OCI_REF" /mnt/darwinkit
+
+      - name: Build KiraBot Debug (arm64-apple-ios) on Linux
+        env:
+          IOS_TARGET_MODE: device
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_DISPLAY_NAME: KiraBot Debug
+        run: bash testing/ci/build-ios-linux.sh
+
+      - name: Join Tailscale tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: ${{ vars.TS_TAGS }}
+
+      - name: Warm up Tailscale path to physical iPhone
+        env:
+          IOS_DEVICE_IP: ${{ vars.IOS_DEVICE_IP }}
+        run: |
+          set -euo pipefail
+          tailscale ping --c 3 --timeout 10s "$IOS_DEVICE_IP" >/dev/null 2>&1 || true
+
+      - name: Sign IPA with Apple Development cert & install/launch via RemotePhysicalIosDriver
+        env:
+          IOS_DEVICE_IP: ${{ vars.IOS_DEVICE_IP }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_DEVELOPMENT_TEAM: ${{ vars.IOS_DEVELOPMENT_TEAM }}
+          UITA_IOS_PAIRING_BUNDLE: ${{ secrets.UITA_IOS_PAIRING_BUNDLE }}
+          UITA_IOS_SIGNING_BUNDLE: ${{ secrets.UITA_IOS_SIGNING_BUNDLE }}
+          IOS_DEV_CERTIFICATE_BASE64: ${{ secrets.IOS_DEV_CERTIFICATE_BASE64 }}
+          IOS_DEV_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DEV_CERTIFICATE_PASSWORD }}
+          IOS_DEV_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_DEV_PROVISIONING_PROFILE_BASE64 }}
+          LAUNCH_AFTER_INSTALL: ${{ inputs.launch_after_install }}
+          CAPTURE_SCREENSHOT: ${{ inputs.capture_screenshot }}
+          UI_HARNESS_DIR: .ui-harness
+        run: python3 testing/ci/sign-and-install-ios-tailscale.py
+
+      - name: Upload iPhone launch verification screenshot
+        if: always() && inputs.capture_screenshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iphone-debug-launch
+          path: ${{ runner.temp }}/iphone-launch.png
+          if-no-files-found: ignore
+          retention-days: 7

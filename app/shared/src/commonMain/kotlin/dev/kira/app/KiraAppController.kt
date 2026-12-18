@@ -2094,14 +2094,14 @@ class KiraAppController(
             }
 
             val liveRoute = accountRoutes.filter { it.role == ModelRole.VOICE_LIVE }.minByOrNull { it.priority }
-            val preferredLive = pickBestGeminiLiveModel(ids)
-            val staleLegacyLive = liveRoute != null && preferredLive != null && liveRoute.modelId != preferredLive &&
-                (liveRoute.modelId.startsWith("gemini-2.0-") || liveRoute.modelId.startsWith("gemini-2.5-")) &&
-                !preferredLive.startsWith("gemini-2.0-") && !preferredLive.startsWith("gemini-2.5-")
-            if (liveRoute == null && preferredLive != null) {
+            val preferredLive = pickBestGeminiLiveModel(ids) ?: DEFAULT_GEMINI_LIVE_MODEL
+            val isLegacyLive = liveRoute != null &&
+                (liveRoute.modelId.startsWith("gemini-2.0-") || liveRoute.modelId.startsWith("gemini-2.5-"))
+            val missingFromCatalog = liveRoute != null && liveRoute.modelId !in ids && liveRoute.modelId != DEFAULT_GEMINI_LIVE_MODEL
+            if (liveRoute == null) {
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = 0)
                 changed = true
-            } else if (liveRoute != null && preferredLive != null && (liveRoute.modelId !in ids || staleLegacyLive)) {
+            } else if (liveRoute.modelId != preferredLive && (isLegacyLive || missingFromCatalog)) {
                 rt.routes.removeRoute(liveRoute.id)
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = liveRoute.priority)
                 changed = true

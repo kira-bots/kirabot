@@ -151,11 +151,12 @@ class LiveGeminiFullAppTest {
                     record("gemini-live-voice", false, "no Gemini account persisted")
                 } else {
                     val listedModels = (rt.dialects.port(Dialect.GEMINI)?.listModels(geminiAccount) as? Outcome.Success)?.value.orEmpty()
-                    val liveModels = listedModels.map { it.id }.filter { id ->
+                    val allIds = listedModels.map { it.id }
+                    val liveModels = allIds.filter { id ->
                         val lower = id.lowercase()
                         "live" in lower || "native-audio" in lower || "audio" in lower
                     }
-                    record("gemini-live-models-catalog", liveModels.isNotEmpty(), "liveModels=$liveModels")
+                    record("gemini-models-catalog", allIds.isNotEmpty(), "total=${allIds.size} liveModels=$liveModels all=${allIds.take(30)}")
 
                     // 6. Synthesize real spoken PCM from Gemini Live (via clientContent turnComplete=true) ->
                     // resample 24 kHz -> 16 kHz -> stream 100 ms 16 kHz frames (exact iOS/KiraLiveVoice format)

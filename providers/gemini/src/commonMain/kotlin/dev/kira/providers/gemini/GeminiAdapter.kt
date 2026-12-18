@@ -79,26 +79,37 @@ class GeminiAdapter(
             is Outcome.Success -> c.value
         }
         return try {
-            val response = client.get(ProviderHttp.endpoint(account.baseUrl, "/v1beta/models")) {
-                header("x-goog-api-key", apiKey)
-                account.extraHeaders.forEach { (k, v) -> header(k, v) }
-            }
-            val body = response.bodyAsText()
-            if (response.status.value !in 200..299) {
-                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, body, response.headers))
-            }
-            val root = json.parseToJsonElement(body).jsonObject
-            val models = root["models"]?.jsonArray.orEmpty().mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val id = rawName.removePrefix("models/")
-                RemoteModel(
-                    id = id,
-                    displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
-                    ownedBy = "google",
-                    contextWindow = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull,
-                )
-            }
+            val models = mutableListOf<RemoteModel>()
+            var pageToken: String? = null
+            var pages = 0
+            do {
+                val query = buildString {
+                    append("/v1beta/models?pageSize=1000")
+                    if (!pageToken.isNullOrBlank()) append("&pageToken=$pageToken")
+                }
+                val response = client.get(ProviderHttp.endpoint(account.baseUrl, query)) {
+                    header("x-goog-api-key", apiKey)
+                    account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                }
+                val body = response.bodyAsText()
+                if (response.status.value !in 200..299) {
+                    return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, body, response.headers))
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                root["models"]?.jsonArray.orEmpty().forEach { el ->
+                    val obj = el as? JsonObject ?: return@forEach
+                    val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val id = rawName.removePrefix("models/")
+                    models += RemoteModel(
+                        id = id,
+                        displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
+                        ownedBy = "google",
+                        contextWindow = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull,
+                    )
+                }
+                pageToken = root["nextPageToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                pages++
+            } while (pageToken != null && pages < 5)
             Outcome.Success(models)
         } catch (e: CancellationException) {
             throw e

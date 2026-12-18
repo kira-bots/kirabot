@@ -97,7 +97,7 @@ def main() -> int:
                     entries = await _maybe_await(cm.ls("/"))
                     matches = sorted(
                         [e for e in (entries or []) if "kira" in str(e).lower() and str(e).endswith(".ips")],
-                    )[-5:]
+                    )[-3:][::-1]
                     print(f"Found {len(matches)} recent Kira crash report(s): {matches}", flush=True)
                     for name in matches:
                         await _maybe_await(cm.pull(str(out_dir), entry=str(name), erase=False))
@@ -109,7 +109,7 @@ def main() -> int:
                     entries = await _maybe_await(cm.ls("/"))
                     matches = sorted(
                         [e for e in (entries or []) if "kira" in str(e).lower() and str(e).endswith(".ips")],
-                    )[-5:]
+                    )[-3:][::-1]
                     print(f"Found {len(matches)} recent Kira crash report(s): {matches}", flush=True)
                     for name in matches:
                         await _maybe_await(cm.pull(str(out_dir), entry=str(name), erase=False))
@@ -118,7 +118,7 @@ def main() -> int:
                             pulled.append(candidate)
             return pulled
 
-        files = driver._loop_thread.run(_pull(), timeout=90.0)
+        files = driver._loop_thread.run(_pull(), timeout=180.0)
         for p in files:
             print(_summarize_ips(p), flush=True)
     finally:

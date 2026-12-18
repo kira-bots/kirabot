@@ -1292,10 +1292,14 @@ def make_handler(state: SimState):
             calls: list[tuple[str, dict[str, Any]]] = []
 
             def find_tool(suffix: str) -> str | None:
-                for n in tool_names:
-                    if n == suffix or n.endswith(f".{suffix}") or n.endswith(f"__{suffix}") or suffix in n:
+                matches = [
+                    n for n in tool_names
+                    if n == suffix or n.endswith(f".{suffix}") or n.endswith(f"__{suffix}") or suffix in n
+                ]
+                for n in reversed(matches):
+                    if "mcp-github" not in n and "mcp_github" not in n:
                         return n
-                return None
+                return matches[0] if matches else None
 
             if "concurrent tools" in low:
                 t_issue = find_tool("create_issue")

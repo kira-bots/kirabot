@@ -332,6 +332,19 @@
       }
     },
     {
+      "summary": "Wait for the HITL approval card to settle after dispatching to kira-sim-backend.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "label": "Approve once"
+          },
+          "state": "absent",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
       "summary": "Wait for the completed tool reply.",
       "action": {
         "command": "element.wait",

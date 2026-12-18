@@ -317,7 +317,17 @@ class LayoutReview:
                 {"label": "Cross-platform UI regression suite"},
                 step_distance=0.3,
             )
-        self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
+        if not self.sidebar and self.target == "android" and scale > 1.0:
+            self.reveal("machines.thread.raw.thr-ui-polish")
+            self.command(
+                "Center raw activity button above gesture bar",
+                "element.scroll",
+                {"selector": tag("machines.root"), "direction": "down", "distance": 0.35},
+                on_screen(tag("machines.thread.raw.thr-ui-polish")),
+            )
+            self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", False)
+        else:
+            self.open_and_cancel("raw thread activity", "machines.thread.raw.thr-ui-polish", "machines.raw.sheet", "machines.raw.close", "machines.root", True)
         if self.ios_phone and scale > 1.0:
             self.reveal("machines.add")
             # The leading edge of Pair Device can be visible behind the tab strip after closing activity.

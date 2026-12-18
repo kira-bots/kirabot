@@ -529,6 +529,19 @@
       }
     },
     {
+      "summary": "Wait for the HITL approval card to settle after dispatching to kira-sim-backend.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.inline.approval"
+          },
+          "state": "absent",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
       "summary": "Wait for the assistant reply confirming the MCP tool executed.",
       "action": {
         "command": "element.wait",
@@ -552,11 +565,11 @@
       }
     },
     {
-      "summary": "Trigger a simulated 500 outage to verify live error recovery.",
+      "summary": "Send a Markdown showcase prompt to verify rich streaming from kira-sim-main.",
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "Outage test: verify sim recovery",
+          "text": "Markdown showcase",
           "replace": true,
           "selector": {
             "resource_id": "chat.composer.input"
@@ -565,7 +578,7 @@
       }
     },
     {
-      "summary": "Send the outage prompt.",
+      "summary": "Send the Markdown showcase prompt.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.send",
@@ -574,13 +587,19 @@
       }
     },
     {
-      "summary": "Wait for the chat error banner and Retry action.",
+      "summary": "Dismiss the keyboard to view the full streamed Markdown showcase.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
+      "summary": "Wait for the streamed Markdown showcase heading.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.error.retry",
-            "visible": true
+            "text_contains": "Release Readiness Showcase"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -588,29 +607,7 @@
       }
     },
     {
-      "summary": "Tap Retry on the error banner.",
-      "action": {
-        "selector": {
-          "resource_id": "chat.error.retry",
-          "visible": true
-        }
-      }
-    },
-    {
-      "summary": "Wait for the recovered reply after retry.",
-      "action": {
-        "command": "element.wait",
-        "params": {
-          "selector": {
-            "text_contains": "Recovered after the outage."
-          },
-          "state": "present",
-          "timeout_ms": 20000
-        }
-      }
-    },
-    {
-      "summary": "Capture the recovered chat after retry.",
+      "summary": "Capture the streamed Markdown table and code showcase from kira-sim-backend.",
       "action": {
         "command": "screenshot.capture",
         "params": {

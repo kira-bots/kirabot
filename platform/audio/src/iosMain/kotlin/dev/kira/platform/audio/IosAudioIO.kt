@@ -143,36 +143,41 @@ class IosAudioIO : AudioIOPort {
         _route.value = detected
     }
 
-    private fun ensurePlayerAttached(sampleRateHz: Int): AVAudioFormat? {
+    private fun attachAndConnectPlayerLocked(sampleRateHz: Int): AVAudioFormat? {
         if (sampleRateHz <= 0) return null
         // Standard Float32 non-interleaved format avoids AVAudioEngine NSException when connecting to mainMixerNode on iOS.
         val format = AVAudioFormat(
             standardFormatWithSampleRate = sampleRateHz.toDouble(),
             channels = 1u,
         )
-        val started = lock.withLock {
-            if (!attached) {
+        val needsGraphChange = !attached || playerNode.engine == null || attachedSampleRateHz != sampleRateHz
+        if (needsGraphChange) {
+            val wasRunning = engine.running
+            if (playerNode.playing) playerNode.stop()
+            if (wasRunning) {
+                KiraLog.i("IosAudioIO", "stopping engine to reconfigure playerNode graph sampleRateHz=$sampleRateHz")
+                engine.stop()
+            }
+            if (!attached || playerNode.engine == null) {
                 engine.attachNode(playerNode)
-                engine.connect(playerNode, to = engine.mainMixerNode, format = format)
                 attached = true
-                attachedSampleRateHz = sampleRateHz
-            } else if (attachedSampleRateHz != sampleRateHz) {
-                if (playerNode.playing) playerNode.stop()
-                engine.disconnectNodeOutput(playerNode)
-                engine.connect(playerNode, to = engine.mainMixerNode, format = format)
-                attachedSampleRateHz = sampleRateHz
-            }
-            if (!engine.running) {
-                engine.prepare()
-                engine.startAndReturnError(null)
             } else {
-                true
+                engine.disconnectNodeOutput(playerNode)
             }
+            engine.connect(playerNode, to = engine.mainMixerNode, format = format)
+            attachedSampleRateHz = sampleRateHz
         }
-        if (!started) {
-            KiraLog.e("IosAudioIO", "ensurePlayerAttached failed to start engine sampleRateHz=$sampleRateHz")
+        return format
+    }
+
+    private fun startEngineIfNeededLocked(reason: String): Boolean {
+        if (engine.running) return true
+        engine.prepare()
+        val ok = engine.startAndReturnError(null)
+        if (!ok) {
+            KiraLog.e("IosAudioIO", "engine.start failed reason=$reason")
         }
-        return if (started) format else null
+        return ok
     }
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = callbackFlow {
@@ -228,13 +233,13 @@ class IosAudioIO : AudioIOPort {
                 ts += durMs
             }
             tapInstalled = true
-            owners.captureStarted()
-            if (!engine.running) {
-                engine.prepare()
-                engine.startAndReturnError(null)
-            } else {
-                true
+            // Pre-attach playerNode at 24 kHz (Gemini Live / OpenAI Realtime output rate) BEFORE starting engine
+            // so the full-duplex output render graph is active when the first assistant audio chunk arrives.
+            if (!attached || playerNode.engine == null) {
+                attachAndConnectPlayerLocked(24_000)
             }
+            owners.captureStarted()
+            startEngineIfNeededLocked("startCapture")
         }
         if (!started) {
             KiraLog.e("IosAudioIO", "startCapture engine.start failed")
@@ -249,32 +254,39 @@ class IosAudioIO : AudioIOPort {
     override suspend fun playPcm(frame: PcmFrame) {
         if (frame.pcm16Le.size < 2) return
         if (!configureSession()) return
-        val format = ensurePlayerAttached(frame.sampleRateHz) ?: return
         val sampleCount = frame.pcm16Le.size / 2
-        val buffer = AVAudioPCMBuffer(pCMFormat = format, frameCapacity = sampleCount.toUInt())
-        buffer.frameLength = sampleCount.toUInt()
-        val dst = buffer.floatChannelData?.get(0) ?: return
-        for (i in 0 until sampleCount) {
-            val lo = frame.pcm16Le[i * 2].toInt() and 0xFF
-            val hi = frame.pcm16Le[i * 2 + 1].toInt()
-            val sample = ((hi shl 8) or lo).toShort()
-            dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
-        }
         val durMs = frame.durationMillis
-        val scheduled = lock.withLock {
+        lock.withLock {
+            val format = attachAndConnectPlayerLocked(frame.sampleRateHz) ?: return@withLock
+            if (!startEngineIfNeededLocked("playPcm")) return@withLock
+            if (playerNode.engine == null || !engine.running) {
+                KiraLog.w("IosAudioIO", "skipping playPcm: playerNode detached or engine stopped")
+                return@withLock
+            }
+            val buffer = AVAudioPCMBuffer(pCMFormat = format, frameCapacity = sampleCount.toUInt())
+            buffer.frameLength = sampleCount.toUInt()
+            val dst = buffer.floatChannelData?.get(0) ?: return@withLock
+            for (i in 0 until sampleCount) {
+                val lo = frame.pcm16Le[i * 2].toInt() and 0xFF
+                val hi = frame.pcm16Le[i * 2 + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort()
+                dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
+            }
             owners.playbackStarted()
-            playbackTracker.onScheduled(durMs)
-        }
-        if (scheduled.resetNodeClock && playerNode.playing) {
-            playerNode.stop()
-        }
-        if (!playerNode.playing) playerNode.play()
-        playerNode.scheduleBuffer(buffer) {
-            lock.withLock {
-                playbackTracker.onBufferCompleted(scheduled.generation, durMs)
-                if (playbackTracker.isIdle) {
-                    owners.playbackStopped()
+            val scheduled = playbackTracker.onScheduled(durMs)
+            if (scheduled.resetNodeClock && playerNode.playing) {
+                playerNode.stop()
+            }
+            playerNode.scheduleBuffer(buffer) {
+                lock.withLock {
+                    playbackTracker.onBufferCompleted(scheduled.generation, durMs)
+                    if (playbackTracker.isIdle) {
+                        owners.playbackStopped()
+                    }
                 }
+            }
+            if (!playerNode.playing && engine.running && playerNode.engine != null) {
+                playerNode.play()
             }
         }
     }

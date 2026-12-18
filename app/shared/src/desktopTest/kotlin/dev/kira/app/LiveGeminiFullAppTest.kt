@@ -112,12 +112,11 @@ class LiveGeminiFullAppTest {
                     sendAndVerify("gemini-4-hydrogen-arabic", "اهلا هايدروجين، ما هي عاصمة مصر؟")
                 }
 
-                // 4. Explicit gemini-2.5-pro Arabic turn (if available on this API key).
-                val picked25Pro = choose("gemini-2.5-pro")
-                if (picked25Pro) {
-                    sendAndVerify("gemini-2.5-pro-arabic", "مرحبا")
-                } else {
-                    report.append("- **INFO** `pick-gemini-2.5-pro`: not listed by this key's /v1beta/models (skipped)\n")
+                // 4. Explicit gemini-3.8-flash Arabic turn (replacement for deprecated gemini-2.5-pro).
+                val picked38Flash = choose("gemini-3.8-flash")
+                record("pick-gemini-3.8-flash", picked38Flash, "picked=$picked38Flash")
+                if (picked38Flash) {
+                    sendAndVerify("gemini-3.8-flash-arabic", "مرحبا")
                 }
 
                 // 5. Gemini Live Voice WebSocket with the app's FULL production voice tool declarations.

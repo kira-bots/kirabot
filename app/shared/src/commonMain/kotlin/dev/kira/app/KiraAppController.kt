@@ -2036,7 +2036,10 @@ class KiraAppController(
 
             val accountRoutes = rt.routes.listCached().filter { it.accountId == account.id && it.enabled }
             val mainRoute = accountRoutes.filter { it.role == ModelRole.MAIN }.minByOrNull { it.priority }
-            if (mainRoute != null && mainRoute.modelId !in ids) {
+            // Google still lists gemini-2.5-* in /v1beta/models even on keys where :streamGenerateContent returns 404.
+            val deprecated25 = mainRoute != null && mainRoute.modelId.startsWith("gemini-2.5-") &&
+                ("gemini-3.8-flash" in ids || "gemini-4-hydrogen" in ids || "gemini-3.5-flash-lite" in ids)
+            if (mainRoute != null && (mainRoute.modelId !in ids || deprecated25)) {
                 val chosen = pickBestGeminiChatModel(ids)
                 if (chosen != null) {
                     rt.routes.removeRoute(mainRoute.id)
@@ -2065,10 +2068,10 @@ class KiraAppController(
     private fun pickBestGeminiChatModel(ids: Set<String>): String? {
         val preferred = listOf(
             "gemini-3.8-flash",
-            "gemini-2.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite",
             "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
             "gemini-2.5-pro",
             "gemini-2.0-flash",
         )

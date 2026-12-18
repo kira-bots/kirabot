@@ -1186,7 +1186,7 @@ def make_handler(state: SimState):
 
             # 5. Tool-calling turn (if no tool results yet, or chained calendar -> reminder)
             if not tool_results and tool_names:
-                planned_calls = self._plan_tool_calls(user_text, tool_names)
+                planned_calls = self._plan_tool_calls(user_text, tool_names, tools)
                 if planned_calls:
                     self._stream_tool_calls(model, planned_calls)
                     return
@@ -1287,17 +1287,31 @@ def make_handler(state: SimState):
                     },
                 )
 
-        def _plan_tool_calls(self, user_text: str, tool_names: list[str]) -> list[tuple[str, dict[str, Any]]]:
+        def _plan_tool_calls(
+            self,
+            user_text: str,
+            tool_names: list[str],
+            tools: list[dict[str, Any]] | None = None,
+        ) -> list[tuple[str, dict[str, Any]]]:
             low = user_text.lower()
             calls: list[tuple[str, dict[str, Any]]] = []
+            desc_by_name = {
+                str((t.get("function") or {}).get("name") or ""): str((t.get("function") or {}).get("description") or "")
+                for t in (tools or [])
+                if isinstance(t, dict)
+            }
 
             def find_tool(suffix: str) -> str | None:
                 matches = [
                     n for n in tool_names
                     if n == suffix or n.endswith(f".{suffix}") or n.endswith(f"__{suffix}") or suffix in n
                 ]
+                for n in matches:
+                    if "[MCP:Sim MCP]" in desc_by_name.get(n, ""):
+                        return n
                 for n in reversed(matches):
-                    if "mcp-github" not in n and "mcp_github" not in n:
+                    desc = desc_by_name.get(n, "")
+                    if "cpgithub" not in n and "mcp-github" not in n and "[MCP:GitHub Workspace]" not in desc:
                         return n
                 return matches[0] if matches else None
 

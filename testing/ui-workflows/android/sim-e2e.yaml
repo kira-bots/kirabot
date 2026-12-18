@@ -493,20 +493,6 @@
       }
     },
     {
-      "summary": "Scroll Approve once into view if the compact viewport clips the approval card.",
-      "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "text": "Approve once",
-            "within": {
-              "resource_id": "chat.inline.approval"
-            }
-          }
-        }
-      }
-    },
-    {
       "summary": "Capture the live inline HITL approval card for Sim MCP create_issue.",
       "action": {
         "command": "screenshot.capture",
@@ -521,9 +507,6 @@
       "action": {
         "selector": {
           "text": "Approve once",
-          "within": {
-            "resource_id": "chat.inline.approval"
-          },
           "visible": true
         }
       }

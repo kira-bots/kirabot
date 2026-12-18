@@ -167,7 +167,10 @@ class EgressBroker(
             requestTimeoutMillis = if (streaming) Long.MAX_VALUE else 60_000
         }
         install(WebSockets) {
-            pingIntervalMillis = 20_000
+            // Avoid Ktor Darwin's ping-on-close race (KTOR-9639) that can abort iOS apps when a WebSocket closes.
+            if (platformPinnedTransport() == null) {
+                pingIntervalMillis = 20_000
+            }
         }
     }
 

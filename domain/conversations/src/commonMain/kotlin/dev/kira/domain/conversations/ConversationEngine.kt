@@ -306,8 +306,12 @@ class ConversationEngine(
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
+    private val lastFailureDetails = mutableMapOf<ChatId, String>()
     private val _streamingChats = MutableStateFlow<Set<ChatId>>(emptySet())
     val streamingChats: StateFlow<Set<ChatId>> = _streamingChats.asStateFlow()
+
+    /** Returns the redacted error detail from the most recent failed turn in [chatId], if any. */
+    fun lastErrorDetail(chatId: ChatId): String? = activeLock.withLock { lastFailureDetails[chatId] }
 
     private val _liveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -959,6 +963,14 @@ class ConversationEngine(
                     textBuf.append(GroundingChecker.ungroundedRecallNotice(textBuf.toString()))
                 }
                 flushParts()
+                activeLock.withLock {
+                    val detail = failedError?.detail?.trim()?.takeIf { it.isNotEmpty() }?.take(180)
+                    if (detail != null && terminalState != MessageState.COMPLETE) {
+                        lastFailureDetails[chatId] = detail
+                    } else if (terminalState == MessageState.COMPLETE) {
+                        lastFailureDetails.remove(chatId)
+                    }
+                }
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
                 recordTerminalUsage()
             } catch (e: CancellationException) {

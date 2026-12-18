@@ -1874,13 +1874,20 @@ class KiraAppController(
         }
         when (res) {
             is Outcome.Success -> {
-                _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
                 rt.conversationEngine.awaitTurn(cid)
                 reportFailedReply(rt, cid)
                 memoryExtraction?.schedule(cid)
             }
             is Outcome.Failure -> {
-                _ui.update { it.copy(chat = it.chat.copy(issue = chatIssue(res.error))) }
+                _ui.update {
+                    it.copy(
+                        chat = it.chat.copy(
+                            issue = chatIssue(res.error),
+                            issueDetail = res.error.detail?.trim()?.take(180),
+                        ),
+                    )
+                }
             }
         }
         refreshAll()
@@ -2209,7 +2216,10 @@ class KiraAppController(
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
-        if (conversationSelection.value.chatId == cid) _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
+        val detail = rt.conversationEngine.lastErrorDetail(cid)
+        if (conversationSelection.value.chatId == cid) {
+            _ui.update { it.copy(chat = it.chat.copy(issue = issue, issueDetail = detail)) }
+        }
     }
 
     private fun chatIssue(error: KiraError): ChatIssue? = when {

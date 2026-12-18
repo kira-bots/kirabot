@@ -545,25 +545,35 @@ fun KiraComposerBox(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                textStyle = Kira.typography.body.copy(color = colors.onSurface, textDirection = TextDirection.Content),
+                textStyle = Kira.typography.body.copy(
+                    color = colors.onSurface,
+                    textDirection = TextDirection.Content,
+                    textAlign = TextAlign.Start,
+                ),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = if (stacked) 2 else 5,
                 modifier = placement.then(inputModifier)
+                    .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("chat.composer.input")
                     .semantics { contentDescription = placeholder },
                 // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
                 decorationBox = { input ->
-                    Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
                         if (value.text.isEmpty()) {
                             Text(
                                 text = placeholder,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                                 style = Kira.typography.body,
                                 color = colors.onSurfaceVariant,
                             )
                         }
-                        input()
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            input()
+                        }
                     }
                 },
             )

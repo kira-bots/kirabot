@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.callbackFlow
 import platform.AVFAudio.AVAudioEngine
 import platform.AVFAudio.AVAudioFormat
 import platform.AVFAudio.AVAudioPCMBuffer
-import platform.AVFAudio.AVAudioPCMFormatInt16
 import platform.AVFAudio.AVAudioPlayerNode
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryOptionAllowBluetooth
@@ -25,6 +24,7 @@ import platform.AVFAudio.AVAudioSessionCategoryPlayAndRecord
 import platform.AVFAudio.AVAudioSessionInterruptionNotification
 import platform.AVFAudio.AVAudioSessionInterruptionTypeBegan
 import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
+import platform.AVFAudio.AVAudioSessionModeDefault
 import platform.AVFAudio.AVAudioSessionModeVoiceChat
 import platform.AVFAudio.AVAudioSessionPortBluetoothA2DP
 import platform.AVFAudio.AVAudioSessionPortBluetoothHFP
@@ -71,17 +71,25 @@ class IosAudioIO : AudioIOPort {
         AVAudioSession.sharedInstance().setActive(false, error = null)
     }
 
-    private fun configureSession() {
+    private fun configureSession(): Boolean {
         val session = AVAudioSession.sharedInstance()
-        session.setCategory(
+        val okCategory = session.setCategory(
             AVAudioSessionCategoryPlayAndRecord,
             mode = AVAudioSessionModeVoiceChat,
             options = AVAudioSessionCategoryOptionDefaultToSpeaker or AVAudioSessionCategoryOptionAllowBluetooth,
             error = null,
+        ) || session.setCategory(
+            AVAudioSessionCategoryPlayAndRecord,
+            mode = AVAudioSessionModeDefault,
+            options = AVAudioSessionCategoryOptionDefaultToSpeaker,
+            error = null,
         )
-        session.setActive(true, error = null)
-        lock.withLock { installSessionObserversLocked() }
-        refreshRoute()
+        val okActive = okCategory && session.setActive(true, error = null)
+        if (okActive) {
+            lock.withLock { installSessionObserversLocked() }
+            refreshRoute()
+        }
+        return okActive
     }
 
     private fun installSessionObserversLocked() {
@@ -132,11 +140,11 @@ class IosAudioIO : AudioIOPort {
     }
 
     private fun ensurePlayerAttached(sampleRateHz: Int): AVAudioFormat? {
+        if (sampleRateHz <= 0) return null
+        // Standard Float32 non-interleaved format avoids AVAudioEngine NSException when connecting to mainMixerNode on iOS.
         val format = AVAudioFormat(
-            commonFormat = AVAudioPCMFormatInt16,
-            sampleRate = sampleRateHz.toDouble(),
+            standardFormatWithSampleRate = sampleRateHz.toDouble(),
             channels = 1u,
-            interleaved = true,
         )
         lock.withLock {
             if (!attached) {
@@ -152,24 +160,51 @@ class IosAudioIO : AudioIOPort {
             }
             if (!engine.running) {
                 engine.prepare()
-                engine.startAndReturnError(null)
+                if (!engine.startAndReturnError(null)) return null
             }
         }
         return format
     }
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = callbackFlow {
-        configureSession()
-        val inputNode = engine.inputNode
-        val hwFormat = inputNode.outputFormatForBus(0u)
-        val hwRate = hwFormat.sampleRate.toInt().coerceAtLeast(8_000)
+        if (!configureSession()) {
+            close()
+            return@callbackFlow
+        }
+        var inputNode = engine.inputNode
+        var hwFormat = inputNode.outputFormatForBus(0u)
+        if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
+            lock.withLock {
+                if (engine.running) engine.stop()
+                engine.reset()
+                attached = false
+                attachedSampleRateHz = 0
+                tapInstalled = false
+            }
+            if (!configureSession()) {
+                close()
+                return@callbackFlow
+            }
+            inputNode = engine.inputNode
+            hwFormat = inputNode.outputFormatForBus(0u)
+        }
+        if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
+            close()
+            return@callbackFlow
+        }
+        val fallbackHwRate = hwFormat.sampleRate.toInt().coerceAtLeast(8_000)
         var ts = 0L
-        lock.withLock {
-            if (tapInstalled) inputNode.removeTapOnBus(0u)
-            inputNode.installTapOnBus(0u, bufferSize = 1024u, format = hwFormat) { buffer, _ ->
+        val started = lock.withLock {
+            if (tapInstalled) {
+                inputNode.removeTapOnBus(0u)
+                tapInstalled = false
+            }
+            // Passing format = null uses the input bus's live hardware format without format-mismatch NSException.
+            inputNode.installTapOnBus(0u, bufferSize = 1024u, format = null) { buffer, _ ->
                 val pcm = buffer?.floatChannelData?.get(0) ?: return@installTapOnBus
                 val frames = buffer.frameLength.toInt()
                 if (frames <= 0) return@installTapOnBus
+                val hwRate = buffer.format.sampleRate.toInt().takeIf { it > 0 } ?: fallbackHwRate
                 val raw16 = ByteArray(frames * 2)
                 for (i in 0 until frames) {
                     val s = (pcm[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
@@ -186,7 +221,14 @@ class IosAudioIO : AudioIOPort {
             if (!engine.running) {
                 engine.prepare()
                 engine.startAndReturnError(null)
+            } else {
+                true
             }
+        }
+        if (!started) {
+            stopCapture()
+            close()
+            return@callbackFlow
         }
         _micActive.value = true
         awaitClose { stopCapture() }
@@ -194,16 +236,17 @@ class IosAudioIO : AudioIOPort {
 
     override suspend fun playPcm(frame: PcmFrame) {
         if (frame.pcm16Le.size < 2) return
-        configureSession()
+        if (!configureSession()) return
         val format = ensurePlayerAttached(frame.sampleRateHz) ?: return
         val sampleCount = frame.pcm16Le.size / 2
         val buffer = AVAudioPCMBuffer(pCMFormat = format, frameCapacity = sampleCount.toUInt())
         buffer.frameLength = sampleCount.toUInt()
-        val dst = buffer.int16ChannelData?.get(0) ?: return
+        val dst = buffer.floatChannelData?.get(0) ?: return
         for (i in 0 until sampleCount) {
             val lo = frame.pcm16Le[i * 2].toInt() and 0xFF
             val hi = frame.pcm16Le[i * 2 + 1].toInt()
-            dst[i] = ((hi shl 8) or lo).toShort()
+            val sample = ((hi shl 8) or lo).toShort()
+            dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
         }
         val durMs = frame.durationMillis
         val scheduled = lock.withLock {

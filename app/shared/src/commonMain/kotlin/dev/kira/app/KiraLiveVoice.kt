@@ -140,7 +140,7 @@ internal class KiraLiveVoice(
                 issue = VoiceIssue.MICROPHONE
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 issue = VoiceIssue.CONNECTION
             } finally {
                 currentTransport.value = null

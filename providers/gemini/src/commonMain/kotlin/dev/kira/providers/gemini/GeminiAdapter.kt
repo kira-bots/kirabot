@@ -375,8 +375,12 @@ class GeminiAdapter(
                                         buildJsonObject {
                                             put("name", tool.name)
                                             put("description", tool.description)
-                                            // Same OpenAPI subset as responseSchema: Gemini refuses additionalProperties here too.
-                                            put("parameters", sanitizeForGeminiSchema(tool.inputSchema))
+                                            // Gemini refuses additionalProperties AND any OBJECT schema with empty/missing properties.
+                                            val sanitized = sanitizeForGeminiSchema(tool.inputSchema, isRoot = true) as? JsonObject
+                                            val hasProps = (sanitized?.get("properties") as? JsonObject)?.isNotEmpty() == true
+                                            if (sanitized != null && hasProps) {
+                                                put("parameters", sanitized)
+                                            }
                                         },
                                     )
                                 }
@@ -435,7 +439,10 @@ class GeminiAdapter(
      * `$defs`/`definitions`, `default`, `examples`, `title`, `const`, `exclusiveMinimum`/`exclusiveMaximum`, Issue #19),
      * flattens `oneOf`/`anyOf` to their first non-null branch, and omits empty `properties: {}` on objects.
      */
-    private fun sanitizeForGeminiSchema(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
+    private fun sanitizeForGeminiSchema(
+        element: kotlinx.serialization.json.JsonElement,
+        isRoot: Boolean = false,
+    ): kotlinx.serialization.json.JsonElement =
         when (element) {
             is JsonObject -> {
                 val union = (element["anyOf"] ?: element["oneOf"]) as? kotlinx.serialization.json.JsonArray
@@ -443,7 +450,7 @@ class GeminiAdapter(
                     val chosen = union.firstOrNull { el ->
                         (el as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull != "null"
                     } ?: union.first()
-                    val base = sanitizeForGeminiSchema(chosen) as? JsonObject ?: buildJsonObject { put("type", "string") }
+                    val base = sanitizeForGeminiSchema(chosen, isRoot = isRoot) as? JsonObject ?: buildJsonObject { put("type", "string") }
                     val extraDesc = element["description"]
                     if (extraDesc != null && "description" !in base) JsonObject(base + ("description" to extraDesc)) else base
                 } else {
@@ -451,14 +458,21 @@ class GeminiAdapter(
                         element.forEach { (k, v) ->
                             if (k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) return@forEach
                             if (k == "properties" && v is JsonObject && v.isEmpty()) return@forEach
-                            put(k, sanitizeForGeminiSchema(v))
+                            put(k, sanitizeForGeminiSchema(v, isRoot = false))
                         }
                     }
-                    JsonObject(filtered)
+                    // Gemini rejects any nested OBJECT schema with empty/missing properties (HTTP 400 INVALID_ARGUMENT).
+                    val typeName = (filtered["type"] as? JsonPrimitive)?.contentOrNull
+                    val hasProps = (filtered["properties"] as? JsonObject)?.isNotEmpty() == true
+                    if (!isRoot && typeName.equals("object", ignoreCase = true) && !hasProps) {
+                        JsonObject(filtered + ("type" to JsonPrimitive("string")))
+                    } else {
+                        JsonObject(filtered)
+                    }
                 }
             }
             is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(
-                element.map { sanitizeForGeminiSchema(it) },
+                element.map { sanitizeForGeminiSchema(it, isRoot = false) },
             )
             else -> element
         }

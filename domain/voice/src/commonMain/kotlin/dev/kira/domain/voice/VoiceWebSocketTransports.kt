@@ -569,7 +569,11 @@ internal object VoiceToolDeclarations {
                             buildJsonObject {
                                 put("name", tool.name)
                                 put("description", tool.description)
-                                put("parameters", geminiSchema(tool.inputSchema))
+                                val sanitized = geminiSchema(tool.inputSchema, isRoot = true) as? JsonObject
+                                val hasProps = (sanitized?.get("properties") as? JsonObject)?.isNotEmpty() == true
+                                if (sanitized != null && hasProps) {
+                                    put("parameters", sanitized)
+                                }
                             }
                         },
                     ),
@@ -578,12 +582,25 @@ internal object VoiceToolDeclarations {
         ),
     )
 
-    // Gemini refuses additionalProperties and \$schema in function parameters, as in GeminiAdapter.
-    private fun geminiSchema(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> JsonObject(
-            element.filterKeys { it != "additionalProperties" && it != "\$schema" }.mapValues { (_, v) -> geminiSchema(v) },
-        )
-        is JsonArray -> JsonArray(element.map(::geminiSchema))
+    // Gemini refuses additionalProperties, $schema, and any OBJECT schema with empty/missing properties.
+    private fun geminiSchema(element: JsonElement, isRoot: Boolean = false): JsonElement = when (element) {
+        is JsonObject -> {
+            val filtered = buildMap<String, JsonElement> {
+                element.forEach { (k, v) ->
+                    if (k == "additionalProperties" || k == "\$schema") return@forEach
+                    if (k == "properties" && v is JsonObject && v.isEmpty()) return@forEach
+                    put(k, geminiSchema(v, isRoot = false))
+                }
+            }
+            val typeName = (filtered["type"] as? JsonPrimitive)?.contentOrNull
+            val hasProps = (filtered["properties"] as? JsonObject)?.isNotEmpty() == true
+            if (!isRoot && typeName.equals("object", ignoreCase = true) && !hasProps) {
+                JsonObject(filtered + ("type" to JsonPrimitive("string")))
+            } else {
+                JsonObject(filtered)
+            }
+        }
+        is JsonArray -> JsonArray(element.map { geminiSchema(it, isRoot = false) })
         else -> element
     }
 }

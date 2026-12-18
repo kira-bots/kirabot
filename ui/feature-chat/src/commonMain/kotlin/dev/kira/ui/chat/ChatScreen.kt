@@ -230,6 +230,8 @@ data class ChatScreenState(
     val messages: List<ChatMessageUi> = emptyList(),
     val streaming: Boolean = false,
     val issue: ChatIssue? = null,
+    /** Optional short redacted provider error detail shown under [issue] to aid diagnosis. */
+    val issueDetail: String? = null,
     /** Files picked for the next message, already stored encrypted in the active space. */
     val pendingAttachments: List<PendingAttachmentUi> = emptyList(),
     /** True while a picked file is being read and stored. */
@@ -526,8 +528,10 @@ fun ChatScreen(
                             ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.MICROPHONE_FAILED, ChatIssue.VOICE_UNAVAILABLE -> null
                             else -> strings.retry to onRetry
                         }
+                        val baseMessage = stringResource(issue.message)
+                        val bannerMessage = state.issueDetail?.takeIf { it.isNotBlank() }?.let { "$baseMessage\n$it" } ?: baseMessage
                         KiraErrorBanner(
-                            message = stringResource(issue.message),
+                            message = bannerMessage,
                             retryLabel = action?.first,
                             onRetry = action?.second,
                             modifier = Modifier.testTag("chat.error"),

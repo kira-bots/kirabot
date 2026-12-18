@@ -1,11 +1,16 @@
 package dev.kira.app
 
-/** The four workspace tabs replace each other. Secondary screens return to the route that opened them. */
+/**
+ * The workspace tabs replace each other. Secondary screens and sub-screens opened from Settings
+ * push onto [parents] so Back always returns to the screen that opened them.
+ */
 internal data class KiraShellNavigation(
     val current: KiraRoute = KiraRoute.Chat(),
     private val parents: List<KiraRoute> = emptyList(),
 ) {
-    val canGoBack: Boolean get() = current.isSecondaryScreen()
+    val hasParent: Boolean get() = parents.isNotEmpty()
+
+    val canGoBack: Boolean get() = parents.isNotEmpty() || current.isSecondaryScreen()
 
     fun open(target: KiraRoute): KiraShellNavigation {
         if (current == target) return this
@@ -14,6 +19,18 @@ internal data class KiraShellNavigation(
         if (previous >= 0) return KiraShellNavigation(target, parents.take(previous))
         return KiraShellNavigation(target, parents + current)
     }
+
+    /** Opens [target] as a child of [current] even when [target] is normally a top-level workspace route (e.g. Settings -> MCP or Setup Guide). */
+    fun openSubscreen(target: KiraRoute): KiraShellNavigation {
+        if (current == target) return this
+        val previous = parents.indexOf(target)
+        if (previous >= 0) return KiraShellNavigation(target, parents.take(previous))
+        return KiraShellNavigation(target, parents + current)
+    }
+
+    /** Switches between peer tabs (e.g. Machines <-> MCP) while preserving [parents] if opened as a sub-screen. */
+    fun switchPeer(target: KiraRoute): KiraShellNavigation =
+        if (current == target) this else KiraShellNavigation(target, parents)
 
     fun backAction(source: KiraRoute, modalOpen: Boolean, keyboardOpen: Boolean): ShellBackAction = when {
         modalOpen || source != current || !canGoBack -> ShellBackAction.None

@@ -13,6 +13,7 @@ import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,11 +52,17 @@ class VoiceMessageFlowTest {
      * [frames] 100 ms frames of a 16 kHz tone, then silence until capture stops, or, with [endsByItself], the end of
      * capture as when the platform recorder fails. Records what is played.
      */
-    private class ToneAudio(private val frames: Int = 20, private val endsByItself: Boolean = false) : AudioIOPort {
+    private class ToneAudio(
+        private val frames: Int = 20,
+        private val endsByItself: Boolean = false,
+        private val holdPlaybackComplete: CompletableDeferred<Unit>? = null,
+    ) : AudioIOPort {
         override val route = MutableStateFlow(AudioRoute.SYSTEM_DEFAULT)
         override val micActive = MutableStateFlow(false)
         val played = Collections.synchronizedList(mutableListOf<PcmFrame>())
         @Volatile var stops = 0
+        @Volatile var playbackStops = 0
+        @Volatile var awaitedPlaybackComplete = false
 
         override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = flow {
             micActive.value = true
@@ -73,7 +80,15 @@ class VoiceMessageFlowTest {
             played += frame
         }
 
-        override fun stopPlaybackNow() = Unit
+        override suspend fun awaitPlaybackComplete() {
+            awaitedPlaybackComplete = true
+            holdPlaybackComplete?.await()
+        }
+
+        override fun stopPlaybackNow() {
+            playbackStops++
+            holdPlaybackComplete?.complete(Unit)
+        }
 
         override fun stopCapture() {
             micActive.value = false
@@ -339,5 +354,57 @@ class VoiceMessageFlowTest {
         val draft = other.ui.first { it.chat.voice.draft != null }.chat.voice.draft
         assertEquals(1_500L, draft?.durationMillis)
         assertEquals(VoiceDraftFailure.NO_ROUTE, draft?.failure)
+    }
+
+    @Test fun directSendSendsImmediatelyAndBufferedPlaybackWaitsUntilDrained() = flowTest { scope ->
+        val playbackGate = CompletableDeferred<Unit>()
+        val audio = ToneAudio(holdPlaybackComplete = playbackGate)
+        val kira = isolatedKira(testPlatform(directory, InMemorySecretStore(), audio = audio))
+        val controller = KiraAppController(kira.koin, scope)
+        val rt = assertNotNull(controller.start())
+        assertTrue(
+            controller.configureModel(
+                ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "", "fixture-transcribe"),
+            ),
+        )
+        fixture.failTranscription = false
+
+        // Enable direct send: recording sends immediately after transcription without opening the preview sheet.
+        controller.setVoiceDirectSend(true)
+        assertTrue(controller.ui.value.settings.voiceDirectSend)
+        assertTrue(controller.ui.value.chat.voice.directSend)
+
+        controller.startVoiceRecording()
+        controller.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        controller.stopVoiceRecording().join()
+
+        assertNull(controller.ui.value.chat.voice.draft, "direct send skips the preview sheet when transcription succeeds")
+        assertTrue(fixture.chatBodies.any { "Remind me to water the plants" in it })
+        controller.refreshAll()
+        val sent = controller.ui.value.chat.messages.single { it.isUser }
+        assertEquals("Remind me to water the plants", sent.text)
+        assertEquals(2_000L, sent.voiceDurationMillis)
+        assertTrue(rt.store.messages.parts(sent.id).any { it.kind == PartKind.AUDIO.wire && it.ref != null })
+
+        // Non-blocking buffered playback (iOS AVAudioPlayerNode) must wait for awaitPlaybackComplete()
+        // before stopping playback and clearing playingMessageId.
+        val stopsBeforePlay = audio.playbackStops
+        controller.playVoiceMessage(sent.id)
+        controller.ui.first { it.chat.voice.playingMessageId == sent.id }
+        while (!audio.awaitedPlaybackComplete) delay(10)
+        assertEquals(sent.id, controller.ui.value.chat.voice.playingMessageId, "playback stays active until buffers finish draining")
+        assertEquals(stopsBeforePlay, audio.playbackStops, "stopPlaybackNow must not cut off buffered playback before it finishes")
+
+        playbackGate.complete(Unit)
+        controller.ui.first { it.chat.voice.playingMessageId == null }
+        assertEquals(16_000 * 2 * 2, audio.played.sumOf { it.pcm16Le.size })
+
+        // When transcription fails even in direct-send mode, the review sheet opens so the recording is preserved.
+        fixture.failTranscription = true
+        controller.startVoiceRecording()
+        controller.ui.first { it.chat.voice.elapsedMillis >= 2_000 }
+        controller.stopVoiceRecording().join()
+        val failedDraft = assertNotNull(controller.ui.value.chat.voice.draft)
+        assertEquals(VoiceDraftFailure.FAILED, failedDraft.failure)
     }
 }

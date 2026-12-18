@@ -83,6 +83,8 @@ import dev.kira.ui.designsystem.resources.settings_usage_window_30d
 import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
 import dev.kira.ui.designsystem.resources.tools_data
+import dev.kira.ui.designsystem.resources.voice_direct_send_subtitle
+import dev.kira.ui.designsystem.resources.voice_direct_send_title
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
@@ -153,6 +155,8 @@ data class SettingsScreenState(
     val appLockEnabled: Boolean = false,
     val appLockSupport: AppLockSupport = AppLockSupport.UNSUPPORTED,
     val quietHoursEnabled: Boolean = false,
+    /** When true, recorded voice messages send immediately after transcription instead of previewing text first. */
+    val voiceDirectSend: Boolean = false,
     /** Memory search by meaning is on: memories and memory searches are embedded (T-R1-MEM-04). */
     val memorySearchOn: Boolean = false,
     /** The provider that embeds them, named before it is turned on; null hides the switch (no provider can). */
@@ -176,6 +180,7 @@ fun SettingsScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleQuietHours: (Boolean) -> Unit,
+    onToggleVoiceDirectSend: (Boolean) -> Unit = {},
     onExportBackup: (passphrase: String) -> Unit,
     onRestoreBackup: (passphrase: String) -> Unit,
     onExportDiagnostics: () -> Unit,
@@ -305,6 +310,14 @@ fun SettingsScreen(
                             checked = state.quietHoursEnabled,
                             onCheckedChange = onToggleQuietHours,
                             testTag = "settings.quiet",
+                        )
+                        KiraDivider()
+                        SettingsToggleRow(
+                            title = stringResource(Res.string.voice_direct_send_title),
+                            subtitle = stringResource(Res.string.voice_direct_send_subtitle),
+                            checked = state.voiceDirectSend,
+                            onCheckedChange = onToggleVoiceDirectSend,
+                            testTag = "settings.voice-direct-send",
                         )
                     }
                 }

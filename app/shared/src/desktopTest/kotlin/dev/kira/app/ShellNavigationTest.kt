@@ -40,4 +40,29 @@ class ShellNavigationTest {
         assertEquals(ShellBackAction.None, back.backAction(KiraRoute.Settings, false, false))
         assertSame(back, back.backFrom(KiraRoute.Settings))
     }
+
+    @Test
+    fun settingsSubscreensReturnToSettingsAndPreserveParentAcrossPeerTabs() {
+        val settings = KiraShellNavigation().open(KiraRoute.Settings)
+
+        val mcp = settings.openSubscreen(KiraRoute.Mcp)
+        assertEquals(KiraRoute.Mcp, mcp.current)
+        assertEquals(true, mcp.canGoBack)
+        assertEquals(true, mcp.hasParent)
+
+        val machines = mcp.switchPeer(KiraRoute.Machines())
+        assertEquals(KiraRoute.Machines(), machines.current)
+        assertEquals(true, machines.canGoBack)
+        assertEquals(settings, machines.backFrom(machines.current))
+
+        val onboarding = settings.openSubscreen(KiraRoute.Onboarding)
+        assertEquals(KiraRoute.Onboarding, onboarding.current)
+        assertEquals(true, onboarding.canGoBack)
+        assertEquals(true, onboarding.hasParent)
+        assertEquals(settings, onboarding.backFrom(onboarding.current))
+
+        val gallery = settings.open(KiraRoute.Gallery)
+        assertEquals(settings, gallery.backFrom(gallery.current))
+        assertEquals(KiraRoute.Chat(), settings.backFrom(settings.current).current)
+    }
 }

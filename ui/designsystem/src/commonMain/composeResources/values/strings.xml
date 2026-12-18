@@ -394,6 +394,9 @@
     <string name="voice_message_label">Voice message · %1$s</string>
     <string name="voice_play">Play voice message</string>
     <string name="voice_stop_playback">Stop playing</string>
+    <string name="voice_direct_send_title">Send voice messages directly</string>
+    <string name="voice_direct_send_subtitle">Send transcribed voice messages right away instead of previewing the text first.</string>
+    <string name="voice_direct_send_short">Send future voice messages directly</string>
     <string name="chat_issue_microphone">Kira needs microphone access to record. Allow it in the system settings.</string>
     <string name="chat_issue_microphone_failed">The microphone stopped or could not start. Try recording again.</string>
     <string name="chat_issue_voice_unavailable">The recording could not be saved or played.</string>

@@ -5,9 +5,11 @@ import dev.kira.core.logging.KiraLog
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
+import kotlin.math.abs
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.get
 import kotlinx.cinterop.set
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,15 +43,19 @@ import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.darwin.NSObjectProtocol
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_queue_create
 
 /**
  * Real iOS full-duplex voice [AudioIOPort] backed by [AVAudioSession] (`VoiceChat` mode for hardware AEC)
- * and [AVAudioEngine] + [AVAudioPlayerNode] with immediate stop on barge-in, sample-rate reconnection,
- * interruption/route-change observers, and idle hardware teardown (T-R1-VOICE-02, Issues #10 & #102).
+ * and [AVAudioEngine] + [AVAudioPlayerNode] with immediate stop on barge-in, deadlock-free async completion
+ * handling, fixed-rate 24 kHz output graph with PCM resampling, 100 ms mic frame batching, interruption and
+ * route-change observers, and idle hardware teardown (T-R1-VOICE-02, Issues #10 & #102).
  */
 @OptIn(ExperimentalForeignApi::class)
 class IosAudioIO : AudioIOPort {
     private val lock = SimpleLock()
+    private val completionQueue = dispatch_queue_create("dev.kira.audio.completion", null)
     private val _route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
     override val route: StateFlow<AudioRoute> = _route.asStateFlow()
     private val _micActive = MutableStateFlow(false)
@@ -58,21 +64,40 @@ class IosAudioIO : AudioIOPort {
     private val engine = AVAudioEngine()
     private val playerNode = AVAudioPlayerNode()
     private var attached = false
-    private var attachedSampleRateHz = 0
+    private var playerFormat: AVAudioFormat? = null
     private var tapInstalled = false
+    private var sessionActive = false
     private val playbackTracker = BufferedPlaybackTracker()
+    private var playbackIdleDeferred: CompletableDeferred<Unit>? = null
     private var interruptionObserver: NSObjectProtocol? = null
     private var routeObserver: NSObjectProtocol? = null
 
-    // When neither capture nor playback is left, the engine stops and the audio session is given back (#102).
-    private val owners = AudioOwners {
-        if (playerNode.playing) playerNode.stop()
-        if (engine.running) engine.stop()
-        removeSessionObserversLocked()
-        AVAudioSession.sharedInstance().setActive(false, error = null)
+    private lateinit var owners: AudioOwners
+
+    init {
+        owners = AudioOwners {
+            // Defer teardown onto completionQueue so hardware stops never run synchronously inside an
+            // AVAudioPlayerNode scheduleBuffer completion handler (which deadlocks CoreAudio's internal mutex).
+            dispatch_async(completionQueue) {
+                var shouldDeactivate = false
+                lock.withLock {
+                    if (owners.isIdle && !tapInstalled) {
+                        if (playerNode.playing) playerNode.stop()
+                        if (engine.running) engine.stop()
+                        removeSessionObserversLocked()
+                        sessionActive = false
+                        shouldDeactivate = true
+                    }
+                }
+                if (shouldDeactivate) {
+                    AVAudioSession.sharedInstance().setActive(false, error = null)
+                }
+            }
+        }
     }
 
-    private fun configureSession(): Boolean {
+    private fun ensureSessionConfigured(): Boolean {
+        if (lock.withLock { sessionActive }) return true
         val session = AVAudioSession.sharedInstance()
         val okCategory = session.setCategory(
             AVAudioSessionCategoryPlayAndRecord,
@@ -88,12 +113,14 @@ class IosAudioIO : AudioIOPort {
         val okActive = okCategory && session.setActive(true, error = null)
         if (!okActive) {
             KiraLog.w("IosAudioIO", "configureSession failed okCategory=$okCategory okActive=$okActive")
+            return false
         }
-        if (okActive) {
-            lock.withLock { installSessionObserversLocked() }
-            refreshRoute()
+        lock.withLock {
+            sessionActive = true
+            installSessionObserversLocked()
         }
-        return okActive
+        refreshRoute()
+        return true
     }
 
     private fun installSessionObserversLocked() {
@@ -143,30 +170,29 @@ class IosAudioIO : AudioIOPort {
         _route.value = detected
     }
 
-    private fun attachAndConnectPlayerLocked(sampleRateHz: Int): AVAudioFormat? {
-        if (sampleRateHz <= 0) return null
-        // Standard Float32 non-interleaved format avoids AVAudioEngine NSException when connecting to mainMixerNode on iOS.
+    /**
+     * Attaches and connects [playerNode] once at a fixed 24 kHz mono Float32 format. Keeping the output
+     * graph constant eliminates mid-session engine stop/disconnect/reconnect races across 16 kHz voice
+     * messages and 24 kHz live voice streams.
+     */
+    private fun ensurePlayerAttachedLocked(): AVAudioFormat {
+        val existing = playerFormat
+        if (attached && playerNode.engine != null && existing != null) return existing
         val format = AVAudioFormat(
-            standardFormatWithSampleRate = sampleRateHz.toDouble(),
+            standardFormatWithSampleRate = PLAYER_SAMPLE_RATE_HZ.toDouble(),
             channels = 1u,
         )
-        val needsGraphChange = !attached || playerNode.engine == null || attachedSampleRateHz != sampleRateHz
-        if (needsGraphChange) {
-            val wasRunning = engine.running
-            if (playerNode.playing) playerNode.stop()
-            if (wasRunning) {
-                KiraLog.i("IosAudioIO", "stopping engine to reconfigure playerNode graph sampleRateHz=$sampleRateHz")
-                engine.stop()
-            }
-            if (!attached || playerNode.engine == null) {
-                engine.attachNode(playerNode)
-                attached = true
-            } else {
-                engine.disconnectNodeOutput(playerNode)
-            }
-            engine.connect(playerNode, to = engine.mainMixerNode, format = format)
-            attachedSampleRateHz = sampleRateHz
+        if (engine.running) {
+            engine.stop()
         }
+        if (playerNode.engine == null) {
+            engine.attachNode(playerNode)
+        } else {
+            engine.disconnectNodeOutput(playerNode)
+        }
+        engine.connect(playerNode, to = engine.mainMixerNode, format = format)
+        attached = true
+        playerFormat = format
         return format
     }
 
@@ -181,10 +207,13 @@ class IosAudioIO : AudioIOPort {
     }
 
     override fun startCapture(sampleRateHz: Int): Flow<PcmFrame> = callbackFlow {
-        if (!configureSession()) {
+        if (!ensureSessionConfigured()) {
             close()
             return@callbackFlow
         }
+        // Attach the output graph BEFORE reading inputNode's hardware format so touching mainMixerNode
+        // cannot mutate the audio graph after the input tap is installed.
+        lock.withLock { ensurePlayerAttachedLocked() }
         var inputNode = engine.inputNode
         var hwFormat = inputNode.outputFormatForBus(0u)
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
@@ -192,13 +221,15 @@ class IosAudioIO : AudioIOPort {
                 if (engine.running) engine.stop()
                 engine.reset()
                 attached = false
-                attachedSampleRateHz = 0
+                playerFormat = null
                 tapInstalled = false
+                sessionActive = false
             }
-            if (!configureSession()) {
+            if (!ensureSessionConfigured()) {
                 close()
                 return@callbackFlow
             }
+            lock.withLock { ensurePlayerAttachedLocked() }
             inputNode = engine.inputNode
             hwFormat = inputNode.outputFormatForBus(0u)
         }
@@ -209,35 +240,76 @@ class IosAudioIO : AudioIOPort {
         }
         KiraLog.i("IosAudioIO", "startCapture hwFormat sr=${hwFormat.sampleRate} ch=${hwFormat.channelCount} targetSr=$sampleRateHz")
         val fallbackHwRate = hwFormat.sampleRate.toInt().coerceAtLeast(8_000)
+        // Batch mic samples into ~100 ms frames so WebSocket live voice sends 10 clean frames/sec
+        // instead of 50+ tiny hardware tap packets.
+        val targetChunkBytes = (sampleRateHz * 2 / 10).coerceAtLeast(320)
+        val pending = ByteArray(targetChunkBytes * 4)
+        var pendingLen = 0
         var ts = 0L
+        var emittedFrames = 0L
+        var peakSample = 0
+
+        fun emitChunk(bytes: ByteArray) {
+            if (bytes.size < 2) return
+            val durMs = (bytes.size.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
+            trySend(PcmFrame(sampleRateHz, 1, bytes, ts))
+            ts += durMs
+            emittedFrames++
+            if (emittedFrames == 1L || emittedFrames % 50L == 0L) {
+                KiraLog.d("IosAudioIO", "capture frame#$emittedFrames bytes=${bytes.size} sr=$sampleRateHz peak=$peakSample")
+                peakSample = 0
+            }
+        }
+
         val started = lock.withLock {
             if (tapInstalled) {
                 inputNode.removeTapOnBus(0u)
                 tapInstalled = false
             }
             // Passing format = null uses the input bus's live hardware format without format-mismatch NSException.
-            inputNode.installTapOnBus(0u, bufferSize = 1024u, format = null) { buffer, _ ->
-                val pcm = buffer?.floatChannelData?.get(0) ?: return@installTapOnBus
-                val frames = buffer.frameLength.toInt()
+            inputNode.installTapOnBus(0u, bufferSize = 4096u, format = null) { buffer, _ ->
+                val buf = buffer ?: return@installTapOnBus
+                val frames = buf.frameLength.toInt()
                 if (frames <= 0) return@installTapOnBus
-                val hwRate = buffer.format.sampleRate.toInt().takeIf { it > 0 } ?: fallbackHwRate
+                val floatCh = buf.floatChannelData?.get(0)
+                val int16Ch = if (floatCh == null) buf.int16ChannelData?.get(0) else null
+                if (floatCh == null && int16Ch == null) return@installTapOnBus
+                val hwRate = buf.format.sampleRate.toInt().takeIf { it > 0 } ?: fallbackHwRate
                 val raw16 = ByteArray(frames * 2)
-                for (i in 0 until frames) {
-                    val s = (pcm[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                    raw16[i * 2] = (s.toInt() and 0xFF).toByte()
-                    raw16[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                if (floatCh != null) {
+                    for (i in 0 until frames) {
+                        val s = (floatCh[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        val a = abs(s.toInt())
+                        if (a > peakSample) peakSample = a
+                        raw16[i * 2] = (s.toInt() and 0xFF).toByte()
+                        raw16[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                    }
+                } else if (int16Ch != null) {
+                    for (i in 0 until frames) {
+                        val s = int16Ch[i]
+                        val a = abs(s.toInt())
+                        if (a > peakSample) peakSample = a
+                        raw16[i * 2] = (s.toInt() and 0xFF).toByte()
+                        raw16[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                    }
                 }
                 val resampled = PcmResampler.resampleMonoPcm16(raw16, hwRate, sampleRateHz)
-                val durMs = (resampled.size.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
-                trySend(PcmFrame(sampleRateHz, 1, resampled, ts))
-                ts += durMs
+                var offset = 0
+                while (offset < resampled.size) {
+                    val space = pending.size - pendingLen
+                    val copy = minOf(space, resampled.size - offset)
+                    resampled.copyInto(pending, destinationOffset = pendingLen, startIndex = offset, endIndex = offset + copy)
+                    pendingLen += copy
+                    offset += copy
+                    while (pendingLen >= targetChunkBytes) {
+                        val out = pending.copyOfRange(0, targetChunkBytes)
+                        pending.copyInto(pending, destinationOffset = 0, startIndex = targetChunkBytes, endIndex = pendingLen)
+                        pendingLen -= targetChunkBytes
+                        emitChunk(out)
+                    }
+                }
             }
             tapInstalled = true
-            // Pre-attach playerNode at 24 kHz (Gemini Live / OpenAI Realtime output rate) BEFORE starting engine
-            // so the full-duplex output render graph is active when the first assistant audio chunk arrives.
-            if (!attached || playerNode.engine == null) {
-                attachAndConnectPlayerLocked(24_000)
-            }
             owners.captureStarted()
             startEngineIfNeededLocked("startCapture")
         }
@@ -253,11 +325,25 @@ class IosAudioIO : AudioIOPort {
 
     override suspend fun playPcm(frame: PcmFrame) {
         if (frame.pcm16Le.size < 2) return
-        if (!configureSession()) return
-        val sampleCount = frame.pcm16Le.size / 2
-        val durMs = frame.durationMillis
+        if (!ensureSessionConfigured()) return
+        val pcm24k = if (frame.sampleRateHz == PLAYER_SAMPLE_RATE_HZ) {
+            frame.pcm16Le
+        } else {
+            PcmResampler.resampleMonoPcm16(frame.pcm16Le, frame.sampleRateHz, PLAYER_SAMPLE_RATE_HZ)
+        }
+        val sampleCount = pcm24k.size / 2
+        if (sampleCount <= 0) return
+        val durMs = frame.durationMillis.coerceAtLeast(1L)
+
+        // Check if player clock needs resetting outside the lock so playerNode.stop() never blocks
+        // while holding lock (completion callbacks dispatch asynchronously to completionQueue).
+        val needsClockReset = lock.withLock { playbackTracker.isIdle && playerNode.playing }
+        if (needsClockReset) {
+            playerNode.stop()
+        }
+
         lock.withLock {
-            val format = attachAndConnectPlayerLocked(frame.sampleRateHz) ?: return@withLock
+            val format = ensurePlayerAttachedLocked()
             if (!startEngineIfNeededLocked("playPcm")) return@withLock
             if (playerNode.engine == null || !engine.running) {
                 KiraLog.w("IosAudioIO", "skipping playPcm: playerNode detached or engine stopped")
@@ -267,28 +353,42 @@ class IosAudioIO : AudioIOPort {
             buffer.frameLength = sampleCount.toUInt()
             val dst = buffer.floatChannelData?.get(0) ?: return@withLock
             for (i in 0 until sampleCount) {
-                val lo = frame.pcm16Le[i * 2].toInt() and 0xFF
-                val hi = frame.pcm16Le[i * 2 + 1].toInt()
+                val lo = pcm24k[i * 2].toInt() and 0xFF
+                val hi = pcm24k[i * 2 + 1].toInt()
                 val sample = ((hi shl 8) or lo).toShort()
                 dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
             }
             owners.playbackStarted()
             val scheduled = playbackTracker.onScheduled(durMs)
-            if (scheduled.resetNodeClock && playerNode.playing) {
-                playerNode.stop()
+            if (playbackIdleDeferred == null || playbackIdleDeferred?.isCompleted == true) {
+                playbackIdleDeferred = CompletableDeferred()
             }
             playerNode.scheduleBuffer(buffer) {
-                lock.withLock {
-                    playbackTracker.onBufferCompleted(scheduled.generation, durMs)
-                    if (playbackTracker.isIdle) {
-                        owners.playbackStopped()
+                // Hop immediately off AVFAudio's internal audio thread to prevent CoreAudio deadlocks.
+                dispatch_async(completionQueue) {
+                    var finishedDeferred: CompletableDeferred<Unit>? = null
+                    lock.withLock {
+                        playbackTracker.onBufferCompleted(scheduled.generation, durMs)
+                        if (playbackTracker.isIdle) {
+                            finishedDeferred = playbackIdleDeferred
+                            playbackIdleDeferred = null
+                            owners.playbackStopped()
+                        }
                     }
+                    finishedDeferred?.complete(Unit)
                 }
             }
             if (!playerNode.playing && engine.running && playerNode.engine != null) {
                 playerNode.play()
             }
         }
+    }
+
+    override suspend fun awaitPlaybackComplete() {
+        val deferred = lock.withLock {
+            if (playbackTracker.isIdle) null else playbackIdleDeferred
+        } ?: return
+        deferred.await()
     }
 
     override fun playedPlaybackMillis(): Long = lock.withLock {
@@ -307,10 +407,14 @@ class IosAudioIO : AudioIOPort {
     }
 
     override fun stopPlaybackNow() {
+        var deferredToComplete: CompletableDeferred<Unit>? = null
         val shouldStop = lock.withLock {
             playbackTracker.onStopped()
+            deferredToComplete = playbackIdleDeferred
+            playbackIdleDeferred = null
             playerNode.playing
         }
+        deferredToComplete?.complete(Unit)
         if (shouldStop) {
             playerNode.stop()
         }
@@ -328,5 +432,9 @@ class IosAudioIO : AudioIOPort {
             }
             owners.captureStopped()
         }
+    }
+
+    private companion object {
+        const val PLAYER_SAMPLE_RATE_HZ = 24_000
     }
 }

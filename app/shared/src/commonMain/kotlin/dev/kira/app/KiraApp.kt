@@ -364,18 +364,27 @@ fun KiraApp(
                     onSelectLanguage = { controller?.setLanguage(it) },
                     initialStep = ui.onboardingStep,
                     onStepChanged = { controller?.setOnboardingStep(it) },
+                    onBack = if (navigation.hasParent) goBack else null,
                     onSkip = {
-                        controller?.skipOnboarding()
-                        navigate(KiraRoute.Chat())
+                        if (navigation.hasParent) {
+                            goBack()
+                        } else {
+                            controller?.skipOnboarding()
+                            navigate(KiraRoute.Chat())
+                        }
                     },
                     onComplete = {
                         controller?.finishOnboarding()
-                        navigate(KiraRoute.Chat())
+                        if (navigation.hasParent) goBack() else navigate(KiraRoute.Chat())
                     },
                     onSetUpModel = {
                         controller?.finishOnboarding()
                         openModelSetupFromGuide = true
-                        navigation = KiraShellNavigation(KiraRoute.Settings)
+                        if (navigation.hasParent) {
+                            goBack()
+                        } else {
+                            navigation = KiraShellNavigation(KiraRoute.Settings)
+                        }
                     },
                     onQuickConnect = controller?.let { c ->
                         { providerId, apiKey -> c.quickConnectProvider(providerId, apiKey) }
@@ -392,7 +401,6 @@ fun KiraApp(
                         val expanded = maxWidth >= 720.dp
                         val viewportHeight = maxHeight
                         val canShowInspector = maxWidth >= (900 + 300 * (fontScale - 1)).dp
-                        val isSecondaryFullScreen = route is KiraRoute.Voice || route is KiraRoute.Search || route is KiraRoute.Settings
 
                         val bodyContent: @Composable (Modifier) -> Unit = { mod ->
                             Box(modifier = mod.background(Kira.colors.surface)) {
@@ -528,7 +536,7 @@ fun KiraApp(
                                                     options = listOf(strings.machinesTitle, strings.mcpTitle),
                                                     selectedIndex = selectedTab,
                                                     onSelect = { idx ->
-                                                        navigate(if (idx == 0) KiraRoute.Machines() else KiraRoute.Mcp)
+                                                        navigation = navigation.switchPeer(if (idx == 0) KiraRoute.Machines() else KiraRoute.Mcp)
                                                     },
                                                     modifier = Modifier.fillMaxWidth(),
                                                     optionTagPrefix = "agents.tab",
@@ -589,11 +597,12 @@ fun KiraApp(
                                             onToggleDarkTheme = { controller?.setDarkTheme(it) },
                                             onToggleAppLock = { on -> controller?.setAppLockEnabled(on, if (on) lockOnReason else lockOffReason) },
                                             onToggleQuietHours = { controller?.setQuietHoursEnabled(it) },
+                                            onToggleVoiceDirectSend = { controller?.setVoiceDirectSend(it) },
                                             onExportBackup = { controller?.exportEncryptedBackup(it) },
                                             onRestoreBackup = { controller?.restoreEncryptedBackup(it) },
                                             onExportDiagnostics = { controller?.exportDiagnosticsSummary() },
                                             onOpenMcp = {
-                                                navigate(KiraRoute.Mcp)
+                                                navigation = navigation.openSubscreen(KiraRoute.Mcp)
                                             },
                                             onOpenGallery = { if (showGallery) navigate(KiraRoute.Gallery) },
                                             onSaveModel = { controller?.configureModel(it) == true },
@@ -607,7 +616,7 @@ fun KiraApp(
                                             openModelSetup = openModelSetupFromGuide,
                                             onOpenOnboarding = {
                                                 controller?.resumeOnboarding()
-                                                navigate(KiraRoute.Onboarding)
+                                                navigation = navigation.openSubscreen(KiraRoute.Onboarding)
                                             },
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                             onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
@@ -1037,7 +1046,7 @@ fun KiraApp(
                                 searchLabel = strings.tabSearch,
                                 moreLabel = stringResource(Res.string.more_options),
                                 showTopBar = route != KiraRoute.Voice,
-                                onBack = if (isSecondaryFullScreen) goBack else null,
+                                onBack = if (navigation.canGoBack) goBack else null,
                                 onSearch = if (route is KiraRoute.Search) null else ({ navigate(KiraRoute.Search()) }),
                                 menu = menuItems,
                                 destinations = emptyList(),

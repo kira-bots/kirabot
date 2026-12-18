@@ -1119,7 +1119,7 @@ fun ChatScreen(
                 onDismiss = { showNewSpace = false },
             )
         }
-        state.voice.draft?.let { draft -> VoiceDraftSheet(draft, voiceActions) }
+        state.voice.draft?.let { draft -> VoiceDraftSheet(draft, voiceActions, directSend = state.voice.directSend) }
         editing?.let { message ->
             EditMessageSheet(
                 message = message,

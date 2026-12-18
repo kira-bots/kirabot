@@ -212,10 +212,18 @@ internal class KiraLiveVoice(
         val connected = MutableStateFlow(false)
         val sampleRate = if (route.account.dialect == Dialect.GEMINI) 16_000 else 24_000
         val capture = launch {
+            var sentFrames = 0L
             combine(connected, muted) { online, micMuted -> online && !micMuted }.collectLatest { captureEnabled ->
                 if (captureEnabled) {
+                    KiraLog.i("KiraLiveVoice", "starting mic capture sr=$sampleRate model=${route.route.modelId}")
                     runtime.audio.startCapture(sampleRate)
-                        .takeWhile { manager.sendMicFrame(it, transport, meter) }
+                        .takeWhile { frame ->
+                            sentFrames++
+                            if (sentFrames == 1L || sentFrames % 50L == 0L) {
+                                KiraLog.d("KiraLiveVoice", "mic frame#$sentFrames bytes=${frame.pcm16Le.size} sr=${frame.sampleRateHz}")
+                            }
+                            manager.sendMicFrame(frame, transport, meter)
+                        }
                         .collect {}
                     if (!meter.snapshot.value.hardCapReached) throw MicrophoneUnavailable()
                 }

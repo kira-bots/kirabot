@@ -312,4 +312,36 @@ class AdaptiveLayoutA11yUiTest {
         val text = label(onNodeWithTag(tag).fetchSemanticsNode())
         assertTrue(text.any { it in '؀'..'ۿ' }, "[$tag] is labelled in Arabic, was \"$text\"")
     }
+
+    @Test
+    fun settingsSubscreensReturnToSettingsOnPhone() = shell(Width.PHONE, KiraLanguage.EN) {
+        onNodeWithTag("shell.more").performClick()
+        waitForIdle()
+        onNodeWithTag("nav.settings").performClick()
+        waitForIdle()
+        onNodeWithTag("settings.root").assertExists()
+
+        // Settings -> Setup Guide -> Back returns to Settings.
+        onNodeWithTag("settings.onboarding").performClick()
+        waitForIdle()
+        onNodeWithTag("onboarding.root").assertExists()
+        onNodeWithTag("onboarding.back").performClick()
+        waitForIdle()
+        onNodeWithTag("settings.root").assertExists()
+
+        // Settings -> MCP Servers -> Back returns to Settings.
+        onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.mcp"))
+        waitForIdle()
+        onNodeWithTag("settings.mcp").performClick()
+        waitForIdle()
+        onNodeWithTag("agents.tab.1").assertExists()
+        onNodeWithTag("shell.back").performClick()
+        waitForIdle()
+        onNodeWithTag("settings.root").assertExists()
+
+        // Settings -> Back returns to Chat.
+        onNodeWithTag("shell.back").performClick()
+        waitForIdle()
+        onNodeWithTag("chat.root").assertExists()
+    }
 }

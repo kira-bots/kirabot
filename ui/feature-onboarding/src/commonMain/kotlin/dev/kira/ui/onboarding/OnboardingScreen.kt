@@ -36,6 +36,8 @@ import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraLogoMark
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
@@ -44,6 +46,7 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.back
 import dev.kira.ui.designsystem.resources.language_arabic
 import dev.kira.ui.designsystem.resources.language_english
 import dev.kira.ui.designsystem.resources.model_setup
@@ -80,6 +83,7 @@ fun OnboardingScreen(
     onStepChanged: (Int) -> Unit = {},
     onSkip: () -> Unit = onComplete,
     onSetUpModel: () -> Unit = onComplete,
+    onBack: (() -> Unit)? = null,
     onQuickConnect: (suspend (providerId: String, apiKey: String) -> Boolean)? = null,
 ) {
     val strings = LocalKiraStrings.current
@@ -101,16 +105,35 @@ fun OnboardingScreen(
         )
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.surface)
             .safeDrawingPadding()
             .padding(horizontal = KiraSpacing.l)
             .testTag("onboarding.root"),
-        contentAlignment = Alignment.Center,
     ) {
-        Column(
+        if (onBack != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = KiraSpacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KiraCircleIconButton(
+                    icon = KiraIconKind.BACK,
+                    contentDescriptionText = stringResource(Res.string.back),
+                    onClick = onBack,
+                    sizeDp = 36,
+                    modifier = Modifier.testTag("onboarding.back"),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
             modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = KiraSpacing.l),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -277,6 +300,7 @@ fun OnboardingScreen(
                     modifier = Modifier.testTag("onboarding.skip"),
                 )
             }
+        }
         }
     }
 }

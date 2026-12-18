@@ -450,6 +450,10 @@ class GeminiLiveTransport(
                     val text = serverText(frame) ?: continue
                     parseServerMessage(text).forEach { emit(it) }
                 }
+                val closeReason = runCatching { ws.closeReason.await() }.getOrNull()
+                if (closeReason != null) {
+                    KiraLog.i("GeminiLive", "socket closed model=${config.route.modelId} code=${closeReason.code} reason=${closeReason.message}")
+                }
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller

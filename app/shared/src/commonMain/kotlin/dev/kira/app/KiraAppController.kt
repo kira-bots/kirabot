@@ -214,6 +214,8 @@ private val REGENERABLE_REPLY_STATES = setOf(MessageState.COMPLETE, MessageState
 private const val VOICE_FILE_NAME = "voice-message.wav"
 /** The unsent voice draft, kept in the encrypted store so it survives an app kill; it also holds the recording from GC. */
 private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft"
+/** When "1", transcribed voice messages send immediately instead of opening the review sheet first. */
+private const val VOICE_DIRECT_SEND_SETTING = "ui.voice_direct_send"
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -1289,6 +1291,7 @@ class KiraAppController(
         override fun stopPlayback() = stopVoicePlayback()
         override fun playDraft() { playVoiceDraft() }
         override fun toggleReadAloud(messageId: String, text: String) { toggleReadAloudMessage(messageId, text) }
+        override fun setDirectSend(enabled: Boolean) { setVoiceDirectSend(enabled) }
     }
 
     /** Microphone access was refused; nothing was recorded. */
@@ -1329,14 +1332,28 @@ class KiraAppController(
                 } else {
                     voiceRecording = null
                     rt.audio.stopCapture()
-                    _ui.update { it.copy(chat = it.chat.copy(voice = VoiceComposerUi(), issue = ChatIssue.MICROPHONE_FAILED)) }
+                    _ui.update {
+                        it.copy(
+                            chat = it.chat.copy(
+                                voice = VoiceComposerUi(directSend = it.chat.voice.directSend),
+                                issue = ChatIssue.MICROPHONE_FAILED,
+                            ),
+                        )
+                    }
                 }
             }
         }
         val recording = VoiceRecording(sid, job)
         voiceRecording = recording
         started.complete(recording)
-        _ui.update { it.copy(chat = it.chat.copy(issue = null, voice = VoiceComposerUi(recording = true))) }
+        _ui.update {
+            it.copy(
+                chat = it.chat.copy(
+                    issue = null,
+                    voice = VoiceComposerUi(recording = true, directSend = it.chat.voice.directSend),
+                ),
+            )
+        }
         job.start()
     }
 
@@ -1351,10 +1368,10 @@ class KiraAppController(
         val pcm = recording.pcm()
         val duration = WavCodec.durationMillis(pcm.size, VOICE_SAMPLE_RATE)
         if (duration < MIN_VOICE_MILLIS) {
-            updateVoice { VoiceComposerUi() }
+            updateVoice { VoiceComposerUi(directSend = it.directSend) }
             return@launch
         }
-        updateVoice { VoiceComposerUi(transcribing = true) }
+        updateVoice { VoiceComposerUi(transcribing = true, directSend = it.directSend) }
         val result = rt.voiceMessageService.persistAndTranscribe(
             spaceId = recording.spaceId,
             audioBytes = WavCodec.encode(pcm, VOICE_SAMPLE_RATE),
@@ -1366,20 +1383,41 @@ class KiraAppController(
         showVoiceDraft(recording.spaceId, result, generation)
     }
 
-    private fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>, generation: Long) {
+    private suspend fun showVoiceDraft(spaceId: SpaceId, result: Outcome<VoiceMessageService.RecordedVoiceDraft>, generation: Long) {
         if (voiceGeneration != generation) return
         when (result) {
             is Outcome.Failure -> {
                 pendingVoice = null
                 releaseVoiceDraft()
-                _ui.update { it.copy(chat = it.chat.copy(voice = VoiceComposerUi(), issue = ChatIssue.VOICE_UNAVAILABLE)) }
+                _ui.update {
+                    it.copy(
+                        chat = it.chat.copy(
+                            voice = VoiceComposerUi(directSend = it.chat.voice.directSend),
+                            issue = ChatIssue.VOICE_UNAVAILABLE,
+                        ),
+                    )
+                }
             }
             is Outcome.Success -> {
                 val draft = result.value
                 pendingVoice = PendingVoice(spaceId, draft.attachmentSha256, draft.durationMillis)
                 holdVoiceDraft(spaceId, draft.attachmentSha256, draft.durationMillis, draft.transcript)
                 val failure = draft.transcriptionError?.let(::voiceFailure)
-                updateVoice { VoiceComposerUi(draft = VoiceDraftUi(draft.transcript.orEmpty(), draft.durationMillis, failure)) }
+                val transcript = draft.transcript.orEmpty().trim()
+                val directSend = runtime?.store?.settings?.get(VOICE_DIRECT_SEND_SETTING) == "1"
+                if (directSend && failure == null && transcript.isNotEmpty() && conversationSelection.value.spaceId == spaceId) {
+                    sendVoiceMessage(transcript).join()
+                } else {
+                    updateVoice {
+                        it.copy(
+                            recording = false,
+                            transcribing = false,
+                            elapsedMillis = 0L,
+                            draft = VoiceDraftUi(draft.transcript.orEmpty(), draft.durationMillis, failure),
+                            directSend = directSend,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1396,7 +1434,7 @@ class KiraAppController(
         val rt = runtime ?: return@launch
         val pending = pendingVoice ?: return@launch
         val generation = voiceGeneration
-        updateVoice { VoiceComposerUi(transcribing = true) }
+        updateVoice { VoiceComposerUi(transcribing = true, directSend = it.directSend) }
         val result = rt.voiceMessageService.retryTranscription(
             pending.sha256, WavCodec.MIME_TYPE, pending.durationMillis, rt.transcriber,
         )
@@ -1412,7 +1450,7 @@ class KiraAppController(
             return@launch
         }
         pendingVoice = null
-        updateVoice { VoiceComposerUi() }
+        updateVoice { VoiceComposerUi(directSend = it.directSend) }
         try {
             sendMessage(text, voiceClip = OutgoingAttachment(pending.sha256, VOICE_FILE_NAME, WavCodec.MIME_TYPE))
         } finally {
@@ -1470,7 +1508,8 @@ class KiraAppController(
         pendingVoice = PendingVoice(SpaceId(space), sha256, duration)
         val transcript = draft["transcript"]?.jsonPrimitive?.contentOrNull
         if (transcript != null) {
-            updateVoice { VoiceComposerUi(draft = VoiceDraftUi(transcript, duration)) }
+            val directSend = rt.store.settings.get(VOICE_DIRECT_SEND_SETTING) == "1"
+            updateVoice { VoiceComposerUi(draft = VoiceDraftUi(transcript, duration), directSend = directSend) }
         } else {
             retryVoiceTranscription()
         }
@@ -1511,8 +1550,11 @@ class KiraAppController(
                     rt.audio.playPcm(PcmFrame(pcm.sampleRateHz, pcm.channels, pcm.pcm16Le.copyOfRange(at, end)))
                     at = end
                 }
+                rt.audio.awaitPlaybackComplete()
             } finally {
-                rt.audio.stopPlaybackNow()
+                withContext(NonCancellable) {
+                    rt.audio.stopPlaybackNow()
+                }
                 updateVoice { if (it.playingMessageId == messageId) it.copy(playingMessageId = null) else it }
             }
         }
@@ -1549,8 +1591,11 @@ class KiraAppController(
                     rt.audio.playPcm(PcmFrame(pcm.sampleRateHz, pcm.channels, pcm.pcm16Le.copyOfRange(at, end)))
                     at = end
                 }
+                rt.audio.awaitPlaybackComplete()
             } finally {
-                rt.audio.stopPlaybackNow()
+                withContext(NonCancellable) {
+                    rt.audio.stopPlaybackNow()
+                }
                 updateVoice { if (it.playingMessageId == "__draft__") it.copy(playingMessageId = null) else it }
             }
         }
@@ -2050,10 +2095,13 @@ class KiraAppController(
 
             val liveRoute = accountRoutes.filter { it.role == ModelRole.VOICE_LIVE }.minByOrNull { it.priority }
             val preferredLive = pickBestGeminiLiveModel(ids)
+            val staleLegacyLive = liveRoute != null && preferredLive != null && liveRoute.modelId != preferredLive &&
+                (liveRoute.modelId.startsWith("gemini-2.0-") || liveRoute.modelId.startsWith("gemini-2.5-")) &&
+                !preferredLive.startsWith("gemini-2.0-") && !preferredLive.startsWith("gemini-2.5-")
             if (liveRoute == null && preferredLive != null) {
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = 0)
                 changed = true
-            } else if (liveRoute != null && liveRoute.modelId !in ids && preferredLive != null) {
+            } else if (liveRoute != null && preferredLive != null && (liveRoute.modelId !in ids || staleLegacyLive)) {
                 rt.routes.removeRoute(liveRoute.id)
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = liveRoute.priority)
                 changed = true
@@ -2091,6 +2139,12 @@ class KiraAppController(
     }
 
     private fun pickBestGeminiLiveModel(ids: Set<String>): String? {
+        val liveIds = ids.filter { id ->
+            val lower = id.lowercase()
+            lower.startsWith("gemini-") && ("native-audio" in lower || "-live" in lower)
+        }
+        // Prefer any Gemini 4+ live model if Google publishes one, then gemini-3.8-live, then newer 3.x live models.
+        liveIds.filter { it.lowercase().startsWith("gemini-4") }.sortedDescending().firstOrNull()?.let { return it }
         val preferred = listOf(
             "gemini-3.8-live",
             "gemini-2.5-flash-native-audio-latest",
@@ -2099,10 +2153,8 @@ class KiraAppController(
             "gemini-2.0-flash-live-001",
         )
         preferred.firstOrNull { it in ids }?.let { return it }
-        return ids.firstOrNull { id ->
-            val lower = id.lowercase()
-            lower.startsWith("gemini-") && ("native-audio" in lower || "-live" in lower)
-        }
+        liveIds.filter { it.lowercase().startsWith("gemini-3") }.sortedDescending().firstOrNull()?.let { return it }
+        return liveIds.sortedDescending().firstOrNull()
     }
 
     fun sendMessageAsync(text: String) {
@@ -2749,6 +2801,18 @@ class KiraAppController(
         }
     }
 
+    /** Controls whether recorded voice messages send immediately after transcription or open the preview sheet first. */
+    fun setVoiceDirectSend(enabled: Boolean) {
+        val rt = runtime ?: return
+        rt.store.settings.put(VOICE_DIRECT_SEND_SETTING, if (enabled) "1" else "0")
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(voice = prev.chat.voice.copy(directSend = enabled)),
+                settings = prev.settings.copy(voiceDirectSend = enabled),
+            )
+        }
+    }
+
     /**
      * Turns memory search by meaning on or off (T-R1-MEM-04). On, memories and memory searches are embedded by the
      * provider Settings names ([memorySearchAccount]); off, its embedding route is removed and search is keyword-only.
@@ -3236,6 +3300,17 @@ class KiraAppController(
                 )
             }
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
+        val voiceDirectSend = rt.store.settings.get(VOICE_DIRECT_SEND_SETTING) == "1"
+        val idleVoiceRouteLabel = rt.routeSelector.resolveAll()
+            .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
+            .minByOrNull { it.route.priority }
+            ?.let { "${it.account.label} · ${it.route.displayName}" }
+            ?: rt.accounts.listCached()
+                .firstOrNull { it.enabled && (it.dialect == Dialect.GEMINI || it.dialect == Dialect.OPENAI_RESPONSES) }
+                ?.let { acc ->
+                    val model = if (acc.dialect == Dialect.GEMINI) DEFAULT_GEMINI_LIVE_MODEL else DEFAULT_OPENAI_LIVE_MODEL
+                    "${acc.label} · $model"
+                }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.
@@ -3258,6 +3333,7 @@ class KiraAppController(
                     savedDraft = savedDraft,
                     isIncognito = activeChat?.incognito != 0L && activeChat != null,
                     assistantMentions = assistantUis.map { it.handle to it.name },
+                    voice = prev.chat.voice.copy(directSend = voiceDirectSend),
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
@@ -3293,6 +3369,11 @@ class KiraAppController(
                     },
                     recentActivity = recentActivity,
                 ),
+                voice = if (!prev.voice.active && idleVoiceRouteLabel != null) {
+                    prev.voice.copy(routeLabel = idleVoiceRouteLabel)
+                } else {
+                    prev.voice
+                },
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,
                     activeModel = activeRouteLabel,
@@ -3301,6 +3382,7 @@ class KiraAppController(
                     appLockEnabled = appLockEnabled,
                     appLockSupport = appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
+                    voiceDirectSend = voiceDirectSend,
                     memorySearchOn = rt.memorySearchRoute() != null,
                     memorySearchProvider = (rt.memorySearchRoute()?.let { rt.accounts.getCached(it.accountId) } ?: memorySearchAccount(rt))?.label,
                     egressLog = egressRows,

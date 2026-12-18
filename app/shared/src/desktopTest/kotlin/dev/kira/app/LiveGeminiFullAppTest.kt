@@ -2,15 +2,39 @@ package dev.kira.app
 
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
+import dev.kira.platform.audio.PcmResampler
+import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.header
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
+import io.ktor.websocket.readText
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import kotlinx.coroutines.CoroutineScope
@@ -119,13 +143,23 @@ class LiveGeminiFullAppTest {
                     sendAndVerify("gemini-3.8-flash-arabic", "مرحبا")
                 }
 
-                // 5. Gemini Live Voice WebSocket with the app's FULL production voice tool declarations.
+                // 5. List all Gemini Live / audio models exposed by /v1beta/models and verify stale 2.5 live routes upgrade.
                 val geminiAccount = rt.accounts.listCached().firstOrNull { it.dialect.wire == "gemini" }
                 val spaceId = SpaceId(rt.store.spaces.list().firstOrNull()?.id ?: "default")
                 val voiceTools = rt.voiceSessionManager.toolDeclarations(spaceId)
                 if (geminiAccount == null) {
                     record("gemini-live-voice", false, "no Gemini account persisted")
                 } else {
+                    val listedModels = (rt.dialects.port(Dialect.GEMINI)?.listModels(geminiAccount) as? Outcome.Success)?.value.orEmpty()
+                    val liveModels = listedModels.map { it.id }.filter { id ->
+                        val lower = id.lowercase()
+                        "live" in lower || "native-audio" in lower || "audio" in lower
+                    }
+                    record("gemini-live-models-catalog", liveModels.isNotEmpty(), "liveModels=$liveModels")
+
+                    // 6. Synthesize real spoken PCM from Gemini Live (via clientContent turnComplete=true) ->
+                    // resample 24 kHz -> 16 kHz -> stream 100 ms 16 kHz frames (exact iOS/KiraLiveVoice format)
+                    // with ALL production voice tools!
                     val liveRoute = ProviderRoute(
                         id = RouteId("live-voice-app-check"),
                         accountId = geminiAccount.id,
@@ -137,10 +171,18 @@ class LiveGeminiFullAppTest {
                         createdAt = 1L,
                         updatedAt = 1L,
                     )
+                    val spoken24k = synthesizeSpeechViaGeminiLive(rt.broker, geminiAccount.baseUrl, geminiKey, DEFAULT_GEMINI_LIVE_MODEL)
+                    val spoken16k = if (spoken24k.size >= 4) {
+                        PcmResampler.resampleMonoPcm16(spoken24k, 24_000, 16_000)
+                    } else {
+                        ByteArray(0)
+                    }
+
+                    // Now test KiraLiveVoice's EXACT 16 kHz 100 ms framing + ALL 13 production voice tools.
                     val transport = GeminiLiveTransport(rt.broker, maxReconnectAttempts = 0)
                     val liveEvents = Collections.synchronizedList(mutableListOf<VoiceEvent>())
                     val liveJob = async {
-                        withTimeoutOrNull(30_000) {
+                        withTimeoutOrNull(60_000) {
                             transport.connect(
                                 VoiceSessionConfig(
                                     spaceId = spaceId,
@@ -148,7 +190,7 @@ class LiveGeminiFullAppTest {
                                     route = liveRoute,
                                     account = geminiAccount,
                                     ephemeralSecret = geminiKey,
-                                    instructions = "You are Kira.",
+                                    instructions = "You are Kira, a helpful voice assistant. Answer in one short sentence.",
                                     tools = voiceTools,
                                 ),
                             ).takeWhile { ev ->
@@ -161,17 +203,44 @@ class LiveGeminiFullAppTest {
                         while (liveEvents.none { it is VoiceEvent.Connected || it is VoiceEvent.Failed || it is VoiceEvent.Ended }) delay(50)
                     }
                     val connected = liveEvents.any { it is VoiceEvent.Connected }
+                    val chunk16k = 16_000 * 2 / 10 // 100 ms @ 16 kHz = 3200 bytes (matches IosAudioIO)
                     if (connected) {
-                        transport.sendAudio(PcmFrame(24_000, 1, ByteArray(24_000 * 2 / 10)))
-                        delay(250)
+                        if (spoken16k.isNotEmpty()) {
+                            var off = 0
+                            while (off < spoken16k.size) {
+                                val end = minOf(off + chunk16k, spoken16k.size)
+                                transport.sendAudio(PcmFrame(16_000, 1, spoken16k.copyOfRange(off, end)))
+                                delay(100)
+                                off = end
+                            }
+                            // Follow speech with 16 kHz silence so server VAD closes the user turn and responds.
+                            var silenceFrames = 0
+                            while (!liveJob.isCompleted && silenceFrames < 120) {
+                                if (liveEvents.any { it is VoiceEvent.TurnComplete }) break
+                                transport.sendAudio(PcmFrame(16_000, 1, ByteArray(chunk16k)))
+                                delay(100)
+                                silenceFrames++
+                            }
+                        } else {
+                            transport.sendAudio(PcmFrame(16_000, 1, ByteArray(chunk16k)))
+                            delay(250)
+                        }
                     }
                     transport.close()
                     liveJob.await()
                     val liveFail = liveEvents.filterIsInstance<VoiceEvent.Failed>().firstOrNull()
+                    val userHeard = liveEvents.filterIsInstance<VoiceEvent.UserTranscriptDelta>().joinToString("") { it.text }.trim()
+                    val assistantText = liveEvents.filterIsInstance<VoiceEvent.AssistantTextDelta>().joinToString("") { it.text }.trim()
+                    val assistantAudioBytes = liveEvents.filterIsInstance<VoiceEvent.AssistantAudioChunk>().sumOf { it.frame.pcm16Le.size }
+                    val speechOk = if (spoken16k.isNotEmpty()) {
+                        assistantAudioBytes > 0 && (userHeard.isNotBlank() || assistantText.isNotBlank())
+                    } else {
+                        true
+                    }
                     record(
-                        "gemini-live-voice-full-tools",
-                        connected && liveFail == null,
-                        "model=$DEFAULT_GEMINI_LIVE_MODEL tools=${voiceTools.size} connected=$connected fail=${liveFail?.error}",
+                        "gemini-live-voice-full-tools-16khz",
+                        connected && liveFail == null && speechOk,
+                        "model=$DEFAULT_GEMINI_LIVE_MODEL tools=${voiceTools.size} connected=$connected synth16kBytes=${spoken16k.size} userHeard=\"${userHeard.take(80)}\" reply=\"${assistantText.take(80)}\" outAudioBytes=$assistantAudioBytes fail=${liveFail?.error}",
                     )
                 }
 
@@ -191,5 +260,87 @@ class LiveGeminiFullAppTest {
         }
         println(report)
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun synthesizeSpeechViaGeminiLive(
+        broker: dev.kira.core.net.EgressBroker,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+    ): ByteArray {
+        val origin = Origin.parse(baseUrl) ?: return ByteArray(0)
+        val wsScheme = if (origin.scheme == "http") "ws" else "wss"
+        val wsUrl = "$wsScheme://${origin.host}:${origin.port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        val client = broker.client(EgressPurpose.VOICE, origin)
+        val chunks = mutableListOf<ByteArray>()
+        withTimeoutOrNull(35_000) {
+            val ws = client.webSocketSession(wsUrl) { header("x-goog-api-key", apiKey) }
+            try {
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("setup", buildJsonObject {
+                                put("model", "models/$modelId")
+                                put("generationConfig", buildJsonObject {
+                                    put("responseModalities", JsonArray(listOf(JsonPrimitive("AUDIO"))))
+                                })
+                                put("systemInstruction", buildJsonObject {
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say ONLY the exact words requested by the user, clearly and naturally.")
+                                    })))
+                                })
+                            })
+                        }.toString(),
+                    ),
+                )
+                var ready = false
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    if ("setupComplete" in text) {
+                        ready = true
+                        break
+                    }
+                }
+                if (!ready) return@withTimeoutOrNull
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("clientContent", buildJsonObject {
+                                put("turns", JsonArray(listOf(buildJsonObject {
+                                    put("role", "user")
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say these exact words: Hello Kira, what is two plus two?")
+                                    })))
+                                })))
+                                put("turnComplete", true)
+                            })
+                        }.toString(),
+                    ),
+                )
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: continue
+                    val sc = obj["serverContent"] as? JsonObject ?: continue
+                    val modelTurn = sc["modelTurn"] as? JsonObject
+                    modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { p ->
+                        val b64 = (p as? JsonObject)?.get("inlineData")?.jsonObject?.get("data")?.jsonPrimitive?.contentOrNull
+                        if (b64 != null) runCatching { Base64.decode(b64) }.getOrNull()?.let { chunks += it }
+                    }
+                    if (sc["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) break
+                }
+            } finally {
+                runCatching { ws.close() }
+            }
+        }
+        return chunks.fold(ByteArray(0)) { acc, b -> acc + b }
     }
 }

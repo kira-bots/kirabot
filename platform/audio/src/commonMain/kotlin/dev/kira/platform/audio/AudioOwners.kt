@@ -11,6 +11,8 @@ internal class AudioOwners(private val release: () -> Unit) {
     private var playing = false
     private var acquired = false
 
+    val isIdle: Boolean get() = !capturing && !playing
+
     fun captureStarted() {
         capturing = true
         acquired = true

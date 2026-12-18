@@ -55,6 +55,12 @@ interface AudioIOPort {
     fun startCapture(sampleRateHz: Int = 24_000): Flow<PcmFrame>
     suspend fun playPcm(frame: PcmFrame)
     /**
+     * Suspends until all buffers previously queued via [playPcm] finish playing or [stopPlaybackNow] is called.
+     * Blocking implementations (Desktop/Android) return immediately once [playPcm] returns; buffered non-blocking
+     * implementations (iOS `AVAudioPlayerNode`) wait for scheduled buffers to drain.
+     */
+    suspend fun awaitPlaybackComplete() {}
+    /**
      * Audible milliseconds consumed by the output device since playback started or the last [stopPlaybackNow],
      * or `null` when the playback implementation does not track consumed output separately from [playPcm] (#114).
      */

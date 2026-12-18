@@ -37,9 +37,11 @@ import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.voice_direct_send_short
 import dev.kira.ui.designsystem.resources.voice_discard
 import dev.kira.ui.designsystem.resources.voice_failed
 import dev.kira.ui.designsystem.resources.voice_failed_network
@@ -82,6 +84,8 @@ data class VoiceComposerUi(
     val playingMessageId: String? = null,
     /** The assistant message currently being read aloud via OS TTS, if any. */
     val readingMessageId: String? = null,
+    /** When true, transcribed voice messages send immediately instead of opening the preview sheet first. */
+    val directSend: Boolean = false,
 )
 
 /** Voice message actions; [None] hides recording. */
@@ -95,6 +99,7 @@ interface VoiceMessageActions {
     fun stopPlayback()
     fun playDraft() = Unit
     fun toggleReadAloud(messageId: String, text: String) = Unit
+    fun setDirectSend(enabled: Boolean) = Unit
 
     object None : VoiceMessageActions {
         override fun startRecording() = Unit
@@ -164,7 +169,7 @@ internal fun VoiceRecordingBar(state: VoiceComposerUi, actions: VoiceMessageActi
 
 /** The transcript to check and edit before sending; on failure it explains why and offers a retry. */
 @Composable
-internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) {
+internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions, directSend: Boolean = false) {
     var text by remember(draft) { mutableStateOf(draft.transcript) }
     KiraSheet(onDismiss = actions::discard, modifier = Modifier.testTag("chat.voice.review")) { close ->
         Column(
@@ -203,13 +208,32 @@ internal fun VoiceDraftSheet(draft: VoiceDraftUi, actions: VoiceMessageActions) 
                     style = Kira.typography.body,
                     color = Kira.colors.onSurfaceVariant,
                 )
-                KiraTextField(
+                    KiraTextField(
                     value = text,
                     onValueChange = { text = it },
                     placeholder = stringResource(Res.string.voice_transcript),
                     modifier = Modifier.fillMaxWidth(),
                     inputModifier = Modifier.testTag("chat.voice.transcript"),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val directLabel = stringResource(Res.string.voice_direct_send_short)
+                    Text(
+                        text = directLabel,
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    )
+                    KiraSwitch(
+                        checked = directSend,
+                        onCheckedChange = actions::setDirectSend,
+                        modifier = Modifier.testTag("chat.voice.direct-send"),
+                        label = directLabel,
+                    )
+                }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 if (draft.durationMillis > 0L) {

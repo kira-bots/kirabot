@@ -904,11 +904,21 @@ class KiraRuntime(
                     citations.distinctBy { it.second }.take(5).forEachIndexed { idx, (title, url) ->
                         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: url
                         val snip = if (idx == 0 && summaryText.isNotEmpty()) summaryText.take(340) else cleanTitle
+                        val resolvedDomain = if (
+                            url.contains("vertexaisearch.cloud.google.com") &&
+                            '.' in cleanTitle &&
+                            ' ' !in cleanTitle
+                        ) {
+                            cleanTitle.removePrefix("www.").lowercase()
+                        } else {
+                            dev.kira.core.net.Origin.parse(url)?.host?.removePrefix("www.") ?: cleanTitle
+                        }
                         out += WebSearchResultItem(
                             title = cleanTitle,
                             url = url,
                             snippet = snip,
                             source = "Google Search",
+                            domain = resolvedDomain,
                         )
                     }
                     if (out.isEmpty() && summaryText.isNotEmpty()) {

@@ -13,7 +13,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
-import io.ktor.http.contentType
+import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.takeFrom
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
@@ -137,12 +137,12 @@ class UrlReader internal constructor(
         headers: Map<String, String>,
     ): Hop {
         val statement = if (method == "POST") {
+            val parsedType = contentType?.takeIf { it.isNotBlank() }?.let {
+                runCatching { ContentType.parse(it) }.getOrNull()
+            } ?: ContentType.Application.FormUrlEncoded
             client.preparePost(current) {
                 headers.forEach { (k, v) -> header(k, v) }
-                if (!contentType.isNullOrBlank()) {
-                    contentType(runCatching { ContentType.parse(contentType) }.getOrDefault(ContentType.Application.FormUrlEncoded))
-                }
-                if (body != null) setBody(body)
+                setBody(ByteArrayContent(body ?: ByteArray(0), parsedType))
             }
         } else {
             client.prepareGet(current) {

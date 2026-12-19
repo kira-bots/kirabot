@@ -807,20 +807,36 @@ class WebSearchTool(
             val ddgLiteJob = async {
                 runCatching {
                     val formBody = if (hasArabic) "q=$encoded&kl=xa-ar" else "q=$encoded"
-                    val res = withTimeoutOrNull(9_000L) {
+                    val headers = mapOf(
+                        "User-Agent" to SERP_USER_AGENT,
+                        "Accept" to "text/html,application/xhtml+xml",
+                        "Accept-Language" to if (hasArabic) "ar,en-US;q=0.8,en;q=0.7" else "en-US,en;q=0.9,ar;q=0.6",
+                    )
+                    val liteRes = withTimeoutOrNull(9_000L) {
                         reader.post(
                             url = "https://lite.duckduckgo.com/lite/",
                             body = formBody,
                             contentType = "application/x-www-form-urlencoded",
-                            headers = mapOf(
-                                "User-Agent" to SERP_USER_AGENT,
-                                "Accept" to "text/html,application/xhtml+xml",
-                                "Accept-Language" to if (hasArabic) "ar,en-US;q=0.8,en;q=0.7" else "en-US,en;q=0.9,ar;q=0.6",
-                            ),
+                            headers = headers,
+                        )
+                    } as? Outcome.Success
+                    val liteItems = if (liteRes != null && liteRes.value.status in 200..299) {
+                        parseDuckDuckGoLiteHtml(liteRes.value.body.decodeToString(), maxItems = limit)
+                    } else {
+                        emptyList()
+                    }
+                    if (liteItems.isNotEmpty()) return@runCatching liteItems
+                    // Fallback to DuckDuckGo HTML endpoint when Lite returns empty.
+                    val htmlRes = withTimeoutOrNull(8_000L) {
+                        reader.post(
+                            url = "https://html.duckduckgo.com/html/",
+                            body = formBody,
+                            contentType = "application/x-www-form-urlencoded",
+                            headers = headers,
                         )
                     } as? Outcome.Success ?: return@runCatching emptyList()
-                    if (res.value.status !in 200..299) return@runCatching emptyList()
-                    parseDuckDuckGoLiteHtml(res.value.body.decodeToString(), maxItems = limit)
+                    if (htmlRes.value.status !in 200..299) return@runCatching emptyList()
+                    parseDuckDuckGoHtml(htmlRes.value.body.decodeToString(), maxItems = limit)
                 }.getOrDefault(emptyList())
             }
             val googleGroundingJob = async {
@@ -830,9 +846,10 @@ class WebSearchTool(
                 }.getOrDefault(emptyList())
             }
             val bingWebJob = async {
+                // Bing Web RSS returns 0 items for setlang=ar and unrelated English results without it; use only for non-Arabic queries.
+                if (hasArabic) return@async emptyList()
                 runCatching {
-                    val locale = if (hasArabic) "&setlang=ar&cc=EG" else "&setlang=en&cc=US"
-                    val url = "https://www.bing.com/search?q=$encoded&format=rss$locale"
+                    val url = "https://www.bing.com/search?q=$encoded&format=rss&setlang=en&cc=US"
                     val res = withTimeoutOrNull(8_000L) {
                         reader.read(
                             url,
@@ -980,6 +997,31 @@ class WebSearchTool(
         return out
     }
 
+    internal fun parseDuckDuckGoHtml(html: String, maxItems: Int): List<WebSearchResultItem> {
+        val links = DDG_HTML_LINK_A.findAll(html).toList().ifEmpty { DDG_HTML_LINK_B.findAll(html).toList() }
+        if (links.isEmpty()) return emptyList()
+        val snippets = DDG_HTML_SNIPPET.findAll(html).map { m ->
+            m.groupValues[1].replace(HTML_TAG_REGEX, " ").let(::decodeXmlEntities).replace(MULTI_SPACE_REGEX, " ").trim()
+        }.toList()
+        val out = mutableListOf<WebSearchResultItem>()
+        for ((idx, m) in links.withIndex()) {
+            if (out.size >= maxItems) break
+            val rawHref = decodeXmlEntities(m.groupValues[1]).trim()
+            val url = unwrapDdgRedirect(rawHref)
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            val title = m.groupValues[2].replace(HTML_TAG_REGEX, "").let(::decodeXmlEntities).replace(MULTI_SPACE_REGEX, " ").trim()
+            if (title.isEmpty()) continue
+            val snippet = snippets.getOrNull(idx).orEmpty().ifBlank { title }.take(340)
+            out += WebSearchResultItem(
+                title = title,
+                url = url,
+                snippet = snippet,
+                source = "Web",
+            )
+        }
+        return out
+    }
+
     internal fun unwrapDdgRedirect(rawHref: String): String {
         val href = when {
             rawHref.startsWith("//") -> "https:$rawHref"
@@ -1064,12 +1106,16 @@ class WebSearchTool(
             val link = extractXmlTag(block, "link").let(::decodeXmlEntities).trim()
             val pubDate = extractXmlTag(block, "pubDate").trim().takeIf { it.isNotEmpty() }
             val source = extractXmlTag(block, "source").let(::decodeXmlEntities).trim().ifEmpty { "Google News" }
+            val sourceUrl = GOOGLE_NEWS_SOURCE_URL.find(block)?.groupValues?.get(1)?.let(::decodeXmlEntities)?.trim().orEmpty()
+            val publisherDomain = sourceUrl.takeIf { it.isNotBlank() }?.let(::extractWebDomain)?.takeIf { it.isNotBlank() }
+                ?: extractWebDomain(link)
             if (title.isNotEmpty() && link.isNotEmpty()) {
                 out += WebSearchResultItem(
                     title = title,
                     url = link,
                     snippet = title,
                     source = source,
+                    domain = publisherDomain,
                     publishedAt = pubDate,
                 )
             }
@@ -1181,6 +1227,22 @@ class WebSearchTool(
         private val DDG_LITE_SNIPPET = Regex(
             """<td[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>(.*?)</td>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val DDG_HTML_LINK_A = Regex(
+            """<a[^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val DDG_HTML_LINK_B = Regex(
+            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val DDG_HTML_SNIPPET = Regex(
+            """<a[^>]*class=['"][^'"]*result__snippet[^'"]*['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val GOOGLE_NEWS_SOURCE_URL = Regex(
+            """<source[^>]*url=['"]([^'"]+)['"]""",
+            setOf(RegexOption.IGNORE_CASE),
         )
     }
 }

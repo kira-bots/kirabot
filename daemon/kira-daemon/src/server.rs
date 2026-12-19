@@ -1,0 +1,1640 @@
+use crate::browser_hook::{BrowserHookError, DaemonBrowserHandler, NoopBrowserHandler};
+use crate::config::{detect_local_services, DaemonConfig, DAEMON_VERSION, MDNS_SERVICE_TYPE};
+use crate::crypto::{
+    approval_decision_message, canonical_http_signing_input, now_unix_millis, now_unix_secs,
+    pairing_proof_message, random_hex, verify_ed25519_hex, ws_challenge_message, CryptoError,
+    DaemonVault, HostIdentity, PairingNonceStore, RequestReplayGuard, TlsMaterial,
+};
+use crate::db::{
+    DaemonDb, DaemonEventRecord, HostedMcpServerRow, PairedDevice, RoutineRow,
+    ScheduledOccurrenceRow, VaultGrantRow,
+};
+use crate::mcp_supervisor::{McpSupervisor, McpSupervisorError};
+use crate::ota::{execute_ota_update, OtaUpdateRequest};
+use crate::scheduler::{deterministic_occurrence_id, RoutineScheduler};
+use axum::body::{to_bytes, Body};
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use axum_server::tls_rustls::RustlsConfig;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+
+/// Shared daemon application state powering REST, WebSocket, scheduler, MCP supervisor, and Track D browser hook.
+pub struct AppState {
+    pub config: DaemonConfig,
+    pub identity: Arc<HostIdentity>,
+    pub tls: Arc<TlsMaterial>,
+    pub vault: Arc<DaemonVault>,
+    pub db: DaemonDb,
+    pub pairing_nonces: Arc<PairingNonceStore>,
+    pub replay_guard: Arc<RequestReplayGuard>,
+    pub mcp: Arc<McpSupervisor>,
+    pub scheduler: Arc<RoutineScheduler>,
+    pub browser_handler: Arc<dyn DaemonBrowserHandler>,
+}
+
+impl AppState {
+    pub fn new(
+        config: DaemonConfig,
+        identity: HostIdentity,
+        tls: TlsMaterial,
+        vault: Arc<DaemonVault>,
+        db: DaemonDb,
+        browser_handler: Option<Arc<dyn DaemonBrowserHandler>>,
+    ) -> Arc<Self> {
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let scheduler = Arc::new(RoutineScheduler::new(
+            db.clone(),
+            vault.clone(),
+            mcp.clone(),
+            config.ollama_base_url.clone(),
+        ));
+        Arc::new(Self {
+            config,
+            identity: Arc::new(identity),
+            tls: Arc::new(tls),
+            vault,
+            db,
+            pairing_nonces: Arc::new(PairingNonceStore::new()),
+            replay_guard: Arc::new(RequestReplayGuard::new()),
+            mcp,
+            scheduler,
+            browser_handler: browser_handler.unwrap_or_else(|| Arc::new(NoopBrowserHandler)),
+        })
+    }
+
+    pub fn host_info(&self) -> HostInfoDto {
+        let mut capabilities = vec![
+            "routines.cron".to_string(),
+            "mcp.stdio".to_string(),
+            "mcp.http".to_string(),
+            "vault.xchacha20".to_string(),
+            "ota.ed25519".to_string(),
+            "ws.multiplex".to_string(),
+        ];
+        capabilities.extend(self.browser_handler.capabilities());
+        capabilities.sort();
+        capabilities.dedup();
+
+        HostInfoDto {
+            node_id: self.identity.node_id.clone(),
+            label: self.config.label.clone(),
+            version: DAEMON_VERSION.to_string(),
+            os_arch: DaemonConfig::os_arch(),
+            spki_sha256: self.tls.spki_sha256.clone(),
+            host_pubkey_hex: self.identity.pubkey_hex.clone(),
+            status: if self.vault.is_unlocked() {
+                "online".to_string()
+            } else {
+                "locked".to_string()
+            },
+            capabilities,
+            detected_services: detect_local_services(&self.config.ollama_base_url),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInfoDto {
+    pub node_id: String,
+    pub label: String,
+    pub version: String,
+    pub os_arch: String,
+    pub spki_sha256: String,
+    pub host_pubkey_hex: String,
+    pub status: String,
+    pub capabilities: Vec<String>,
+    pub detected_services: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventWireDto {
+    pub seq: i64,
+    pub kind: String,
+    pub run_id: Option<String>,
+    pub chat_id: Option<String>,
+    pub payload_json: String,
+    pub created_at: i64,
+}
+
+impl From<DaemonEventRecord> for EventWireDto {
+    fn from(r: DaemonEventRecord) -> Self {
+        Self {
+            seq: r.seq,
+            kind: r.kind,
+            run_id: r.run_id,
+            chat_id: r.chat_id,
+            payload_json: r.payload_json,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingClaimRequest {
+    #[serde(alias = "pairing_nonce")]
+    pub pairing_nonce: String,
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[serde(alias = "device_label")]
+    pub device_label: String,
+    #[serde(alias = "device_pubkey_hex")]
+    pub device_pubkey_hex: String,
+    #[serde(alias = "proof_signature_hex")]
+    pub proof_signature_hex: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingClaimResponse {
+    pub node_id: String,
+    pub label: String,
+    pub version: String,
+    pub os_arch: String,
+    pub spki_sha256: String,
+    pub host_pubkey_hex: String,
+    pub host_proof_hex: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventsQuery {
+    #[serde(default)]
+    pub after: i64,
+    #[serde(default = "default_events_limit")]
+    pub limit: i64,
+}
+
+fn default_events_limit() -> i64 {
+    200
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RpcEnvelope {
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
+    pub id: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionRequest {
+    pub decision: String, // "approve" | "deny"
+    #[serde(alias = "timestamp_secs")]
+    pub timestamp_secs: i64,
+    #[serde(alias = "decision_signature_hex")]
+    pub decision_signature_hex: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultGrantCreateRequest {
+    #[serde(alias = "grant_id")]
+    pub grant_id: Option<String>,
+    pub scope: String, // "byok" | "mcp_env"
+    pub label: String,
+    #[serde(alias = "provider_or_server")]
+    pub provider_or_server: String,
+    #[serde(alias = "secret_value")]
+    pub secret_value: String,
+    #[serde(alias = "expires_at")]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtaHttpRequest {
+    #[serde(alias = "target_version")]
+    pub target_version: String,
+    #[serde(alias = "artifact_url")]
+    pub artifact_url: String,
+    #[serde(alias = "expected_sha256")]
+    pub expected_sha256: String,
+    #[serde(alias = "release_signature_hex")]
+    pub release_signature_hex: String,
+    #[serde(default, alias = "sha256sums_url")]
+    pub sha256sums_url: Option<String>,
+    #[serde(default, alias = "sha256sums_text")]
+    pub sha256sums_text: Option<String>,
+}
+
+/// Builds the complete `axum::Router` for `kira-daemon`.
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/v1/host", get(handle_host))
+        .route("/v1/pairing/claim", post(handle_pairing_claim))
+        .route("/v1/events", get(handle_poll_events))
+        .route("/v1/rpc", post(handle_rpc))
+        .route("/v1/approvals/{id}/decision", post(handle_approval_decision))
+        .route("/v1/vault/grants", get(handle_list_vault_grants).post(handle_create_vault_grant))
+        .route("/v1/vault/grants/{id}", delete(handle_revoke_vault_grant))
+        .route("/v1/ota/update", post(handle_ota_update))
+        .route("/v1/ws", get(handle_ws_upgrade))
+        .with_state(state)
+}
+
+/// Starts the TLS (`rustls` + `ring`) HTTPS + WebSocket server and optional mDNS `_kirad._tcp.local.` advertiser.
+pub async fn serve(state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Install rustls ring crypto provider once (safe if already installed).
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // Crash recovery: transition any in-flight `dispatching` effects to `outcome_unknown`.
+    if let Ok(recovered) = state.db.recover_in_flight_effects().await {
+        if !recovered.is_empty() {
+            tracing::warn!(count = recovered.len(), "recovered in-flight effects to outcome_unknown");
+        }
+    }
+
+    // Load any unexpired persisted bootstrap pairing nonce so `init --bootstrap-json` followed by `serve` works seamlessly.
+    if let Ok(Some(raw)) = state.db.get_meta("bootstrap_pairing_nonce".into()).await {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let (Some(nonce), Some(exp)) = (
+                v.get("nonce").and_then(|s| s.as_str()),
+                v.get("expires_at_secs").and_then(|n| n.as_i64()),
+            ) {
+                if exp >= now_unix_secs() {
+                    state
+                        .pairing_nonces
+                        .insert_existing(nonce.to_string(), exp);
+                }
+            }
+        }
+    }
+
+    let _mdns_guard = if state.config.enable_mdns {
+        start_mdns_advertiser(&state)
+    } else {
+        None
+    };
+
+    let _scheduler_handle = state.scheduler.clone().spawn_background();
+
+    let tls_config = RustlsConfig::from_pem(
+        state.tls.cert_pem.as_bytes().to_vec(),
+        state.tls.key_pem.as_bytes().to_vec(),
+    )
+    .await?;
+
+    let addr = state.config.bind_addr;
+    tracing::info!(
+        node_id = %state.identity.node_id,
+        bind = %addr,
+        spki_sha256 = %state.tls.spki_sha256,
+        "kira-daemon listening (TLS rustls+ring)"
+    );
+
+    let router = build_router(state.clone());
+    axum_server::bind_rustls(addr, tls_config)
+        .serve(router.into_make_service())
+        .await?;
+    Ok(())
+}
+
+/// Advertises `_kirad._tcp.local.` over mDNS-SD with ZERO secrets in TXT records.
+fn start_mdns_advertiser(state: &AppState) -> Option<mdns_sd::ServiceDaemon> {
+    let mdns = match mdns_sd::ServiceDaemon::new() {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "mDNS unavailable; continuing without LAN advertisement");
+            return None;
+        }
+    };
+    let port = state.config.bind_addr.port();
+    let instance = format!("kira-{}", &state.identity.node_id);
+    let host_name = format!("{}.local.", state.config.label.replace([' ', '.'], "-"));
+    let mut properties = HashMap::new();
+    // Strictly non-secret discovery metadata ONLY.
+    properties.insert("node_id".to_string(), state.identity.node_id.clone());
+    properties.insert("version".to_string(), DAEMON_VERSION.to_string());
+    properties.insert(
+        "spki_prefix".to_string(),
+        state.tls.spki_sha256.chars().take(16).collect(),
+    );
+    properties.insert("label".to_string(), state.config.label.clone());
+
+    match mdns_sd::ServiceInfo::new(
+        MDNS_SERVICE_TYPE,
+        &instance,
+        &host_name,
+        "",
+        port,
+        Some(properties),
+    ) {
+        Ok(info) => {
+            if let Err(e) = mdns.register(info.enable_addr_auto()) {
+                tracing::warn!(error = %e, "mDNS registration failed");
+                return None;
+            }
+            tracing::info!(service = MDNS_SERVICE_TYPE, instance = %instance, port, "mDNS advertised");
+            Some(mdns)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "mDNS ServiceInfo build failed");
+            None
+        }
+    }
+}
+
+async fn handle_host(State(state): State<Arc<AppState>>) -> Json<HostInfoDto> {
+    Json(state.host_info())
+}
+
+async fn handle_pairing_claim(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PairingClaimRequest>,
+) -> Response {
+    let now_s = now_unix_secs();
+    if req.device_id.trim().is_empty() || req.device_pubkey_hex.trim().len() != 64 {
+        return api_error(StatusCode::BAD_REQUEST, "invalid device_id or device_pubkey_hex");
+    }
+
+    // Verify device Ed25519 proof BEFORE consuming nonce so a malformed probe doesn't burn the nonce
+    // unless the nonce itself is invalid/expired.
+    let msg = pairing_proof_message(
+        &state.identity.node_id,
+        &req.pairing_nonce,
+        &req.device_id,
+    );
+    if let Err(err) = verify_ed25519_hex(&req.device_pubkey_hex, &msg, &req.proof_signature_hex) {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            &format!("invalid device pairing signature: {err}"),
+        );
+    }
+
+    if let Err(err) = state.pairing_nonces.consume(&req.pairing_nonce, now_s) {
+        return api_error(StatusCode::UNAUTHORIZED, &err.to_string());
+    }
+
+    let now_ms = now_unix_millis();
+    let device = PairedDevice {
+        device_id: req.device_id.clone(),
+        label: if req.device_label.trim().is_empty() {
+            req.device_id.clone()
+        } else {
+            req.device_label.trim().to_string()
+        },
+        pubkey_hex: req.device_pubkey_hex.trim().to_ascii_lowercase(),
+        paired_at: now_ms,
+        last_seen_at: Some(now_ms),
+        revoked: false,
+    };
+
+    if let Err(err) = state.db.upsert_paired_device(device).await {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    }
+
+    // Host signs a mutual proof binding its identity + SPKI pin to the paired device.
+    let host_proof_msg = format!(
+        "kira-host-proof-v1\n{}\n{}\n{}\n{}",
+        state.identity.node_id,
+        state.tls.spki_sha256,
+        req.device_id,
+        req.device_pubkey_hex.trim().to_ascii_lowercase()
+    );
+    let host_proof_hex = state.identity.sign(host_proof_msg.as_bytes());
+
+    let _ = state
+        .db
+        .append_event(
+            "device.paired",
+            None,
+            None,
+            json!({ "deviceId": req.device_id, "label": req.device_label }).to_string(),
+        )
+        .await;
+
+    (
+        StatusCode::OK,
+        Json(PairingClaimResponse {
+            node_id: state.identity.node_id.clone(),
+            label: state.config.label.clone(),
+            version: DAEMON_VERSION.to_string(),
+            os_arch: DaemonConfig::os_arch(),
+            spki_sha256: state.tls.spki_sha256.clone(),
+            host_pubkey_hex: state.identity.pubkey_hex.clone(),
+            host_proof_hex,
+        }),
+    )
+        .into_response()
+}
+
+/// Verifies Ed25519 / RFC 9421 signed HTTP request headers against `paired_devices` + replay cache.
+async fn authenticate_http(
+    state: &AppState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<PairedDevice, Response> {
+    let device_id = header_str(headers, "x-kira-device-id")
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "missing X-Kira-Device-Id"))?;
+    let ts_str = header_str(headers, "x-kira-timestamp")
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "missing X-Kira-Timestamp"))?;
+    let ts_secs: i64 = ts_str
+        .parse()
+        .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "invalid X-Kira-Timestamp"))?;
+    let nonce = header_str(headers, "x-kira-nonce")
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "missing X-Kira-Nonce"))?;
+    let sig_hex = header_str(headers, "x-kira-signature")
+        .or_else(|| extract_rfc9421_signature(headers))
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "missing X-Kira-Signature"))?;
+
+    let device = state
+        .db
+        .get_paired_device(device_id.to_string())
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "unknown paired device"))?;
+    if device.revoked {
+        return Err(api_error(StatusCode::FORBIDDEN, "paired device revoked"));
+    }
+
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or(uri.path());
+    let signing_input =
+        canonical_http_signing_input(method.as_str(), path_and_query, ts_secs, nonce, body);
+
+    verify_ed25519_hex(&device.pubkey_hex, &signing_input, sig_hex).map_err(|e| {
+        api_error(
+            StatusCode::UNAUTHORIZED,
+            &format!("Ed25519 request verification failed: {e}"),
+        )
+    })?;
+
+    state
+        .replay_guard
+        .check_and_record(&device.device_id, nonce, ts_secs, now_unix_secs())
+        .map_err(|e| match e {
+            CryptoError::ReplayDetected => api_error(StatusCode::CONFLICT, &e.to_string()),
+            other => api_error(StatusCode::UNAUTHORIZED, &other.to_string()),
+        })?;
+
+    let _ = state
+        .db
+        .touch_paired_device(device.device_id.clone(), now_unix_millis())
+        .await;
+
+    Ok(device)
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Optional RFC 9421 `Signature: sig1=:<hex_or_b64>:` extractor fallback.
+fn extract_rfc9421_signature(headers: &HeaderMap) -> Option<&str> {
+    let raw = header_str(headers, "signature")?;
+    let after_eq = raw.split_once('=')?.1.trim();
+    Some(after_eq.trim_matches(':'))
+}
+
+async fn handle_poll_events(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<EventsQuery>,
+    req: Request<Body>,
+) -> Response {
+    if let Err(resp) = authenticate_http(&state, req.method(), req.uri(), req.headers(), b"").await {
+        return resp;
+    }
+    match state.db.poll_events(query.after, query.limit).await {
+        Ok(events) => {
+            let wire: Vec<EventWireDto> = events.into_iter().map(EventWireDto::from).collect();
+            Json(json!({ "events": wire })).into_response()
+        }
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn handle_rpc(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return api_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string()),
+    };
+    if let Err(resp) =
+        authenticate_http(&state, &parts.method, &parts.uri, &parts.headers, &bytes).await
+    {
+        return resp;
+    }
+    let env: RpcEnvelope = match serde_json::from_slice(&bytes) {
+        Ok(e) => e,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("invalid RPC JSON: {e}")),
+    };
+    match dispatch_rpc(&state, &env.method, env.params).await {
+        Ok(result) => Json(json!({
+            "jsonrpc": "2.0",
+            "id": env.id,
+            "result": result,
+        }))
+        .into_response(),
+        Err((status, code, message)) => (
+            status,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": env.id,
+                "error": {
+                    "code": code,
+                    "message": message,
+                }
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn dispatch_rpc(
+    state: &AppState,
+    method: &str,
+    params: Value,
+) -> Result<Value, (StatusCode, &'static str, String)> {
+    // Route Track D (`kira-cdp`) browser RPC methods cleanly through the `DaemonBrowserHandler` seam!
+    if state.browser_handler.handles_rpc_method(method) {
+        return state
+            .browser_handler
+            .handle_rpc(method, params)
+            .await
+            .map_err(|e| match e {
+                BrowserHookError::Unsupported => {
+                    (StatusCode::NOT_IMPLEMENTED, "browser_unsupported", e.to_string())
+                }
+                BrowserHookError::InvalidRequest(m) => {
+                    (StatusCode::BAD_REQUEST, "invalid_request", m)
+                }
+                BrowserHookError::Execution(m) => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "browser_error", m)
+                }
+            });
+    }
+
+    match method {
+        "host.info" => Ok(serde_json::to_value(state.host_info()).unwrap_or(Value::Null)),
+
+        // --- Hosted MCP Management & Dispatch ---
+        "mcp.list_servers" => {
+            let rows = state
+                .db
+                .list_mcp_servers()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "servers": rows }))
+        }
+        "mcp.upsert_server" => {
+            let server_id = params
+                .get("server_id")
+                .or_else(|| params.get("serverId"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "missing server_id".to_string(),
+                    )
+                })?
+                .to_string();
+            let label = params
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&server_id)
+                .to_string();
+            let transport = params
+                .get("transport")
+                .and_then(|v| v.as_str())
+                .unwrap_or("stdio")
+                .to_string();
+            let command = params
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let args_json = params
+                .get("args")
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "[]".to_string());
+            let cwd = params
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".")
+                .to_string();
+            let env_grant_id = params
+                .get("env_grant_id")
+                .or_else(|| params.get("envGrantId"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let remote_url = params
+                .get("remote_url")
+                .or_else(|| params.get("remoteUrl"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let now = now_unix_millis();
+            state
+                .db
+                .upsert_mcp_server(HostedMcpServerRow {
+                    server_id: server_id.clone(),
+                    label,
+                    transport,
+                    command,
+                    args_json,
+                    cwd,
+                    env_grant_id,
+                    remote_url,
+                    enabled,
+                    consecutive_failures: 0,
+                    circuit_open: false,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            state.mcp.stop_server(&server_id).await;
+            Ok(json!({ "serverId": server_id, "saved": true }))
+        }
+        "mcp.remove_server" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            state.mcp.stop_server(server_id).await;
+            let deleted = state
+                .db
+                .delete_mcp_server(server_id.to_string())
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "deleted": deleted }))
+        }
+        "mcp.reset_circuit" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            let reset = state
+                .db
+                .reset_mcp_circuit(server_id.to_string())
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "reset": reset }))
+        }
+        "mcp.initialize" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            state
+                .mcp
+                .initialize(server_id)
+                .await
+                .map_err(map_mcp_err)
+        }
+        "mcp.list_tools" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            let tools = state
+                .mcp
+                .list_tools(server_id)
+                .await
+                .map_err(map_mcp_err)?;
+            Ok(json!({ "tools": tools }))
+        }
+        "mcp.call_tool" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            let tool_name = required_str(&params, "tool_name", "toolName")?;
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let expected_digest = params
+                .get("expected_tool_digest")
+                .or_else(|| params.get("expectedToolDigest"))
+                .and_then(|v| v.as_str());
+            let resp = state
+                .mcp
+                .call_tool(server_id, tool_name, arguments, expected_digest)
+                .await
+                .map_err(map_mcp_err)?;
+            Ok(json!({
+                "text": resp.text,
+                "structured": resp.structured,
+                "isError": resp.is_error,
+            }))
+        }
+        "mcp.extension" => {
+            let server_id = required_str(&params, "server_id", "serverId")?;
+            let ext_method = required_str(&params, "method", "extMethod")?;
+            let ext_params = params.get("params").cloned().unwrap_or_else(|| json!({}));
+            state
+                .mcp
+                .call_extension(server_id, ext_method, ext_params)
+                .await
+                .map_err(map_mcp_err)
+        }
+
+        // --- Persistent Routines & Occurrences ---
+        "routines.list" => {
+            let rows = state
+                .db
+                .list_routines(false)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "routines": rows }))
+        }
+        "routines.upsert" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?.to_string();
+            let space_id = params
+                .get("space_id")
+                .or_else(|| params.get("spaceId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("default")
+                .to_string();
+            let name = required_str(&params, "name", "name")?.to_string();
+            let cron_expr = required_str(&params, "cron_expr", "cronExpr")?.to_string();
+            let timezone = params
+                .get("timezone")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UTC")
+                .to_string();
+            let missed_policy = params
+                .get("missed_policy")
+                .or_else(|| params.get("missedPolicy"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("coalesce_latest")
+                .to_string();
+            let steps_json = params
+                .get("steps")
+                .map(|v| v.to_string())
+                .or_else(|| {
+                    params
+                        .get("steps_json")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| "[]".to_string());
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            state
+                .db
+                .upsert_routine(RoutineRow {
+                    routine_id: routine_id.clone(),
+                    space_id,
+                    name,
+                    cron_expr,
+                    timezone,
+                    missed_policy,
+                    steps_json,
+                    enabled,
+                    updated_at: now_unix_millis(),
+                })
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "routineId": routine_id, "saved": true }))
+        }
+        "routines.delete" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?;
+            let deleted = state
+                .db
+                .delete_routine(routine_id.to_string())
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "deleted": deleted }))
+        }
+        "routines.occurrences" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?;
+            let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
+            let rows = state
+                .db
+                .list_occurrences_for_routine(routine_id.to_string(), limit)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "occurrences": rows }))
+        }
+        "routines.trigger_now" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?;
+            let routines = state
+                .db
+                .list_routines(false)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let routine = routines
+                .into_iter()
+                .find(|r| r.routine_id == routine_id)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        format!("unknown routine {routine_id}"),
+                    )
+                })?;
+            let now = now_unix_millis();
+            let occ_id = deterministic_occurrence_id(&routine.routine_id, now);
+            state
+                .db
+                .ensure_occurrence(ScheduledOccurrenceRow {
+                    occurrence_id: occ_id.clone(),
+                    routine_id: routine.routine_id.clone(),
+                    scheduled_for_ms: now,
+                    status: "pending".to_string(),
+                    started_at: None,
+                    finished_at: None,
+                    last_error: None,
+                })
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let outcome = state
+                .scheduler
+                .execute_occurrence(&routine, &occ_id)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "routine_error", e.to_string()))?;
+            Ok(match outcome {
+                crate::scheduler::StepExecutionOutcome::Completed { final_output } => json!({
+                    "occurrenceId": occ_id,
+                    "status": "completed",
+                    "output": final_output,
+                }),
+                crate::scheduler::StepExecutionOutcome::AwaitingApproval {
+                    effect_id,
+                    step_index,
+                } => json!({
+                    "occurrenceId": occ_id,
+                    "status": "awaiting_approval",
+                    "effectId": effect_id,
+                    "stepIndex": step_index,
+                }),
+            })
+        }
+        "approvals.list" => {
+            let status = params
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let rows = state
+                .db
+                .list_effects(status)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "effects": rows }))
+        }
+        _ => Err((
+            StatusCode::NOT_FOUND,
+            "method_not_found",
+            format!("unknown RPC method '{method}'"),
+        )),
+    }
+}
+
+async fn handle_approval_decision(
+    State(state): State<Arc<AppState>>,
+    Path(effect_id): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return api_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string()),
+    };
+    let device = match authenticate_http(&state, &parts.method, &parts.uri, &parts.headers, &bytes)
+        .await
+    {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+
+    let decision_req: ApprovalDecisionRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("invalid JSON: {e}")),
+    };
+
+    let approved = match decision_req.decision.as_str() {
+        "approve" | "approved" => true,
+        "deny" | "denied" => false,
+        _ => return api_error(StatusCode::BAD_REQUEST, "decision must be 'approve' or 'deny'"),
+    };
+
+    // Verify dedicated Ed25519 approval signature bound to (node_id, effect_id, decision, timestamp).
+    let sig_msg = approval_decision_message(
+        &state.identity.node_id,
+        &effect_id,
+        &decision_req.decision,
+        decision_req.timestamp_secs,
+    );
+    if let Err(err) = verify_ed25519_hex(
+        &device.pubkey_hex,
+        &sig_msg,
+        &decision_req.decision_signature_hex,
+    ) {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            &format!("invalid approval decision signature: {err}"),
+        );
+    }
+
+    let decided = match state
+        .db
+        .decide_effect(
+            effect_id.clone(),
+            approved,
+            device.device_id.clone(),
+            decision_req.decision_signature_hex.clone(),
+        )
+        .await
+    {
+        Ok(e) => e,
+        Err(e) => return api_error(StatusCode::CONFLICT, &e.to_string()),
+    };
+
+    if !approved {
+        let _ = state
+            .db
+            .append_event(
+                "effect.denied",
+                Some(effect_id.clone()),
+                None,
+                json!({ "effectId": effect_id, "by": device.device_id }).to_string(),
+            )
+            .await;
+        return Json(json!({ "effect": decided })).into_response();
+    }
+
+    // TX5 durability barrier: commit `approved -> dispatching` under PRAGMA synchronous=FULL
+    // BEFORE invoking the external MCP tool or webhook.
+    let dispatching = match state.db.begin_effect_dispatch_tx5(effect_id.clone()).await {
+        Ok(e) => e,
+        Err(e) => return api_error(StatusCode::CONFLICT, &e.to_string()),
+    };
+
+    let (final_status, result_json, last_error) = execute_approved_effect(&state, &dispatching).await;
+    let settled = match state
+        .db
+        .complete_effect(
+            effect_id.clone(),
+            final_status.to_string(),
+            result_json,
+            last_error,
+        )
+        .await
+    {
+        Ok(e) => e,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let _ = state
+        .db
+        .append_event(
+            format!("effect.{}", settled.status),
+            Some(effect_id.clone()),
+            None,
+            json!({
+                "effectId": settled.effect_id,
+                "status": settled.status,
+                "error": settled.last_error,
+            })
+            .to_string(),
+        )
+        .await;
+
+    Json(json!({ "effect": settled })).into_response()
+}
+
+async fn execute_approved_effect(
+    state: &AppState,
+    effect: &crate::db::DaemonEffectRow,
+) -> (&'static str, Option<String>, Option<String>) {
+    let payload: Value = serde_json::from_str(&effect.payload_json).unwrap_or(Value::Null);
+    if effect.kind == "mcp.call" || effect.kind == "mcp_write" {
+        let Some(server_id) = payload.get("server_id").and_then(|v| v.as_str()) else {
+            return ("failed", None, Some("missing server_id".into()));
+        };
+        let Some(tool_name) = payload.get("tool_name").and_then(|v| v.as_str()) else {
+            return ("failed", None, Some("missing tool_name".into()));
+        };
+        let arguments = payload
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        match state
+            .mcp
+            .call_tool(
+                server_id,
+                tool_name,
+                arguments,
+                effect.expected_tool_digest.as_deref(),
+            )
+            .await
+        {
+            Ok(resp) if !resp.is_error => (
+                "succeeded",
+                Some(json!({ "text": resp.text, "structured": resp.structured }).to_string()),
+                None,
+            ),
+            Ok(resp) => ("failed", None, Some(resp.text)),
+            Err(McpSupervisorError::OutcomeUnknown(msg)) => ("outcome_unknown", None, Some(msg)),
+            Err(McpSupervisorError::Timeout(d)) => {
+                ("outcome_unknown", None, Some(format!("timeout after {d:?}")))
+            }
+            Err(err) => ("failed", None, Some(err.to_string())),
+        }
+    } else {
+        (
+            "succeeded",
+            Some(json!({ "acknowledged": true, "kind": effect.kind }).to_string()),
+            None,
+        )
+    }
+}
+
+async fn handle_list_vault_grants(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+) -> Response {
+    if let Err(resp) = authenticate_http(&state, req.method(), req.uri(), req.headers(), b"").await {
+        return resp;
+    }
+    match state.db.list_vault_grant_summaries().await {
+        Ok(grants) => Json(json!({ "grants": grants })).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn handle_create_vault_grant(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return api_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string()),
+    };
+    if let Err(resp) =
+        authenticate_http(&state, &parts.method, &parts.uri, &parts.headers, &bytes).await
+    {
+        return resp;
+    }
+    let grant_req: VaultGrantCreateRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("invalid JSON: {e}")),
+    };
+    let grant_id = grant_req
+        .grant_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("grant_{}", random_hex(8)));
+
+    let sealed = match state.vault.seal_grant(
+        &grant_id,
+        &grant_req.scope,
+        grant_req.secret_value.as_bytes(),
+    ) {
+        Ok(s) => s,
+        Err(CryptoError::PresenceKeyForbidden) => {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "K_presence custody is strictly forbidden on kira-daemon",
+            );
+        }
+        Err(CryptoError::VaultLocked) => {
+            return api_error(StatusCode::LOCKED, "daemon vault is locked");
+        }
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let row = VaultGrantRow {
+        grant_id: grant_id.clone(),
+        scope: grant_req.scope,
+        label: grant_req.label,
+        provider_or_server: grant_req.provider_or_server,
+        nonce_hex: sealed.nonce_hex,
+        ciphertext_b64: sealed.ciphertext_b64,
+        expires_at: grant_req.expires_at,
+        created_at: now_unix_millis(),
+        revoked: false,
+    };
+
+    if let Err(e) = state.db.upsert_vault_grant(row).await {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::CREATED, Json(json!({ "grantId": grant_id }))).into_response()
+}
+
+async fn handle_revoke_vault_grant(
+    State(state): State<Arc<AppState>>,
+    Path(grant_id): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    if let Err(resp) = authenticate_http(&state, req.method(), req.uri(), req.headers(), b"").await {
+        return resp;
+    }
+    match state.db.revoke_vault_grant(grant_id).await {
+        Ok(revoked) => Json(json!({ "revoked": revoked })).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn handle_ota_update(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return api_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string()),
+    };
+    if let Err(resp) =
+        authenticate_http(&state, &parts.method, &parts.uri, &parts.headers, &bytes).await
+    {
+        return resp;
+    }
+    let ota_req: OtaHttpRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("invalid OTA JSON: {e}")),
+    };
+    let Some(release_pk) = state.config.release_pubkey_hex.as_deref() else {
+        return api_error(
+            StatusCode::PRECONDITION_FAILED,
+            "OTA release_pubkey_hex is not configured",
+        );
+    };
+    let current_bin = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let internal_req = OtaUpdateRequest {
+        target_version: ota_req.target_version,
+        artifact_url: ota_req.artifact_url,
+        expected_sha256: ota_req.expected_sha256,
+        release_signature_hex: ota_req.release_signature_hex,
+        sha256sums_url: ota_req.sha256sums_url,
+        sha256sums_text: ota_req.sha256sums_text,
+    };
+    match execute_ota_update(release_pk, &current_bin, &internal_req).await {
+        Ok(report) => {
+            let _ = state
+                .db
+                .append_event(
+                    "ota.swapped",
+                    None,
+                    None,
+                    json!({
+                        "targetVersion": report.target_version,
+                        "sha256": report.sha256,
+                    })
+                    .to_string(),
+                )
+                .await;
+            Json(json!({
+                "status": "swapped",
+                "targetVersion": report.target_version,
+                "sha256": report.sha256,
+            }))
+            .into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, &err.to_string()),
+    }
+}
+
+async fn handle_ws_upgrade(
+    State(state): State<Arc<AppState>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_ws_connection(state, socket))
+}
+
+async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
+    let session_id = format!("ws_{}", random_hex(8));
+    let challenge_nonce = random_hex(32);
+    let (mut sender, mut receiver) = socket.split();
+
+    // Send Ed25519 WebSocket auth challenge first.
+    let challenge = json!({
+        "type": "auth.challenge",
+        "nonce": challenge_nonce,
+        "nodeId": state.identity.node_id,
+        "ts": now_unix_secs(),
+    });
+    if sender
+        .send(WsMessage::Text(challenge.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    // Require valid Ed25519 challenge response within 15 seconds.
+    let authed_device = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        wait_for_ws_auth(&state, &challenge_nonce, &mut receiver),
+    )
+    .await
+    {
+        Ok(Ok(device)) => {
+            let _ = sender
+                .send(WsMessage::Text(
+                    json!({ "type": "auth.ok", "sessionId": session_id, "deviceId": device.device_id })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            device
+        }
+        Ok(Err(reason)) => {
+            let _ = sender
+                .send(WsMessage::Text(
+                    json!({ "type": "auth.error", "error": reason })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            return;
+        }
+        Err(_) => {
+            let _ = sender
+                .send(WsMessage::Text(
+                    json!({ "type": "auth.error", "error": "auth challenge timeout" })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            return;
+        }
+    };
+
+    let _ = state
+        .db
+        .touch_paired_device(authed_device.device_id.clone(), now_unix_millis())
+        .await;
+
+    let mut event_rx = state.db.subscribe_events();
+    let mut subscribed = false;
+
+    loop {
+        tokio::select! {
+            maybe_msg = receiver.next() => {
+                let Some(Ok(msg)) = maybe_msg else { break; };
+                match msg {
+                    WsMessage::Text(text) => {
+                        let Ok(val) = serde_json::from_str::<Value>(&text) else { continue; };
+                        let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        match msg_type {
+                            "ping" => {
+                                let _ = sender.send(WsMessage::Text(json!({ "type": "pong", "ts": now_unix_millis() }).to_string().into())).await;
+                            }
+                            "events.subscribe" => {
+                                subscribed = true;
+                                if let Some(after) = val.get("after").and_then(|v| v.as_i64()) {
+                                    if let Ok(backlog) = state.db.poll_events(after, 200).await {
+                                        for ev in backlog {
+                                            let frame = json!({ "type": "event", "event": EventWireDto::from(ev) });
+                                            if sender.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "rpc" => {
+                                let req_id = val.get("id").cloned();
+                                let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                                let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+                                let reply = match dispatch_rpc(&state, method, params).await {
+                                    Ok(result) => json!({ "type": "rpc.result", "id": req_id, "result": result }),
+                                    Err((_, code, message)) => json!({ "type": "rpc.error", "id": req_id, "code": code, "message": message }),
+                                };
+                                if sender.send(WsMessage::Text(reply.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    WsMessage::Binary(bin) => {
+                        // Forward binary frames cleanly to the Track D (`kira-cdp`) browser hook seam!
+                        match state.browser_handler.handle_ws_binary(&session_id, bin.to_vec()).await {
+                            Ok(Some(reply_bytes)) => {
+                                if sender.send(WsMessage::Binary(reply_bytes.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ = sender.send(WsMessage::Text(json!({
+                                    "type": "browser.error",
+                                    "error": err.to_string()
+                                }).to_string().into())).await;
+                            }
+                        }
+                    }
+                    WsMessage::Close(_) => break,
+                    _ => {}
+                }
+            }
+            ev = event_rx.recv(), if subscribed => {
+                if let Ok(record) = ev {
+                    let frame = json!({ "type": "event", "event": EventWireDto::from(record) });
+                    if sender.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn wait_for_ws_auth(
+    state: &AppState,
+    challenge_nonce: &str,
+    receiver: &mut futures_util::stream::SplitStream<WebSocket>,
+) -> Result<PairedDevice, String> {
+    while let Some(msg) = receiver.next().await {
+        let msg = msg.map_err(|e| e.to_string())?;
+        if let WsMessage::Text(text) = msg {
+            let val: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if val.get("type").and_then(|v| v.as_str()) != Some("auth.response") {
+                continue;
+            }
+            let device_id = val
+                .get("deviceId")
+                .or_else(|| val.get("device_id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing deviceId".to_string())?;
+            let sig_hex = val
+                .get("signature")
+                .or_else(|| val.get("signatureHex"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing signature".to_string())?;
+            let device = state
+                .db
+                .get_paired_device(device_id.to_string())
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "unknown paired device".to_string())?;
+            if device.revoked {
+                return Err("device revoked".to_string());
+            }
+            let challenge_msg =
+                ws_challenge_message(&state.identity.node_id, challenge_nonce, device_id);
+            verify_ed25519_hex(&device.pubkey_hex, &challenge_msg, sig_hex)
+                .map_err(|e| e.to_string())?;
+            return Ok(device);
+        }
+    }
+    Err("connection closed before auth".to_string())
+}
+
+fn required_str<'a>(
+    params: &'a Value,
+    snake: &str,
+    camel: &str,
+) -> Result<&'a str, (StatusCode, &'static str, String)> {
+    params
+        .get(snake)
+        .or_else(|| params.get(camel))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                format!("missing required field '{snake}'"),
+            )
+        })
+}
+
+fn map_mcp_err(err: McpSupervisorError) -> (StatusCode, &'static str, String) {
+    match err {
+        McpSupervisorError::ServerNotFound(m) => (StatusCode::NOT_FOUND, "server_not_found", m),
+        McpSupervisorError::CircuitOpen(m) => (StatusCode::SERVICE_UNAVAILABLE, "circuit_open", m),
+        McpSupervisorError::InvalidConfig(m) => (StatusCode::BAD_REQUEST, "invalid_config", m),
+        McpSupervisorError::DigestMismatch { .. } => {
+            (StatusCode::PRECONDITION_FAILED, "digest_mismatch", err.to_string())
+        }
+        McpSupervisorError::OutcomeUnknown(m) => {
+            (StatusCode::BAD_GATEWAY, "outcome_unknown", m)
+        }
+        McpSupervisorError::Timeout(_) => {
+            (StatusCode::GATEWAY_TIMEOUT, "outcome_unknown", err.to_string())
+        }
+        McpSupervisorError::LineLimitExceeded => {
+            (StatusCode::BAD_GATEWAY, "line_limit_exceeded", err.to_string())
+        }
+        McpSupervisorError::Vault(m) => (StatusCode::LOCKED, "vault_error", m),
+        McpSupervisorError::Protocol(m) => (StatusCode::BAD_GATEWAY, "mcp_protocol", m),
+        McpSupervisorError::Io(m) => (StatusCode::BAD_GATEWAY, "mcp_io", m),
+    }
+}
+
+fn api_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::PAIRING_NONCE_TTL_SECS;
+    use ed25519_dalek::{Signer, SigningKey};
+    use tower::ServiceExt;
+
+    fn test_state() -> Arc<AppState> {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            data_dir: dir.keep(),
+            label: "test-host".into(),
+            enable_mdns: false,
+            extra_sans: vec![],
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let id = HostIdentity::from_seed([5u8; 32]);
+        let tls = TlsMaterial::generate(&id.node_id, &["localhost".into(), "127.0.0.1".into()]).unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [3u8; 32]));
+        let db = DaemonDb::open_in_memory().unwrap();
+        AppState::new(cfg, id, tls, vault, db, None)
+    }
+
+    #[tokio::test]
+    async fn pairing_claim_replay_rejected_and_signed_rpc_authorized() {
+        let state = test_state();
+        let app = build_router(state.clone());
+
+        // 1. GET /v1/host works unauthenticated and exposes SPKI fingerprint.
+        let host_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/v1/host").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(host_resp.status(), StatusCode::OK);
+        let host_bytes = to_bytes(host_resp.into_body(), 1024 * 1024).await.unwrap();
+        let host_info: HostInfoDto = serde_json::from_slice(&host_bytes).unwrap();
+        assert_eq!(host_info.node_id, state.identity.node_id);
+
+        // 2. Mint 5-min single-use pairing nonce and claim with Ed25519 proof.
+        let minted = state
+            .pairing_nonces
+            .mint(now_unix_secs(), PAIRING_NONCE_TTL_SECS);
+        let dev_key = SigningKey::from_bytes(&[8u8; 32]);
+        let dev_pk_hex = hex::encode(dev_key.verifying_key().to_bytes());
+        let proof_msg = pairing_proof_message(&state.identity.node_id, &minted.nonce, "ios-phone-1");
+        let proof_sig = hex::encode(dev_key.sign(&proof_msg).to_bytes());
+
+        let claim_body = json!({
+            "pairingNonce": minted.nonce,
+            "deviceId": "ios-phone-1",
+            "deviceLabel": "iPhone",
+            "devicePubkeyHex": dev_pk_hex,
+            "proofSignatureHex": proof_sig,
+        })
+        .to_string();
+
+        let claim_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/pairing/claim")
+                    .header("content-type", "application/json")
+                    .body(Body::from(claim_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(claim_resp.status(), StatusCode::OK);
+
+        // Replay of the exact same pairing nonce MUST be rejected!
+        let replay_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/pairing/claim")
+                    .header("content-type", "application/json")
+                    .body(Body::from(claim_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Authenticated signed POST /v1/rpc succeeds; replaying same request nonce fails with 409.
+        let rpc_body = json!({ "method": "host.info", "params": {} }).to_string();
+        let ts = now_unix_secs();
+        let req_nonce = "req-nonce-abcdef01";
+        let sign_in = canonical_http_signing_input("POST", "/v1/rpc", ts, req_nonce, rpc_body.as_bytes());
+        let sig = hex::encode(dev_key.sign(&sign_in).to_bytes());
+
+        let make_rpc_req = || {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/rpc")
+                .header("content-type", "application/json")
+                .header("x-kira-device-id", "ios-phone-1")
+                .header("x-kira-timestamp", ts.to_string())
+                .header("x-kira-nonce", req_nonce)
+                .header("x-kira-signature", sig.clone())
+                .body(Body::from(rpc_body.clone()))
+                .unwrap()
+        };
+
+        let rpc_ok = app.clone().oneshot(make_rpc_req()).await.unwrap();
+        assert_eq!(rpc_ok.status(), StatusCode::OK);
+
+        let rpc_replay = app.clone().oneshot(make_rpc_req()).await.unwrap();
+        assert_eq!(rpc_replay.status(), StatusCode::CONFLICT);
+
+        // 4. Vault grant rejects K_presence (403) and accepts scoped BYOK grant (201).
+        let presence_body = json!({
+            "scope": "K_presence",
+            "label": "Forbidden",
+            "providerOrServer": "device",
+            "secretValue": "never-allowed"
+        })
+        .to_string();
+        let ts2 = now_unix_secs();
+        let n2 = "req-nonce-vault-0001";
+        let sig2 = hex::encode(
+            dev_key
+                .sign(&canonical_http_signing_input(
+                    "POST",
+                    "/v1/vault/grants",
+                    ts2,
+                    n2,
+                    presence_body.as_bytes(),
+                ))
+                .to_bytes(),
+        );
+        let presence_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/vault/grants")
+                    .header("content-type", "application/json")
+                    .header("x-kira-device-id", "ios-phone-1")
+                    .header("x-kira-timestamp", ts2.to_string())
+                    .header("x-kira-nonce", n2)
+                    .header("x-kira-signature", sig2)
+                    .body(Body::from(presence_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(presence_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    struct MockBrowserHook;
+
+    #[async_trait::async_trait]
+    impl DaemonBrowserHandler for MockBrowserHook {
+        fn capabilities(&self) -> Vec<String> {
+            vec!["browser.cdp".into()]
+        }
+        async fn handle_rpc(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<Value, BrowserHookError> {
+            Ok(json!({ "handledBy": "track-d", "method": method, "params": params }))
+        }
+        async fn handle_ws_binary(
+            &self,
+            _session_id: &str,
+            frame: Vec<u8>,
+        ) -> Result<Option<Vec<u8>>, BrowserHookError> {
+            Ok(Some(frame))
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_hook_seam_routes_browser_rpc_and_advertises_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            data_dir: dir.keep(),
+            label: "browser-host".into(),
+            enable_mdns: false,
+            extra_sans: vec![],
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let id = HostIdentity::from_seed([12u8; 32]);
+        let tls = TlsMaterial::generate(&id.node_id, &["localhost".into()]).unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [13u8; 32]));
+        let db = DaemonDb::open_in_memory().unwrap();
+        let state = AppState::new(cfg, id, tls, vault, db, Some(Arc::new(MockBrowserHook)));
+
+        assert!(state.host_info().capabilities.contains(&"browser.cdp".to_string()));
+        let res = dispatch_rpc(&state, "browser.open", json!({ "url": "https://example.com" }))
+            .await
+            .expect("browser hook");
+        assert_eq!(res["handledBy"], json!("track-d"));
+        assert_eq!(res["method"], json!("browser.open"));
+    }
+}

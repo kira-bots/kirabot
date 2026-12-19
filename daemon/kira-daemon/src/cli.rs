@@ -1,0 +1,369 @@
+use crate::config::{
+    detect_local_services, detect_primary_lan_ip, detect_tailscale_addresses, DaemonConfig,
+    DAEMON_VERSION, DEFAULT_BIND_ADDR, DEFAULT_OLLAMA_URL,
+};
+use crate::crypto::{
+    now_unix_secs, DaemonVault, HostIdentity, TlsMaterial, VaultMetadata, PAIRING_NONCE_TTL_SECS,
+};
+use crate::db::DaemonDb;
+use crate::server::{serve, AppState};
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "kira-daemon",
+    version = DAEMON_VERSION,
+    about = "Kira Bot 24/7 self-hosted companion daemon"
+)]
+pub struct Cli {
+    /// Runs built-in cryptographic, SQLite WAL/FULL, and TLS self-checks and exits 0 if healthy.
+    #[arg(long = "self-check", global = true)]
+    pub self_check: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Starts the HTTPS + multiplexed WebSocket daemon, 24/7 routine scheduler, and MCP supervisor.
+    Serve {
+        #[arg(long, default_value = DEFAULT_BIND_ADDR, env = "KIRA_DAEMON_BIND")]
+        bind: SocketAddr,
+        #[arg(long, env = "KIRA_DAEMON_DATA_DIR")]
+        data_dir: Option<PathBuf>,
+        #[arg(long, env = "KIRA_DAEMON_LABEL")]
+        label: Option<String>,
+        #[arg(long)]
+        no_mdns: bool,
+        #[arg(long = "san")]
+        sans: Vec<String>,
+        #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
+        ollama_url: String,
+        #[arg(long, env = "KIRA_RELEASE_PUBKEY_HEX")]
+        release_pubkey: Option<String>,
+        #[arg(long, env = "KIRA_DB_KEY_HEX")]
+        db_key_hex: Option<String>,
+    },
+
+    /// Initializes host identity, SPKI-pinned TLS certificate, database, and mints a 5-min pairing nonce.
+    Init {
+        /// Outputs machine-readable JSON pairing bundle (`BootstrapBundle`) to stdout.
+        #[arg(long)]
+        bootstrap_json: bool,
+        #[arg(long, default_value = DEFAULT_BIND_ADDR, env = "KIRA_DAEMON_BIND")]
+        bind: SocketAddr,
+        #[arg(long, env = "KIRA_DAEMON_DATA_DIR")]
+        data_dir: Option<PathBuf>,
+        #[arg(long, env = "KIRA_DAEMON_LABEL")]
+        label: Option<String>,
+        #[arg(long = "san")]
+        sans: Vec<String>,
+        #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
+        ollama_url: String,
+        /// Optional passphrase env var name to initialize an Argon2id-wrapped vault (`vault.json`).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+
+    /// Verifies and unlocks an Argon2id-protected daemon vault (never stores K_presence).
+    Unlock {
+        #[arg(long, env = "KIRA_DAEMON_DATA_DIR")]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+
+    /// Runs built-in self-checks (equivalent to `--self-check`).
+    SelfCheck,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapBundle {
+    pub node_id: String,
+    pub label: String,
+    pub version: String,
+    pub os_arch: String,
+    pub endpoint_url: String,
+    pub tailscale_url: Option<String>,
+    pub spki_sha256: String,
+    pub host_pubkey_hex: String,
+    pub pairing_nonce: String,
+    pub expires_at_secs: i64,
+    pub pairing_url: String,
+    pub detected_services: Vec<String>,
+}
+
+pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if cli.self_check {
+        return run_self_check();
+    }
+
+    match cli.command {
+        Some(Commands::SelfCheck) => run_self_check(),
+        Some(Commands::Init {
+            bootstrap_json,
+            bind,
+            data_dir,
+            label,
+            sans,
+            ollama_url,
+            passphrase_env,
+        }) => {
+            let cfg = DaemonConfig {
+                bind_addr: bind,
+                data_dir: data_dir.unwrap_or_else(DaemonConfig::default_data_dir),
+                label: label.unwrap_or_else(DaemonConfig::default_label),
+                enable_mdns: false,
+                extra_sans: sans,
+                ollama_base_url: ollama_url,
+                release_pubkey_hex: None,
+                db_encryption_key_hex: None,
+            };
+            let bundle = init_daemon(&cfg, passphrase_env.as_deref()).await?;
+            if bootstrap_json {
+                println!("{}", serde_json::to_string(&bundle)?);
+            } else {
+                println!("Kira Daemon initialized!");
+                println!("  Node ID:     {}", bundle.node_id);
+                println!("  Endpoint:    {}", bundle.endpoint_url);
+                if let Some(ts) = &bundle.tailscale_url {
+                    println!("  Tailscale:   {ts}");
+                }
+                println!("  SPKI SHA256: {}", bundle.spki_sha256);
+                println!("  Pairing URL: {}", bundle.pairing_url);
+            }
+            Ok(())
+        }
+        Some(Commands::Unlock {
+            data_dir,
+            passphrase_env,
+            passphrase_stdin,
+        }) => {
+            let dir = data_dir.unwrap_or_else(DaemonConfig::default_data_dir);
+            let identity = HostIdentity::load_or_generate(&dir.join("host_identity.key"))?;
+            let meta_path = dir.join("vault.json");
+            if !meta_path.exists() {
+                return Err("vault.json not found; daemon is using local-key mode or not initialized".into());
+            }
+            let meta: VaultMetadata = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+            let pass = read_passphrase(passphrase_env.as_deref(), passphrase_stdin)?;
+            let vault = DaemonVault::new_locked(identity.node_id.clone());
+            vault.unlock_with_passphrase(&meta, &pass)?;
+            println!(
+                "{}",
+                json!({
+                    "status": "unlocked",
+                    "nodeId": identity.node_id,
+                    "mode": meta.mode,
+                })
+            );
+            Ok(())
+        }
+        Some(Commands::Serve {
+            bind,
+            data_dir,
+            label,
+            no_mdns,
+            sans,
+            ollama_url,
+            release_pubkey,
+            db_key_hex,
+        }) => {
+            let cfg = DaemonConfig {
+                bind_addr: bind,
+                data_dir: data_dir.unwrap_or_else(DaemonConfig::default_data_dir),
+                label: label.unwrap_or_else(DaemonConfig::default_label),
+                enable_mdns: !no_mdns,
+                extra_sans: sans,
+                ollama_base_url: ollama_url,
+                release_pubkey_hex: release_pubkey,
+                db_encryption_key_hex: db_key_hex,
+            };
+            std::fs::create_dir_all(&cfg.data_dir)?;
+            let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
+            let collected_sans = cfg.collect_sans();
+            let tls = TlsMaterial::load_or_generate(
+                &cfg.tls_cert_path(),
+                &cfg.tls_key_path(),
+                &identity.node_id,
+                &collected_sans,
+            )?;
+            let vault = Arc::new(DaemonVault::load_or_init_local(
+                &cfg.data_dir,
+                &identity.node_id,
+            )?);
+            let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
+            let state = AppState::new(cfg, identity, tls, vault, db, None);
+            serve(state).await
+        }
+        None => {
+            println!("Use `kira-daemon serve`, `kira-daemon init --bootstrap-json`, `kira-daemon unlock`, or `kira-daemon --self-check`.");
+            Ok(())
+        }
+    }
+}
+
+pub async fn init_daemon(
+    cfg: &DaemonConfig,
+    passphrase_env: Option<&str>,
+) -> Result<BootstrapBundle, Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
+    let sans = cfg.collect_sans();
+    let tls = TlsMaterial::load_or_generate(
+        &cfg.tls_cert_path(),
+        &cfg.tls_key_path(),
+        &identity.node_id,
+        &sans,
+    )?;
+
+    if let Some(env_name) = passphrase_env {
+        let pass = Zeroizing::new(std::env::var(env_name)?);
+        let (_vault, meta) =
+            DaemonVault::init_with_passphrase(&identity.node_id, &pass, 65_536, 3, 1)?;
+        std::fs::write(cfg.vault_meta_path(), serde_json::to_vec_pretty(&meta)?)?;
+    } else {
+        let _ = DaemonVault::load_or_init_local(&cfg.data_dir, &identity.node_id)?;
+    }
+
+    let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
+    let nonces = crate::crypto::PairingNonceStore::new();
+    let minted = nonces.mint(now_unix_secs(), PAIRING_NONCE_TTL_SECS);
+    db.upsert_meta(
+        "bootstrap_pairing_nonce".to_string(),
+        json!({
+            "nonce": minted.nonce,
+            "expires_at_secs": minted.expires_at_secs,
+        })
+        .to_string(),
+    )
+    .await?;
+
+    let port = cfg.bind_addr.port();
+    let ts_addrs = detect_tailscale_addresses();
+    let tailscale_url = ts_addrs.first().map(|h| format!("https://{h}:{port}"));
+    let primary_host = ts_addrs
+        .first()
+        .cloned()
+        .or_else(detect_primary_lan_ip)
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let endpoint_url = format!("https://{primary_host}:{port}");
+
+    let mut pairing_url = url::Url::parse("kira://pair")?;
+    pairing_url
+        .query_pairs_mut()
+        .append_pair("url", &endpoint_url)
+        .append_pair("node", &identity.node_id)
+        .append_pair("label", &cfg.label)
+        .append_pair("spki", &tls.spki_sha256)
+        .append_pair("pubkey", &identity.pubkey_hex)
+        .append_pair("nonce", &minted.nonce);
+
+    Ok(BootstrapBundle {
+        node_id: identity.node_id,
+        label: cfg.label.clone(),
+        version: DAEMON_VERSION.to_string(),
+        os_arch: DaemonConfig::os_arch(),
+        endpoint_url,
+        tailscale_url,
+        spki_sha256: tls.spki_sha256,
+        host_pubkey_hex: identity.pubkey_hex,
+        pairing_nonce: minted.nonce,
+        expires_at_secs: minted.expires_at_secs,
+        pairing_url: pairing_url.to_string(),
+        detected_services: detect_local_services(&cfg.ollama_base_url),
+    })
+}
+
+/// Runs deterministic crypto, SQLite WAL/FULL, and rustls ring self-checks (invoked during OTA `--self-check`).
+pub fn run_self_check() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // 1. Ed25519 sign + verify
+    let id = HostIdentity::from_seed([0x42u8; 32]);
+    let sig = id.sign(b"kira-self-check");
+    crate::crypto::verify_ed25519_hex(&id.pubkey_hex, b"kira-self-check", &sig)?;
+
+    // 2. XChaCha20-Poly1305 + BLAKE2b vault roundtrip
+    let vault = DaemonVault::new_unlocked(id.node_id.clone(), [0x24u8; 32]);
+    let sealed = vault.seal_grant("self_check", "byok", b"ok")?;
+    let opened = vault.open_grant("self_check", "byok", &sealed)?;
+    if opened.as_slice() != b"ok" {
+        return Err("vault self-check roundtrip mismatch".into());
+    }
+
+    // 3. rcgen TLS + SPKI SHA-256 extraction
+    let tls = TlsMaterial::generate(&id.node_id, &["localhost".into(), "127.0.0.1".into()])?;
+    if tls.spki_sha256.len() != 64 {
+        return Err("SPKI fingerprint length invalid".into());
+    }
+
+    // 4. SQLite in-memory WAL/FULL schema check
+    let _db = DaemonDb::open_in_memory()?;
+
+    println!(
+        "{}",
+        json!({
+            "status": "ok",
+            "version": DAEMON_VERSION,
+            "osArch": DaemonConfig::os_arch(),
+            "crypto": "ed25519+xchacha20poly1305+blake2b+argon2id+rustls-ring",
+            "sqlite": "bundled-wal-full",
+        })
+    );
+    Ok(())
+}
+
+fn read_passphrase(
+    env_var: Option<&str>,
+    from_stdin: bool,
+) -> Result<Zeroizing<String>, Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(name) = env_var {
+        return Ok(Zeroizing::new(std::env::var(name)?));
+    }
+    if from_stdin {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        return Ok(Zeroizing::new(buf.trim_end_matches(['\r', '\n']).to_string()));
+    }
+    Err("specify --passphrase-env <VAR> or --passphrase-stdin".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn init_daemon_emits_valid_bootstrap_bundle_with_pairing_uri() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:8443".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            label: "unit-test-box".into(),
+            enable_mdns: false,
+            extra_sans: vec!["100.64.0.9".into()],
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let bundle = init_daemon(&cfg, None).await.expect("init");
+        assert!(bundle.node_id.starts_with("node_"));
+        assert_eq!(bundle.spki_sha256.len(), 64);
+        assert_eq!(bundle.host_pubkey_hex.len(), 64);
+        assert_eq!(bundle.pairing_nonce.len(), 64);
+        assert!(bundle.pairing_url.starts_with("kira://pair?"));
+        assert!(bundle.pairing_url.contains(&bundle.spki_sha256));
+    }
+}

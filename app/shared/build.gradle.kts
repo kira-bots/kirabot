@@ -42,6 +42,7 @@ kotlin {
             implementation(projects.domain.voice)
             implementation(projects.integrations.mcpClient)
             implementation(projects.integrations.t3code)
+            implementation(projects.integrations.daemonClient)
             implementation(projects.platform.audio)
             implementation(projects.platform.background)
             implementation(projects.platform.calendar)

@@ -69,6 +69,7 @@ data class McpServerEndpoint(
     val authKind: McpAuthKind,
     val secretRef: SecretRef?,
     val extraHeaders: Map<String, String> = emptyMap(),
+    val daemonId: String? = null,
 )
 
 /**
@@ -264,6 +265,44 @@ class McpServerService(
         val spec = McpStdioSpec.parse(endpoint)
             ?: return Outcome.Failure(KiraError.InvalidRequest("a local MCP server needs a command and a working directory"))
         return addStdioServer(label, spec.copy(envNames = emptyList()))
+    }
+
+    /**
+     * Adds a `stdio` MCP server hosted on a paired `kira-daemon` (available on Android, iOS, and Desktop).
+     * Uses the same digest pinning, per-space tool policy, and `EffectBroker` invariants as direct MCP servers.
+     */
+    suspend fun addDaemonStdioServer(
+        daemonId: String,
+        label: String,
+        spec: McpStdioSpec,
+        env: Map<String, String> = emptyMap(),
+    ): Outcome<Mcp_server> {
+        if (store.daemons.get(daemonId) == null) {
+            return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
+        }
+        if (spec.command.isBlank()) return Outcome.Failure(KiraError.InvalidRequest("a hosted MCP server needs a command"))
+        if (spec.workingDirectory.isBlank()) {
+            return Outcome.Failure(KiraError.InvalidRequest("a hosted MCP server needs a working directory"))
+        }
+        env.keys.firstOrNull { !McpStdioSpec.isValidEnvName(it) }?.let {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid environment variable name"))
+        }
+        val id = store.newId()
+        val secretRef = if (env.isNotEmpty()) {
+            SecretRef("mcp/$id").also { secrets.put(it, McpStdioSpec.encodeEnv(env)) }.value
+        } else {
+            null
+        }
+        val row = store.mcp.addServer(
+            id = id,
+            label = label,
+            transport = McpTransportKind.STDIO.wire,
+            endpoint = spec.copy(envNames = env.keys.sorted()).toJson(),
+            authKind = McpAuthKind.NONE.wire,
+            secretRef = secretRef,
+            daemonId = daemonId,
+        )
+        return Outcome.Success(row)
     }
 
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
@@ -602,6 +641,7 @@ class McpServerService(
         endpoint = endpoint,
         authKind = McpAuthKind.entries.first { it.wire == auth_kind },
         secretRef = secret_ref?.let(::SecretRef),
+        daemonId = daemon_id,
     )
 
     companion object {

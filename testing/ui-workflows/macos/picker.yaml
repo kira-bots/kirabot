@@ -39,7 +39,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Auto",
+            "label_contains": "Auto",
             "visible": true
           },
           "state": "present"

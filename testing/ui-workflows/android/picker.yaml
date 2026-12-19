@@ -763,6 +763,33 @@
       }
     },
     {
+      "summary": "Scroll back up to the Auto option at the top of the model picker.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "picker.auto",
+            "visible": true
+          },
+          "container_selector": {
+            "resource_id": "picker.list"
+          },
+          "direction": "up",
+          "max_scrolls": 10
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "picker.auto",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Switch this chat back to Auto.",
       "action": {
         "selector": {

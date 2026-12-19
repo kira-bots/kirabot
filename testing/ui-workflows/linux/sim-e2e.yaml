@@ -147,12 +147,10 @@
           },
           "container_selector": {
             "role": "scroll pane",
-            "has_child": {
-              "label_contains": "Model setup"
-            }
+            "index": 1
           },
           "direction": "down",
-          "max_scrolls": 12
+          "max_scrolls": 20
         }
       },
       "expect": {

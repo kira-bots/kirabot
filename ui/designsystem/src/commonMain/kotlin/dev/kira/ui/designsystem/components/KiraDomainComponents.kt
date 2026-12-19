@@ -172,9 +172,6 @@ fun KiraStatusPill(
             text = text,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = fg,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

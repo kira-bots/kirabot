@@ -370,7 +370,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
     // Feed new text back to the IME immediately. The filtered results arrive through the controller.
     var searchText by remember { mutableStateOf(picker.query) }
     val colors = Kira.colors
-    KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { close ->
+    KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet"), preferHalfHeight = false) { close ->
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().imePadding()) {
             // With the keyboard up in landscape, only Search stays pinned. Every other row can scroll.
             val collapseTitle = maxHeight < 270.dp
@@ -423,7 +423,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                         listState.scrollToItem(0)
                     } else if (!shownSelection) {
                         selectedModelIndex(picker.sections.filter { it.configured })?.let {
-                            listState.scrollToItem(it + 1)
+                            if (it > 2) listState.scrollToItem(it + 1)
                             shownSelection = true
                         }
                     }
@@ -795,7 +795,7 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
@@ -810,6 +810,7 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }

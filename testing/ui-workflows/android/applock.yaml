@@ -207,7 +207,21 @@
       }
     },
     {
-      "summary": "The backup warning is shown while the lock is on.",
+      "summary": "Bring the backup warning into view while the lock is on.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.applock.warning",
+            "visible": true
+          },
+          "container_selector": {
+            "resource_id": "settings.list"
+          },
+          "direction": "down",
+          "max_scrolls": 4
+        }
+      },
       "expect": {
         "element": {
           "selector": {

@@ -401,7 +401,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1657,7 +1657,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },
@@ -2003,7 +2003,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.backup"
           },
           "state": "present"
         },

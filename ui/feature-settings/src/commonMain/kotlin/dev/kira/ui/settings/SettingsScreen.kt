@@ -342,6 +342,7 @@ fun SettingsScreen(
     var confirmClearBrowserData by remember { mutableStateOf(false) }
     var activeModelSheet by remember { mutableStateOf<String?>(null) }
     val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
+    val floatingStatus = state.status?.takeUnless { it == diagnosticsStatus }
     val diagnosticsResultPosition = remember { BringIntoViewRequester() }
     var revealDiagnosticsResult by remember { mutableStateOf(false) }
 
@@ -359,7 +360,7 @@ fun SettingsScreen(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.m,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.l + if (floatingStatus != null) 56.dp else 0.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -868,14 +869,18 @@ fun SettingsScreen(
 
             item(key = "bottom-spacer") { Spacer(Modifier.height(8.dp)) }
         }
-        state.status?.takeUnless { it == diagnosticsStatus }?.let { status ->
+        floatingStatus?.let { status ->
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
                         horizontal = KiraSpacing.l,
                         vertical = overlay.calculateBottomPadding() + KiraSpacing.m,
-                    ),
+                    )
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                    .padding(4.dp),
             ) {
                 SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
             }

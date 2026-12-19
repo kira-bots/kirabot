@@ -4,10 +4,12 @@ import android.util.Log
 
 internal actual fun platformConsoleLog(level: LogLevel, tag: String, message: String) {
     val fullTag = "Kira/$tag"
-    when (level) {
-        LogLevel.DEBUG -> Log.d(fullTag, message)
-        LogLevel.INFO -> Log.i(fullTag, message)
-        LogLevel.WARN -> Log.w(fullTag, message)
-        LogLevel.ERROR -> Log.e(fullTag, message)
+    runCatching {
+        when (level) {
+            LogLevel.DEBUG -> Log.d(fullTag, message)
+            LogLevel.INFO -> Log.i(fullTag, message)
+            LogLevel.WARN -> Log.w(fullTag, message)
+            LogLevel.ERROR -> Log.e(fullTag, message)
+        }
     }
 }

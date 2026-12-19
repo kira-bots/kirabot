@@ -460,7 +460,9 @@
         "params": {
           "selector": {
             "accessibility_id": "picker.configure.openai"
-          }
+          },
+          "direction": "down",
+          "max_scrolls": 12
         }
       },
       "expect": {

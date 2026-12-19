@@ -696,9 +696,9 @@
     <string name="browser_close_session">Close browser session</string>
     <string name="browser_incognito_badge">Private</string>
     <string name="settings_clear_browser_data_title">Clear browser session data</string>
-    <string name="settings_clear_browser_data_subtitle">Remove saved cookies, logins, and site storage from Kira\'s live browser.</string>
+    <string name="settings_clear_browser_data_subtitle">Remove saved cookies, logins, and site storage from Kira's live browser.</string>
     <string name="settings_clear_browser_data_confirm_title">Clear browser session data?</string>
-    <string name="settings_clear_browser_data_confirm_body">You will be signed out of websites in Kira\'s live browser.</string>
+    <string name="settings_clear_browser_data_confirm_body">You will be signed out of websites in Kira's live browser.</string>
     <string name="settings_clear_browser_data_action">Clear data</string>
     <string name="settings_browser_data_cleared">Browser session data cleared</string>
     <string name="settings_browser_data_clear_failed">Could not clear browser session data</string>

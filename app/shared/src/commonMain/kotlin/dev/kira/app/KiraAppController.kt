@@ -2133,9 +2133,12 @@ class KiraAppController(
             val ok = result is Outcome.Success && result.value != false
             val current = conversationSelection.value
             if (ok && leaveChat && current.spaceId == sid && current.chatId == cid) {
-                val next = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
+                val activeChats = rt.store.chats.list(sid.value, state = "active", limit = 10)
+                val next = (activeChats.firstOrNull { it.is_home == 0L } ?: activeChats.firstOrNull())?.let { ChatId(it.id) }
                     ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id)
-                conversationSelection.compareAndSet(current, ConversationSelection(sid, next))
+                if (conversationSelection.compareAndSet(current, ConversationSelection(sid, next))) {
+                    persistActiveChat(rt, sid, next)
+                }
             }
             _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
             refreshAll()

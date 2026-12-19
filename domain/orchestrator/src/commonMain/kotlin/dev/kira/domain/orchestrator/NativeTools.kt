@@ -1190,7 +1190,7 @@ class WebSearchTool(
 
     private fun parseBingWebRss(xml: String, maxItems: Int): List<WebSearchResultItem> {
         val out = mutableListOf<WebSearchResultItem>()
-        val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val itemRegex = Regex("<item>([\\s\\S]*?)</item>", setOf(RegexOption.IGNORE_CASE))
         for (match in itemRegex.findAll(xml)) {
             if (out.size >= maxItems) break
             val block = match.groupValues[1]
@@ -1251,7 +1251,7 @@ class WebSearchTool(
 
     private fun parseGoogleNewsRss(xml: String, maxItems: Int): List<WebSearchResultItem> {
         val out = mutableListOf<WebSearchResultItem>()
-        val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val itemRegex = Regex("<item>([\\s\\S]*?)</item>", setOf(RegexOption.IGNORE_CASE))
         for (match in itemRegex.findAll(xml)) {
             if (out.size >= maxItems) break
             val block = match.groupValues[1]
@@ -1299,7 +1299,7 @@ class WebSearchTool(
         item.url.trim().trimEnd('/').lowercase().ifBlank { item.title.trim().lowercase() }
 
     private fun extractXmlTag(xml: String, tag: String): String {
-        val regex = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val regex = Regex("<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag>", setOf(RegexOption.IGNORE_CASE))
         val inner = regex.find(xml)?.groupValues?.get(1).orEmpty()
         return inner.removePrefix("<![CDATA[").removeSuffix("]]>")
     }
@@ -1374,28 +1374,28 @@ class WebSearchTool(
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
         private val DDG_LITE_LINK_A = Regex(
-            """<a[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<a[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val DDG_LITE_LINK_B = Regex(
-            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val DDG_LITE_SNIPPET = Regex(
-            """<td[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>(.*?)</td>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<td[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)</td>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val DDG_HTML_LINK_A = Regex(
-            """<a[^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<a[^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val DDG_HTML_LINK_B = Regex(
-            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result__a[^'"]*['"][^>]*>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val DDG_HTML_SNIPPET = Regex(
-            """<a[^>]*class=['"][^'"]*result__snippet[^'"]*['"][^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            """<a[^>]*class=['"][^'"]*result__snippet[^'"]*['"][^>]*>([\s\S]*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE),
         )
         private val GOOGLE_NEWS_SOURCE_URL = Regex(
             """<source[^>]*url=['"]([^'"]+)['"]""",

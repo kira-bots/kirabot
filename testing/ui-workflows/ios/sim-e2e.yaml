@@ -438,7 +438,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.root"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },

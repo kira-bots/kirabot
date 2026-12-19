@@ -173,7 +173,7 @@ fun ChatActionsSheet(
             }
         }
     }
-    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet")) { close ->
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.actions.sheet"), preferHalfHeight = false) { close ->
         val scroll = rememberScrollState()
         val density = LocalDensity.current
         var viewport by remember { mutableStateOf(IntSize.Zero) }

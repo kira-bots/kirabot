@@ -131,7 +131,7 @@ class ChatAttachmentToolsTest {
             assertTrue(dispatched.lastError.orEmpty().contains("att-123"))
         } finally {
             server.stop(0)
-            rt.store.close()
+            controller.shutdown()
         }
     }
 }

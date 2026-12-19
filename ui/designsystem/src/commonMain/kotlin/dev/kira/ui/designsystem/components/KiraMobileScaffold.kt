@@ -137,7 +137,7 @@ fun KiraMobileScaffold(
     val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
-    val collapse = true
+    val collapse = onBack == null
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }

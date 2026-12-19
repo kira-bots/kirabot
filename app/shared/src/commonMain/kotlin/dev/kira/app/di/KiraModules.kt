@@ -63,6 +63,7 @@ import dev.kira.domain.memory.MemorySensitivity
 import dev.kira.domain.memory.MemoryService
 import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.MemoryType
+import dev.kira.domain.memory.SqliteVecBackend
 import dev.kira.domain.memory.VectorIndex
 import dev.kira.domain.tools.HtmlReadability
 import dev.kira.domain.notifications.BackgroundJobKind
@@ -538,7 +539,7 @@ class KiraRuntime(
             val budgetGuard = BudgetGuard(store, clock)
 
             val memoryService = MemoryService(store)
-            val vectorIndex = VectorIndex(store)
+            val vectorIndex = SqliteVecBackend(store, fallback = VectorIndex(store))
             val hybridRetriever = HybridRetriever(store, memoryService, vectorIndex)
             val knowledgeIndex = KnowledgeIndex(store, vectorIndex)
             val assistants = AssistantAndRoutineService(store, clock)

@@ -287,6 +287,8 @@ data class SettingsScreenState(
     val diagnosticsBundleText: String? = null,
     /** True on platforms with a Tier 1 on-device live browser (iOS / Android). */
     val liveBrowserSupported: Boolean = false,
+    /** Optional on-device offline voice & embedding packs shown in Settings when supplied. */
+    val offlinePacks: List<OfflinePackRowUi> = emptyList(),
 )
 
 /**
@@ -325,6 +327,9 @@ fun SettingsScreen(
     onToggleShowMessageCost: (Boolean) -> Unit = {},
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
     onClearBrowserSessionData: (() -> Unit)? = null,
+    onDownloadOfflinePack: (String) -> Unit = {},
+    onToggleOfflinePack: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveOfflinePack: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -734,6 +739,17 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            if (state.offlinePacks.isNotEmpty()) {
+                item {
+                    OfflinePacksSection(
+                        packs = state.offlinePacks,
+                        onDownload = onDownloadOfflinePack,
+                        onToggleEnabled = onToggleOfflinePack,
+                        onRemove = onRemoveOfflinePack,
+                    )
                 }
             }
 

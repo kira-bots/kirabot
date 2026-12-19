@@ -127,8 +127,35 @@ def _build_entitlements(profile: dict[str, Any], bundle_id: str, expected_team: 
         "application-identifier": concrete_app_id,
         "com.apple.developer.team-identifier": team_id,
         "get-task-allow": True,
-        "keychain-access-groups": [concrete_app_id],
     }
+
+    # Preserve shared keychain-access-groups (expanding $(AppIdentifierPrefix) and dropping wildcards).
+    keychain_groups: list[str] = [concrete_app_id]
+    raw_kcg = raw_ent.get("keychain-access-groups")
+    if isinstance(raw_kcg, list):
+        for entry in raw_kcg:
+            group = str(entry).strip().replace("$(AppIdentifierPrefix)", f"{team_id}.")
+            if not group or group.endswith(".*") or group == "*":
+                continue
+            if group not in keychain_groups:
+                keychain_groups.append(group)
+    entitlements["keychain-access-groups"] = keychain_groups
+
+    # Preserve APNs environment (development / production) when granted by the profile.
+    aps_env = str(raw_ent.get("aps-environment") or "").strip()
+    if aps_env in ("development", "production"):
+        entitlements["aps-environment"] = aps_env
+
+    # Preserve concrete App Groups when granted by the profile.
+    app_groups = raw_ent.get("com.apple.security.application-groups")
+    if isinstance(app_groups, list):
+        concrete_groups = [
+            str(g).strip()
+            for g in app_groups
+            if str(g).strip() and "*" not in str(g)
+        ]
+        if concrete_groups:
+            entitlements["com.apple.security.application-groups"] = concrete_groups
 
     # Preserve concrete associated-domains if present, dropping raw wildcard "*" which iOS rejects in app entitlements.
     assoc = raw_ent.get("com.apple.developer.associated-domains")
@@ -140,12 +167,101 @@ def _build_entitlements(profile: dict[str, Any], bundle_id: str, expected_team: 
     return plistlib.dumps(entitlements, fmt=plistlib.FMT_XML)
 
 
+def _discover_app_extensions(app_dir: Path) -> list[tuple[Path, str]]:
+    """Return sorted ``(appex_path, bundle_id)`` pairs for every ``PlugIns/*.appex`` inside ``app_dir``."""
+    plugins_dir = app_dir / "PlugIns"
+    if not plugins_dir.is_dir():
+        return []
+    found: list[tuple[Path, str]] = []
+    for child in sorted(plugins_dir.iterdir()):
+        if child.suffix != ".appex" or not child.is_dir():
+            continue
+        info_plist = child / "Info.plist"
+        if not info_plist.is_file():
+            raise SystemExit(f"App extension {child.name} is missing Info.plist.")
+        doc = plistlib.loads(info_plist.read_bytes())
+        if not isinstance(doc, dict) or not str(doc.get("CFBundleIdentifier") or "").strip():
+            raise SystemExit(f"App extension {child.name} Info.plist is missing CFBundleIdentifier.")
+        found.append((child, str(doc["CFBundleIdentifier"]).strip()))
+    return found
+
+
+def _load_extension_profiles() -> dict[str, bytes]:
+    """Load optional per-extension provisioning profiles keyed by bundle ID or ``.appex`` stem."""
+    profiles: dict[str, bytes] = {}
+    raw_json = os.environ.get("IOS_EXTENSION_PROFILES_JSON", "").strip()
+    if raw_json:
+        try:
+            doc = json.loads(raw_json)
+        except json.JSONDecodeError:
+            doc = json.loads(_decode_b64(raw_json, "IOS_EXTENSION_PROFILES_JSON").decode("utf-8"))
+        if isinstance(doc, dict):
+            for key, val in doc.items():
+                if isinstance(val, str) and val.strip():
+                    profiles[str(key).strip()] = _decode_b64(val, f"IOS_EXTENSION_PROFILES_JSON[{key}]")
+
+    for env_key, stem in (
+        ("IOS_NSE_PROVISIONING_PROFILE_BASE64", "KiraNotificationService"),
+        ("IOS_SHARE_EXT_PROVISIONING_PROFILE_BASE64", "KiraShareExtension"),
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            profiles[stem] = _decode_b64(val, env_key)
+
+    bundle_raw = os.environ.get("UITA_IOS_SIGNING_BUNDLE", "").strip()
+    if bundle_raw:
+        with suppress(Exception):
+            decoded = _decode_b64(bundle_raw, "UITA_IOS_SIGNING_BUNDLE")
+            if decoded[:2] == b"\x1f\x8b":
+                decoded = gzip.decompress(decoded)
+            doc = json.loads(decoded.decode("utf-8"))
+            ext_map = doc.get("extension_profiles")
+            if isinstance(ext_map, dict):
+                for key, val in ext_map.items():
+                    if isinstance(val, str) and val.strip() and str(key).strip() not in profiles:
+                        profiles[str(key).strip()] = _decode_b64(val, f"bundle.extension_profiles[{key}]")
+    return profiles
+
+
+def _toml_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _build_rcodesign_toml(
+    root_entitlements_file: Path,
+    extension_entitlements: dict[str, Path],
+) -> str:
+    """Build a path-scoped ``rcodesign`` TOML config for multi-extension iOS signing.
+
+    Each nested ``PlugIns/<Name>.appex`` receives its own entitlements XML plist while the root
+    ``.app`` bundle receives ``root_entitlements_file``.
+    """
+    lines = [
+        "[default.sign]",
+        f"entitlements_xml_file = {_toml_quote(str(root_entitlements_file))}",
+        "",
+    ]
+    for rel_path in sorted(extension_entitlements):
+        ent_path = extension_entitlements[rel_path]
+        lines.extend(
+            [
+                f"[default.sign.path.{_toml_quote(rel_path)}]",
+                f"entitlements_xml_file = {_toml_quote(str(ent_path))}",
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
 def _sign_app(
     app_dir: Path,
     p12_file: Path,
     pass_file: Path,
     entitlements_file: Path,
     profile_bytes: bytes,
+    extension_profiles: dict[str, bytes] | None = None,
+    expected_team: str = "",
 ) -> None:
     rcodesign = shutil.which("rcodesign")
     if not rcodesign:
@@ -168,10 +284,53 @@ def _sign_app(
             if child.suffix in (".framework", ".dylib"):
                 subprocess.run([*_base_cmd(), str(child)], check=True)
 
-    subprocess.run(
-        [*_base_cmd(), "--entitlements-xml-file", str(entitlements_file), str(app_dir)],
-        check=True,
-    )
+    extensions = _discover_app_extensions(app_dir)
+    if not extensions:
+        # Backwards-compatible single-profile signing when no PlugIns/*.appex bundles are present.
+        subprocess.run(
+            [*_base_cmd(), "--entitlements-xml-file", str(entitlements_file), str(app_dir)],
+            check=True,
+        )
+        return
+
+    ext_profiles = extension_profiles or {}
+    work_dir = entitlements_file.parent
+    temp_files: list[Path] = []
+    ext_entitlement_paths: dict[str, Path] = {}
+    try:
+        for appex_path, ext_bundle_id in extensions:
+            ext_profile_bytes = (
+                ext_profiles.get(ext_bundle_id)
+                or ext_profiles.get(appex_path.name)
+                or ext_profiles.get(appex_path.stem)
+                or profile_bytes
+            )
+            ext_profile = _extract_profile_plist(ext_profile_bytes)
+            ext_ent_xml = _build_entitlements(ext_profile, ext_bundle_id, expected_team)
+            (appex_path / "embedded.mobileprovision").write_bytes(ext_profile_bytes)
+
+            ext_ent_file = work_dir / f"entitlements-{appex_path.stem}.plist"
+            fd = os.open(ext_ent_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(ext_ent_xml)
+            temp_files.append(ext_ent_file)
+            rel_path = appex_path.relative_to(app_dir).as_posix()
+            ext_entitlement_paths[rel_path] = ext_ent_file
+
+        toml_file = work_dir / "rcodesign-multi-ext.toml"
+        toml_body = _build_rcodesign_toml(entitlements_file, ext_entitlement_paths)
+        fd = os.open(toml_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(toml_body.encode("utf-8"))
+        temp_files.append(toml_file)
+
+        subprocess.run(
+            [*_base_cmd(), "--config-file", str(toml_file), str(app_dir)],
+            check=True,
+        )
+    finally:
+        for fp in temp_files:
+            _wipe_and_unlink(fp)
 
 
 def _package_ipa(app_dir: Path, ipa_path: Path) -> None:
@@ -311,6 +470,7 @@ def main() -> int:
     capture_screenshot = os.environ.get("CAPTURE_SCREENSHOT", "true").lower() != "false"
 
     p12_bytes, p12_password, profile_bytes = _load_signing_materials()
+    extension_profiles = _load_extension_profiles()
     if p12_password:
         _mask(p12_password)
 
@@ -334,7 +494,15 @@ def main() -> int:
                 fh.write(data)
 
         print(f"Signing {kira_app.name} with rcodesign...", flush=True)
-        _sign_app(kira_app, p12_file, pass_file, ent_file, profile_bytes)
+        _sign_app(
+            kira_app,
+            p12_file,
+            pass_file,
+            ent_file,
+            profile_bytes,
+            extension_profiles=extension_profiles,
+            expected_team=expected_team,
+        )
         print(f"Packaging {ipa_path.name}...", flush=True)
         _package_ipa(kira_app, ipa_path)
         print(f"Packaged signed IPA ({ipa_path.stat().st_size} bytes).", flush=True)

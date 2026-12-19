@@ -110,8 +110,9 @@ class AccountRepository(
         val hit = cacheLock.withLock { if (cachedCommit == before) cachedAccounts else null }
         if (hit != null) return hit
         val fresh = store.read { store.providers.listAccounts().map { it.toDomain() } }
+        val after = store.changes.value
         return cacheLock.withLock {
-            if (before >= cachedCommit) {
+            if (after == before && before > cachedCommit) {
                 cachedCommit = before
                 cachedAccounts = fresh
             }
@@ -286,8 +287,9 @@ class RouteRepository(
         val hit = cacheLock.withLock { if (cachedCommit == before) cachedRoutes else null }
         if (hit != null) return hit
         val fresh = store.read { store.providers.listRoutes().map { it.toDomain() } }
+        val after = store.changes.value
         return cacheLock.withLock {
-            if (before >= cachedCommit) {
+            if (after == before && before > cachedCommit) {
                 cachedCommit = before
                 cachedRoutes = fresh
             }

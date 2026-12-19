@@ -38,3 +38,9 @@ UPDATE space SET archived = :archived, updated_at = :now WHERE id = :id;
 
 setSpaceInstructions:
 UPDATE space SET instructions = :instructions, updated_at = :now WHERE id = :id;
+
+setSpaceColorAndScope:
+UPDATE space SET color = :color, memory_scope = :memory_scope, updated_at = :now WHERE id = :id;
+
+deleteSpace:
+DELETE FROM space WHERE id = :id;

@@ -118,6 +118,12 @@ DELETE FROM message_part WHERE message_id IN (SELECT id FROM message WHERE chat_
 deleteMessagesForChat:
 DELETE FROM message WHERE chat_id = :chat_id;
 
+deletePartsForMessage:
+DELETE FROM message_part WHERE message_id = :message_id;
+
+deleteMessage:
+DELETE FROM message WHERE id = :id;
+
 lastPartIdx:
 SELECT coalesce(max(idx), -1) FROM message_part WHERE message_id = :message_id;
 

@@ -33,6 +33,7 @@ class KiraStore internal constructor(
     internal val outboxSignal = Channel<Unit>(Channel.CONFLATED)
 
     private val commits = MutableStateFlow(0L)
+    private val embeddingCommits = MutableStateFlow(0L)
     private val writer = SimpleLock()
 
     /**
@@ -41,6 +42,12 @@ class KiraStore internal constructor(
      * commits is conflated into one re-read.
      */
     val changes: StateFlow<Long> = commits.asStateFlow()
+
+    /**
+     * Dedicated monotonic counter incremented ONLY when rows in `embedding` are inserted, updated, or deleted.
+     * Vector indexes observe this instead of [changes] so streaming chat commits never invalidate the embedding matrix.
+     */
+    val embeddingGeneration: StateFlow<Long> = embeddingCommits.asStateFlow()
 
     val spaces = SpaceRepository(this)
     val chats = ChatRepository(this)
@@ -55,6 +62,7 @@ class KiraStore internal constructor(
     val skills = SkillRepository(this)
     val daemons = DaemonRepository(this)
     val syncState = SyncStateRepository(this)
+    val syncOps = SyncStoreOps(this)
     val egressLog = EgressLogRepository(this)
     val mcp = McpRepository(this)
     val t3 = T3Repository(this)
@@ -75,6 +83,7 @@ class KiraStore internal constructor(
                 val scope = WriteScope(this@KiraStore, clock())
                 val result = scope.block()
                 afterCommit { commits.update { it + 1 } }
+                if (scope.embeddingsMutated) afterCommit { embeddingCommits.update { it + 1 } }
                 if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
                 result
             }
@@ -110,10 +119,24 @@ class WriteScope internal constructor(private val store: KiraStore, val now: Lon
     internal var enqueued = false
         private set
 
+    internal var embeddingsMutated = false
+        private set
+
     internal val db: KiraDatabase get() = store.db
     internal val identity: StoreIdentity get() = store.identity
 
     internal fun newId(): String = store.ids.next()
+
+    internal fun markEmbeddingsMutated() {
+        embeddingsMutated = true
+    }
+
+    /** Idempotently appends a content-free tombstone row to `deletion_log` for E2EE sync dominance. */
+    internal fun recordDeletionTombstone(ownerKind: String, ownerId: String, deletedAt: Long = now): Boolean {
+        if (db.memoryQueries.hasDeletionForOwner(ownerKind, ownerId).executeAsOne() > 0L) return false
+        db.memoryQueries.insertDeletionLog(newId(), ownerKind, ownerId, deletedAt)
+        return true
+    }
 
     /** Appends one `event_log` row. Payloads carry ids, states and sizes only; never user message text (Issue #29). */
     internal fun event(spaceId: String, entity: String, entityId: String, op: String, payload: JsonObject = EMPTY) {

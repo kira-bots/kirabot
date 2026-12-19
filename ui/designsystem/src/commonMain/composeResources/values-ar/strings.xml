@@ -774,4 +774,19 @@
     <string name="daemon_manual_copy">نسخ</string>
     <string name="daemon_manual_hint">شغّل أحد الأمرين على خادمك، ثم الصق رابط kira://pair?... الظاهر في تبويب QR / رابط.</string>
     <string name="daemon_setup_working">جارٍ الاتصال…</string>
+    <string name="offline_packs_section_title">حزم العمل دون اتصال</string>
+    <string name="offline_packs_section_subtitle">نماذج محلية اختيارية للصوت والتضمين الدلالي، يتم التحقق منها عبر SHA-256 قبل التفعيل.</string>
+    <string name="offline_packs_download">تنزيل</string>
+    <string name="offline_packs_remove">إزالة</string>
+    <string name="offline_packs_retry">إعادة المحاولة</string>
+    <string name="offline_packs_status_active">مفعّل</string>
+    <string name="offline_packs_status_installed">مثبّت</string>
+    <string name="offline_packs_status_downloading">جارٍ التنزيل…</string>
+    <string name="offline_packs_status_verifying">جارٍ التحقق من SHA-256…</string>
+    <string name="offline_packs_status_failed">فشل التحقق</string>
+    <string name="offline_packs_status_not_installed">اختياري</string>
+    <string name="offline_packs_size_mb">~%1$d ميجابايت</string>
+    <string name="offline_packs_cap_vad">اكتشاف الصوت</string>
+    <string name="offline_packs_cap_stt">تحويل الكلام إلى نص</string>
+    <string name="offline_packs_cap_embeddings">التضمين المحلي</string>
 </resources>

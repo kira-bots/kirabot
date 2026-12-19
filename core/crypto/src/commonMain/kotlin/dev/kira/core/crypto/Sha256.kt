@@ -75,6 +75,109 @@ object Sha256 {
 
     fun ByteArray.toHex(): String = joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
+    /** Incremental SHA-256 hasher for streaming large downloads without buffering entire files in RAM. */
+    class Streaming {
+        private val h = H0.copyOf()
+        private val block = ByteArray(64)
+        private val w = IntArray(64)
+        private var blockLen = 0
+        private var totalBytes = 0L
+
+        fun update(input: ByteArray, offset: Int = 0, length: Int = input.size - offset) {
+            var pos = offset
+            var remaining = length
+            totalBytes += remaining
+            if (blockLen > 0) {
+                val take = minOf(64 - blockLen, remaining)
+                input.copyInto(block, destinationOffset = blockLen, startIndex = pos, endIndex = pos + take)
+                blockLen += take
+                pos += take
+                remaining -= take
+                if (blockLen == 64) {
+                    compress(block, 0)
+                    blockLen = 0
+                }
+            }
+            while (remaining >= 64) {
+                compress(input, pos)
+                pos += 64
+                remaining -= 64
+            }
+            if (remaining > 0) {
+                input.copyInto(block, destinationOffset = 0, startIndex = pos, endIndex = pos + remaining)
+                blockLen = remaining
+            }
+        }
+
+        fun finish(): ByteArray {
+            val bitLength = totalBytes * 8L
+            block[blockLen++] = 0x80.toByte()
+            if (blockLen > 56) {
+                block.fill(0, blockLen, 64)
+                compress(block, 0)
+                blockLen = 0
+            }
+            block.fill(0, blockLen, 56)
+            for (i in 0 until 8) {
+                block[63 - i] = (bitLength ushr (8 * i)).toByte()
+            }
+            compress(block, 0)
+            val out = ByteArray(32)
+            for (i in 0 until 8) {
+                out[i * 4] = (h[i] ushr 24).toByte()
+                out[i * 4 + 1] = (h[i] ushr 16).toByte()
+                out[i * 4 + 2] = (h[i] ushr 8).toByte()
+                out[i * 4 + 3] = h[i].toByte()
+            }
+            return out
+        }
+
+        private fun compress(buf: ByteArray, base: Int) {
+            for (t in 0 until 16) {
+                val o = base + t * 4
+                w[t] = (buf[o].toInt() and 0xff shl 24) or (buf[o + 1].toInt() and 0xff shl 16) or
+                    (buf[o + 2].toInt() and 0xff shl 8) or (buf[o + 3].toInt() and 0xff)
+            }
+            for (t in 16 until 64) {
+                val s0 = w[t - 15].rotateRight(7) xor w[t - 15].rotateRight(18) xor (w[t - 15] ushr 3)
+                val s1 = w[t - 2].rotateRight(17) xor w[t - 2].rotateRight(19) xor (w[t - 2] ushr 10)
+                w[t] = w[t - 16] + s0 + w[t - 7] + s1
+            }
+            var a = h[0]
+            var b = h[1]
+            var c = h[2]
+            var d = h[3]
+            var e = h[4]
+            var f = h[5]
+            var g = h[6]
+            var hh = h[7]
+            for (t in 0 until 64) {
+                val s1 = e.rotateRight(6) xor e.rotateRight(11) xor e.rotateRight(25)
+                val ch = (e and f) xor (e.inv() and g)
+                val t1 = hh + s1 + ch + K[t] + w[t]
+                val s0 = a.rotateRight(2) xor a.rotateRight(13) xor a.rotateRight(22)
+                val maj = (a and b) xor (a and c) xor (b and c)
+                val t2 = s0 + maj
+                hh = g
+                g = f
+                f = e
+                e = d + t1
+                d = c
+                c = b
+                b = a
+                a = t1 + t2
+            }
+            h[0] += a
+            h[1] += b
+            h[2] += c
+            h[3] += d
+            h[4] += e
+            h[5] += f
+            h[6] += g
+            h[7] += hh
+        }
+    }
+
     private val H0 = intArrayOf(
         0x6a09e667, -0x4498517b, 0x3c6ef372, -0x5ab00ac6, 0x510e527f, -0x64fa9774, 0x1f83d9ab, 0x5be0cd19,
     )

@@ -54,7 +54,7 @@ interface KnowledgeSearcher {
  */
 class KnowledgeIndex(
     private val store: KiraStore,
-    private val vectorIndex: VectorIndex? = null,
+    private val vectorIndex: VectorSearchBackend? = null,
 ) : KnowledgeSearcher {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 

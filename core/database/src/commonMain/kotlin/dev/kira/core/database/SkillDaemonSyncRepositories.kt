@@ -105,6 +105,7 @@ class SkillRepository internal constructor(private val store: KiraStore) {
     fun deletePermanently(id: String): Boolean = store.write {
         val existing = db.skillQueries.getSkill(id).executeAsOneOrNull() ?: return@write false
         db.skillQueries.deleteSkillPermanently(id)
+        recordDeletionTombstone("skill", id)
         event(existing.space_id ?: "global", "skill", id, "purge")
         true
     }

@@ -51,6 +51,9 @@ SELECT * FROM note WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
 updateNote:
 UPDATE note SET title = :title, body = :body, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
 
+setNotePinned:
+UPDATE note SET pinned = :pinned, updated_at = :now WHERE id = :id;
+
 trashNote:
 UPDATE note SET deleted_at = :now, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
 
@@ -66,6 +69,9 @@ VALUES (:id, :space_id, :note_id, :text, :done, :position, :now, :now, :lineage_
 
 listChecklistForNote:
 SELECT * FROM checklist_item WHERE note_id = :note_id ORDER BY position ASC, created_at ASC;
+
+getChecklistItemNoteId:
+SELECT note_id FROM checklist_item WHERE id = :id;
 
 toggleChecklistItem:
 UPDATE checklist_item SET done = :done, updated_at = :now WHERE id = :id AND space_id = :space_id;

@@ -236,3 +236,9 @@ INSERT INTO deletion_log(id, owner_kind, owner_id, at) VALUES (:id, :owner_kind,
 
 listDeletionsForOwner:
 SELECT * FROM deletion_log WHERE owner_kind = :owner_kind AND owner_id = :owner_id ORDER BY at ASC;
+
+hasDeletionForOwner:
+SELECT count(*) FROM deletion_log WHERE owner_kind = :owner_kind AND owner_id = :owner_id;
+
+listAllDeletions:
+SELECT * FROM deletion_log ORDER BY at ASC, id ASC;

@@ -1,0 +1,15 @@
+name = "kira-push-relay"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+# Strictly stateless: ZERO KV namespaces, ZERO D1 databases, ZERO R2 buckets, ZERO Durable Objects.
+# Configure secrets via `wrangler secret put`:
+#   - RELAY_HANDLE_KEY_B64       (32 random bytes base64 for AES-256-GCM push_handle sealing)
+#   - APNS_KEY_P8                (Apple APNs AuthKey_*.p8 PKCS#8 PEM)
+#   - APNS_KEY_ID                (10-char Apple Key ID)
+#   - APNS_TEAM_ID               (10-char Apple Developer Team ID)
+#   - FCM_SERVICE_ACCOUNT_JSON   (Google Cloud service account JSON for FCM HTTP v1)
+
+[vars]
+RATE_LIMIT_MAX_PER_MIN = "60"
+DEFAULT_HANDLE_TTL_SECONDS = "7776000"

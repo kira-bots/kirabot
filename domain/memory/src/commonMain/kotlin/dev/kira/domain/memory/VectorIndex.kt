@@ -91,8 +91,13 @@ class VectorIndex(private val store: KiraStore) : VectorSearchBackend {
 
     private val lock = SimpleLock()
     private var loadedModelId: String? = null
-    private var loadedCommit: Long = -1L
+    private var loadedGeneration: Long = -1L
+    private var reloadCounter: Long = 0L
     private var entries: List<Entry> = emptyList()
+
+    /** Number of times the in-memory matrix was reloaded from SQLite (for diagnostics and perf verification). */
+    val matrixReloadCount: Long
+        get() = lock.withLock { reloadCounter }
 
     override fun search(
         ownerKind: String,
@@ -118,9 +123,9 @@ class VectorIndex(private val store: KiraStore) : VectorSearchBackend {
     }
 
     private fun ensureLoaded(ownerKind: String, modelId: String): List<Entry> {
-        val currentCommit = store.changes.value
+        val currentGeneration = store.embeddingGeneration.value
         val hit = lock.withLock {
-            if (loadedModelId == "$ownerKind:$modelId" && loadedCommit == currentCommit) entries else null
+            if (loadedModelId == "$ownerKind:$modelId" && loadedGeneration == currentGeneration) entries else null
         }
         if (hit != null) return hit
         val fresh = store.memories.listEmbeddings(ownerKind, modelId).map { row ->
@@ -128,7 +133,8 @@ class VectorIndex(private val store: KiraStore) : VectorSearchBackend {
         }
         return lock.withLock {
             loadedModelId = "$ownerKind:$modelId"
-            loadedCommit = store.changes.value
+            loadedGeneration = store.embeddingGeneration.value
+            reloadCounter++
             entries = fresh
             fresh
         }

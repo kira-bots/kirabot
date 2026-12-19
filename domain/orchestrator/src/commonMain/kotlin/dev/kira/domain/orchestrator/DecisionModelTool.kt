@@ -271,26 +271,26 @@ class ConsultDecisionModelTool(
     private fun decisionReasoningOptions(route: ResolvedRoute): JsonObject {
         val supported = ThinkingEffortSupport.supportedEffortsFor(route)
         if (supported.isEmpty()) return JsonObject(emptyMap())
-        val effort = ThinkingEffortSupport.coerceEffort("high", supported) ?: return JsonObject(emptyMap())
+        val effort = ThinkingEffortSupport.coerceEffort("medium", supported) ?: return JsonObject(emptyMap())
         val lower = route.route.modelId.lowercase()
         return when (route.account.dialect) {
             Dialect.GEMINI -> buildJsonObject {
                 when {
                     lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
                         put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, effort)
-                    lower.startsWith("gemini-2.5") -> put("thinking_budget", 4096)
+                    lower.startsWith("gemini-2.5") -> put("thinking_budget", 2048)
                 }
             }
             Dialect.OPENAI_RESPONSES, Dialect.OPENAI_CHAT_COMPAT -> buildJsonObject { put("reasoning_effort", effort) }
-            Dialect.ANTHROPIC_MESSAGES -> buildJsonObject { put("thinking_budget_tokens", 6000) }
+            Dialect.ANTHROPIC_MESSAGES -> buildJsonObject { put("thinking_budget_tokens", 4096) }
         }
     }
 
     companion object {
         const val TOOL_NAME = "consult_decision_model"
         const val DECISION_MODEL_SETTING = "agent.decision_model"
-        const val DEFAULT_TIMEOUT_MILLIS = 25_000L
-        private const val MAX_OUTPUT_TOKENS = 1_500
+        const val DEFAULT_TIMEOUT_MILLIS = 35_000L
+        private const val MAX_OUTPUT_TOKENS = 4_096
         private const val MAX_QUESTION_CHARS = 1_000
         private const val MAX_SUMMARY_CHARS = 3_000
         private const val MAX_REPLY_CHARS = 3_200
@@ -300,7 +300,7 @@ class ConsultDecisionModelTool(
         private const val DECISION_SYSTEM_PROMPT =
             "You are a pure-reasoning Decision Advisor consulted by a primary assistant. " +
                 "You have no tools. Analyze the focused question, constraints, and options carefully, " +
-                "identify hidden trade-offs or risks, and return a clear, structured, decisive recommendation. " +
+                "identify hidden trade-offs or risks, and return a clear, concise, decisive recommendation (under 250 words). " +
                 "Match the language of the question."
 
         const val GUIDANCE_NOTE =

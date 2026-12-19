@@ -479,6 +479,10 @@ class Orchestrator(
             }
         }
 
+        // Snapshot run taint BEFORE recording this tool call row, because TaintTracker.isTainted(runId) reads
+        // tool_call rows in the store and an EXTERNAL_READ tool (e.g. web_search / url_read) must not taint itself
+        // before it has even run.
+        val taintedBeforeCall = taintTracker.isTainted(runId)
         val inherentlyTainted = tool.untrustedByDefault && (
             tool.effectClass == EffectClass.EXTERNAL_READ ||
                 (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
@@ -496,7 +500,7 @@ class Orchestrator(
             spaceId = spaceId,
             chatId = chatId,
             runId = runId,
-            isTainted = taintTracker.isTainted(runId),
+            isTainted = taintedBeforeCall,
             privateDataAccessed = privateDataAccessedNow,
             userMessageId = userMessage.id.value,
             userMessageText = userMessage.text,

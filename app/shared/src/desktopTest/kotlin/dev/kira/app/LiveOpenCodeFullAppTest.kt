@@ -294,29 +294,40 @@ class LiveOpenCodeFullAppTest {
                 controller.createNewChat()
                 val (recallReply, recallMs) = sendTurn(
                     "memory-recall-new-chat",
-                    "From what you remember about me, what is my favorite coffee, what is my cat's name, and where do I work?",
+                    "From what you remember about me, what is my favorite coffee and what is my cat's name?",
                 )
-                val recallLower = recallReply?.text.orEmpty().lowercase()
-                val recalledAll = ("yemeni" in recallLower || "mocha" in recallLower) &&
-                    "pixel" in recallLower &&
-                    ("cairo" in recallLower || "backend" in recallLower || "kotlin" in recallLower)
+                val (recallWorkReply, recallWorkMs) = sendTurn(
+                    "memory-recall-auto",
+                    "Also from my memories, what is my profession and which programming language do I prefer?",
+                )
+                val recallCombined = (recallReply?.text.orEmpty() + " " + recallWorkReply?.text.orEmpty()).lowercase()
+                val recalledAll = ("yemeni" in recallCombined || "mocha" in recallCombined) &&
+                    "pixel" in recallCombined &&
+                    ("cairo" in recallCombined || "backend" in recallCombined || "engineer" in recallCombined) &&
+                    "kotlin" in recallCombined
                 record(
                     "memory-recall-new-chat",
                     recalledAll,
-                    "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(400).replace("\n", " ")}\"",
+                    "ms=${recallMs + recallWorkMs} reply1=\"${recallReply?.text.orEmpty().take(180).replace("\n", " ")}\" reply2=\"${recallWorkReply?.text.orEmpty().take(180).replace("\n", " ")}\"",
                 )
 
-                // 7. Live Web Search tool across OpenCode Go (deepseek-v4.1-flash)
+                // 7. Live Web Search tool across OpenCode Go (deepseek-v4.1-flash) — must run directly without spurious approval!
                 controller.createNewChat()
                 val (webReply, webMs) = sendTurn(
                     "web-search",
                     "Use the web_search tool to search for \"Kotlin programming language\" and summarize one result in a single sentence.",
                 )
                 val usedWebSearch = webReply?.toolCalls?.any { it.tool == "web_search" && it.status == "succeeded" } == true
+                val webLower = webReply?.text.orEmpty().lowercase()
+                val webRanDirectly = usedWebSearch &&
+                    !webReply.text.isBlank() &&
+                    "awaiting" !in webLower &&
+                    "approval" !in webLower &&
+                    "kotlin" in webLower
                 record(
                     "web-search",
-                    usedWebSearch && !webReply.text.isBlank(),
-                    "ms=$webMs tools=${webReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${webReply?.text.orEmpty().take(160).replace("\n", " ")}\"",
+                    webRanDirectly,
+                    "ms=$webMs tools=${webReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${webReply?.text.orEmpty().take(200).replace("\n", " ")}\"",
                 )
 
                 // 8. Live Life Hub tool: save Arabic exchange + verify stored in LifeHubRepository
@@ -331,7 +342,7 @@ class LiveOpenCodeFullAppTest {
                     "ms=$lifeMs items=${rt.store.lifeHub.listItems(spaceId.value).map { "${it.item.archetype}:${it.item.title}" }} reply=\"${lifeReply?.text.orEmpty().take(120).replace("\n", " ")}\"",
                 )
 
-                // 9. Live Decision Model smart auto-activation + pure-reasoning consultation
+                // 9. Live Decision Model smart auto-activation + pure-reasoning consultation — must return a real recommendation (not unavailable)!
                 val accountId = rt.accounts.listCached().first { it.enabled }.id.value
                 controller.setDecisionModel("$accountId::$targetModel")
                 withTimeoutOrNull(10_000) { controller.ui.first { it.settings.decisionModelKey == "$accountId::$targetModel" } }
@@ -341,10 +352,16 @@ class LiveOpenCodeFullAppTest {
                     "This is a high-stakes architectural trade-off: please call consult_decision_model once with question='SQLite FTS5 vs external vector DB for offline-first mobile app?' and a brief context_summary, then share the recommendation in 2 sentences.",
                 )
                 val usedDecisionTool = decReply?.toolCalls?.any { it.tool == "consult_decision_model" && it.status == "succeeded" } == true
+                val decLower = decReply?.text.orEmpty().lowercase()
+                val decisionSucceeded = usedDecisionTool &&
+                    !decReply.text.isBlank() &&
+                    "unavailable" !in decLower &&
+                    "didn't return" !in decLower &&
+                    ("sqlite" in decLower || "fts5" in decLower)
                 record(
                     "decision-model",
-                    usedDecisionTool && !decReply.text.isBlank(),
-                    "ms=$decMs tools=${decReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${decReply?.text.orEmpty().take(180).replace("\n", " ")}\"",
+                    decisionSucceeded,
+                    "ms=$decMs tools=${decReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${decReply?.text.orEmpty().take(220).replace("\n", " ")}\"",
                 )
                 controller.setDecisionModel(null)
 

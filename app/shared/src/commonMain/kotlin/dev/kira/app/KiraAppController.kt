@@ -3682,7 +3682,7 @@ private fun buildDefaultChatModelOptions(
     }.sortedBy { it.priority }.forEach { r ->
         val acc = accountById[r.accountId] ?: return@forEach
         val key = "${acc.id.value}::${r.modelId}"
-        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
     }
     val catalogModels = rt.catalog.state.value.catalog.models
     accounts.forEach { acc ->
@@ -3690,7 +3690,7 @@ private fun buildDefaultChatModelOptions(
             val lower = cm.id.lowercase()
             if ("live" in lower || "realtime" in lower || "embed" in lower || "transcribe" in lower) return@forEach
             val key = "${acc.id.value}::${cm.id}"
-            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${cm.displayName}", cm.id))
+            seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${cm.displayName}", cm.id) }
         }
     }
     return seen.values.toList()
@@ -3705,7 +3705,7 @@ private fun buildLiveVoiceModelOptions(
     routes.filter { it.role == ModelRole.VOICE_LIVE }.sortedBy { it.priority }.forEach { r ->
         val acc = accountById[r.accountId] ?: return@forEach
         val key = "${acc.id.value}::${r.modelId}"
-        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
     }
     accounts.forEach { acc ->
         val presets = when (acc.dialect) {
@@ -3723,7 +3723,7 @@ private fun buildLiveVoiceModelOptions(
         }
         presets.forEach { (modelId, label) ->
             val key = "${acc.id.value}::$modelId"
-            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · $label", modelId))
+            seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · $label", modelId) }
         }
     }
     return seen.values.toList()
@@ -3738,7 +3738,7 @@ private fun buildTranscriptionModelOptions(
     routes.filter { it.role == ModelRole.TRANSCRIPTION }.sortedBy { it.priority }.forEach { r ->
         val acc = accountById[r.accountId] ?: return@forEach
         val key = "${acc.id.value}::${r.modelId}"
-        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
     }
     accounts.forEach { acc ->
         val presets = when (acc.dialect) {
@@ -3757,7 +3757,7 @@ private fun buildTranscriptionModelOptions(
         }
         presets.forEach { (modelId, label) ->
             val key = "${acc.id.value}::$modelId"
-            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · $label", modelId))
+            seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · $label", modelId) }
         }
     }
     return seen.values.toList()

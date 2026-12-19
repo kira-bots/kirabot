@@ -330,7 +330,7 @@ host:
   deploymentTarget: "${IOS_MIN}"
   marketingVersion: "1.0.0-rc.2"
   buildVersion: "1"
-  sources: ["app/ios/Kira/KiraIOSApp.swift"]
+  sources: ["app/ios/Kira/KiraIOSApp.swift", "app/ios/Kira/KiraLiveBrowserBridge.swift"]
   debugSwiftDefines: ${SWIFT_DEFINES}
   extraSwiftFlags: ["-use-ld=lld", "-ld-path=${XTOOL_LD_WRAP}"]
   infoPath: "${INFO_PLIST}"

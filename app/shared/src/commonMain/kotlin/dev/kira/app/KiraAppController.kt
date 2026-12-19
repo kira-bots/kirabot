@@ -39,7 +39,11 @@ import dev.kira.domain.orchestrator.KiraAssistant
 import dev.kira.domain.orchestrator.KiraRoutine
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineStep
+import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
+import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
+import dev.kira.domain.orchestrator.SkillActivation
 import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.ui.memory.SkillDraftInput
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
@@ -586,6 +590,14 @@ class KiraAppController(
                 _ui.update { ui ->
                     val messages = withLiveText(ui.chat.messages, live)
                     if (messages == ui.chat.messages) ui else ui.copy(chat = ui.chat.copy(messages = messages))
+                }
+            }
+        }
+        scope.launch {
+            rt.browser.session.collect { browserSession ->
+                _ui.update { ui ->
+                    val mapped = browserSession?.toLiveBrowserBarUi(ui.chat.pendingApprovals)
+                    if (mapped == ui.chat.liveBrowser) ui else ui.copy(chat = ui.chat.copy(liveBrowser = mapped))
                 }
             }
         }
@@ -2717,6 +2729,108 @@ class KiraAppController(
         }
     }
 
+    fun takeBrowserControl() {
+        runtime?.browser?.presentInteractive(userTakeControl = true)
+    }
+
+    fun returnBrowserControl() {
+        val browser = runtime?.browser ?: return
+        browser.dismissInteractive()
+        browser.setUserControl(false)
+    }
+
+    fun closeLiveBrowser() {
+        val rt = runtime ?: return
+        scope.launch { rt.browser.close() }
+    }
+
+    fun clearBrowserSessionData() {
+        val rt = runtime ?: return
+        scope.launch {
+            val res = rt.browser.clearPersistentSessionData()
+            val status = if (res is Outcome.Success) SettingsStatus.BrowserDataCleared else SettingsStatus.BrowserDataClearFailed
+            _ui.update { it.copy(settings = it.settings.copy(status = status)) }
+        }
+    }
+
+    fun saveSkill(input: SkillDraftInput) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val existingId = input.id
+        scope.launch {
+            val activation = SkillActivation.fromWire(input.activation)
+            withContext(storeDispatcher) {
+                if (existingId == null) {
+                    rt.skills.create(
+                        spaceId = sid,
+                        slug = input.slug,
+                        name = input.name,
+                        description = input.description,
+                        activation = activation,
+                        bodyMd = input.bodyMd,
+                    )
+                } else {
+                    rt.skills.update(
+                        id = existingId,
+                        name = input.name,
+                        description = input.description,
+                        activation = activation,
+                        bodyMd = input.bodyMd,
+                    )
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    fun importSkillMarkdown(rawMarkdown: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.skills.importMarkdown(spaceId = sid, rawMarkdown = rawMarkdown)
+            }
+            refreshAll()
+        }
+    }
+
+    fun toggleSkillActivation(skillId: String, always: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.skills.update(
+                    id = skillId,
+                    activation = if (always) SkillActivation.ALWAYS else SkillActivation.ON_DEMAND,
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun promoteSkill(skillId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            withContext(storeDispatcher) { rt.skills.promoteToTrusted(skillId) }
+            refreshAll()
+        }
+    }
+
+    fun demoteSkill(skillId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            withContext(storeDispatcher) { rt.skills.demoteToImported(skillId) }
+            refreshAll()
+        }
+    }
+
+    fun deleteSkill(skillId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            withContext(storeDispatcher) { rt.skills.delete(skillId) }
+            refreshAll()
+        }
+    }
+
     fun refreshMachine(machineId: String) {
         val rt = runtime ?: return
         scope.launch {
@@ -3972,6 +4086,9 @@ class KiraAppController(
         val activeTxChoice = TranscriptionRouting.choose(enabledAccounts, allRoutes)
         val transcriptionSelectedKey = activeTxChoice?.let { "${it.account.id.value}::${it.modelId}" }
         val transcriptionSelectedLabel = activeTxChoice?.let { "${it.account.label} · ${it.modelId}" }
+        val spaceSkills = rt.skills.listForSpace(sid).map { it.toSkillItemUi() }
+        val skillSlashCommands = spaceSkills.map { it.slug to it.description.ifBlank { it.name } }
+        val liveBrowserUi = rt.browser.session.value?.toLiveBrowserBarUi(chatApprovals)
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.
@@ -3996,6 +4113,8 @@ class KiraAppController(
                     assistantMentions = assistantUis.map { it.handle to it.name },
                     voice = prev.chat.voice.copy(directSend = voiceDirectSend),
                     showMessageCost = showMessageCost,
+                    liveBrowser = liveBrowserUi,
+                    skillSlashCommands = skillSlashCommands,
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
@@ -4014,6 +4133,7 @@ class KiraAppController(
                     knowledgeDocs = knowledgeDocs,
                     lifeItems = lifeItems,
                     reminders = memoryReminders,
+                    skills = spaceSkills,
                     trashedItems = trashedItems,
                 ),
                 assistants = prev.assistants.copy(
@@ -4074,6 +4194,7 @@ class KiraAppController(
                     memorySearchProvider = (rt.memorySearchRoute()?.let { rt.accounts.getCached(it.accountId) } ?: memorySearchAccount(rt))?.label,
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
+                    liveBrowserSupported = rt.browser.supported,
                 ),
             )
         }
@@ -4438,7 +4559,7 @@ private fun buildTranscriptionModelOptions(
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L
 
-private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read")
+private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read", KIND_BROWSER_OPEN, KIND_BROWSER_COMMIT)
 
 private val PREVIEW_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val PREVIEW_CITATION_REGEX = Regex("""\[(?:m|mem|doc):[^\]]+]""")

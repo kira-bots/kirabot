@@ -1,0 +1,548 @@
+package dev.kira.platform.browser
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.domain.orchestrator.BrowserAction
+import dev.kira.domain.orchestrator.BrowserAgentStatus
+import dev.kira.domain.orchestrator.BrowserPageSnapshot
+import dev.kira.domain.orchestrator.BrowserScreenshot
+import dev.kira.domain.orchestrator.BrowserSessionPort
+import dev.kira.domain.orchestrator.BrowserSessionState
+import dev.kira.domain.orchestrator.BrowserTarget
+import dev.kira.domain.orchestrator.BrowserUrlCheck
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+
+/**
+ * Android Tier 1 on-device live browser backed by an Activity-bound `android.webkit.WebView`.
+ *
+ * - Enforces HTTPS-only and blocks private/loopback/link-local hosts inside `shouldOverrideUrlLoading`.
+ * - Disables file access, content access, mixed content, and enables Safe Browsing.
+ * - Parks the `WebView` in a hidden 1x1 `FrameLayout` when collapsed so JS/DOM state stays warm,
+ *   and re-parents it into a clean bottom-sheet Android `Dialog` when the user takes control.
+ * - Guards incognito sessions against Android's process-wide `CookieManager` by disabling cookie
+ *   acceptance, DOM storage, and disk caching during incognito runs and purging caches on close.
+ */
+class AndroidLiveBrowser(
+    private val appContext: Context,
+    private val activityProvider: () -> Activity?,
+) : BrowserSessionPort {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val json = Json { ignoreUnknownKeys = true }
+    private val seqLock = SimpleLock()
+    private var snapSeq = 0L
+
+    private val _session = MutableStateFlow<BrowserSessionState?>(null)
+    override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
+    override val supported: Boolean = true
+
+    private var webView: WebView? = null
+    private var parkedHost: FrameLayout? = null
+    private var sheetDialog: Dialog? = null
+    private var sheetWebContainer: FrameLayout? = null
+    private var sheetTitleView: TextView? = null
+    private var pendingNav: CompletableDeferred<Outcome<Unit>>? = null
+    private var currentIncognito: Boolean = false
+
+    override suspend fun open(
+        url: String,
+        incognito: Boolean,
+        target: BrowserTarget,
+    ): Outcome<BrowserPageSnapshot> {
+        val checked = when (val c = BrowserUrlGuard.validate(url)) {
+            is BrowserUrlCheck.Blocked -> return Outcome.Failure(KiraError.Policy(c.reason))
+            is BrowserUrlCheck.Allowed -> c
+        }
+        val prev = _session.value
+        _session.value = BrowserSessionState(
+            url = checked.normalizedUrl,
+            domain = checked.origin.host,
+            title = prev?.title?.takeIf { prev.domain == checked.origin.host } ?: checked.origin.host,
+            loading = true,
+            status = BrowserAgentStatus.LOADING,
+            target = BrowserTarget.PHONE,
+            userHasControl = false,
+            sheetOpen = prev?.sheetOpen ?: false,
+            incognito = incognito,
+            lastStepLabel = "Opening ${checked.origin.host}",
+        )
+
+        val navDeferred = CompletableDeferred<Outcome<Unit>>()
+        runOnMain {
+            val wv = ensureWebViewOnMain(incognito)
+            pendingNav?.complete(Outcome.Failure(KiraError.Cancelled))
+            pendingNav = navDeferred
+            wv.loadUrl(checked.normalizedUrl)
+        }
+
+        val navOutcome = withTimeoutOrNull(NAV_TIMEOUT_MILLIS) { navDeferred.await() }
+            ?: Outcome.Failure(KiraError.Network("Page load timed out"))
+        if (navOutcome is Outcome.Failure) {
+            _session.value = _session.value?.copy(
+                loading = false,
+                status = BrowserAgentStatus.ERROR,
+                lastStepLabel = (navOutcome.error.detail ?: navOutcome.error.messageKey).take(80),
+            )
+            return navOutcome
+        }
+        delay(200L)
+        return snapshot()
+    }
+
+    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> {
+        val current = _session.value
+            ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
+        val snapId = nextSnapshotId()
+        val raw = evaluateJs(BrowserJsScripts.snapshotScript(snapId, maxElements))
+            ?: return Outcome.Failure(KiraError.Storage("WebView snapshot evaluation failed"))
+        val snap = BrowserJsScripts.parseSnapshotJson(raw)
+            ?: return Outcome.Failure(KiraError.Storage("Malformed browser snapshot JSON"))
+        val prev = _session.value
+        _session.value = BrowserSessionState(
+            url = snap.url,
+            domain = snap.domain,
+            title = snap.title.ifBlank { snap.domain },
+            loading = false,
+            status = if (prev?.userHasControl == true) BrowserAgentStatus.USER_CONTROL else BrowserAgentStatus.BROWSING,
+            target = BrowserTarget.PHONE,
+            userHasControl = prev?.userHasControl == true,
+            sheetOpen = prev?.sheetOpen == true,
+            incognito = current.incognito,
+            lastStepLabel = snap.title.take(60),
+        )
+        runOnMain { sheetTitleView?.text = snap.domain.ifBlank { snap.title } }
+        return Outcome.Success(snap)
+    }
+
+    override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> {
+        val current = _session.value
+            ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
+        _session.value = current.copy(status = BrowserAgentStatus.BROWSING)
+        val raw = evaluateJs(BrowserJsScripts.actionScript(action))
+            ?: return Outcome.Failure(KiraError.Storage("WebView action evaluation failed"))
+        val res = BrowserJsScripts.parseActionResultJson(raw)
+        if (!res.ok) {
+            return Outcome.Failure(KiraError.InvalidRequest(res.error ?: "browser action failed"))
+        }
+        if (action !is BrowserAction.Scroll) {
+            delay(POST_ACTION_SETTLE_MS)
+        }
+        return snapshot()
+    }
+
+    override suspend fun screenshot(highlightRef: String?): Outcome<BrowserScreenshot> {
+        val capture = runOnMain {
+            val wv = webView ?: return@runOnMain null
+            val w = wv.width.coerceIn(1, 1080)
+            val h = wv.height.coerceIn(1, 1920)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            wv.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+            bmp.recycle()
+            BrowserScreenshot("image/png", out.toByteArray(), w, h)
+        }
+        return capture?.let { Outcome.Success(it) }
+            ?: Outcome.Failure(KiraError.InvalidRequest("No live browser WebView active"))
+    }
+
+    override suspend fun navigateBack(): Outcome<BrowserPageSnapshot> {
+        val canGoBack = runOnMain {
+            val wv = webView
+            if (wv != null && wv.canGoBack()) {
+                wv.goBack()
+                true
+            } else {
+                false
+            }
+        }
+        if (!canGoBack) {
+            return snapshot()
+        }
+        delay(500L)
+        return snapshot()
+    }
+
+    override suspend fun close() {
+        _session.value = null
+        runOnMain {
+            pendingNav?.complete(Outcome.Failure(KiraError.Cancelled))
+            pendingNav = null
+            dismissDialogOnMain(rePark = false)
+            destroyWebViewOnMain()
+        }
+    }
+
+    override fun presentInteractive(userTakeControl: Boolean) {
+        val current = _session.value ?: return
+        _session.value = current.copy(
+            sheetOpen = true,
+            userHasControl = userTakeControl,
+            status = if (userTakeControl) BrowserAgentStatus.USER_CONTROL else current.status,
+        )
+        mainHandler.post { presentDialogOnMain(current.domain) }
+    }
+
+    override fun dismissInteractive() {
+        val current = _session.value
+        if (current != null) {
+            _session.value = current.copy(
+                sheetOpen = false,
+                userHasControl = false,
+                status = BrowserAgentStatus.BROWSING,
+            )
+        }
+        mainHandler.post { dismissDialogOnMain(rePark = true) }
+    }
+
+    override fun setUserControl(active: Boolean) {
+        val current = _session.value ?: return
+        _session.value = current.copy(
+            userHasControl = active,
+            status = if (active) BrowserAgentStatus.USER_CONTROL else BrowserAgentStatus.BROWSING,
+        )
+    }
+
+    override suspend fun clearPersistentSessionData(): Outcome<Unit> = runCatching {
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies {
+                    cm.flush()
+                    WebStorage.getInstance().deleteAllData()
+                    webView?.clearCache(true)
+                    webView?.clearHistory()
+                    webView?.clearFormData()
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+        Outcome.Success(Unit)
+    }.getOrElse {
+        Outcome.Failure(KiraError.Storage(it.message ?: "Failed to clear browser data"))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebViewOnMain(incognito: Boolean): WebView {
+        val existing = webView
+        if (existing != null && currentIncognito == incognito) {
+            parkIfDetachedOnMain(existing)
+            return existing
+        }
+        if (existing != null) {
+            dismissDialogOnMain(rePark = false)
+            destroyWebViewOnMain()
+        }
+        currentIncognito = incognito
+        val hostCtx = activityProvider() ?: appContext
+        val wv = WebView(hostCtx).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = !incognito
+            settings.databaseEnabled = !incognito
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.safeBrowsingEnabled = true
+            settings.setSupportMultipleWindows(false)
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.cacheMode = if (incognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val targetUrl = request?.url?.toString().orEmpty()
+                    return when (val check = BrowserUrlGuard.validate(targetUrl)) {
+                        is BrowserUrlCheck.Allowed -> false
+                        is BrowserUrlCheck.Blocked -> {
+                            pendingNav?.complete(Outcome.Failure(KiraError.Policy(check.reason)))
+                            pendingNav = null
+                            true
+                        }
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val loaded = url.orEmpty()
+                    if (loaded.isNotEmpty() && loaded != "about:blank") {
+                        when (val check = BrowserUrlGuard.validate(loaded)) {
+                            is BrowserUrlCheck.Blocked -> {
+                                view?.stopLoading()
+                                view?.loadUrl("about:blank")
+                                pendingNav?.complete(Outcome.Failure(KiraError.Policy(check.reason)))
+                                pendingNav = null
+                                return
+                            }
+                            is BrowserUrlCheck.Allowed -> {
+                                val title = view?.title?.takeIf { it.isNotBlank() } ?: check.origin.host
+                                sheetTitleView?.text = check.origin.host
+                                _session.value = _session.value?.copy(
+                                    url = loaded,
+                                    domain = check.origin.host,
+                                    title = title,
+                                    loading = false,
+                                )
+                            }
+                        }
+                    }
+                    pendingNav?.complete(Outcome.Success(Unit))
+                    pendingNav = null
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        val desc = error?.description?.toString() ?: "Page load error"
+                        pendingNav?.complete(Outcome.Failure(KiraError.Network(desc)))
+                        pendingNav = null
+                    }
+                }
+            }
+        }
+        // Guard against Android's process-wide CookieManager leaking cookies into incognito sessions.
+        val cm = CookieManager.getInstance()
+        if (incognito) {
+            cm.setAcceptCookie(false)
+            cm.setAcceptThirdPartyCookies(wv, false)
+            wv.clearCache(true)
+            wv.clearHistory()
+            wv.clearFormData()
+        } else {
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, true)
+        }
+        webView = wv
+        parkIfDetachedOnMain(wv)
+        return wv
+    }
+
+    private fun parkIfDetachedOnMain(wv: WebView) {
+        if (sheetDialog?.isShowing == true) return
+        val activity = activityProvider() ?: return
+        val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
+        var host = parkedHost
+        if (host == null || host.parent == null) {
+            host = FrameLayout(activity).apply {
+                visibility = View.INVISIBLE
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+            }
+            root.addView(host, FrameLayout.LayoutParams(1, 1))
+            parkedHost = host
+        }
+        if (wv.parent !== host) {
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            host.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    private fun presentDialogOnMain(domainLabel: String) {
+        val activity = activityProvider() ?: return
+        val wv = webView ?: return
+        if (sheetDialog?.isShowing == true) return
+
+        val dialog = Dialog(activity).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCancelable(true)
+            setCanceledOnTouchOutside(true)
+        }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#181A1F"))
+        }
+
+        val bar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16, 12, 16, 12)
+            setBackgroundColor(Color.parseColor("#20232A"))
+        }
+
+        fun navButton(label: String, onClick: () -> Unit): Button = Button(activity).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(16, 8, 16, 8)
+            setOnClickListener { onClick() }
+        }
+
+        val backBtn = navButton("←") { if (wv.canGoBack()) wv.goBack() }
+        val fwdBtn = navButton("→") { if (wv.canGoForward()) wv.goForward() }
+        val reloadBtn = navButton("↻") { wv.reload() }
+        val titleView = TextView(activity).apply {
+            text = domainLabel
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(12, 0, 12, 0)
+            }
+        }
+        sheetTitleView = titleView
+        val returnBtn = Button(activity).apply {
+            text = "Return to Kira"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#3B82F6"))
+            setPadding(24, 10, 24, 10)
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        bar.addView(backBtn)
+        bar.addView(fwdBtn)
+        bar.addView(reloadBtn)
+        bar.addView(titleView)
+        bar.addView(returnBtn)
+
+        val container = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        sheetWebContainer = container
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(container)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            val height = (activity.resources.displayMetrics.heightPixels * 0.85f).toInt()
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height)
+        }
+        dialog.setOnDismissListener {
+            sheetDialog = null
+            sheetWebContainer = null
+            sheetTitleView = null
+            webView?.let { active -> parkIfDetachedOnMain(active) }
+            val cur = _session.value
+            if (cur != null) {
+                _session.value = cur.copy(
+                    sheetOpen = false,
+                    userHasControl = false,
+                    status = BrowserAgentStatus.BROWSING,
+                )
+            }
+        }
+        sheetDialog = dialog
+        dialog.show()
+    }
+
+    private fun dismissDialogOnMain(rePark: Boolean) {
+        val dialog = sheetDialog
+        sheetDialog = null
+        sheetWebContainer = null
+        sheetTitleView = null
+        if (dialog?.isShowing == true) {
+            dialog.setOnDismissListener(null)
+            dialog.dismiss()
+        }
+        if (rePark) {
+            webView?.let { parkIfDetachedOnMain(it) }
+        }
+    }
+
+    private fun destroyWebViewOnMain() {
+        val wv = webView ?: return
+        webView = null
+        if (currentIncognito) {
+            wv.clearCache(true)
+            wv.clearHistory()
+            wv.clearFormData()
+            CookieManager.getInstance().setAcceptCookie(true)
+        }
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        (parkedHost?.parent as? ViewGroup)?.removeView(parkedHost)
+        parkedHost = null
+        wv.stopLoading()
+        wv.loadUrl("about:blank")
+        wv.destroy()
+    }
+
+    private suspend fun evaluateJs(script: String): String? = withTimeoutOrNull(EVAL_TIMEOUT_MILLIS) {
+        suspendCancellableCoroutine { cont ->
+            mainHandler.post {
+                val wv = webView
+                if (wv == null) {
+                    if (cont.isActive) cont.resume(null)
+                    return@post
+                }
+                wv.evaluateJavascript(script) { raw ->
+                    val decoded = decodeAndroidJsResult(raw)
+                    if (cont.isActive) cont.resume(decoded)
+                }
+            }
+        }
+    }
+
+    private fun decodeAndroidJsResult(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        return if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            runCatching { json.decodeFromString<String>(raw) }.getOrNull()
+        } else {
+            raw
+        }
+    }
+
+    private suspend fun <T> runOnMain(block: () -> T): T = suspendCancellableCoroutine { cont ->
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cont.resume(block())
+        } else {
+            mainHandler.post {
+                if (cont.isActive) cont.resume(block())
+            }
+        }
+    }
+
+    private fun nextSnapshotId(): String = seqLock.withLock {
+        snapSeq += 1L
+        "snap-$snapSeq"
+    }
+
+    private companion object {
+        const val NAV_TIMEOUT_MILLIS = 25_000L
+        const val EVAL_TIMEOUT_MILLIS = 10_000L
+        const val POST_ACTION_SETTLE_MS = 350L
+    }
+}

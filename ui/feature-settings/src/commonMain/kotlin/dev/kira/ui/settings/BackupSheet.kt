@@ -55,6 +55,8 @@ import dev.kira.ui.designsystem.resources.settings_backup_short_passphrase
 import dev.kira.ui.designsystem.resources.settings_backup_too_large_to_export
 import dev.kira.ui.designsystem.resources.settings_backup_unreadable_file
 import dev.kira.ui.designsystem.resources.settings_backup_wrong_passphrase
+import dev.kira.ui.designsystem.resources.settings_browser_data_clear_failed
+import dev.kira.ui.designsystem.resources.settings_browser_data_cleared
 import dev.kira.ui.designsystem.resources.settings_diagnostics_failed
 import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
 import dev.kira.ui.designsystem.resources.store_recovery_body
@@ -112,6 +114,10 @@ internal fun SettingsStatusPill(status: SettingsStatus, modifier: Modifier = Mod
                 AppLockFailure.NEEDS_SCREEN_LOCK -> Res.string.app_lock_needs_screen_lock
             },
         ) to KiraPillTone.DANGER
+        SettingsStatus.BrowserDataCleared ->
+            stringResource(Res.string.settings_browser_data_cleared) to KiraPillTone.SUCCESS
+        SettingsStatus.BrowserDataClearFailed ->
+            stringResource(Res.string.settings_browser_data_clear_failed) to KiraPillTone.DANGER
     }
     KiraStatusPill(text, tone = tone, showDot = true, modifier = modifier)
 }

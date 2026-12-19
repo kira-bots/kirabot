@@ -266,6 +266,11 @@ object DeterministicRouter {
         "تقويم", "اجتماع", "مواعيد", "موعد", "النهارده", "بكره", "الاسبوع", "فاضي", "مشغول",
         "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
+    private val BROWSER_WEB_SIGNALS = listOf(
+        "https://", "http://", "browse ", "open website", "open the website", "open the site",
+        "go to website", "live browser", "fill out the form", "fill the form",
+        "تصفح", "افتح موقع", "افتح الموقع", "المتصفح",
+    )
 
     /** Whether [rawMessage] is a question: a question mark, or a question word at its start (as [route] reads it). */
     fun isQuestion(rawMessage: String): Boolean {
@@ -297,6 +302,7 @@ object DeterministicRouter {
         val t3NameHit = knownT3Names.any { n -> n.isNotBlank() && ArabicNormalizer.normalizeText(n) in norm }
         val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
+        val wantsBrowserWeb = BROWSER_WEB_SIGNALS.any { it in norm }
         // Memory words, without the ones this turn uses for something else (routing eval, AT-ORCH-02: a search
         // that finds nothing the turn needs still costs prompt tokens and can mislead the model).
         val memoryText = " " + MY_APP_OBJECT.replace(norm, " ").replace("how do i ", " ") + " "
@@ -339,6 +345,7 @@ object DeterministicRouter {
             memoryQueries = if (wantsMemory) listOf(trimmed) else emptyList(),
             historyQueries = if (wantsHistory) listOf(trimmed) else emptyList(),
             t3Machines = if (wantsT3) listOf("*") else emptyList(),
+            enableWeb = wantsBrowserWeb,
             // Small talk that mentions a day ("ugh, Tuesdays") offers no calendar tool the model might call; one that
             // names the calendar ("good night, any meetings tomorrow") still does.
             enableCalendar = wantsCalendar && (namesCalendar || !isShortChitChat),
@@ -404,10 +411,13 @@ object ToolSubsetter {
         webEnabledInSpace: Boolean,
         hasMcpServers: Boolean,
         hasT3Machines: Boolean,
+        browserSupported: Boolean = false,
+        activeBrowserSession: Boolean = false,
     ): Set<ToolScope> = buildSet {
         add(ToolScope.BASE)
         add(ToolScope.MEMORY)
         if (webEnabledInSpace) add(ToolScope.WEB)
+        if (browserSupported && (plan.enableWeb || activeBrowserSession)) add(ToolScope.BROWSER)
         if (plan.enableCalendar) add(ToolScope.CALENDAR)
         if (hasT3Machines && plan.t3Machines.isNotEmpty()) add(ToolScope.T3)
         if (hasMcpServers) add(ToolScope.MCP)

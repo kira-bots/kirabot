@@ -53,6 +53,7 @@ import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
@@ -98,6 +99,11 @@ import dev.kira.ui.designsystem.resources.diagnostics_copied
 import dev.kira.ui.designsystem.resources.diagnostics_save_file
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitle
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_title
+import dev.kira.ui.designsystem.resources.settings_clear_browser_data_action
+import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_body
+import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_title
+import dev.kira.ui.designsystem.resources.settings_clear_browser_data_subtitle
+import dev.kira.ui.designsystem.resources.settings_clear_browser_data_title
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
 import dev.kira.ui.designsystem.resources.settings_decision_model
 import dev.kira.ui.designsystem.resources.settings_decision_model_enabled_subtitle
@@ -183,6 +189,12 @@ sealed interface SettingsStatus {
 
     /** App lock was left as it was. */
     data class AppLockUnchanged(val reason: AppLockFailure) : SettingsStatus
+
+    /** Persisted live browser cookies & storage were wiped cleanly. */
+    data object BrowserDataCleared : SettingsStatus
+
+    /** Clearing persisted live browser data failed. */
+    data object BrowserDataClearFailed : SettingsStatus
 }
 
 /** Whether this device can offer app lock (T-R1-SEC-02). */
@@ -266,6 +278,8 @@ data class SettingsScreenState(
     val backupBusy: Boolean = false,
     /** Latest exported redacted diagnostics bundle text, ready for Copy or Save/Share. */
     val diagnosticsBundleText: String? = null,
+    /** True on platforms with a Tier 1 on-device live browser (iOS / Android). */
+    val liveBrowserSupported: Boolean = false,
 )
 
 /**
@@ -303,6 +317,7 @@ fun SettingsScreen(
     onToggleAutoDeleteCompleted: (Boolean) -> Unit = {},
     onToggleShowMessageCost: (Boolean) -> Unit = {},
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
+    onClearBrowserSessionData: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -312,6 +327,7 @@ fun SettingsScreen(
     val colors = Kira.colors
     var showModelSetup by remember(openModelSetup) { mutableStateOf(openModelSetup) }
     var showBackup by remember { mutableStateOf(false) }
+    var confirmClearBrowserData by remember { mutableStateOf(false) }
     var activeModelSheet by remember { mutableStateOf<String?>(null) }
     val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
     val diagnosticsResultPosition = remember { BringIntoViewRequester() }
@@ -686,6 +702,17 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        if (state.liveBrowserSupported && onClearBrowserSessionData != null) {
+                            KiraDivider()
+                            KiraListRow(
+                                title = stringResource(Res.string.settings_clear_browser_data_title),
+                                subtitle = stringResource(Res.string.settings_clear_browser_data_subtitle),
+                                leadingIcon = KiraIconKind.GLOBE,
+                                showChevron = false,
+                                onClick = { confirmClearBrowserData = true },
+                                modifier = Modifier.testTag("settings.browser.clear-data"),
+                            )
+                        }
                         if (showGallery) {
                             KiraDivider()
                             KiraListRow(
@@ -812,6 +839,21 @@ fun SettingsScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+    }
+    if (confirmClearBrowserData && onClearBrowserSessionData != null) {
+        KiraDialog(
+            title = stringResource(Res.string.settings_clear_browser_data_confirm_title),
+            text = stringResource(Res.string.settings_clear_browser_data_confirm_body),
+            confirmText = stringResource(Res.string.settings_clear_browser_data_action),
+            dismissText = strings.cancel,
+            destructive = true,
+            onConfirm = {
+                confirmClearBrowserData = false
+                onClearBrowserSessionData()
+            },
+            onDismiss = { confirmClearBrowserData = false },
+            modifier = Modifier.testTag("settings.browser.clear-data.dialog"),
+        )
     }
     if (showModelSetup) {
         ModelSetupSheet(onSave = onSaveModel, onDismiss = { showModelSetup = false })

@@ -14,6 +14,8 @@ import dev.kira.ui.designsystem.resources.add_reminder
 import dev.kira.ui.designsystem.resources.app_name
 import dev.kira.ui.designsystem.resources.attach
 import dev.kira.ui.designsystem.resources.backup_title
+import dev.kira.ui.designsystem.resources.browser_return_to_kira
+import dev.kira.ui.designsystem.resources.browser_take_control
 import dev.kira.ui.designsystem.resources.captions_label
 import dev.kira.ui.designsystem.resources.composer_placeholder
 import dev.kira.ui.designsystem.resources.confirm
@@ -22,6 +24,7 @@ import dev.kira.ui.designsystem.resources.end_voice
 import dev.kira.ui.designsystem.resources.forget
 import dev.kira.ui.designsystem.resources.gallery_label
 import dev.kira.ui.designsystem.resources.inbox_title
+import dev.kira.ui.designsystem.resources.live_browser_title
 import dev.kira.ui.designsystem.resources.locked_title
 import dev.kira.ui.designsystem.resources.machines_title
 import dev.kira.ui.designsystem.resources.mcp_title
@@ -37,6 +40,7 @@ import dev.kira.ui.designsystem.resources.retry
 import dev.kira.ui.designsystem.resources.search_placeholder
 import dev.kira.ui.designsystem.resources.send
 import dev.kira.ui.designsystem.resources.settings_title
+import dev.kira.ui.designsystem.resources.skills_title
 import dev.kira.ui.designsystem.resources.start_voice
 import dev.kira.ui.designsystem.resources.stop
 import dev.kira.ui.designsystem.resources.tab_chat
@@ -124,6 +128,10 @@ data class KiraStrings(
     val lockedTitle: String,
     val unlock: String,
     val galleryLabel: String,
+    val liveBrowserTitle: String,
+    val browserTakeControl: String,
+    val browserReturnToKira: String,
+    val skillsTitle: String,
 ) {
     fun allValues(): Map<String, String> = mapOf(
         "appName" to appName,
@@ -177,6 +185,10 @@ data class KiraStrings(
         "lockedTitle" to lockedTitle,
         "unlock" to unlock,
         "galleryLabel" to galleryLabel,
+        "liveBrowserTitle" to liveBrowserTitle,
+        "browserTakeControl" to browserTakeControl,
+        "browserReturnToKira" to browserReturnToKira,
+        "skillsTitle" to skillsTitle,
     )
 
     companion object {
@@ -233,6 +245,10 @@ data class KiraStrings(
             lockedTitle = "lockedTitle",
             unlock = "unlock",
             galleryLabel = "galleryLabel",
+            liveBrowserTitle = "liveBrowserTitle",
+            browserTakeControl = "browserTakeControl",
+            browserReturnToKira = "browserReturnToKira",
+            skillsTitle = "skillsTitle",
         )
     }
 }
@@ -291,6 +307,10 @@ fun rememberKiraStrings(): KiraStrings = KiraStrings(
     lockedTitle = stringResource(Res.string.locked_title),
     unlock = stringResource(Res.string.unlock),
     galleryLabel = stringResource(Res.string.gallery_label),
+    liveBrowserTitle = stringResource(Res.string.live_browser_title),
+    browserTakeControl = stringResource(Res.string.browser_take_control),
+    browserReturnToKira = stringResource(Res.string.browser_return_to_kira),
+    skillsTitle = stringResource(Res.string.skills_title),
 )
 
 val LocalKiraStrings = staticCompositionLocalOf { KiraStrings.KeysOnly }

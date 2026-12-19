@@ -12,6 +12,7 @@ struct KiraIOSApp: App {
         // Install the Swift NWConnection SSRF-pinned HTTP bridge before Koin constructs EgressBroker,
         // so Apple Network.framework callbacks never cross Kotlin/Native's ObjC ref bridge on iOS 27+.
         SwiftPinnedHttpBridge.install()
+        KiraLiveBrowserBridge.install()
         // Before launch finishes, so a reminder tap that starts Kira reaches the delegate.
         IosNotificationHandlingKt.installNotificationHandling()
     }

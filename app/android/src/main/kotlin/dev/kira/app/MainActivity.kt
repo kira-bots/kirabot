@@ -34,6 +34,7 @@ import dev.kira.core.database.FileBlobStorage
 import dev.kira.platform.audio.AndroidAudioIO
 import dev.kira.platform.audio.AndroidSpeechPort
 import dev.kira.platform.background.AndroidBackgroundScheduler
+import dev.kira.platform.browser.AndroidLiveBrowser
 import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
 import dev.kira.platform.keystore.AndroidUserPresenceVault
@@ -89,6 +90,10 @@ class MainActivity : FragmentActivity() {
                 userPresence = AndroidUserPresenceVault(appCtx, activity = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } }),
                 appVersion = appVersion,
                 oauthBrowser = AndroidOAuthBrowser(appCtx, httpsCallbackHost = oauthCallbackHost),
+                browser = AndroidLiveBrowser(
+                    appContext = appCtx,
+                    activityProvider = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } },
+                ),
             ),
         )
         // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).

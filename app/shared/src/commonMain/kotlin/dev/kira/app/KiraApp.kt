@@ -471,6 +471,9 @@ fun KiraApp(
                                             }
                                         },
                                         resolveCitation = { cite -> controller?.resolveCitation(cite) },
+                                        onBrowserTakeControl = { controller?.takeBrowserControl() },
+                                        onBrowserReturnControl = { controller?.returnBrowserControl() },
+                                        onBrowserClose = { controller?.closeLiveBrowser() },
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,
@@ -532,6 +535,12 @@ fun KiraApp(
                                                 onRestoreTrashedItem = { kind, id -> controller?.restoreTrashedItem(kind, id) },
                                                 onDeleteTrashedPermanently = { kind, id -> controller?.deleteTrashedPermanently(kind, id) },
                                                 onEmptyTrash = { controller?.emptyTrash() },
+                                                onSaveSkill = { draft -> controller?.saveSkill(draft) },
+                                                onImportSkill = { md -> controller?.importSkillMarkdown(md) },
+                                                onToggleSkillActivation = { id, always -> controller?.toggleSkillActivation(id, always) },
+                                                onPromoteSkill = { id -> controller?.promoteSkill(id) },
+                                                onDemoteSkill = { id -> controller?.demoteSkill(id) },
+                                                onDeleteSkill = { id -> controller?.deleteSkill(id) },
                                             )
                                         }
                                     }
@@ -656,6 +665,7 @@ fun KiraApp(
                                             onSaveDiagnosticsToFile = fileSaver?.takeIf { controller != null }?.let { saver ->
                                                 { controller?.saveDiagnosticsToFile(saver) }
                                             },
+                                            onClearBrowserSessionData = { controller?.clearBrowserSessionData() },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

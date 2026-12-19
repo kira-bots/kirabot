@@ -328,6 +328,8 @@ class ConversationEngine(
     private val knowledgeSearch: ((SpaceId, String) -> List<String>)? = null,
     /** Optional per-turn Life Hub context (existing categories, matching open/pinned items, stale items). */
     private val lifeHubContextProvider: ((SpaceId, String, Long) -> String?)? = null,
+    /** Optional prefix-stable Space-scoped skills block injected into Layer 3 (`## Space Instructions`). */
+    private val spaceSkillsProvider: ((SpaceId) -> String?)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -798,8 +800,13 @@ class ConversationEngine(
         val docExcerpts = if (incognito || !retrieval.spaceDocs) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
         val lifeHubBlock = if (incognito || !retrieval.lifeHub) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
         val rollingSummary = if (incognito) null else rollingSummaryFor(chatId, activeHistory)
+        val skillBlock = spaceSkillsProvider?.invoke(spaceId)?.takeIf { it.isNotBlank() }
+        val effectiveSpaceInstructions = listOfNotNull(
+            spaceInstructions?.trim()?.takeIf { it.isNotEmpty() },
+            skillBlock,
+        ).joinToString("\n\n").takeIf { it.isNotEmpty() }
         val assembled = ContextAssembler.assemble(
-            spaceInstructions = spaceInstructions,
+            spaceInstructions = effectiveSpaceInstructions,
             profileBlock = profileBlock,
             rollingSummary = rollingSummary,
             recentHistory = activeHistory,

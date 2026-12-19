@@ -311,6 +311,13 @@ class SevenUpgradesIntegrationTest {
                     driver.execute(null, "DROP INDEX IF EXISTS reminder_by_deleted", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS life_items_by_deleted", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS usage_record_by_chat_trigger", 0)
+                    driver.execute(null, "DROP INDEX IF EXISTS chat_by_space_home", 0)
+                    driver.execute(null, "DROP INDEX IF EXISTS chat_by_parent", 0)
+                    driver.execute(null, "DROP INDEX IF EXISTS chat_by_space_thread_status", 0)
+                    driver.execute(null, "DROP INDEX IF EXISTS mcp_server_by_daemon", 0)
+                    driver.execute(null, "DROP TABLE IF EXISTS skill", 0)
+                    driver.execute(null, "DROP TABLE IF EXISTS kira_daemon", 0)
+                    driver.execute(null, "DROP TABLE IF EXISTS sync_state", 0)
 
                     driver.execute(null, "ALTER TABLE memory_item DROP COLUMN deleted_at", 0)
                     driver.execute(null, "ALTER TABLE note DROP COLUMN deleted_at", 0)
@@ -320,6 +327,12 @@ class SevenUpgradesIntegrationTest {
                     driver.execute(null, "ALTER TABLE usage_record DROP COLUMN purpose", 0)
                     driver.execute(null, "ALTER TABLE usage_record DROP COLUMN tokens_reasoning", 0)
                     driver.execute(null, "ALTER TABLE usage_record DROP COLUMN latency_ms", 0)
+                    driver.execute(null, "ALTER TABLE chat DROP COLUMN is_home", 0)
+                    driver.execute(null, "ALTER TABLE chat DROP COLUMN parent_chat_id", 0)
+                    driver.execute(null, "ALTER TABLE chat DROP COLUMN spawn_source_message_id", 0)
+                    driver.execute(null, "ALTER TABLE chat DROP COLUMN thread_status", 0)
+                    driver.execute(null, "ALTER TABLE chat DROP COLUMN summary_receipt", 0)
+                    driver.execute(null, "ALTER TABLE mcp_server DROP COLUMN daemon_id", 0)
 
                     // Insert pre-existing v3 rows.
                     driver.execute(
@@ -365,7 +378,7 @@ class SevenUpgradesIntegrationTest {
             val opened = assertIs<StoreOpenResult.Opened>(opener.open())
             try {
                 assertEquals(3L, opened.migratedFrom, "must report migration from schema v3")
-                assertEquals(4L, KiraSchema.version)
+                assertEquals(6L, KiraSchema.version)
                 val migratedMem = opened.store.memories.getActive("m-v3")
                 assertNotNull(migratedMem)
                 assertEquals("Lives in Cairo", migratedMem.display_text)

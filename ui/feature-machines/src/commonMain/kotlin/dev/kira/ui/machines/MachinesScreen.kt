@@ -58,6 +58,7 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.daemon_setup_title
 import dev.kira.ui.designsystem.resources.machine_mode_readonly
 import dev.kira.ui.designsystem.resources.machine_mode_supervised
 import dev.kira.ui.designsystem.resources.machine_remove_named
@@ -147,6 +148,7 @@ fun MachinesScreen(
     readThreadItems: suspend (machineId: String, threadId: String) -> List<T3RawItemUi> = { _, _ -> emptyList() },
     onUnquarantineMachine: ((String) -> Unit)? = null,
     onSetModeLimit: ((machineId: String, modeLimit: String) -> Unit)? = null,
+    onAddDaemon: (() -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
@@ -177,12 +179,26 @@ fun MachinesScreen(
                         stringResource(Res.string.machines_connected_count, state.machines.size, state.threads.size)
                     },
                 ) {
-                    KiraPrimaryPillButton(
-                        text = strings.addMachine,
-                        icon = KiraIconKind.PLUS,
-                        onClick = onAddMachine,
-                        modifier = Modifier.testTag("machines.add"),
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (onAddDaemon != null) {
+                            KiraButton(
+                                text = stringResource(Res.string.daemon_setup_title),
+                                icon = KiraIconKind.PLUS,
+                                style = KiraButtonStyle.Secondary,
+                                onClick = onAddDaemon,
+                                modifier = Modifier.testTag("machines.add_daemon"),
+                            )
+                        }
+                        KiraPrimaryPillButton(
+                            text = strings.addMachine,
+                            icon = KiraIconKind.PLUS,
+                            onClick = onAddMachine,
+                            modifier = Modifier.testTag("machines.add"),
+                        )
+                    }
                 }
             }
 

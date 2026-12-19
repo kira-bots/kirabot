@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
@@ -206,7 +208,11 @@ fun RemoteBrowserCanvas(
     var activeBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(state.frameSeq, state.jpegBytes) {
         val bytes = state.jpegBytes
-        activeBitmap = if (bytes != null && bytes.isNotEmpty()) decodeJpegToImageBitmap(bytes) else null
+        activeBitmap = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.Default) { decodeJpegToImageBitmap(bytes) }
+        } else {
+            null
+        }
     }
     DisposableEffect(Unit) {
         onDispose { activeBitmap = null }

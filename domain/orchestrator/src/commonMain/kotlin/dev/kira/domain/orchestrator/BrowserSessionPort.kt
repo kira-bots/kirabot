@@ -102,6 +102,9 @@ interface BrowserSessionPort {
 
     suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot>
 
+    /** Executes an action that already passed explicit user HITL approval (`browser.commit`). */
+    suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> = act(action)
+
     suspend fun screenshot(highlightRef: String? = null): Outcome<BrowserScreenshot>
 
     suspend fun navigateBack(): Outcome<BrowserPageSnapshot>

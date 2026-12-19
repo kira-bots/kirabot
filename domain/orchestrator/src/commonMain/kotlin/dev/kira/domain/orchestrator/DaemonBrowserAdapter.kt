@@ -3,10 +3,12 @@ package dev.kira.domain.orchestrator
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.tools.daemon.DaemonBridgePort
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -139,9 +141,17 @@ class DaemonBrowserAdapter(
     override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> =
         executeAct(action, approved = false)
 
+    override suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> =
+        actWithHitlApproval(action)
+
     override suspend fun actWithHitlApproval(action: BrowserAction): Outcome<BrowserPageSnapshot> {
         _pendingHitl.value = null
         return executeAct(action, approved = true)
+    }
+
+    private fun normalizeDaemonRef(ref: String): String {
+        val trimmed = ref.trim()
+        return if (trimmed.isEmpty() || trimmed.startsWith("@")) trimmed else "@$trimmed"
     }
 
     private suspend fun executeAct(action: BrowserAction, approved: Boolean): Outcome<BrowserPageSnapshot> {
@@ -153,19 +163,19 @@ class DaemonBrowserAdapter(
                 is BrowserAction.Click -> {
                     put("action", "click")
                     put("snapshotId", action.snapshotId)
-                    put("ref", action.ref)
+                    put("ref", normalizeDaemonRef(action.ref))
                 }
                 is BrowserAction.Type -> {
                     put("action", "type")
                     put("snapshotId", action.snapshotId)
-                    put("ref", action.ref)
+                    put("ref", normalizeDaemonRef(action.ref))
                     put("text", action.text)
                     put("submit", action.submit)
                 }
                 is BrowserAction.Select -> {
                     put("action", "select")
                     put("snapshotId", action.snapshotId)
-                    put("ref", action.ref)
+                    put("ref", normalizeDaemonRef(action.ref))
                     put("value", action.value)
                 }
                 is BrowserAction.Scroll -> {
@@ -176,7 +186,7 @@ class DaemonBrowserAdapter(
                 is BrowserAction.PressEnter -> {
                     put("action", "press_enter")
                     put("snapshotId", action.snapshotId)
-                    put("ref", action.ref)
+                    put("ref", normalizeDaemonRef(action.ref))
                 }
             }
         }
@@ -190,7 +200,7 @@ class DaemonBrowserAdapter(
         if (isHumanTakeoverActive()) return llmBlindFailure()
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
         val params = baseParams {
-            if (!highlightRef.isNullOrBlank()) put("highlightRef", highlightRef)
+            if (!highlightRef.isNullOrBlank()) put("highlightRef", normalizeDaemonRef(highlightRef))
         }
         return when (val res = daemonBridge.callRpc(daemonId, "browser.screenshot", params)) {
             is Outcome.Failure -> res
@@ -555,6 +565,7 @@ class DaemonBrowserAdapter(
 class CompositeBrowserSessionPort(
     private val phoneBrowser: BrowserSessionPort,
     private val daemonBrowser: BrowserSessionPort,
+    scope: CoroutineScope? = null,
 ) : BrowserSessionPort {
 
     private var activePort: BrowserSessionPort = when {
@@ -565,6 +576,24 @@ class CompositeBrowserSessionPort(
 
     private val _session = MutableStateFlow<BrowserSessionState?>(null)
     override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
+
+    val remoteTakeover: RemoteBrowserTakeoverPort?
+        get() = daemonBrowser as? RemoteBrowserTakeoverPort
+
+    init {
+        if (scope != null) {
+            scope.launch {
+                phoneBrowser.session.collect { state ->
+                    if (activePort === phoneBrowser) _session.value = state
+                }
+            }
+            scope.launch {
+                daemonBrowser.session.collect { state ->
+                    if (activePort === daemonBrowser) _session.value = state
+                }
+            }
+        }
+    }
 
     override val supported: Boolean
         get() = phoneBrowser.supported || daemonBrowser.supported
@@ -632,6 +661,12 @@ class CompositeBrowserSessionPort(
 
     override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> {
         val res = activePort.act(action)
+        mirrorActiveSession()
+        return res
+    }
+
+    override suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> {
+        val res = activePort.actApproved(action)
         mirrorActiveSession()
         return res
     }

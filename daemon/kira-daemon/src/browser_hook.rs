@@ -1,5 +1,8 @@
 use async_trait::async_trait;
+use kira_cdp::launcher::discover_chrome_binary;
+use kira_cdp::session::{BrowserService, BrowserServiceError};
 use serde_json::Value;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Error returned by a plugged-in daemon browser handler (Track D `kira-cdp`).
@@ -58,5 +61,61 @@ impl DaemonBrowserHandler for NoopBrowserHandler {
         _frame: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, BrowserHookError> {
         Err(BrowserHookError::Unsupported)
+    }
+}
+
+/// Live Tier 2 `kira-cdp` browser handler mounted directly into `kira-daemon`.
+pub struct KiraCdpBrowserHandler {
+    service: Arc<BrowserService>,
+}
+
+impl KiraCdpBrowserHandler {
+    pub fn new(service: Arc<BrowserService>) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait]
+impl DaemonBrowserHandler for KiraCdpBrowserHandler {
+    fn capabilities(&self) -> Vec<String> {
+        if discover_chrome_binary(None).is_some() {
+            vec![
+                "browser.cdp".to_string(),
+                "browser.hitl".to_string(),
+                "browser.screencast".to_string(),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, BrowserHookError> {
+        self.service
+            .handle_rpc(method, params)
+            .await
+            .map_err(|err| match err {
+                BrowserServiceError::InvalidParams(msg)
+                | BrowserServiceError::UnknownMethod(msg) => BrowserHookError::InvalidRequest(msg),
+                other => BrowserHookError::Execution(other.to_string()),
+            })
+    }
+
+    async fn handle_ws_binary(
+        &self,
+        _session_id: &str,
+        frame: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, BrowserHookError> {
+        // Optional binary JSON envelope dispatch for low-latency takeover input frames.
+        let req: Value = serde_json::from_slice(&frame)
+            .map_err(|e| BrowserHookError::InvalidRequest(format!("invalid binary frame JSON: {e}")))?;
+        let method = req
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserHookError::InvalidRequest("missing 'method'".into()))?;
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+        let result = self.handle_rpc(method, params).await?;
+        let encoded = serde_json::to_vec(&result)
+            .map_err(|e| BrowserHookError::Execution(e.to_string()))?;
+        Ok(Some(encoded))
     }
 }

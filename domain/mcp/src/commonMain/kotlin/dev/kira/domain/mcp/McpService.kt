@@ -215,6 +215,10 @@ class McpServerService(
 
     suspend fun removeServer(serverId: String) {
         val existing = store.mcp.getServer(serverId)
+        val hostedDaemonId = existing?.daemon_id?.takeIf { it.isNotBlank() }
+        if (hostedDaemonId != null) {
+            (client as? DaemonHostedMcpLifecycle)?.removeHostedServer(hostedDaemonId, serverId)
+        }
         existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
         store.settings.delete(trustedSettingKey(serverId))
         for (tool in store.mcp.listTools(serverId)) {
@@ -288,6 +292,13 @@ class McpServerService(
             return Outcome.Failure(KiraError.InvalidRequest("invalid environment variable name"))
         }
         val id = store.newId()
+        val hostedLifecycle = client as? DaemonHostedMcpLifecycle
+        if (hostedLifecycle != null) {
+            when (val reg = hostedLifecycle.registerHostedServer(daemonId = daemonId, serverId = id, label = label, spec = spec)) {
+                is Outcome.Failure -> return reg
+                is Outcome.Success -> Unit
+            }
+        }
         val secretRef = if (env.isNotEmpty()) {
             SecretRef("mcp/$id").also { secrets.put(it, McpStdioSpec.encodeEnv(env)) }.value
         } else {

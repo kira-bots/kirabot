@@ -46,7 +46,7 @@ private fun browserObjectSchema(
     }
 }
 
-internal class SnapshotHolder {
+class SnapshotHolder {
     private val lock = SimpleLock()
     private var latest: BrowserPageSnapshot? = null
 
@@ -569,8 +569,8 @@ class BrowserCloseTool internal constructor(
 fun registerLiveBrowserTools(
     registry: ToolRegistrar,
     browserPort: BrowserSessionPort,
+    cache: SnapshotHolder = SnapshotHolder(),
 ) {
-    val cache = SnapshotHolder()
     listOf(
         BrowserOpenTool(browserPort, cache),
         BrowserSnapshotTool(browserPort, cache),
@@ -583,7 +583,10 @@ fun registerLiveBrowserTools(
 private val browserEffectJson = Json { ignoreUnknownKeys = true }
 
 /** Executes an approved `browser.open` effect and returns the new `@e1..@e80` snapshot as receipt. */
-fun browserOpenEffectExecutor(browserPort: BrowserSessionPort): EffectExecutor = EffectExecutor { effect ->
+fun browserOpenEffectExecutor(
+    browserPort: BrowserSessionPort,
+    cache: SnapshotHolder = SnapshotHolder(),
+): EffectExecutor = EffectExecutor { effect ->
     val args = runCatching {
         browserEffectJson.parseToJsonElement(effect.ceoJson).jsonObject["args"]?.jsonObject
     }.getOrNull() ?: return@EffectExecutor DispatchResult.Failed("missing args")
@@ -596,7 +599,7 @@ fun browserOpenEffectExecutor(browserPort: BrowserSessionPort): EffectExecutor =
             val target = BrowserTarget.entries.firstOrNull { it.wire == targetWire } ?: BrowserTarget.AUTO
             when (val res = browserPort.open(check.normalizedUrl, incognito = incognito, target = target)) {
                 is Outcome.Success -> DispatchResult.Succeeded(
-                    formatSnapshotForModel(BrowserActionClassifier.enrichSnapshot(res.value)),
+                    formatSnapshotForModel(cache.set(res.value)),
                 )
                 is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
             }
@@ -605,7 +608,10 @@ fun browserOpenEffectExecutor(browserPort: BrowserSessionPort): EffectExecutor =
 }
 
 /** Executes an approved `browser.commit` effect and returns the post-action `@e1..@e80` snapshot as receipt. */
-fun browserCommitEffectExecutor(browserPort: BrowserSessionPort): EffectExecutor = EffectExecutor { effect ->
+fun browserCommitEffectExecutor(
+    browserPort: BrowserSessionPort,
+    cache: SnapshotHolder = SnapshotHolder(),
+): EffectExecutor = EffectExecutor { effect ->
     val args = runCatching {
         browserEffectJson.parseToJsonElement(effect.ceoJson).jsonObject["args"]?.jsonObject
     }.getOrNull() ?: return@EffectExecutor DispatchResult.Failed("missing args")
@@ -613,18 +619,22 @@ fun browserCommitEffectExecutor(browserPort: BrowserSessionPort): EffectExecutor
     if (actionKind == "back") {
         return@EffectExecutor when (val res = browserPort.navigateBack()) {
             is Outcome.Success -> DispatchResult.Succeeded(
-                formatSnapshotForModel(BrowserActionClassifier.enrichSnapshot(res.value)),
+                formatSnapshotForModel(cache.set(res.value)),
             )
             is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
         }
     }
-    val (action, err) = parseBrowserActionFromArgs(actionKind, args, fallbackSnapshotId = "")
+    val (action, err) = parseBrowserActionFromArgs(
+        actionKind,
+        args,
+        fallbackSnapshotId = cache.get()?.snapshotId.orEmpty(),
+    )
     if (action == null) {
         return@EffectExecutor DispatchResult.Failed(err ?: "invalid browser.commit action")
     }
-    when (val res = browserPort.act(action)) {
+    when (val res = browserPort.actApproved(action)) {
         is Outcome.Success -> DispatchResult.Succeeded(
-            formatSnapshotForModel(BrowserActionClassifier.enrichSnapshot(res.value)),
+            formatSnapshotForModel(cache.set(res.value)),
         )
         is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
     }

@@ -24,10 +24,23 @@ import kotlinx.serialization.json.put
  * and remote MCP servers hosted on `kira-daemon` while keeping [McpServerService], [ToolDigest], and
  * `EffectBroker` completely unchanged, including end-to-end TOCTOU `expected_tool_digest` enforcement.
  */
+/** Lifecycle hook for registering and removing daemon-hosted MCP servers. */
+interface DaemonHostedMcpLifecycle {
+    suspend fun registerHostedServer(
+        daemonId: String,
+        serverId: String,
+        label: String,
+        spec: McpStdioSpec,
+        envGrantId: String? = null,
+    ): Outcome<JsonObject>
+
+    suspend fun removeHostedServer(daemonId: String, serverId: String): Outcome<Unit>
+}
+
 class DaemonMcpClient(
     private val daemonBridge: DaemonBridgePort,
     private val store: KiraStore,
-) : McpClientPort {
+) : McpClientPort, DaemonHostedMcpLifecycle {
 
     override val supportsStdio: Boolean get() = daemonBridge.supported
 
@@ -114,12 +127,12 @@ class DaemonMcpClient(
     }
 
     /** Registers or updates a hosted `stdio` MCP server specification on the paired daemon. */
-    suspend fun registerHostedServer(
+    override suspend fun registerHostedServer(
         daemonId: String,
         serverId: String,
         label: String,
         spec: McpStdioSpec,
-        envGrantId: String? = null,
+        envGrantId: String?,
     ): Outcome<JsonObject> {
         val params = buildJsonObject {
             put("server_id", serverId)
@@ -133,6 +146,14 @@ class DaemonMcpClient(
         }
         return daemonBridge.callRpc(daemonId, "mcp.upsert_server", params)
     }
+
+    override suspend fun removeHostedServer(daemonId: String, serverId: String): Outcome<Unit> {
+        val params = buildJsonObject { put("server_id", serverId) }
+        return when (val res = daemonBridge.callRpc(daemonId, "mcp.remove_server", params)) {
+            is Outcome.Failure -> res
+            is Outcome.Success -> Outcome.Success(Unit)
+        }
+    }
 }
 
 /**
@@ -143,7 +164,7 @@ class RoutingMcpClient(
     private val directClient: McpClientPort,
     private val daemonClient: DaemonMcpClient,
     private val store: KiraStore,
-) : McpClientPort {
+) : McpClientPort, DaemonHostedMcpLifecycle by daemonClient {
     // Local-process stdio support stays governed by directClient (desktop only);
     // daemon-hosted stdio servers use `addDaemonStdioServer` and route via `daemonClient` on all platforms.
     override val supportsStdio: Boolean get() = directClient.supportsStdio

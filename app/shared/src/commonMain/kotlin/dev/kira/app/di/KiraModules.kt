@@ -79,8 +79,10 @@ import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.AssistantAndRoutineService
 import dev.kira.domain.orchestrator.BROWSER_TOOL_NAMES
 import dev.kira.domain.orchestrator.BrowserSessionPort
+import dev.kira.domain.orchestrator.CompositeBrowserSessionPort
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.orchestrator.DaemonBrowserAdapter
 import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.DecisionTurnClassifier
 import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
@@ -88,9 +90,11 @@ import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
+import dev.kira.domain.orchestrator.RemoteBrowserTakeoverPort
 import dev.kira.domain.orchestrator.RoutineEngine
 import dev.kira.domain.orchestrator.SkillLoadTool
 import dev.kira.domain.orchestrator.SkillService
+import dev.kira.domain.orchestrator.SnapshotHolder
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.TurnRouter
 import dev.kira.domain.orchestrator.WebSearchByokConfig
@@ -300,6 +304,8 @@ class KiraRuntime(
     val shareIntake: ShareIntakeBridge,
     val blobs: BlobStorage,
     val browser: BrowserSessionPort,
+    val compositeBrowser: CompositeBrowserSessionPort,
+    val remoteTakeover: RemoteBrowserTakeoverPort,
     val skills: SkillService,
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
@@ -547,6 +553,20 @@ class KiraRuntime(
 
             val daemonClient = KiraDaemonClient(store, secrets, broker, policy, clock)
             val daemonSshBootstrap = SshBootstrapOrchestrator(PlatformSshTransport.defaultTransport(), daemonClient)
+            val daemonBrowser = DaemonBrowserAdapter(
+                daemonBridge = daemonClient,
+                daemonIdProvider = {
+                    val activeDaemons = store.daemons.list().filter { it.enabled != 0L && it.status != "offline" }
+                    activeDaemons.firstOrNull { it.capabilities_json.contains("browser.cdp") }?.id
+                        ?: activeDaemons.firstOrNull()?.id
+                },
+            )
+            val compositeBrowser = CompositeBrowserSessionPort(
+                phoneBrowser = platform.browser,
+                daemonBrowser = daemonBrowser,
+                scope = scope,
+            )
+            val browserSnapshotCache = SnapshotHolder()
 
             val directMcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
             val daemonMcpClient = DaemonMcpClient(daemonClient, store)
@@ -1035,8 +1055,8 @@ class KiraRuntime(
             effectDispatcher.registerExecutor(KIND_WEBHOOK, webhookEffectExecutor(broker) { ref ->
                 runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
             })
-            effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(platform.browser))
-            effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(platform.browser))
+            effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(compositeBrowser, browserSnapshotCache))
+            effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(compositeBrowser, browserSnapshotCache))
 
             lateinit var runtimeRef: KiraRuntime
             val decisionModelResolver = DecisionModelConfigResolver(
@@ -1082,7 +1102,7 @@ class KiraRuntime(
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
-            registerLiveBrowserTools(toolRegistry, platform.browser)
+            registerLiveBrowserTools(toolRegistry, compositeBrowser, browserSnapshotCache)
             registerSkillTools(toolRegistry, skillService)
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
@@ -1107,8 +1127,8 @@ class KiraRuntime(
                     store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire).isNotEmpty()
                 },
                 hasSpaceDocs = { space -> knowledgeIndex.hasDocuments(space) },
-                browserSupported = { platform.browser.supported },
-                activeBrowserSession = { platform.browser.session.value != null },
+                browserSupported = { compositeBrowser.supported },
+                activeBrowserSession = { compositeBrowser.session.value != null },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             effectDispatcher.registerExecutor(
@@ -1277,7 +1297,9 @@ class KiraRuntime(
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
                 blobs = platform.blobs,
-                browser = platform.browser,
+                browser = compositeBrowser,
+                compositeBrowser = compositeBrowser,
+                remoteTakeover = daemonBrowser,
                 skills = skillService,
             )
             return runtimeRef

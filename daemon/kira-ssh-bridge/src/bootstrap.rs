@@ -138,6 +138,23 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
         Some(dir) => shell_quote(dir),
         None => "\"$HOME/.kira-daemon\"".to_string(),
     };
+    let release_pubkey_arg = match opts
+        .expected_release_pubkey_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(hex_key) => {
+            if hex_key.len() != 64 || !hex_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(BootstrapError::InvalidOption(
+                    "expectedReleasePubkeyHex".into(),
+                    "must be 64 hex chars (32-byte Ed25519 public key)".into(),
+                ));
+            }
+            format!(" --release-pubkey {}", shell_quote(hex_key))
+        }
+        None => String::new(),
+    };
 
     let script = format!(
         r#"#!/bin/sh
@@ -254,7 +271,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -267,7 +284,8 @@ UMask=0077
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
-  systemctl --user enable --now kira-daemon.service
+  systemctl --user enable kira-daemon.service
+  systemctl --user restart kira-daemon.service
 elif command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
   INIT_SYSTEM="systemd-system"
   cat > /etc/systemd/system/kira-daemon.service <<EOF
@@ -277,7 +295,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -290,7 +308,8 @@ UMask=0077
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now kira-daemon.service
+  systemctl enable kira-daemon.service
+  systemctl restart kira-daemon.service
 fi
 
 echo "KIRA_INIT_SYSTEM=$INIT_SYSTEM"

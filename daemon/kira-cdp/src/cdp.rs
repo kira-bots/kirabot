@@ -677,7 +677,15 @@ impl CdpClient {
         let client = Arc::clone(self);
         let mut rx = self.subscribe();
         let guard_task = tokio::spawn(async move {
-            while let Ok(evt) = rx.recv().await {
+            loop {
+                let evt = match rx.recv().await {
+                    Ok(e) => e,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!("Fetch scheme guard lagged by {skipped} CDP events; continuing");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 if evt.method != "Fetch.requestPaused" {
                     continue;
                 }

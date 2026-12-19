@@ -273,6 +273,7 @@ impl BrowserService {
             .page_navigate(url, session.page_session_id.as_deref())
             .await?;
         session.current_url = url.to_string();
+        wait_for_navigation_settle(session).await;
 
         let (snap, passkey_hint) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
         Ok(json!({
@@ -835,10 +836,58 @@ fn extract_profile_key(params: &Value) -> Result<ProfileKey, BrowserServiceError
     Ok(ProfileKey::new(space_id, profile_id)?)
 }
 
+async fn wait_for_navigation_settle(session: &ManagedSession) {
+    let mut rx = session.browser.cdp.subscribe();
+    let sid = session.page_session_id.as_deref();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2_000);
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        match tokio::time::timeout(deadline - now, rx.recv()).await {
+            Ok(Ok(evt))
+                if (evt.method == "Page.loadEventFired" || evt.method == "Page.domContentEventFired")
+                    && (sid.is_none() || evt.session_id.as_deref() == sid) =>
+            {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                break;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            _ => break,
+        }
+    }
+}
+
+async fn refresh_page_location(session: &mut ManagedSession) {
+    let sid = session.page_session_id.as_deref();
+    if let Ok(hist) = session
+        .browser
+        .cdp
+        .send_with_session("Page.getNavigationHistory", json!({}), sid)
+        .await
+    {
+        if let (Some(idx), Some(entries)) = (
+            hist.get("currentIndex").and_then(Value::as_u64),
+            hist.get("entries").and_then(Value::as_array),
+        ) {
+            if let Some(entry) = entries.get(idx as usize) {
+                if let Some(live_url) = entry.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    session.current_url = live_url.to_string();
+                }
+                if let Some(live_title) = entry.get("title").and_then(Value::as_str) {
+                    session.current_title = live_title.to_string();
+                }
+            }
+        }
+    }
+}
+
 async fn capture_compiled_snapshot(
     session: &mut ManagedSession,
     max_elements: usize,
 ) -> Result<(BrowserPageSnapshot, Option<PasskeyHint>), BrowserServiceError> {
+    refresh_page_location(session).await;
     let sid = session.page_session_id.as_deref();
     let metrics_val = session.browser.cdp.page_get_layout_metrics(sid).await.unwrap_or(Value::Null);
     let viewport = parse_viewport_metrics(&metrics_val, session.viewport_width, session.viewport_height);

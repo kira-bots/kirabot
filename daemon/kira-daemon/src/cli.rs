@@ -204,7 +204,46 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 &identity.node_id,
             )?);
             let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
-            let state = AppState::new(cfg, identity, tls, vault, db, None);
+            let browser_handler: Option<Arc<dyn crate::browser_hook::DaemonBrowserHandler>> =
+                match vault.derive_subkey("browser-profiles", "kira-cdp") {
+                    Ok(subkey) => {
+                        let vault_dir = cfg.data_dir.join("browser_profiles");
+                        let tmpfs_dir = std::env::var_os("XDG_RUNTIME_DIR")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| cfg.data_dir.join("browser_runtime"));
+                        match kira_cdp::profile_vault::ProfileVault::new(
+                            vault_dir,
+                            tmpfs_dir,
+                            kira_cdp::profile_vault::VaultMasterKey::from_bytes(*subkey),
+                            kira_cdp::profile_vault::VaultBackend::Auto,
+                        ) {
+                            Ok(profile_vault) => {
+                                let mut launcher_cfg = kira_cdp::launcher::LauncherConfig::default();
+                                launcher_cfg.ssrf_policy.blocked_ports.insert(cfg.bind_addr.port());
+                                launcher_cfg.ssrf_policy.blocked_ports.insert(8443);
+                                let service = kira_cdp::session::BrowserService::new(
+                                    Arc::new(profile_vault),
+                                    launcher_cfg,
+                                    None,
+                                );
+                                let _hibernation = service
+                                    .spawn_hibernation_loop(std::time::Duration::from_secs(60));
+                                Some(Arc::new(crate::browser_hook::KiraCdpBrowserHandler::new(
+                                    service,
+                                )))
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to initialize kira-cdp profile vault; browser disabled");
+                                None
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "vault locked; kira-cdp browser handler disabled");
+                        None
+                    }
+                };
+            let state = AppState::new(cfg, identity, tls, vault, db, browser_handler);
             serve(state).await
         }
         None => {

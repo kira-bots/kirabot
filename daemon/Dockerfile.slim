@@ -11,6 +11,7 @@ RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 COPY Cargo.toml Cargo.lock ./
 COPY kira-daemon ./kira-daemon
 COPY kira-ssh-bridge ./kira-ssh-bridge
+COPY kira-cdp ./kira-cdp
 
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \

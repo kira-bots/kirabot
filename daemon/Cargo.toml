@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "kira-daemon",
     "kira-ssh-bridge",
+    "kira-cdp",
 ]
 
 [workspace.package]

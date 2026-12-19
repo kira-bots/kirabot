@@ -384,7 +384,7 @@ impl DaemonVault {
         Ok(Zeroizing::new(pt))
     }
 
-    fn derive_subkey(&self, grant_id: &str, scope: &str) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    pub fn derive_subkey(&self, grant_id: &str, scope: &str) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let guard = self.master_key.lock().unwrap();
         let master = guard.as_ref().ok_or(CryptoError::VaultLocked)?;
         let context = format!("kira-daemon:subkey:v1:{}:{}:{}", self.node_id, scope, grant_id);

@@ -224,7 +224,17 @@ pub async fn execute_ota_update(
         Some(text) if !text.trim().is_empty() => text.clone(),
         _ => {
             let sums_url = match &req.sha256sums_url {
-                Some(u) if !u.trim().is_empty() => u.clone(),
+                Some(u) if !u.trim().is_empty() => {
+                    let parsed = url::Url::parse(u)
+                        .map_err(|e| OtaError::Download(format!("invalid sha256sums_url: {e}")))?;
+                    if parsed.scheme() != "https"
+                        && parsed.host_str() != Some("127.0.0.1")
+                        && parsed.host_str() != Some("localhost")
+                    {
+                        return Err(OtaError::Download("OTA sha256sums_url must use https".into()));
+                    }
+                    u.clone()
+                }
                 _ => {
                     let mut base = artifact_url.clone();
                     base.path_segments_mut()

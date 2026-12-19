@@ -299,6 +299,29 @@ enum DbCommand {
         server_id: String,
         reply: oneshot::Sender<Result<bool, DbError>>,
     },
+    ListSyncPeers {
+        hub_id: String,
+        reply: oneshot::Sender<Result<Vec<String>, DbError>>,
+    },
+    ListSyncBatches {
+        hub_id: String,
+        device_dir: String,
+        after_file: Option<String>,
+        reply: oneshot::Sender<Result<Vec<String>, DbError>>,
+    },
+    PutSyncBatch {
+        hub_id: String,
+        device_dir: String,
+        file_name: String,
+        envelope_b64: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetSyncBatch {
+        hub_id: String,
+        device_dir: String,
+        file_name: String,
+        reply: oneshot::Sender<Result<Option<String>, DbError>>,
+    },
 }
 
 /// Async handle to the single-writer SQLite actor.
@@ -642,6 +665,58 @@ impl DaemonDb {
         self.call(|reply| DbCommand::ResetMcpCircuit { server_id, reply })
             .await
     }
+
+    pub async fn list_sync_peers(&self, hub_id: String) -> Result<Vec<String>, DbError> {
+        self.call(|reply| DbCommand::ListSyncPeers { hub_id, reply })
+            .await
+    }
+
+    pub async fn list_sync_batches(
+        &self,
+        hub_id: String,
+        device_dir: String,
+        after_file: Option<String>,
+    ) -> Result<Vec<String>, DbError> {
+        self.call(|reply| DbCommand::ListSyncBatches {
+            hub_id,
+            device_dir,
+            after_file,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn put_sync_batch(
+        &self,
+        hub_id: String,
+        device_dir: String,
+        file_name: String,
+        envelope_b64: String,
+    ) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::PutSyncBatch {
+            hub_id,
+            device_dir,
+            file_name,
+            envelope_b64,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn get_sync_batch(
+        &self,
+        hub_id: String,
+        device_dir: String,
+        file_name: String,
+    ) -> Result<Option<String>, DbError> {
+        self.call(|reply| DbCommand::GetSyncBatch {
+            hub_id,
+            device_dir,
+            file_name,
+            reply,
+        })
+        .await
+    }
 }
 
 fn configure_and_migrate(
@@ -777,7 +852,17 @@ fn configure_and_migrate(
             circuit_open INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_batches (
+            hub_id TEXT NOT NULL,
+            device_dir TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            envelope_b64 TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (hub_id, device_dir, file_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sync_batches_hub_dev ON sync_batches(hub_id, device_dir, file_name);",
     )?;
     Ok(())
 }
@@ -1504,6 +1589,87 @@ fn handle_command(
                     params![now_unix_millis(), server_id],
                 )
                 .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListSyncPeers { hub_id, reply } => {
+            let res = (|| -> Result<Vec<String>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT device_dir FROM sync_batches WHERE hub_id = ?1 ORDER BY device_dir ASC",
+                )?;
+                let rows = stmt.query_map(params![hub_id], |r| r.get::<_, String>(0))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::ListSyncBatches {
+            hub_id,
+            device_dir,
+            after_file,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<String>, DbError> {
+                let mut out = Vec::new();
+                if let Some(after) = after_file.filter(|s| !s.is_empty()) {
+                    let mut stmt = conn.prepare(
+                        "SELECT file_name FROM sync_batches
+                         WHERE hub_id = ?1 AND device_dir = ?2 AND file_name > ?3
+                         ORDER BY file_name ASC",
+                    )?;
+                    let rows = stmt.query_map(params![hub_id, device_dir, after], |r| r.get::<_, String>(0))?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                } else {
+                    let mut stmt = conn.prepare(
+                        "SELECT file_name FROM sync_batches
+                         WHERE hub_id = ?1 AND device_dir = ?2
+                         ORDER BY file_name ASC",
+                    )?;
+                    let rows = stmt.query_map(params![hub_id, device_dir], |r| r.get::<_, String>(0))?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::PutSyncBatch {
+            hub_id,
+            device_dir,
+            file_name,
+            envelope_b64,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO sync_batches(hub_id, device_dir, file_name, envelope_b64, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(hub_id, device_dir, file_name) DO UPDATE SET envelope_b64 = excluded.envelope_b64",
+                    params![hub_id, device_dir, file_name, envelope_b64, now_unix_millis()],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetSyncBatch {
+            hub_id,
+            device_dir,
+            file_name,
+            reply,
+        } => {
+            let res = conn
+                .query_row(
+                    "SELECT envelope_b64 FROM sync_batches WHERE hub_id = ?1 AND device_dir = ?2 AND file_name = ?3",
+                    params![hub_id, device_dir, file_name],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
                 .map_err(DbError::from);
             let _ = reply.send(res);
         }

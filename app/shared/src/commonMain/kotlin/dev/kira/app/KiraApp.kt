@@ -131,6 +131,12 @@ import dev.kira.ui.designsystem.security.KiraLockScreen
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraTheme
 import dev.kira.ui.inbox.InboxScreen
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import dev.kira.ui.chat.RemoteBrowserCallbacks
+import dev.kira.ui.chat.RemoteBrowserCanvas
+import dev.kira.ui.chat.RemoteViewportMode
+import dev.kira.ui.machines.DaemonSetupSheet
 import dev.kira.ui.machines.MachinesScreen
 import dev.kira.ui.machines.PairMachineSheet
 import dev.kira.ui.mcp.AddMcpServerSheet
@@ -238,7 +244,7 @@ fun KiraApp(
     val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val canLeave = !ui.locked && ui.modelSetupRequest == null && ui.machinePairing == null && ui.mcpConnect == null && ui.storeRecovery == null
+    val canLeave = !ui.locked && ui.modelSetupRequest == null && ui.machinePairing == null && ui.daemonSetup == null && ui.remoteBrowserCanvas == null && ui.mcpConnect == null && ui.storeRecovery == null
     val goBack: () -> Unit = {
         if (drawerOpen) {
             drawerOpen = false
@@ -412,6 +418,21 @@ fun KiraApp(
                     onDismiss = { controller?.dismissMachinePairing() },
                 )
             }
+            val daemonSetup = ui.daemonSetup
+            if (daemonSetup != null && !ui.locked) {
+                val clipboard = LocalClipboardManager.current
+                DaemonSetupSheet(
+                    state = daemonSetup,
+                    onProbeSshHostKey = { host, port -> controller?.probeDaemonSshHostKey(host, port) },
+                    onInstallViaSsh = { input -> controller?.installDaemonViaSsh(input) },
+                    onConnectTailscale = { input -> controller?.connectDaemonTailscale(input) },
+                    onScanLan = { controller?.scanDaemonLan() },
+                    onSelectLanHost = { host -> controller?.selectDaemonLanHost(host) },
+                    onClaimPairingUrl = { url -> controller?.claimDaemonPairingUrl(url) },
+                    onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+                    onDismiss = { controller?.dismissDaemonSetup() },
+                )
+            }
             val storeRecovery = ui.storeRecovery
             if (storeRecovery != null) {
                 StoreRecoverySheet(
@@ -433,6 +454,7 @@ fun KiraApp(
                     onDismiss = { controller?.dismissMcpConnect() },
                 )
             }
+            val remoteBrowser = ui.remoteBrowserCanvas
             when {
                 ui.locked -> {
                     val reason = stringResource(Res.string.lock_unlock_reason)
@@ -441,6 +463,38 @@ fun KiraApp(
                         message = if (ui.unlockFailed) stringResource(Res.string.lock_not_verified) else null,
                     )
                 }
+                remoteBrowser != null -> RemoteBrowserCanvas(
+                    state = remoteBrowser,
+                    callbacks = object : RemoteBrowserCallbacks {
+                        override fun onTap(cssX: Double, cssY: Double) {
+                            controller?.remoteBrowserTap(cssX, cssY)
+                        }
+
+                        override fun onScroll(cssX: Double, cssY: Double, deltaX: Double, deltaY: Double) {
+                            controller?.remoteBrowserScroll(cssX, cssY, deltaX, deltaY)
+                        }
+
+                        override fun onInsertText(text: String) {
+                            controller?.remoteBrowserInsertText(text)
+                        }
+
+                        override fun onKey(key: String) {
+                            controller?.remoteBrowserKey(key)
+                        }
+
+                        override fun onToggleViewport(mode: RemoteViewportMode) {
+                            controller?.remoteBrowserToggleViewport(mode)
+                        }
+
+                        override fun onContinueOnPhone(url: String) {
+                            controller?.remoteBrowserContinueOnPhone(url)
+                        }
+
+                        override fun onDoneHandBack() {
+                            controller?.returnBrowserControl()
+                        }
+                    },
+                )
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = goBack)
                 route is KiraRoute.Onboarding -> OnboardingScreen(
                     onSelectLanguage = { controller?.setLanguage(it) },
@@ -666,6 +720,7 @@ fun KiraApp(
                                                     MachinesScreen(
                                                         state = ui.machines,
                                                         onAddMachine = { controller?.openMachinePairing() },
+                                                        onAddDaemon = { controller?.openDaemonSetup() },
                                                         onRefreshMachine = { controller?.refreshMachine(it) },
                                                         readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                         onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },

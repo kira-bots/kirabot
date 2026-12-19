@@ -75,10 +75,12 @@ pub fn discover_chrome_binary(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(p.to_path_buf());
         }
     }
-    if let Ok(env_bin) = std::env::var("KIRA_CHROME_BIN") {
-        let p = PathBuf::from(env_bin);
-        if p.is_file() {
-            return Some(p);
+    for var_name in ["KIRA_CHROME_BIN", "CHROME_BIN"] {
+        if let Ok(env_bin) = std::env::var(var_name) {
+            let p = PathBuf::from(env_bin);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     let candidates = [
@@ -283,7 +285,7 @@ impl RunningBrowser {
             .env("DISPLAY", xvfb.display())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
 
         // SAFETY: Only async-signal-safe syscalls (`dup`, `dup2`, `fcntl`, `close`) are called

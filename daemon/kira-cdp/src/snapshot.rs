@@ -206,9 +206,15 @@ impl SnapshotCompiler {
                 current: current.page.snapshot_id.clone(),
             });
         }
+        let normalized_ref = if ref_id.starts_with('@') {
+            ref_id.to_string()
+        } else {
+            format!("@{ref_id}")
+        };
         let elem = current
             .refs
             .get(ref_id)
+            .or_else(|| current.refs.get(&normalized_ref))
             .ok_or_else(|| SnapshotError::UnknownRef {
                 snapshot_id: snapshot_id.to_string(),
                 ref_id: ref_id.to_string(),

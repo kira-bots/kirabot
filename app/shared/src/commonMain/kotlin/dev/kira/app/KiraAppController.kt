@@ -36,6 +36,7 @@ import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ReminderService
+import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.KiraAssistant
@@ -46,6 +47,9 @@ import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
 import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
 import dev.kira.domain.orchestrator.SkillActivation
 import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.integrations.daemon.DaemonPairingUri
+import dev.kira.integrations.daemon.SshBootstrapOptions
+import dev.kira.integrations.daemon.SshConnectionSpec
 import dev.kira.ui.memory.SkillDraftInput
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
@@ -78,6 +82,8 @@ import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
+import dev.kira.ui.chat.RemoteBrowserCanvasUiState
+import dev.kira.ui.chat.RemoteViewportMode
 import dev.kira.ui.chat.SpawnedThreadCardUi
 import dev.kira.ui.chat.TurnCostItemUi
 import dev.kira.ui.chat.VoiceComposerUi
@@ -95,6 +101,12 @@ import dev.kira.ui.inbox.ActivityLogUi
 import dev.kira.ui.inbox.InboxItemUi
 import dev.kira.ui.inbox.InboxScreenState
 import dev.kira.ui.inbox.ReminderUi
+import dev.kira.ui.machines.DaemonLanHostUi
+import dev.kira.ui.machines.DaemonSetupUiState
+import dev.kira.ui.machines.DaemonSshAuthKind
+import dev.kira.ui.machines.DaemonSshFingerprintUi
+import dev.kira.ui.machines.DaemonSshInstallInput
+import dev.kira.ui.machines.DaemonTailscaleInput
 import dev.kira.ui.machines.MachinePairingInput
 import dev.kira.ui.machines.MachinePairingProblem
 import dev.kira.ui.machines.MachinePairingUi
@@ -200,6 +212,10 @@ data class KiraUiSnapshot(
     val chatOrganize: ChatOrganizeUi = ChatOrganizeUi(),
     /** The pair-a-machine sheet while it is open (#55). */
     val machinePairing: MachinePairingUi? = null,
+    /** The Add Kira Daemon Server setup sheet while open. */
+    val daemonSetup: DaemonSetupUiState? = null,
+    /** Live Tier 2 server browser interactive takeover canvas while active. */
+    val remoteBrowserCanvas: RemoteBrowserCanvasUiState? = null,
     /** The add-MCP-server sheet while it is open (#55). */
     val mcpConnect: McpConnectUi? = null,
     /** The restore-after-key-loss sheet while it is open (#128). */
@@ -326,6 +342,7 @@ class KiraAppController(
 
     /** The model picker for the active chat; null until the store is open. */
     var modelPicker: ChatModelPicker? = null
+    private var remoteTakeoverPollJob: Job? = null
     private var memoryExtraction: PostTurnMemoryExtraction? = null
         private set
 
@@ -2868,18 +2885,331 @@ class KiraAppController(
     }
 
     fun takeBrowserControl() {
-        runtime?.browser?.presentInteractive(userTakeControl = true)
+        val rt = runtime ?: return
+        val session = rt.browser.session.value
+        if (session?.target == BrowserTarget.DAEMON) {
+            startRemoteBrowserTakeover(rt, session.url, session.title)
+        } else {
+            rt.browser.presentInteractive(userTakeControl = true)
+        }
     }
 
     fun returnBrowserControl() {
-        val browser = runtime?.browser ?: return
-        browser.dismissInteractive()
-        browser.setUserControl(false)
+        val rt = runtime ?: return
+        if (_ui.value.remoteBrowserCanvas != null || rt.browser.session.value?.target == BrowserTarget.DAEMON) {
+            stopRemoteBrowserTakeover(rt)
+        } else {
+            rt.browser.dismissInteractive()
+            rt.browser.setUserControl(false)
+        }
     }
 
     fun closeLiveBrowser() {
         val rt = runtime ?: return
+        remoteTakeoverPollJob?.cancel()
+        remoteTakeoverPollJob = null
+        _ui.update { it.copy(remoteBrowserCanvas = null) }
         scope.launch { rt.browser.close() }
+    }
+
+    private fun startRemoteBrowserTakeover(rt: KiraRuntime, initialUrl: String, initialTitle: String) {
+        remoteTakeoverPollJob?.cancel()
+        _ui.update {
+            it.copy(
+                remoteBrowserCanvas = RemoteBrowserCanvasUiState(
+                    url = initialUrl,
+                    title = initialTitle,
+                ),
+            )
+        }
+        remoteTakeoverPollJob = scope.launch {
+            var seq = 0L
+            var lastAck: Long? = null
+            when (val started = rt.remoteTakeover.startTakeover()) {
+                is Outcome.Success -> {
+                    val f = started.value
+                    lastAck = f.frameSessionId
+                    seq++
+                    _ui.update { s ->
+                        s.copy(
+                            remoteBrowserCanvas = s.remoteBrowserCanvas?.copy(
+                                url = f.url.ifBlank { s.remoteBrowserCanvas.url },
+                                title = f.title.ifBlank { s.remoteBrowserCanvas.title },
+                                frameSeq = seq,
+                                jpegBytes = f.jpegBytes ?: s.remoteBrowserCanvas.jpegBytes,
+                                viewportWidthCss = f.width.coerceAtLeast(1),
+                                viewportHeightCss = f.height.coerceAtLeast(1),
+                                passwordFieldFocused = f.passwordFocused,
+                                passkeyDetected = f.passkeyHint?.detected == true,
+                            ),
+                        )
+                    }
+                }
+                is Outcome.Failure -> {
+                    _ui.update { it.copy(remoteBrowserCanvas = null) }
+                    return@launch
+                }
+            }
+            while (_ui.value.remoteBrowserCanvas != null) {
+                delay(220L)
+                when (val polled = rt.remoteTakeover.pollTakeoverFrame(ackSessionId = lastAck)) {
+                    is Outcome.Success -> {
+                        val f = polled.value
+                        if (!f.active) {
+                            _ui.update { it.copy(remoteBrowserCanvas = null) }
+                            break
+                        }
+                        if (f.frameSessionId != null) lastAck = f.frameSessionId
+                        if (f.jpegBytes != null) seq++
+                        _ui.update { s ->
+                            s.copy(
+                                remoteBrowserCanvas = s.remoteBrowserCanvas?.copy(
+                                    url = f.url.ifBlank { s.remoteBrowserCanvas.url },
+                                    title = f.title.ifBlank { s.remoteBrowserCanvas.title },
+                                    frameSeq = seq,
+                                    jpegBytes = f.jpegBytes ?: s.remoteBrowserCanvas.jpegBytes,
+                                    viewportWidthCss = f.width.coerceAtLeast(1),
+                                    viewportHeightCss = f.height.coerceAtLeast(1),
+                                    passwordFieldFocused = f.passwordFocused,
+                                    passkeyDetected = f.passkeyHint?.detected == true,
+                                ),
+                            )
+                        }
+                    }
+                    is Outcome.Failure -> delay(600L)
+                }
+            }
+        }
+    }
+
+    private fun stopRemoteBrowserTakeover(rt: KiraRuntime) {
+        remoteTakeoverPollJob?.cancel()
+        remoteTakeoverPollJob = null
+        _ui.update { it.copy(remoteBrowserCanvas = null) }
+        scope.launch { rt.remoteTakeover.stopTakeover() }
+    }
+
+    fun remoteBrowserTap(cssX: Double, cssY: Double) {
+        val rt = runtime ?: return
+        scope.launch {
+            val res = rt.remoteTakeover.sendTap(cssX, cssY)
+            if (res is Outcome.Success) {
+                _ui.update { s ->
+                    s.copy(remoteBrowserCanvas = s.remoteBrowserCanvas?.copy(passwordFieldFocused = res.value))
+                }
+            }
+        }
+    }
+
+    fun remoteBrowserScroll(cssX: Double, cssY: Double, deltaX: Double, deltaY: Double) {
+        val rt = runtime ?: return
+        scope.launch { rt.remoteTakeover.sendScroll(cssX, cssY, deltaX, deltaY) }
+    }
+
+    fun remoteBrowserInsertText(text: String) {
+        val rt = runtime ?: return
+        scope.launch { rt.remoteTakeover.sendInsertText(text) }
+    }
+
+    fun remoteBrowserKey(key: String) {
+        val rt = runtime ?: return
+        scope.launch { rt.remoteTakeover.sendKey(key) }
+    }
+
+    fun remoteBrowserToggleViewport(mode: RemoteViewportMode) {
+        val rt = runtime ?: return
+        scope.launch {
+            val res = rt.remoteTakeover.setViewportMode(mobile = mode == RemoteViewportMode.MOBILE)
+            if (res is Outcome.Success) {
+                _ui.update { s ->
+                    s.copy(
+                        remoteBrowserCanvas = s.remoteBrowserCanvas?.copy(
+                            viewportMode = mode,
+                            viewportWidthCss = res.value.first,
+                            viewportHeightCss = res.value.second,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun remoteBrowserContinueOnPhone(url: String) {
+        val rt = runtime ?: return
+        remoteTakeoverPollJob?.cancel()
+        remoteTakeoverPollJob = null
+        _ui.update { it.copy(remoteBrowserCanvas = null) }
+        scope.launch {
+            rt.remoteTakeover.stopTakeover()
+            rt.compositeBrowser.continueOnPhone(url)
+        }
+    }
+
+    fun openDaemonSetup() {
+        val rt = runtime ?: return
+        _ui.update {
+            it.copy(
+                daemonSetup = DaemonSetupUiState(
+                    sshSupported = rt.daemonSshBootstrap.nativeSshSupported,
+                ),
+            )
+        }
+    }
+
+    fun dismissDaemonSetup() {
+        _ui.update { s -> if (s.daemonSetup?.busy == true) s else s.copy(daemonSetup = null) }
+    }
+
+    fun probeDaemonSshHostKey(host: String, port: Int) {
+        val rt = runtime ?: return
+        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = null)) }
+        scope.launch {
+            when (val res = rt.daemonSshBootstrap.probeHostKey(host, port)) {
+                is Outcome.Success -> {
+                    val info = res.value
+                    _ui.update { s ->
+                        s.copy(
+                            daemonSetup = s.daemonSetup?.copy(
+                                busy = false,
+                                probedHostKey = DaemonSshFingerprintUi(
+                                    host = info.host,
+                                    port = info.port,
+                                    algorithm = info.algorithm,
+                                    sha256Fingerprint = info.sha256Fingerprint,
+                                ),
+                            ),
+                        )
+                    }
+                }
+                is Outcome.Failure -> {
+                    _ui.update { s ->
+                        s.copy(
+                            daemonSetup = s.daemonSetup?.copy(
+                                busy = false,
+                                errorMessage = res.error.detail ?: res.error.messageKey,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun installDaemonViaSsh(input: DaemonSshInstallInput) {
+        val rt = runtime ?: return
+        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = null)) }
+        scope.launch {
+            val spec = SshConnectionSpec(
+                host = input.host.trim(),
+                port = input.port,
+                username = input.username.trim(),
+                expectedHostKeySha256 = input.confirmedHostKeySha256.trim(),
+                password = if (input.authKind == DaemonSshAuthKind.PASSWORD) input.password else null,
+                privateKeyPem = if (input.authKind == DaemonSshAuthKind.SSH_KEY) input.privateKeyPem else null,
+            )
+            when (val res = rt.daemonSshBootstrap.installAndPair(spec, SshBootstrapOptions())) {
+                is Outcome.Success -> {
+                    rt.syncAllDestinations()
+                    refreshAll()
+                    _ui.update { s -> s.copy(daemonSetup = null) }
+                }
+                is Outcome.Failure -> {
+                    _ui.update { s ->
+                        s.copy(
+                            daemonSetup = s.daemonSetup?.copy(
+                                busy = false,
+                                errorMessage = res.error.detail ?: res.error.messageKey,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun connectDaemonTailscale(input: DaemonTailscaleInput) {
+        val raw = input.nonceOrPairingUrl.trim()
+        val parsed = DaemonPairingUri.parse(raw)
+        if (parsed != null) {
+            val host = input.host.trim()
+            val updated = if (host.isNotBlank()) {
+                val base = if (host.startsWith("http://") || host.startsWith("https://")) host else "https://$host:${input.port}"
+                parsed.copy(
+                    endpointUrl = base.trimEnd('/'),
+                    label = input.label.trim().ifBlank { parsed.label },
+                )
+            } else {
+                parsed.copy(label = input.label.trim().ifBlank { parsed.label })
+            }
+            claimParsedDaemonPairing(updated)
+        } else {
+            _ui.update { s ->
+                s.copy(
+                    daemonSetup = s.daemonSetup?.copy(
+                        errorMessage = "Paste the full kira://pair?... URL printed by kira-daemon init --bootstrap-json",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun claimDaemonPairingUrl(rawUrl: String) {
+        val parsed = DaemonPairingUri.parse(rawUrl)
+        if (parsed == null) {
+            _ui.update { s ->
+                s.copy(daemonSetup = s.daemonSetup?.copy(errorMessage = "Invalid kira://pair URL"))
+            }
+            return
+        }
+        claimParsedDaemonPairing(parsed)
+    }
+
+    private fun claimParsedDaemonPairing(uri: DaemonPairingUri) {
+        val rt = runtime ?: return
+        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = null)) }
+        scope.launch {
+            when (val res = rt.daemonClient.claimPairing(uri)) {
+                is Outcome.Success -> {
+                    rt.syncAllDestinations()
+                    refreshAll()
+                    _ui.update { s -> s.copy(daemonSetup = null) }
+                }
+                is Outcome.Failure -> {
+                    _ui.update { s ->
+                        s.copy(
+                            daemonSetup = s.daemonSetup?.copy(
+                                busy = false,
+                                errorMessage = res.error.detail ?: res.error.messageKey,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun scanDaemonLan() {
+        val rt = runtime ?: return
+        val existing = rt.store.daemons.list().map { d ->
+            DaemonLanHostUi(
+                nodeId = d.id,
+                label = d.label,
+                endpointUrl = d.endpoint_url,
+                version = d.version,
+                spkiPrefix = d.spki_sha256.take(16),
+            )
+        }
+        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(discoveredHosts = existing)) }
+    }
+
+    fun selectDaemonLanHost(host: DaemonLanHostUi) {
+        _ui.update { s ->
+            s.copy(
+                daemonSetup = s.daemonSetup?.copy(
+                    statusMessage = "Selected ${host.label} (${host.endpointUrl}) — paste its kira://pair URL to pair.",
+                ),
+            )
+        }
     }
 
     fun clearBrowserSessionData() {

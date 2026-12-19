@@ -7,6 +7,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY kira-daemon ./kira-daemon
 COPY kira-ssh-bridge ./kira-ssh-bridge
+COPY kira-cdp ./kira-cdp
 
 RUN cargo build --release --locked --bin kira-daemon && \
     cp target/release/kira-daemon /usr/local/bin/kira-daemon && \
@@ -22,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       npm \
       python3 \
       chromium \
+      xvfb \
       fonts-liberation \
       libasound2 \
       libatk-bridge2.0-0 \
@@ -52,6 +54,7 @@ RUN useradd -m -u 10001 -s /bin/sh kira && \
 USER kira
 ENV KIRA_DAEMON_DATA_DIR=/data \
     KIRA_DAEMON_BIND=0.0.0.0:8443 \
+    KIRA_CHROME_BIN=/usr/bin/chromium \
     CHROME_BIN=/usr/bin/chromium
 
 VOLUME ["/data"]

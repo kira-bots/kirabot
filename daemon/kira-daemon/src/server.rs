@@ -79,6 +79,7 @@ impl AppState {
             "mcp.http".to_string(),
             "vault.xchacha20".to_string(),
             "ota.ed25519".to_string(),
+            "sync.hub".to_string(),
             "ws.multiplex".to_string(),
         ];
         capabilities.extend(self.browser_handler.capabilities());
@@ -885,12 +886,97 @@ async fn dispatch_rpc(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
             Ok(json!({ "effects": rows }))
         }
+        // --- Zero-knowledge E2EE multi-device sync hub (opaque ciphertext batches) ---
+        "sync.list_peers" => {
+            let hub_id = validate_sync_segment(required_str(&params, "hub_id", "hubId")?, "hub_id")?;
+            let devices = state
+                .db
+                .list_sync_peers(hub_id)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "devices": devices }))
+        }
+        "sync.list_batches" => {
+            let hub_id = validate_sync_segment(required_str(&params, "hub_id", "hubId")?, "hub_id")?;
+            let device_dir =
+                validate_sync_segment(required_str(&params, "device_dir", "deviceDir")?, "device_dir")?;
+            let after_file = params
+                .get("after_file")
+                .or_else(|| params.get("afterFile"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let files = state
+                .db
+                .list_sync_batches(hub_id, device_dir, after_file)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let batches: Vec<Value> = files.into_iter().map(|f| json!({ "file_name": f })).collect();
+            Ok(json!({ "batches": batches }))
+        }
+        "sync.push_batch" => {
+            let hub_id = validate_sync_segment(required_str(&params, "hub_id", "hubId")?, "hub_id")?;
+            let device_dir =
+                validate_sync_segment(required_str(&params, "device_dir", "deviceDir")?, "device_dir")?;
+            let file_name =
+                validate_sync_segment(required_str(&params, "file_name", "fileName")?, "file_name")?;
+            let envelope_b64 = required_str(&params, "envelope_b64", "envelopeB64")?.to_string();
+            if envelope_b64.len() > 22 * 1024 * 1024 {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "batch_too_large",
+                    "sync batch exceeds 16 MiB limit".into(),
+                ));
+            }
+            state
+                .db
+                .put_sync_batch(hub_id, device_dir, file_name, envelope_b64)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "stored": true }))
+        }
+        "sync.pull_batch" => {
+            let hub_id = validate_sync_segment(required_str(&params, "hub_id", "hubId")?, "hub_id")?;
+            let device_dir =
+                validate_sync_segment(required_str(&params, "device_dir", "deviceDir")?, "device_dir")?;
+            let file_name =
+                validate_sync_segment(required_str(&params, "file_name", "fileName")?, "file_name")?;
+            let maybe = state
+                .db
+                .get_sync_batch(hub_id, device_dir, file_name)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            match maybe {
+                Some(b64) => Ok(json!({ "envelope_b64": b64 })),
+                None => Err((StatusCode::NOT_FOUND, "batch_not_found", "sync batch not found".into())),
+            }
+        }
         _ => Err((
             StatusCode::NOT_FOUND,
             "method_not_found",
             format!("unknown RPC method '{method}'"),
         )),
     }
+}
+
+fn validate_sync_segment(
+    raw: &str,
+    field: &str,
+) -> Result<String, (StatusCode, &'static str, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 160
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid_sync_segment",
+            format!("invalid {field}"),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 async fn handle_approval_decision(

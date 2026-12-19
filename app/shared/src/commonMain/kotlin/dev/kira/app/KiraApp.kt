@@ -638,6 +638,9 @@ fun KiraApp(
                                             onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },
                                             onSelectTranscriptionModel = { controller?.setTranscriptionModel(it) },
                                             onSelectThinkingEffort = { controller?.setThinkingEffort(it) },
+                                            onSaveDiagnosticsToFile = fileSaver?.takeIf { controller != null }?.let { saver ->
+                                                { controller?.saveDiagnosticsToFile(saver) }
+                                            },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

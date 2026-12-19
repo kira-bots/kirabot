@@ -568,4 +568,6 @@
     <string name="settings_no_models_available">Connect a provider in Model setup first</string>
     <string name="picker_default_badge">Default</string>
     <string name="picker_clear_search">Clear search</string>
+    <string name="diagnostics_save_file">Save or share report</string>
+    <string name="diagnostics_copied">Copied</string>
 </resources>

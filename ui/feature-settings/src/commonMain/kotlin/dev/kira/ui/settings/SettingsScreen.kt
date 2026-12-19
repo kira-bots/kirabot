@@ -37,15 +37,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
@@ -88,6 +92,9 @@ import dev.kira.ui.designsystem.resources.preferences
 import dev.kira.ui.designsystem.resources.quiet_hours
 import dev.kira.ui.designsystem.resources.require_biometric_or_device_unlock_when
 import dev.kira.ui.designsystem.resources.chat_close_picker
+import dev.kira.ui.designsystem.resources.code_copy
+import dev.kira.ui.designsystem.resources.diagnostics_copied
+import dev.kira.ui.designsystem.resources.diagnostics_save_file
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
 import dev.kira.ui.designsystem.resources.settings_default_chat_model
 import dev.kira.ui.designsystem.resources.settings_default_chat_model_auto
@@ -217,6 +224,8 @@ data class SettingsScreenState(
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
     val backupBusy: Boolean = false,
+    /** Latest exported redacted diagnostics bundle text, ready for Copy or Save/Share. */
+    val diagnosticsBundleText: String? = null,
 )
 
 /**
@@ -247,6 +256,7 @@ fun SettingsScreen(
     onSelectLiveVoiceModel: (String) -> Unit = {},
     onSelectTranscriptionModel: (String) -> Unit = {},
     onSelectThinkingEffort: (String) -> Unit = {},
+    onSaveDiagnosticsToFile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -494,13 +504,47 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings.diagnostics"),
                         )
                         diagnosticsStatus?.let { result ->
-                            SettingsStatusPill(
-                                result,
+                            val clipboard = LocalClipboardManager.current
+                            var diagnosticsCopied by remember(state.diagnosticsBundleText) { mutableStateOf(false) }
+                            Column(
                                 modifier = Modifier
                                     .padding(horizontal = 6.dp)
-                                    .bringIntoViewRequester(diagnosticsResultPosition)
-                                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                            )
+                                    .bringIntoViewRequester(diagnosticsResultPosition),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SettingsStatusPill(
+                                    result,
+                                    modifier = Modifier
+                                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                                )
+                                val bundleText = state.diagnosticsBundleText
+                                if (result is SettingsStatus.DiagnosticsReady && !bundleText.isNullOrBlank()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        KiraButton(
+                                            text = stringResource(if (diagnosticsCopied) Res.string.diagnostics_copied else Res.string.code_copy),
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(bundleText))
+                                                diagnosticsCopied = true
+                                            },
+                                            style = KiraButtonStyle.Secondary,
+                                            icon = if (diagnosticsCopied) KiraIconKind.CHECK else KiraIconKind.COPY,
+                                            modifier = Modifier.testTag("settings.diagnostics.copy"),
+                                        )
+                                        onSaveDiagnosticsToFile?.let { saveFile ->
+                                            KiraButton(
+                                                text = stringResource(Res.string.diagnostics_save_file),
+                                                onClick = saveFile,
+                                                style = KiraButtonStyle.Secondary,
+                                                icon = KiraIconKind.SHARE,
+                                                modifier = Modifier.testTag("settings.diagnostics.save"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             LaunchedEffect(revealDiagnosticsResult, result) {
                                 if (revealDiagnosticsResult) {
                                     diagnosticsResultPosition.bringIntoView()

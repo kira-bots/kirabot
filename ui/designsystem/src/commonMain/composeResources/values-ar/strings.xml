@@ -568,4 +568,6 @@
     <string name="settings_no_models_available">اربط مزود نماذج من إعداد النماذج أولاً</string>
     <string name="picker_default_badge">افتراضي</string>
     <string name="picker_clear_search">مسح البحث</string>
+    <string name="diagnostics_save_file">حفظ أو مشاركة التقرير</string>
+    <string name="diagnostics_copied">تم النسخ</string>
 </resources>

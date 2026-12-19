@@ -256,7 +256,19 @@ class VoiceCostMeter(
     private var estimatedOutSeconds: Double = 0.0
     private var reportedInSeconds: Double = 0.0
     private var reportedOutSeconds: Double = 0.0
+    private var lastPersistedInSeconds: Double = 0.0
+    private var lastPersistedOutSeconds: Double = 0.0
     private var reportedCostMicros: Long = 0L
+
+    /** Returns the unpersisted audio-in/out second deltas since the last call, for usage ledger records. */
+    fun consumeUnpersistedAudioDeltas(): Pair<Double, Double> {
+        val snap = state.value
+        val deltaIn = (snap.audioInSeconds - lastPersistedInSeconds).coerceAtLeast(0.0)
+        val deltaOut = (snap.audioOutSeconds - lastPersistedOutSeconds).coerceAtLeast(0.0)
+        lastPersistedInSeconds = snap.audioInSeconds
+        lastPersistedOutSeconds = snap.audioOutSeconds
+        return deltaIn to deltaOut
+    }
 
     private fun publish(): Snapshot {
         val estimatedCost = ((estimatedInSeconds / 60.0) * inputMicrosPerMinute + (estimatedOutSeconds / 60.0) * outputMicrosPerMinute).toLong()
@@ -540,7 +552,12 @@ class VoiceSessionManager(
                 }
             }
             is VoiceEvent.ProviderUsage -> {
-                val snap = meter.addProviderUsage(event.usage, pricing)
+                val (deltaAudioIn, deltaAudioOut) = meter.consumeUnpersistedAudioDeltas()
+                val enrichedUsage = event.usage.copy(
+                    audioInputSeconds = maxOf(event.usage.audioInputSeconds, deltaAudioIn),
+                    audioOutputSeconds = maxOf(event.usage.audioOutputSeconds, deltaAudioOut),
+                )
+                val snap = meter.addProviderUsage(enrichedUsage, pricing)
                 usageService?.enqueueRecord(
                     dedupeKey = "voice:${runId.value}:${clock.nowMillis()}",
                     spaceId = config.spaceId,
@@ -550,7 +567,7 @@ class VoiceSessionManager(
                     routeId = config.route.id,
                     dialect = config.account.dialect,
                     modelId = config.route.modelId,
-                    usage = event.usage,
+                    usage = enrichedUsage,
                 )
                 if (snap.hardCapReached) {
                     stateMutex.withLock {

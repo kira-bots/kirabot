@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import platform.AVFAudio.AVAudioEngine
+import platform.AVFAudio.AVAudioEngineConfigurationChangeNotification
 import platform.AVFAudio.AVAudioFormat
 import platform.AVFAudio.AVAudioPCMBuffer
 import platform.AVFAudio.AVAudioPlayerNode
@@ -72,6 +73,7 @@ class IosAudioIO : AudioIOPort {
     private var playbackIdleDeferred: CompletableDeferred<Unit>? = null
     private var interruptionObserver: NSObjectProtocol? = null
     private var routeObserver: NSObjectProtocol? = null
+    private var configChangeObserver: NSObjectProtocol? = null
 
     private lateinit var owners: AudioOwners
 
@@ -144,14 +146,31 @@ class IosAudioIO : AudioIOPort {
         ) { _ ->
             refreshRoute()
         }
+        configChangeObserver = center.addObserverForName(
+            AVAudioEngineConfigurationChangeNotification,
+            engine,
+            NSOperationQueue.mainQueue,
+        ) { _ ->
+            // iOS stops AVAudioEngine on hardware/route resets; invalidate cached node state so playPcm
+            // safely re-attaches and restarts the engine before calling playerNode.play().
+            KiraLog.i("IosAudioIO", "AVAudioEngine configuration changed; invalidating cached graph")
+            lock.withLock {
+                if (playerNode.playing) playerNode.stop()
+                attached = false
+                playerFormat = null
+                voiceProcessingActive = false
+            }
+        }
     }
 
     private fun removeSessionObserversLocked() {
         val center = NSNotificationCenter.defaultCenter
         interruptionObserver?.let { center.removeObserver(it) }
         routeObserver?.let { center.removeObserver(it) }
+        configChangeObserver?.let { center.removeObserver(it) }
         interruptionObserver = null
         routeObserver = null
+        configChangeObserver = null
     }
 
     private fun refreshRoute() {
@@ -400,8 +419,12 @@ class IosAudioIO : AudioIOPort {
                     finishedDeferred?.complete(Unit)
                 }
             }
-            if (!playerNode.playing && engine.running && playerNode.engine != null) {
-                playerNode.play()
+            if (!playerNode.playing && attached && playerNode.engine != null) {
+                if (engine.running || startEngineIfNeededLocked("playPcm.resume")) {
+                    if (engine.running && playerNode.engine != null) {
+                        playerNode.play()
+                    }
+                }
             }
         }
     }

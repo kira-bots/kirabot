@@ -900,11 +900,15 @@ class ConversationEngine(
                 } else {
                     null
                 }
+                if (effectiveUsage == null && terminalState == MessageState.FAILED) return
+                val linkedRunId = runCatching {
+                    store.runs.forChat(chatId.value).lastOrNull { it.trigger_message_id == userMessage.id.value }?.id
+                }.getOrNull()?.let { dev.kira.core.model.RunId(it) }
                 usageService.enqueueRecord(
                     dedupeKey = assistantId.value,
                     spaceId = spaceId,
                     chatId = chatId,
-                    runId = null,
+                    runId = linkedRunId,
                     accountId = servedRoute.account.id,
                     routeId = servedRoute.route.id,
                     dialect = servedRoute.account.dialect,

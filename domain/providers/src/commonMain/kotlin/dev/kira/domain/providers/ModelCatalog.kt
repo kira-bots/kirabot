@@ -306,6 +306,56 @@ object BundledCatalog {
                 evidenceDate = GEMINI_EVIDENCE_DATE,
             ),
             CatalogModel(
+                id = "gemini-4-helium",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 4 Helium",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, tools = true, audioIn = true, jsonSchema = true,
+                    webSearch = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 1_250_000,
+                    cachedInputMicrosPerMillion = 62_500,
+                    outputMicrosPerMillion = 5_000_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-4-live",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 4 Live",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, audioIn = true, audioOut = true,
+                    contextWindow = 131_072, maxOutputTokens = 8_192,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 1_500_000,
+                    outputMicrosPerMillion = 6_000_000,
+                    audioInputMicrosPerMinute = 60_000,
+                    audioOutputMicrosPerMinute = 240_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-3.8-live",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 3.8 Live",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, audioIn = true, audioOut = true,
+                    contextWindow = 131_072, maxOutputTokens = 8_192,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 750_000,
+                    outputMicrosPerMillion = 3_000_000,
+                    audioInputMicrosPerMinute = 45_000,
+                    audioOutputMicrosPerMinute = 180_000,
+                ),
+                voiceLanguages = listOf("en", "ar"),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
                 id = "gemini-embedding-001",
                 dialect = Dialect.GEMINI.wire,
                 displayName = "Gemini Embedding 001",

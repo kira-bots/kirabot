@@ -3073,11 +3073,44 @@ class KiraAppController(
 
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
-        val status = when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> SettingsStatus.DiagnosticsReady(res.value.characters)
-            is Outcome.Failure -> SettingsStatus.DiagnosticsFailed
+        when (val res = rt.diagnosticsService.exportRedactedBundle()) {
+            is Outcome.Success -> {
+                val bundle = res.value
+                val text = buildString {
+                    appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
+                    appendLine(bundle.manifestJson)
+                    appendLine()
+                    appendLine("=== REDACTED LOGS ===")
+                    appendLine(bundle.redactedLogs.ifBlank { "(none)" })
+                    appendLine()
+                    appendLine("=== RECENT EGRESS CSV ===")
+                    append(bundle.recentEgressCsv)
+                }
+                // Persist inside the app container blobs directory so both the Share Sheet and devicectl can access it.
+                runCatching {
+                    koin.get<PlatformServices>().blobs.writeAtomic("diagnostics/latest-diagnostics.txt", text.encodeToByteArray())
+                }
+                _ui.update {
+                    it.copy(
+                        settings = it.settings.copy(
+                            status = SettingsStatus.DiagnosticsReady(bundle.characters),
+                            diagnosticsBundleText = text,
+                        ),
+                    )
+                }
+            }
+            is Outcome.Failure -> {
+                _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
+            }
         }
-        _ui.update { it.copy(settings = it.settings.copy(status = status)) }
+    }
+
+    /** Saves or shares the latest redacted diagnostics report via the host OS file/share sheet. */
+    fun saveDiagnosticsToFile(saver: FileSaver) {
+        val text = _ui.value.settings.diagnosticsBundleText ?: return
+        scope.launch {
+            saver.save("kira-diagnostics.txt", "text/plain", text.encodeToByteArray())
+        }
     }
 
     /** Encrypts the store with [passphrase] and keeps the archive on this device (AT-BACKUP-01). */

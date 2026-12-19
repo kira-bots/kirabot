@@ -401,6 +401,29 @@ object BundledCatalog {
                 evidenceDate = GEMINI_EVIDENCE_DATE,
             ),
             CatalogModel(
+                id = "hy4-flash",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "HY4 Flash",
+                capabilities = CapabilitySet(
+                    tools = true, jsonSchema = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_048_576, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 70_000,
+                    cachedInputMicrosPerMillion = 3_000,
+                    outputMicrosPerMillion = 281_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "text-embedding-3-small",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "Text Embedding 3 Small",
+                capabilities = CapabilitySet(embeddings = true, contextWindow = 8_192, maxOutputTokens = 0),
+                pricing = ModelPricing(inputMicrosPerMillion = 20_000, outputMicrosPerMillion = 0),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
                 id = "gemini-embedding-001",
                 dialect = Dialect.GEMINI.wire,
                 displayName = "Gemini Embedding 001",

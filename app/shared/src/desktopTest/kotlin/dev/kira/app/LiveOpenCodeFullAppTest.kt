@@ -9,6 +9,7 @@ import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.ExtractionPolicy
 import dev.kira.domain.memory.UserTurnSample
 import dev.kira.domain.providers.Dialect
+import dev.kira.domain.providers.ModelRole
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.settings.ModelProvider
@@ -249,15 +250,17 @@ class LiveOpenCodeFullAppTest {
                     "ms=$memSaveMs pendingCount=${pendingMemories.size} activeCount=${activeMemories.size} active=${activeMemories.map { it.displayText.take(60) }} reply=\"${memSaveReply?.text.orEmpty().take(100).replace("\n", " ")}\"",
                 )
 
-                // Also test AutomaticMemoryExtractor directly against DeepSeek 4.1 Flash to verify structured JSON extraction!
-                val mainRoute = rt.routeSelector.resolveAll()
-                    .firstOrNull { it.account.dialect == Dialect.OPENAI_CHAT_COMPAT && it.route.modelId == targetModel }
+                // Also test AutomaticMemoryExtractor using the OpenCode Go Fast route (hy4-flash with reasoning_effort=none)
+                // and sync live vector embeddings (text-embedding-3-small) just like production!
+                val fastRoute = (rt.routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value
+                    ?: rt.routeSelector.resolveAll()
+                        .firstOrNull { it.account.dialect == Dialect.OPENAI_CHAT_COMPAT && it.route.modelId == targetModel }
                 val compatPort = rt.dialects.port(Dialect.OPENAI_CHAT_COMPAT)
-                val extractionOk = if (mainRoute != null && compatPort != null) {
+                val extractionOk = if (fastRoute != null && compatPort != null) {
                     val tExt = TimeSource.Monotonic.markNow()
                     val extRes = rt.automaticExtractor(compatPort).extractAfterTurn(
                         spaceId = spaceId,
-                        route = mainRoute,
+                        route = fastRoute,
                         userTurns = listOf(
                             UserTurnSample(
                                 messageId = rt.store.newId(),
@@ -267,12 +270,15 @@ class LiveOpenCodeFullAppTest {
                         policy = ExtractionPolicy(),
                     )
                     val extMs = tExt.elapsedNow().inWholeMilliseconds
+                    val tEmb = TimeSource.Monotonic.markNow()
+                    runCatching { rt.memoryEmbeddings.sync(spaceId) }
+                    val embMs = tEmb.elapsedNow().inWholeMilliseconds
                     activeMemories = rt.memoryService.listActive(spaceId)
                     val extractedNew = (extRes as? Outcome.Success)?.value.orEmpty().isNotEmpty()
                     record(
                         "memory-auto-extract",
                         extRes is Outcome.Success<*> && extractedNew,
-                        "ms=$extMs outcome=$extRes totalActiveMemories=${activeMemories.size} all=${activeMemories.map { it.displayText.take(55) }}",
+                        "model=${fastRoute.route.modelId} ms=$extMs embedSyncMs=$embMs outcome=$extRes totalActiveMemories=${activeMemories.size} all=${activeMemories.map { it.displayText.take(55) }}",
                     )
                     extRes is Outcome.Success<*> && extractedNew
                 } else {
@@ -292,7 +298,7 @@ class LiveOpenCodeFullAppTest {
                 record(
                     "memory-recall-new-chat",
                     recalledAll,
-                    "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(180).replace("\n", " ")}\"",
+                    "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(400).replace("\n", " ")}\"",
                 )
 
                 // Wait briefly for outbox worker to flush usage records, then dump full telemetry!

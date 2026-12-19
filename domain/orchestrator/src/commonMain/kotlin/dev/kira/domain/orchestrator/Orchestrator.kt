@@ -693,7 +693,11 @@ class Orchestrator(
                             "medium" -> "high"
                             else -> "max"
                         }
-                        lower.startsWith("gpt-5") || lower.startsWith("gpt-6") -> effort
+                        lower.startsWith("hy4") -> when (effort) {
+                            "minimal", "low" -> "none"
+                            else -> "high"
+                        }
+                        lower.startsWith("gpt-5") || lower.startsWith("gpt-6") -> if (effort == "minimal") "none" else effort
                         else -> if (effort == "minimal") "low" else effort
                     }
                     buildJsonObject { put("reasoning_effort", mapped) }

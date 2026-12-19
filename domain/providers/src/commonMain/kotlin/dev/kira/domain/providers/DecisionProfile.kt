@@ -151,6 +151,8 @@ sealed interface PlannerReasoningControl {
              */
             val DEFAULT_RULES: List<EffortRule> = listOf(
                 EffortRule("^gpt-5\\.[1-9]", "none"),
+                EffortRule("^gpt-6", "none"),
+                EffortRule("^hy4", "none"),
                 EffortRule("^gpt-5", "minimal"),
             )
         }

@@ -812,6 +812,7 @@ class ContextPlanner(
                 id.startsWith("o4") ||
                 id.startsWith("gpt-5") ||
                 id.startsWith("gpt-6") ||
+                id.startsWith("hy4") ||
                 id.contains("deepseek-r1") ||
                 id.contains("deepseek-v4") ||
                 id.contains("qwq") ||

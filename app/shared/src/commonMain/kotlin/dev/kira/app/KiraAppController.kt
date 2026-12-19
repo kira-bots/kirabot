@@ -3025,6 +3025,15 @@ class KiraAppController(
                 if (!hasFast) {
                     rt.routes.addRoute(account.id, DEFAULT_GEMINI_FAST_MODEL, role = ModelRole.FAST, priority = nextPriority(ModelRole.FAST))
                 }
+            } else if (input.provider == ModelProvider.OPENCODE_GO) {
+                val hasFast = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.FAST && it.enabled }
+                if (!hasFast) {
+                    rt.routes.addRoute(account.id, DEFAULT_OPENCODE_FAST_MODEL, role = ModelRole.FAST, priority = nextPriority(ModelRole.FAST))
+                }
+                val hasEmbeddings = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.EMBEDDINGS && it.enabled }
+                if (!hasEmbeddings) {
+                    rt.routes.addRoute(account.id, DEFAULT_OPENCODE_EMBEDDINGS_MODEL, role = ModelRole.EMBEDDINGS, priority = nextPriority(ModelRole.EMBEDDINGS))
+                }
             }
             val effectiveLiveModelId = input.liveModelId.ifBlank {
                 when (input.provider) {
@@ -3677,6 +3686,8 @@ internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-4-live"
 internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
 internal const val OPENCODE_GO_BASE_URL: String = "https://opencode.ai/inference/go/openai/v1"
 internal const val DEFAULT_OPENCODE_CHAT_MODEL: String = "deepseek-v4.1-flash"
+internal const val DEFAULT_OPENCODE_FAST_MODEL: String = "hy4-flash"
+internal const val DEFAULT_OPENCODE_EMBEDDINGS_MODEL: String = "text-embedding-3-small"
 
 private fun parseSettingsModelKey(key: String): Pair<String, String>? {
     val idx = key.indexOf("::")

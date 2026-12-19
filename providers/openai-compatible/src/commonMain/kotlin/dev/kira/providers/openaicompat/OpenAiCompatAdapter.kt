@@ -344,6 +344,7 @@ class OpenAiCompatAdapter(
             val usage = (root["usage"] as? JsonObject)?.let { u ->
                 TokenUsage(inputTokens = u["prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L)
             } ?: TokenUsage()
+            KiraLog.i("OpenAiCompat", "embed done model=${request.route.modelId} count=${vectors.size} in=${usage.inputTokens}")
             Outcome.Success(EmbedResult(vectors = vectors, modelId = request.route.modelId, usage = usage))
         } catch (e: CancellationException) {
             throw e
@@ -573,6 +574,7 @@ class OpenAiCompatAdapter(
             modelPart.startsWith("o4") ||
             modelPart.startsWith("gpt-5") ||
             modelPart.startsWith("gpt-6") ||
+            modelPart.startsWith("hy4") ||
             modelPart.startsWith("deepseek-reasoner") ||
             modelPart.startsWith("deepseek-r1") ||
             modelPart.startsWith("deepseek-v4")

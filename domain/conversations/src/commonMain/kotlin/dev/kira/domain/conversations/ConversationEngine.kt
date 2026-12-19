@@ -18,6 +18,7 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.core.model.ThreadStatus
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.memory.GroundingChecker
 import dev.kira.domain.memory.MemoryRetriever
@@ -171,6 +172,12 @@ fun interface TurnExecutor {
     ): Flow<InferenceEvent>
 }
 
+/** Turn complexity signal used ONLY when the chat is in Auto mode (`explicitRouteId == null`). */
+enum class TurnComplexity {
+    SIMPLE_FAST,
+    COMPLEX_MAIN,
+}
+
 /**
  * Whether a turn retrieves memories before the model runs, and with which queries (memory plan §5).
  * [contextLimited] means the planner was needed but did not answer, so memory was searched with the user's words only.
@@ -194,6 +201,12 @@ data class RetrievalDecision(
     val enableWeb: Boolean = false,
     /** Optional concise routing hint emitted by a dedicated Decision Model (volatile suffix, cache-safe). */
     val routingHint: String? = null,
+    /** When true on a non-incognito Main Kira turn, auto-spawns a focused child thread for this task. */
+    val spawnThread: Boolean = false,
+    /** Optional title suggestion when [spawnThread] is true. */
+    val suggestedThreadTitle: String? = null,
+    /** Complexity classification used strictly in Auto mode (never overrides manual picks). */
+    val complexity: TurnComplexity = TurnComplexity.COMPLEX_MAIN,
 )
 
 /**
@@ -203,12 +216,14 @@ data class RetrievalDecision(
 fun interface RetrievalGate {
     suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision
 
-    /** Turn-aware overload carrying [triggerMessageId] so decision/planner usage correlates to the user turn. */
+    /** Turn-aware overload carrying [triggerMessageId], [isHomeChat], and [incognito]. */
     suspend fun decideForTurn(
         spaceId: SpaceId,
         chatId: ChatId,
         userText: String,
         triggerMessageId: MessageId?,
+        isHomeChat: Boolean = false,
+        incognito: Boolean = false,
     ): RetrievalDecision = decide(spaceId, chatId, userText)
 
     /**
@@ -292,6 +307,8 @@ data class SendResult(
     val assistantMessage: Message?,
     val budgetWarning: BudgetCheck.Warn? = null,
     val queuedOffline: Boolean = false,
+    /** Non-null when a Main Kira turn auto-spawned a focused child thread. */
+    val spawnedThreadId: ChatId? = null,
 )
 
 /**
@@ -363,8 +380,13 @@ class ConversationEngine(
         attachments: List<OutgoingAttachment> = emptyList(),
         /** The recording behind a voice message (AT-VMSG-01). The model gets the reviewed [text], not the audio. */
         voiceClip: OutgoingAttachment? = null,
+        /** Allows auto-spawning a focused child thread when sending in Main Kira. */
+        allowSpawn: Boolean = true,
     ): Outcome<SendResult> =
-        sendTurn(spaceId, chatId, text, clientMessageId, explicitRouteId, parentId, attachments = attachments, voiceClip = voiceClip)
+        sendTurn(
+            spaceId, chatId, text, clientMessageId, explicitRouteId, parentId,
+            attachments = attachments, voiceClip = voiceClip, allowSpawn = allowSpawn,
+        )
 
     /** Creates a new version of a user turn with the same parent, preserving the prior branch. */
     suspend fun edit(
@@ -397,6 +419,7 @@ class ConversationEngine(
         versionOf: MessageId? = null,
         attachments: List<OutgoingAttachment> = emptyList(),
         voiceClip: OutgoingAttachment? = null,
+        allowSpawn: Boolean = true,
     ): Outcome<SendResult> = withContext(io) {
         if (text.isBlank() && attachments.isEmpty()) {
             return@withContext Outcome.Failure(KiraError.InvalidRequest("message text is blank"))
@@ -439,7 +462,31 @@ class ConversationEngine(
             return@withContext Outcome.Success(SendResult(userMessage = queued, assistantMessage = null, queuedOffline = true))
         }
 
-        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+        val isHomeChat = chat.is_home != 0L
+        val incognito = chat.incognito != 0L
+        val precomputedRetrieval = if (incognito) {
+            Retrieval(emptyList())
+        } else {
+            retrieveFor(
+                spaceId = spaceId,
+                chatId = chatId,
+                userText = text,
+                triggerMessageId = userMsg.id,
+                isHomeChat = isHomeChat,
+                incognito = false,
+            )
+        }
+
+        val candidates = when (
+            val r = selectRouteChain(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMsg = userMsg,
+                explicitRouteId = explicitRouteId,
+                spaceDefault = space.default_route_id,
+                complexity = precomputedRetrieval.complexity,
+            )
+        ) {
             is Outcome.Failure -> {
                 store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, r.error.messageKey)
                 return@withContext r
@@ -448,8 +495,84 @@ class ConversationEngine(
         }
         val resolved = candidates.first()
 
+        val shouldSpawn = isHomeChat && !incognito && allowSpawn && versionOf == null && precomputedRetrieval.spawnThread
+        if (shouldSpawn) {
+            val threadTitle = precomputedRetrieval.suggestedThreadTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: TitleService.heuristicTitle(text)
+            val childChat = store.chats.createThread(
+                spaceId = spaceId.value,
+                parentChatId = chatId.value,
+                spawnSourceMessageId = userMsg.id.value,
+                title = threadTitle,
+                titleSource = "auto",
+                threadStatus = ThreadStatus.RUNNING.wire,
+            )
+            val childChatId = ChatId(childChat.id)
+            val childInsert = store.messages.insertUserMessage(
+                chatId = childChat.id,
+                clientMsgId = "spawn:${userMsg.id.value}:${store.newId()}",
+                text = text,
+                parentId = null,
+            )
+            val childUserRow = childInsert.message
+            attachments.forEach { store.messages.attachPart(childUserRow.id, PartKind.ATTACHMENT.wire, it.fileName, it.sha256) }
+            voiceClip?.let { store.messages.attachPart(childUserRow.id, PartKind.AUDIO.wire, it.fileName, it.sha256) }
+            val childUserMsg = childUserRow.toModel(store.messages.parts(childUserRow.id))
+            val childHistory = loadActiveBranch(childChatId, childUserMsg.id)
+            val assembledSystem = buildEnrichedSystemPrompt(
+                spaceId = spaceId,
+                chatId = childChatId,
+                spaceInstructions = space.instructions,
+                userText = text,
+                activeHistory = childHistory,
+                contextWindow = resolved.capabilities.contextWindow,
+                incognito = false,
+                triggerMessageId = childUserMsg.id,
+                precomputedRetrieval = precomputedRetrieval,
+                hasImageAttachment = hasImageAttachment(spaceId, childChatId, childUserMsg),
+            )
+            val estimatedInputTokens = estimatePromptTokens(assembledSystem, childHistory)
+            val estimatedMicros = CostCalculator.estimateMaxCostMicros(
+                estimatedInputTokens = estimatedInputTokens,
+                maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+                pricing = resolved.pricing,
+            )
+            val budgetWarning = when (val check = budgetGuard.evaluate(resolved.account.id, estimatedMicros)) {
+                is BudgetCheck.Blocked -> {
+                    store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, "budget_exceeded")
+                    store.messages.transition(childUserMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, "budget_exceeded")
+                    store.chats.updateThreadMeta(childChat.id, ThreadStatus.FAILED.wire, "Spending budget limit exceeded")
+                    return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
+                }
+                is BudgetCheck.Warn -> check
+                BudgetCheck.Allowed -> null
+            }
+            store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+            store.messages.transition(childUserMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+            val committedHomeUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
+            val committedChildUser = store.messages.get(childUserMsg.id.value)!!.toModel(store.messages.parts(childUserMsg.id.value))
+            val assistant = startAssistantStream(
+                spaceId = spaceId,
+                chatId = childChatId,
+                userMessage = committedChildUser,
+                candidates = candidates,
+                systemPrompt = assembledSystem,
+                assistantClientMsgId = "reply:${childUserMsg.id.value}:${store.newId()}",
+                versionOf = null,
+                estimatedInputTokens = estimatedInputTokens,
+                isThreadChat = true,
+            )
+            return@withContext Outcome.Success(
+                SendResult(
+                    userMessage = committedHomeUser,
+                    assistantMessage = assistant,
+                    budgetWarning = budgetWarning,
+                    spawnedThreadId = childChatId,
+                ),
+            )
+        }
+
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val incognito = chat.incognito != 0L
         val assembledSystem = buildEnrichedSystemPrompt(
             spaceId = spaceId,
             chatId = chatId,
@@ -459,6 +582,8 @@ class ConversationEngine(
             contextWindow = resolved.capabilities.contextWindow,
             incognito = incognito,
             triggerMessageId = userMsg.id,
+            precomputedRetrieval = precomputedRetrieval,
+            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
         )
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
@@ -486,8 +611,54 @@ class ConversationEngine(
             assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
             versionOf = null,
             estimatedInputTokens = estimatedInputTokens,
+            isThreadChat = !isHomeChat,
         )
         Outcome.Success(SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning))
+    }
+
+    /**
+     * Brings a spawned child thread back inline into its parent `Main Kira` chat (1-tap "Keep in Main").
+     * If the child thread already produced an assistant reply, copies that reply inline under the original
+     * `spawn_source_message_id` and archives the child thread. Otherwise cancels the child thread, archives it,
+     * and runs the reply inline in the parent chat.
+     */
+    suspend fun keepThreadInMain(
+        spaceId: SpaceId,
+        threadChatId: ChatId,
+        explicitRouteId: RouteId? = null,
+    ): Outcome<Message?> = withContext(io) {
+        val threadChat = store.chats.get(threadChatId.value)?.takeIf { it.space_id == spaceId.value }
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("thread not found"))
+        val parentChatId = threadChat.parent_chat_id?.let(::ChatId)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("chat is not a spawned thread"))
+        val sourceMessageId = threadChat.spawn_source_message_id?.let(::MessageId)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("thread has no source message"))
+
+        cancel(threadChatId)
+        val latestAssistant = store.messages.list(threadChatId.value)
+            .lastOrNull { it.role == MessageRole.ASSISTANT.wire }
+            ?.let { it.toModel(store.messages.parts(it.id)) }
+        store.chats.archive(threadChatId.value)
+
+        if (latestAssistant != null && latestAssistant.text.isNotBlank()) {
+            val inlineRow = store.messages.startAssistant(
+                chatId = parentChatId.value,
+                parentId = sourceMessageId.value,
+                routeId = latestAssistant.routeId,
+                clientMsgId = "keep-in-main:${threadChat.id}",
+            )
+            if (inlineRow.state == MessageState.STREAMING.wire) {
+                store.messages.checkpoint(inlineRow.id, 0L, PartKind.TEXT.wire, latestAssistant.text)
+                store.messages.transition(inlineRow.id, MessageState.STREAMING.wire, MessageState.COMPLETE.wire)
+            }
+            val committed = store.messages.get(inlineRow.id)!!.toModel(store.messages.parts(inlineRow.id))
+            return@withContext Outcome.Success(committed)
+        }
+
+        when (val retried = retry(spaceId, parentChatId, sourceMessageId, explicitRouteId = explicitRouteId)) {
+            is Outcome.Success -> Outcome.Success(retried.value)
+            is Outcome.Failure -> retried
+        }
     }
 
     /** Retries or regenerates a reply for [userMessageId], enforcing [BudgetChecker] and recording `version_of` (Issues #18, #21, #25). */
@@ -500,17 +671,40 @@ class ConversationEngine(
         cancel(chatId)
         val space = store.spaces.get(spaceId.value)
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("space not found"))
+        val chat = store.chats.get(chatId.value)?.takeIf { it.space_id == spaceId.value }
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("chat not found in space"))
         val userRow = store.messages.get(userMessageId.value)
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
-        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+        val incognito = chat.incognito != 0L
+        val precomputedRetrieval = if (incognito) {
+            Retrieval(emptyList())
+        } else {
+            retrieveFor(
+                spaceId = spaceId,
+                chatId = chatId,
+                userText = userMsg.text,
+                triggerMessageId = userMsg.id,
+                isHomeChat = false,
+                incognito = false,
+            )
+        }
+        val candidates = when (
+            val r = selectRouteChain(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMsg = userMsg,
+                explicitRouteId = explicitRouteId,
+                spaceDefault = space.default_route_id,
+                complexity = precomputedRetrieval.complexity,
+            )
+        ) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
         val resolved = candidates.first()
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val incognito = store.chats.get(chatId.value)?.incognito != 0L
         val assembledSystem = buildEnrichedSystemPrompt(
             spaceId = spaceId,
             chatId = chatId,
@@ -520,6 +714,8 @@ class ConversationEngine(
             contextWindow = resolved.capabilities.contextWindow,
             incognito = incognito,
             triggerMessageId = userMsg.id,
+            precomputedRetrieval = precomputedRetrieval,
+            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
         )
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
@@ -545,6 +741,7 @@ class ConversationEngine(
             assistantClientMsgId = "retry:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
             estimatedInputTokens = estimatedInputTokens,
+            isThreadChat = chat.is_home == 0L,
         )
         Outcome.Success(assistant)
     }
@@ -567,17 +764,40 @@ class ConversationEngine(
         cancel(chatId)
         val space = store.spaces.get(spaceId.value)
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("space not found"))
+        val chat = store.chats.get(chatId.value)?.takeIf { it.space_id == spaceId.value }
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("chat not found in space"))
         val userRow = store.messages.get(userMessageId.value)
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
-        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+        val incognito = chat.incognito != 0L
+        val precomputedRetrieval = if (incognito) {
+            Retrieval(emptyList())
+        } else {
+            retrieveFor(
+                spaceId = spaceId,
+                chatId = chatId,
+                userText = userMsg.text,
+                triggerMessageId = userMsg.id,
+                isHomeChat = false,
+                incognito = false,
+            )
+        }
+        val candidates = when (
+            val r = selectRouteChain(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMsg = userMsg,
+                explicitRouteId = explicitRouteId,
+                spaceDefault = space.default_route_id,
+                complexity = precomputedRetrieval.complexity,
+            )
+        ) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
         val resolved = candidates.first()
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val incognito = store.chats.get(chatId.value)?.incognito != 0L
         val baseSystem = buildEnrichedSystemPrompt(
             spaceId = spaceId,
             chatId = chatId,
@@ -587,6 +807,8 @@ class ConversationEngine(
             contextWindow = resolved.capabilities.contextWindow,
             incognito = incognito,
             triggerMessageId = userMsg.id,
+            precomputedRetrieval = precomputedRetrieval,
+            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
         )
         val assembledSystem = "$baseSystem\n\n$approvedResultsBlock"
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
@@ -610,6 +832,7 @@ class ConversationEngine(
             assistantClientMsgId = "approved-continue:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
             estimatedInputTokens = estimatedInputTokens,
+            isThreadChat = chat.is_home == 0L,
         )
         Outcome.Success(assistant)
     }
@@ -698,22 +921,35 @@ class ConversationEngine(
         userMsg: Message,
         explicitRouteId: RouteId?,
         spaceDefault: String?,
+        complexity: TurnComplexity = TurnComplexity.COMPLEX_MAIN,
     ): Outcome<List<ResolvedRoute>> {
-        val primary = when (val chosen = selectRoute(spaceId, chatId, userMsg, explicitRouteId, spaceDefault)) {
+        val requirements = requirementsFor(spaceId, chatId, userMsg)
+        // HARD INVARIANT: complexity routing to FAST applies ONLY in pure Auto mode with no explicit model,
+        // no space default, and no special attachment capability requirements.
+        val preferredRole = if (
+            explicitRouteId == null &&
+            spaceDefault == null &&
+            requirements == CapabilityRequirements() &&
+            complexity == TurnComplexity.SIMPLE_FAST
+        ) {
+            ModelRole.FAST
+        } else {
+            ModelRole.MAIN
+        }
+        val primary = when (val chosen = selectRoute(requirements, preferredRole, explicitRouteId, spaceDefault)) {
             is Outcome.Failure -> return chosen
             is Outcome.Success -> chosen.value
         }
         if (explicitRouteId != null) return Outcome.Success(listOf(primary))
-        val requirements = requirementsFor(spaceId, chatId, userMsg)
         val rawChain = routeSelector.selectChain(
-            role = ModelRole.MAIN,
+            role = preferredRole,
             requirements = requirements,
             explicitRouteId = null,
             spaceDefaultRouteId = spaceDefault?.let(::RouteId),
         ).ifEmpty {
             if (requirements.pdf) {
                 routeSelector.selectChain(
-                    role = ModelRole.MAIN,
+                    role = preferredRole,
                     requirements = requirements.copy(pdf = false),
                     explicitRouteId = null,
                     spaceDefaultRouteId = spaceDefault?.let(::RouteId),
@@ -732,15 +968,13 @@ class ConversationEngine(
     }
 
     private fun selectRoute(
-        spaceId: SpaceId,
-        chatId: ChatId,
-        userMsg: Message,
+        requirements: CapabilityRequirements,
+        preferredRole: ModelRole,
         explicitRouteId: RouteId?,
         spaceDefault: String?,
     ): Outcome<ResolvedRoute> {
-        val requirements = requirementsFor(spaceId, chatId, userMsg)
         fun select(req: CapabilityRequirements) = routeSelector.select(
-            role = ModelRole.MAIN,
+            role = preferredRole,
             requirements = req,
             explicitRouteId = explicitRouteId,
             spaceDefaultRouteId = spaceDefault?.let(::RouteId),
@@ -759,6 +993,13 @@ class ConversationEngine(
         if (refs.isEmpty()) return CapabilityRequirements()
         val mimes = store.messages.attachmentsForChat(spaceId.value, chatId.value).filter { it.sha256 in refs }.map { it.mime }
         return InferenceHistory.requirementsFor(mimes)
+    }
+
+    private fun hasImageAttachment(spaceId: SpaceId, chatId: ChatId, userMsg: Message): Boolean {
+        val refs = userMsg.parts.filter { it.kind == PartKind.ATTACHMENT }.mapNotNull { it.ref }.toSet()
+        if (refs.isEmpty()) return false
+        return store.messages.attachmentsForChat(spaceId.value, chatId.value)
+            .any { it.sha256 in refs && it.mime.startsWith("image/", ignoreCase = true) }
     }
 
     private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
@@ -780,6 +1021,8 @@ class ConversationEngine(
         contextWindow: Int,
         incognito: Boolean = false,
         triggerMessageId: MessageId? = null,
+        precomputedRetrieval: Retrieval? = null,
+        hasImageAttachment: Boolean = false,
     ): String {
         // Ephemeral/incognito chats never read personal memories or write rolling summaries (Phase 3C).
         val profileBlock = if (incognito) {
@@ -790,7 +1033,7 @@ class ConversationEngine(
                 .map { it.toDomain() }
             ProfileBlockBuilder.build(activeMemories)
         }
-        val retrieval = if (incognito) {
+        val retrieval = precomputedRetrieval ?: if (incognito) {
             Retrieval(emptyList())
         } else {
             retrieveFor(spaceId, chatId, userText, triggerMessageId)
@@ -824,6 +1067,10 @@ class ConversationEngine(
             lifeHubBlock?.takeIf { it.isNotBlank() }?.let { block ->
                 append("\n\n")
                 append(block)
+            }
+            if (hasImageAttachment && !incognito) {
+                append("\n\n")
+                append(VISION_RECEIPT_LIFE_HUB_HINT)
             }
             // Last, after the cache-stable prefix: without today's date the model guessed one for "tomorrow at 9am"
             // and the reminder was refused as past (live OpenAI qualification, 2026-12-05).
@@ -865,6 +1112,9 @@ class ConversationEngine(
         val spaceDocs: Boolean = true,
         val lifeHub: Boolean = true,
         val routingHint: String? = null,
+        val spawnThread: Boolean = false,
+        val suggestedThreadTitle: String? = null,
+        val complexity: TurnComplexity = TurnComplexity.COMPLEX_MAIN,
     )
 
     /**
@@ -915,18 +1165,28 @@ class ConversationEngine(
         chatId: ChatId,
         userText: String,
         triggerMessageId: MessageId? = null,
+        isHomeChat: Boolean = false,
+        incognito: Boolean = false,
     ): Retrieval {
-        val retriever = retriever ?: return Retrieval(emptyList())
-        val gate = retrievalGate ?: return Retrieval(
-            retriever.retrieve(spaceId, userText, embed(userText, spaceId, chatId, triggerMessageId), matchAnyTerm = true),
-        )
+        val gate = retrievalGate
+        val memRetriever = retriever
+        if (gate == null) {
+            val memories = memRetriever?.retrieve(
+                spaceId, userText, embed(userText, spaceId, chatId, triggerMessageId), matchAnyTerm = true,
+            ).orEmpty()
+            return Retrieval(memories)
+        }
         val trimmedUserText = userText.trim()
-        val (decision, prefetchedUserHits) = if (trimmedUserText.isNotEmpty() && gate.shouldPrefetchFallbackMemory(spaceId, userText)) {
+        val (decision, prefetchedUserHits) = if (
+            memRetriever != null &&
+            trimmedUserText.isNotEmpty() &&
+            gate.shouldPrefetchFallbackMemory(spaceId, userText)
+        ) {
             coroutineScope {
                 val prefetched = async {
-                    retriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId, chatId, triggerMessageId), matchAnyTerm = true)
+                    memRetriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId, chatId, triggerMessageId), matchAnyTerm = true)
                 }
-                val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId)
+                val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito)
                 if (!d.memory) {
                     prefetched.cancel()
                     d to null
@@ -935,14 +1195,17 @@ class ConversationEngine(
                 }
             }
         } else {
-            gate.decideForTurn(spaceId, chatId, userText, triggerMessageId) to null
+            gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito) to null
         }
-        if (!decision.memory) {
+        if (!decision.memory || memRetriever == null) {
             return Retrieval(
                 memories = emptyList(),
                 spaceDocs = decision.spaceDocs,
                 lifeHub = decision.lifeHub,
                 routingHint = decision.routingHint,
+                spawnThread = decision.spawnThread,
+                suggestedThreadTitle = decision.suggestedThreadTitle,
+                complexity = decision.complexity,
             )
         }
         val extraQueries = if (prefetchedUserHits != null) {
@@ -956,7 +1219,7 @@ class ConversationEngine(
         } else {
             val embeddings = coroutineScope { extraQueries.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
             extraQueries.zip(embeddings)
-                .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
+                .flatMap { (query, embedding) -> memRetriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
         }
         val found = (extraFound + prefetchedUserHits.orEmpty())
             .sortedByDescending { it.rrfScore }
@@ -983,6 +1246,9 @@ class ConversationEngine(
             spaceDocs = decision.spaceDocs,
             lifeHub = decision.lifeHub,
             routingHint = decision.routingHint,
+            spawnThread = decision.spawnThread,
+            suggestedThreadTitle = decision.suggestedThreadTitle,
+            complexity = decision.complexity,
         )
     }
 
@@ -1022,6 +1288,7 @@ class ConversationEngine(
         assistantClientMsgId: String,
         versionOf: String?,
         estimatedInputTokens: Long,
+        isThreadChat: Boolean = false,
     ): Message {
         val primary = candidates.first()
         val assistantRow = store.messages.startAssistant(
@@ -1031,6 +1298,9 @@ class ConversationEngine(
             clientMsgId = assistantClientMsgId,
             versionOf = versionOf,
         )
+        if (isThreadChat) {
+            runCatching { store.chats.updateThreadMeta(chatId.value, ThreadStatus.RUNNING.wire) }
+        }
         val assistantId = MessageId(assistantRow.id)
         val history = loadActiveBranch(chatId, userMessage.id)
             .filter { it.id != assistantId }
@@ -1055,6 +1325,23 @@ class ConversationEngine(
                     store.messages.checkpoint(assistantId.value, 1L, PartKind.REASONING_SUMMARY.wire, reasoningBuf.toString())
                 }
                 lastCheckpoint = clock.nowMillis()
+            }
+
+            fun updateThreadTerminalMeta(finalState: MessageState, errorDetail: String? = null) {
+                if (!isThreadChat) return
+                runCatching {
+                    val runIds = store.runs.forChat(chatId.value).mapTo(HashSet()) { it.id }
+                    val hasPendingApproval = store.effects.inState("awaiting_approval")
+                        .any { it.run_id != null && it.run_id in runIds }
+                    val nextStatus = when {
+                        hasPendingApproval -> ThreadStatus.WAITING_APPROVAL.wire
+                        finalState == MessageState.COMPLETE -> ThreadStatus.COMPLETED.wire
+                        finalState == MessageState.FAILED || finalState == MessageState.INTERRUPTED -> ThreadStatus.FAILED.wire
+                        else -> ThreadStatus.IDLE.wire
+                    }
+                    val receipt = buildSummaryReceipt(textBuf.toString(), errorDetail)
+                    store.chats.updateThreadMeta(chatId.value, nextStatus, receipt)
+                }
             }
 
             suspend fun recordTerminalUsage() {
@@ -1103,6 +1390,9 @@ class ConversationEngine(
                         terminalState = MessageState.COMPLETE
                     }
                     servedRoute = candidate
+                    if (servedRoute.route.id != primary.route.id) {
+                        runCatching { store.messages.setRouteId(assistantId.value, servedRoute.route.id.value) }
+                    }
                     turnExecutor.execute(
                         spaceId = spaceId,
                         chatId = chatId,
@@ -1180,6 +1470,9 @@ class ConversationEngine(
                     textBuf.append(GroundingChecker.ungroundedRecallNotice(textBuf.toString()))
                 }
                 flushParts()
+                if (servedRoute.route.id != primary.route.id) {
+                    runCatching { store.messages.setRouteId(assistantId.value, servedRoute.route.id.value) }
+                }
                 activeLock.withLock {
                     val detail = failedError?.detail?.trim()?.takeIf { it.isNotEmpty() }?.take(180)
                     if (detail != null && terminalState != MessageState.COMPLETE) {
@@ -1189,12 +1482,14 @@ class ConversationEngine(
                     }
                 }
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
+                updateThreadTerminalMeta(terminalState, failedError?.detail)
                 recordTerminalUsage()
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     runCatching {
                         flushParts()
                         store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.STOPPED.wire)
+                        updateThreadTerminalMeta(MessageState.STOPPED)
                         recordTerminalUsage()
                     }
                 }
@@ -1204,6 +1499,7 @@ class ConversationEngine(
                     runCatching {
                         flushParts()
                         store.messages.transition(assistantId.value, MessageState.STREAMING.wire, MessageState.INTERRUPTED.wire, t::class.simpleName)
+                        updateThreadTerminalMeta(MessageState.INTERRUPTED, t.message)
                         recordTerminalUsage()
                     }
                 }
@@ -1226,7 +1522,23 @@ class ConversationEngine(
         return assistantRow.toModel(emptyList())
     }
 
+    private fun buildSummaryReceipt(replyText: String, errorDetail: String?): String? {
+        val cleaned = replyText
+            .lineSequence()
+            .map { it.trim().removePrefix("#").removePrefix("-").removePrefix("*").trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.replace(Regex("\\s+"), " ")
+            ?: errorDetail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return if (cleaned.length <= SUMMARY_RECEIPT_MAX_CHARS) {
+            cleaned
+        } else {
+            cleaned.take(SUMMARY_RECEIPT_MAX_CHARS - 1).trimEnd() + "…"
+        }
+    }
+
     companion object {
+        private const val SUMMARY_RECEIPT_MAX_CHARS: Int = 140
         /** The most a rewrite may add to a turn that found no memory (it runs only on such turns). */
         const val RESCUE_BUDGET_MILLIS: Long = 2_500
         const val MAX_RESCUE_QUERIES: Int = 6
@@ -1240,6 +1552,11 @@ class ConversationEngine(
 
         /** The most a query embedding may add to a memory turn before retrieval goes on with FTS only (T-R1-MEM-04). */
         const val QUERY_EMBEDDING_BUDGET_MS: Long = 1_000
+
+        /** Appended to volatile prompt suffix ONLY on turns with an active image attachment (cache-safe on text turns). */
+        const val VISION_RECEIPT_LIFE_HUB_HINT =
+            "## Vision Extraction Hint\nWhen the attached image is a receipt, invoice, bill, ticket, or payment proof, " +
+                "extract merchant/person, date, total amount & currency, and key items clearly, and offer or save a structured Life Hub entry when helpful."
 
         /** Added to the system prompt when a turn looked for personal memories and found none. */
         const val NO_MEMORY_MATCHED_NOTE =

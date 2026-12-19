@@ -148,11 +148,15 @@ import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.ask_anything_summarize_notes_or_check
 import dev.kira.ui.designsystem.resources.chat_answered_by
 import dev.kira.ui.designsystem.resources.chat_answered_by_removed
+import dev.kira.ui.designsystem.resources.chat_back_to_home
+import dev.kira.ui.designsystem.resources.chat_back_to_home_cd
 import dev.kira.ui.designsystem.resources.chat_choose_model
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_model
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_too_large
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_type
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_unreadable
+import dev.kira.ui.designsystem.resources.chat_issue_camera_permission
+import dev.kira.ui.designsystem.resources.chat_issue_camera_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_microphone
 import dev.kira.ui.designsystem.resources.chat_issue_microphone_failed
 import dev.kira.ui.designsystem.resources.chat_connect_model
@@ -169,10 +173,13 @@ import dev.kira.ui.designsystem.resources.chat_issue_store_migration_failed
 import dev.kira.ui.designsystem.resources.chat_issue_store_unavailable
 import dev.kira.ui.designsystem.resources.chat_issue_store_update_required
 import dev.kira.ui.designsystem.resources.chat_issue_voice_unavailable
+import dev.kira.ui.designsystem.resources.chat_open_settings
 import dev.kira.ui.designsystem.resources.chat_record_voice
 import dev.kira.ui.designsystem.resources.chat_role_kira
 import dev.kira.ui.designsystem.resources.chat_role_you
 import dev.kira.ui.designsystem.resources.chat_set_up
+import dev.kira.ui.designsystem.resources.chat_thread_keep_in_main
+import dev.kira.ui.designsystem.resources.chat_thread_open
 import dev.kira.ui.designsystem.resources.recent
 import dev.kira.ui.designsystem.resources.search_all
 import dev.kira.ui.designsystem.resources.shortcut_agents
@@ -202,6 +209,18 @@ data class ChatListItemUi(
     val hasMessages: Boolean = preview.isNotBlank(),
     val streaming: Boolean = false,
     val hasPendingApproval: Boolean = false,
+    val isHome: Boolean = false,
+    val parentChatId: String? = null,
+    val threadStatus: String = "idle",
+    val summaryReceipt: String? = null,
+)
+
+@Immutable
+data class SpawnedThreadCardUi(
+    val threadId: String,
+    val title: String,
+    val status: String,
+    val summaryReceipt: String? = null,
 )
 
 @Immutable
@@ -261,6 +280,8 @@ data class ChatMessageUi(
     val costMicros: Long? = null,
     /** Per-model/role cost & token breakdown for this turn (Main, Decision, Fast/Extraction, Web, Embeddings). */
     val costBreakdown: List<TurnCostItemUi> = emptyList(),
+    /** Non-null when this user message in Main Kira auto-spawned a focused child thread. */
+    val spawnedThread: SpawnedThreadCardUi? = null,
 )
 
 @Immutable
@@ -269,6 +290,8 @@ data class ChatScreenState(
     val activeSpace: String = "Personal",
     val chats: List<ChatListItemUi> = emptyList(),
     val activeChatId: String? = null,
+    /** True when [activeChatId] is the permanent Main Kira home conversation of this Space. */
+    val isHomeChat: Boolean = false,
     val activeRouteLabel: String = "Auto · Main",
     /** False when no configured route can answer, so the chat asks the user to set up a provider. */
     val modelConfigured: Boolean = true,
@@ -330,6 +353,8 @@ enum class ChatIssue(val message: StringResource) {
     ATTACHMENT_TOO_LARGE(Res.string.chat_issue_attachment_too_large),
     ATTACHMENT_TYPE(Res.string.chat_issue_attachment_type),
     ATTACHMENT_UNREADABLE(Res.string.chat_issue_attachment_unreadable),
+    CAMERA_PERMISSION_DENIED(Res.string.chat_issue_camera_permission),
+    CAMERA_UNAVAILABLE(Res.string.chat_issue_camera_unavailable),
     SPACE_CREATE_FAILED(Res.string.space_create_failed),
 }
 
@@ -370,7 +395,13 @@ fun ChatScreen(
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
+    onAttachCamera: (() -> Unit)? = null,
+    onAttachPhotos: (() -> Unit)? = null,
+    onOpenAppSettings: (() -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit = {},
+    onOpenThread: (String) -> Unit = {},
+    onKeepThreadInMain: (String) -> Unit = {},
+    onBackToHome: (() -> Unit)? = null,
     /** Creates a space from its name and whether it is kept separate; null hides space creation. */
     onCreateSpace: ((name: String, isolated: Boolean) -> Unit)? = null,
     voiceActions: VoiceMessageActions = VoiceMessageActions.None,
@@ -521,6 +552,15 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (!state.isHomeChat && onBackToHome != null) {
+                                KiraChip(
+                                    label = stringResource(Res.string.chat_back_to_home),
+                                    selected = false,
+                                    onClick = onBackToHome,
+                                    icon = KiraIconKind.BACK,
+                                    modifier = Modifier.testTag("chat.back-to-home"),
+                                )
+                            }
                             ModelChip(picker = modelPicker, onClick = modelActions::open)
                             Box {
                                 val spaceLabel = localizedSpaceName(state.activeSpace)
@@ -594,7 +634,10 @@ fun ChatScreen(
                             ChatIssue.PROVIDER_SETTINGS -> strings.settingsTitle to onOpenSettings
                             ChatIssue.MODEL_UNAVAILABLE, ChatIssue.ATTACHMENT_MODEL ->
                                 stringResource(Res.string.chat_choose_model) to modelActions::open
+                            ChatIssue.CAMERA_PERMISSION_DENIED ->
+                                onOpenAppSettings?.let { stringResource(Res.string.chat_open_settings) to it }
                             ChatIssue.ATTACHMENT_TOO_LARGE, ChatIssue.ATTACHMENT_TYPE, ChatIssue.ATTACHMENT_UNREADABLE,
+                            ChatIssue.CAMERA_UNAVAILABLE,
                             ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.MICROPHONE_FAILED, ChatIssue.VOICE_UNAVAILABLE -> null
                             else -> strings.retry to onRetry
                         }
@@ -711,8 +754,9 @@ fun ChatScreen(
                                 }
                                 KiraDivider()
                                 visibleRecents.forEachIndexed { idx, chat ->
-                                    val displayTitle = localizedChatTitle(chat.title)
-                                    val displaySub = chat.preview.ifBlank { localizedSpaceName(chat.spaceName) }
+                                    val displayTitle = localizedChatTitle(chat.title, isHome = chat.isHome)
+                                    val displaySub = chat.summaryReceipt?.takeIf { it.isNotBlank() }
+                                        ?: chat.preview.ifBlank { localizedSpaceName(chat.spaceName) }
                                     KiraListRow(
                                         title = displayTitle,
                                         subtitle = displaySub,
@@ -803,6 +847,14 @@ fun ChatScreen(
                                         onCitationClick = { activeCitation = it },
                                         onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
                                     )
+                                    msg.spawnedThread?.let { card ->
+                                        SpawnedThreadCard(
+                                            card = card,
+                                            onOpen = { onOpenThread(card.threadId) },
+                                            onKeepInMain = { onKeepThreadInMain(card.threadId) },
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
                                     msg.voiceDurationMillis?.let { duration ->
                                         VoiceMessageChip(
                                             messageId = msg.id,
@@ -1151,6 +1203,38 @@ fun ChatScreen(
             if (state.voice.recording || state.voice.transcribing) {
                 VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
             } else {
+                val attachMenuItems = buildList {
+                    onAttachCamera?.let {
+                        add(
+                            KiraMenuItem(
+                                title = strings.attachCamera,
+                                icon = KiraIconKind.CAMERA,
+                                testTag = "chat.attach.camera",
+                                onClick = it,
+                            ),
+                        )
+                    }
+                    onAttachPhotos?.let {
+                        add(
+                            KiraMenuItem(
+                                title = strings.attachPhotos,
+                                icon = KiraIconKind.PHOTO,
+                                testTag = "chat.attach.photos",
+                                onClick = it,
+                            ),
+                        )
+                    }
+                    onAttach?.let {
+                        add(
+                            KiraMenuItem(
+                                title = strings.attachFiles,
+                                icon = KiraIconKind.DOCUMENT,
+                                testTag = "chat.attach.files",
+                                onClick = it,
+                            ),
+                        )
+                    }
+                }
                 KiraComposerBox(
                     value = draft,
                     onValueChange = {
@@ -1165,6 +1249,7 @@ fun ChatScreen(
                     inputModifier = Modifier.focusRequester(composerFocus),
                     onOpenVoice = onOpenVoice,
                     onAttach = onAttach,
+                    attachMenuItems = attachMenuItems,
                     recordLabel = stringResource(Res.string.chat_record_voice),
                     onRecord = voiceActions.takeIf { it !== VoiceMessageActions.None && state.pendingAttachments.isEmpty() }
                         ?.let { actions -> actions::startRecording },
@@ -1266,6 +1351,69 @@ fun ChatScreen(
                     onDismiss = { activeCostBreakdownMsgId = null },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SpawnedThreadCard(
+    card: SpawnedThreadCardUi,
+    onOpen: () -> Unit,
+    onKeepInMain: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    KiraCard(
+        modifier = modifier.testTag("chat.thread-card.${card.threadId}"),
+        onClick = onOpen,
+        containerColor = colors.surfaceElevated,
+        borderColor = colors.borderSubtle,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = localizedChatTitle(card.title),
+                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            KiraStatusPill(
+                text = threadStatusLabel(card.status),
+                tone = threadStatusTone(card.status),
+                showDot = card.status == "running" || card.status == "waiting_approval",
+                modifier = Modifier.testTag("chat.thread-card.${card.threadId}.status"),
+            )
+        }
+        card.summaryReceipt?.takeIf { it.isNotBlank() }?.let { receipt ->
+            Text(
+                text = receipt,
+                style = Kira.typography.caption,
+                color = colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("chat.thread-card.${card.threadId}.receipt"),
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            KiraButton(
+                text = stringResource(Res.string.chat_thread_open) + " →",
+                onClick = onOpen,
+                modifier = Modifier.testTag("chat.thread-card.${card.threadId}.open"),
+            )
+            KiraButton(
+                text = stringResource(Res.string.chat_thread_keep_in_main),
+                onClick = onKeepInMain,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("chat.thread-card.${card.threadId}.keep"),
+            )
         }
     }
 }

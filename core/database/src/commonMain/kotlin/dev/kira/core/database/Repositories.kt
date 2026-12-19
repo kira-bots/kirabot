@@ -402,6 +402,13 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         true
     }
 
+    /** Updates the attributed serving route on [messageId] (e.g. after transient failover to a backup route). */
+    fun setRouteId(messageId: String, routeId: String) = store.write {
+        val message = db.messageQueries.getMessage(messageId).executeAsOneOrNull() ?: return@write
+        db.messageQueries.setMessageRouteId(route_id = routeId, now = now, id = messageId)
+        event(message.space_id, "message", messageId, "route_failover", buildJsonObject { put("route_id", routeId) })
+    }
+
     fun get(id: String): Message? = store.db.messageQueries.getMessage(id).executeAsOneOrNull()
 
     fun byClientMsgId(clientMsgId: String): Message? = store.db.messageQueries.getByClientMsgId(clientMsgId).executeAsOneOrNull()

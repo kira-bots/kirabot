@@ -133,11 +133,16 @@ import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
 import dev.kira.ui.designsystem.resources.settings_web_search_clear
 import dev.kira.ui.designsystem.resources.settings_web_search_default
+import dev.kira.ui.designsystem.resources.settings_web_search_exclusive_subtitle
+import dev.kira.ui.designsystem.resources.settings_web_search_exclusive_title
 import dev.kira.ui.designsystem.resources.settings_web_search_key_placeholder
 import dev.kira.ui.designsystem.resources.settings_web_search_provider_none
 import dev.kira.ui.designsystem.resources.settings_web_search_save
+import dev.kira.ui.designsystem.resources.settings_web_search_searxng
+import dev.kira.ui.designsystem.resources.settings_web_search_searxng_hint
 import dev.kira.ui.designsystem.resources.settings_web_search_subtitle
 import dev.kira.ui.designsystem.resources.settings_web_search_title
+import dev.kira.ui.designsystem.resources.settings_web_search_url_placeholder
 import dev.kira.ui.designsystem.resources.thinking_high
 import dev.kira.ui.designsystem.resources.thinking_low
 import dev.kira.ui.designsystem.resources.thinking_max
@@ -250,9 +255,11 @@ data class SettingsScreenState(
     val decisionModel: String? = null,
     val decisionModelKey: String? = null,
     val decisionModelOptions: List<SettingsModelOptionUi> = emptyList(),
-    /** Optional BYOK search provider (`"brave"`, `"tavily"`, `"exa"`, or null for built-in open web). */
+    /** Optional BYOK search provider (`"brave"`, `"tavily"`, `"exa"`, `"searxng"`, or null for built-in open web). */
     val webSearchProvider: String? = null,
     val webSearchKeyConfigured: Boolean = false,
+    val webSearchBaseUrl: String? = null,
+    val webSearchExclusiveMode: Boolean = false,
     val thinkingEffort: String = "low",
     /** Exact thinking effort levels supported by the active chat model; empty when unsupported. */
     val supportedThinkingEfforts: List<String> = emptyList(),
@@ -298,7 +305,7 @@ fun SettingsScreen(
     onSelectDecisionModel: (String?) -> Unit = {},
     onSelectLiveVoiceModel: (String) -> Unit = {},
     onSelectTranscriptionModel: (String) -> Unit = {},
-    onSaveWebSearchConfig: ((provider: String?, apiKey: String) -> Unit)? = null,
+    onSaveWebSearchConfig: ((provider: String?, apiKey: String, baseUrl: String?, exclusiveMode: Boolean) -> Unit)? = null,
     onSelectThinkingEffort: (String) -> Unit = {},
     onToggleAutoDeleteCompleted: (Boolean) -> Unit = {},
     onToggleShowMessageCost: (Boolean) -> Unit = {},
@@ -486,10 +493,12 @@ fun SettingsScreen(
                         )
                         if (onSaveWebSearchConfig != null) {
                             KiraDivider()
-                            val webSub = if (state.webSearchKeyConfigured && !state.webSearchProvider.isNullOrBlank()) {
-                                "${state.webSearchProvider.replaceFirstChar { it.uppercase() }} API + Open Web"
-                            } else {
-                                stringResource(Res.string.settings_web_search_default)
+                            val webSub = when {
+                                state.webSearchProvider.equals("searxng", ignoreCase = true) && !state.webSearchBaseUrl.isNullOrBlank() ->
+                                    if (state.webSearchExclusiveMode) "SearXNG (${state.webSearchBaseUrl})" else "SearXNG + Open Web"
+                                state.webSearchKeyConfigured && !state.webSearchProvider.isNullOrBlank() ->
+                                    "${state.webSearchProvider.replaceFirstChar { it.uppercase() }} API + Open Web"
+                                else -> stringResource(Res.string.settings_web_search_default)
                             }
                             KiraListRow(
                                 title = stringResource(Res.string.settings_web_search_title),
@@ -872,8 +881,10 @@ fun SettingsScreen(
             SettingsWebSearchSheet(
                 currentProvider = state.webSearchProvider,
                 keyConfigured = state.webSearchKeyConfigured,
-                onSave = { provider, apiKey ->
-                    onSaveWebSearchConfig(provider, apiKey)
+                currentBaseUrl = state.webSearchBaseUrl,
+                currentExclusiveMode = state.webSearchExclusiveMode,
+                onSave = { provider, apiKey, baseUrl, exclusive ->
+                    onSaveWebSearchConfig(provider, apiKey, baseUrl, exclusive)
                     activeModelSheet = null
                 },
                 onDismiss = { activeModelSheet = null },
@@ -1130,12 +1141,21 @@ private fun formatCompactTokens(tokens: Long): String = when {
 private fun SettingsWebSearchSheet(
     currentProvider: String?,
     keyConfigured: Boolean,
-    onSave: (provider: String?, apiKey: String) -> Unit,
+    currentBaseUrl: String? = null,
+    currentExclusiveMode: Boolean = false,
+    onSave: (provider: String?, apiKey: String, baseUrl: String?, exclusiveMode: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Kira.colors
     var selectedProvider by remember(currentProvider) { mutableStateOf(currentProvider ?: "none") }
     var apiKey by remember { mutableStateOf("") }
+    var baseUrl by remember(currentBaseUrl) { mutableStateOf(currentBaseUrl.orEmpty()) }
+    var exclusiveMode by remember(currentExclusiveMode) { mutableStateOf(currentExclusiveMode) }
+    val isSearxng = selectedProvider == "searxng"
+    val validSearxngUrl = baseUrl.trim().let { u ->
+        (u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true)) && u.length > 10
+    }
+    val hasExistingConfig = keyConfigured || (currentProvider == "searxng" && !currentBaseUrl.isNullOrBlank())
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.web-search.sheet")) { close ->
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1163,6 +1183,7 @@ private fun SettingsWebSearchSheet(
             ) {
                 val options = listOf(
                     "none" to stringResource(Res.string.settings_web_search_provider_none),
+                    "searxng" to stringResource(Res.string.settings_web_search_searxng),
                     "brave" to "Brave Search",
                     "tavily" to "Tavily",
                     "exa" to "Exa",
@@ -1176,6 +1197,44 @@ private fun SettingsWebSearchSheet(
                     )
                 }
             }
+            if (isSearxng) {
+                KiraTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    placeholder = stringResource(Res.string.settings_web_search_url_placeholder),
+                    singleLine = true,
+                    inputModifier = Modifier.testTag("settings.web-search.url"),
+                )
+                Text(
+                    text = stringResource(Res.string.settings_web_search_searxng_hint),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(Res.string.settings_web_search_exclusive_title),
+                            style = Kira.typography.label,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = stringResource(Res.string.settings_web_search_exclusive_subtitle),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    KiraSwitch(
+                        checked = exclusiveMode,
+                        onCheckedChange = { exclusiveMode = it },
+                        modifier = Modifier.testTag("settings.web-search.exclusive"),
+                        label = stringResource(Res.string.settings_web_search_exclusive_title),
+                    )
+                }
+            }
             if (selectedProvider != "none") {
                 KiraTextField(
                     value = apiKey,
@@ -1186,19 +1245,30 @@ private fun SettingsWebSearchSheet(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val canSave = when (selectedProvider) {
+                    "none" -> true
+                    "searxng" -> validSearxngUrl
+                    else -> apiKey.trim().isNotEmpty() || (keyConfigured && selectedProvider == currentProvider)
+                }
                 KiraButton(
                     text = stringResource(Res.string.settings_web_search_save),
-                    enabled = selectedProvider == "none" || apiKey.trim().isNotEmpty() || (keyConfigured && selectedProvider == currentProvider),
+                    enabled = canSave,
                     onClick = {
-                        onSave(selectedProvider.takeUnless { it == "none" }, apiKey.trim())
+                        val providerOut = selectedProvider.takeUnless { it == "none" }
+                        onSave(
+                            providerOut,
+                            apiKey.trim(),
+                            if (providerOut == "searxng") baseUrl.trim() else null,
+                            providerOut == "searxng" && exclusiveMode,
+                        )
                     },
                     modifier = Modifier.testTag("settings.web-search.save"),
                 )
-                if (keyConfigured) {
+                if (hasExistingConfig) {
                     KiraButton(
                         text = stringResource(Res.string.settings_web_search_clear),
                         style = KiraButtonStyle.Secondary,
-                        onClick = { onSave(null, "") },
+                        onClick = { onSave(null, "", null, false) },
                         modifier = Modifier.testTag("settings.web-search.clear"),
                     )
                 }

@@ -11,6 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import platform.AVFoundation.AVAuthorizationStatusAuthorized
+import platform.AVFoundation.AVAuthorizationStatusDenied
+import platform.AVFoundation.AVAuthorizationStatusNotDetermined
+import platform.AVFoundation.AVAuthorizationStatusRestricted
+import platform.AVFoundation.AVCaptureDevice
+import platform.AVFoundation.AVMediaTypeVideo
+import platform.AVFoundation.authorizationStatusForMediaType
+import platform.AVFoundation.requestAccessForMediaType
 import platform.Foundation.NSData
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
@@ -19,9 +27,23 @@ import platform.Foundation.dataWithBytes
 import platform.Foundation.fileHandleForReadingFromURL
 import platform.Foundation.writeToURL
 import platform.Foundation.NSURL
+import platform.PhotosUI.PHPickerConfiguration
+import platform.PhotosUI.PHPickerConfigurationAssetRepresentationModeCurrent
+import platform.PhotosUI.PHPickerFilter
+import platform.PhotosUI.PHPickerResult
+import platform.PhotosUI.PHPickerViewController
+import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
 import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationOpenSettingsURLString
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIImage
+import platform.UIKit.UIImagePickerController
+import platform.UIKit.UIImagePickerControllerDelegateProtocol
+import platform.UIKit.UIImagePickerControllerOriginalImage
+import platform.UIKit.UIImagePickerControllerSourceType
+import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIPresentationController
 import platform.UIKit.UIViewController
 import platform.UIKit.presentationController
@@ -35,9 +57,16 @@ import platform.UniformTypeIdentifiers.UTTypeText
 import platform.UniformTypeIdentifiers.UTTypeXML
 import platform.darwin.NSObject
 
+/** Opens this app's page in the iOS Settings app (used when camera permission was previously denied). */
+internal fun openIosAppSettings() {
+    val url = NSURL.URLWithString(UIApplicationOpenSettingsURLString) ?: return
+    UIApplication.sharedApplication.openURL(url, emptyMap<Any?, Any?>(), null)
+}
+
 /**
- * The iOS attach sheet (AT-CHAT-02): the system document picker, opened as a copy so Kira reads its own sandboxed
- * copy and needs no security-scoped access. At most [PICK_READ_LIMIT] bytes are read, through a bounded file handle.
+ * The iOS attach sheet (AT-CHAT-02): native camera (`UIImagePickerController`), privacy-preserving
+ * photo picker (`PHPickerViewController`), and system document picker (`UIDocumentPickerViewController`).
+ * At most [PICK_READ_LIMIT] bytes are read per file through a bounded file handle.
  */
 @OptIn(ExperimentalForeignApi::class)
 internal class IosFilePicker(private val host: () -> UIViewController) {
@@ -45,10 +74,8 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
     private var delegate: NSObject? = null
 
     /**
-     * Resolves the topmost presented [UIViewController] so the document picker can present cleanly even when
+     * Resolves the topmost presented [UIViewController] so the picker can present cleanly even when
      * invoked from inside a Compose/UIKit modal sheet (e.g. `BackupSheet` -> "Save backup to a file").
-     * Presenting directly on the root host while a sheet is already presented is silently dropped by UIKit,
-     * which left the suspending coroutine hanging forever.
      */
     private fun topMostPresenter(): UIViewController {
         var current = host()
@@ -62,30 +89,57 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
         return current
     }
 
-    suspend fun pick(): FilePickResult =
-        pick(listOf(UTTypeImage, UTTypePDF, UTTypeText, UTTypeJSON, UTTypeXML, UTTypeAudio), PICK_READ_LIMIT)
+    /** Captures a photo with the native iOS camera, verifying availability and video permission first. */
+    suspend fun pickCamera(): FilePickResult {
+        val available = withContext(Dispatchers.Main) {
+            UIImagePickerController.isSourceTypeAvailable(
+                UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera,
+            )
+        }
+        if (!available) return FilePickResult.Unavailable
 
-    /** Any file, for restoring a backup made on this or another device. */
-    suspend fun pickBackup(): FilePickResult = pick(listOf(UTTypeData), MAX_BACKUP_FILE_BYTES + 1)
+        val granted = when (AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo)) {
+            AVAuthorizationStatusAuthorized -> true
+            AVAuthorizationStatusDenied, AVAuthorizationStatusRestricted -> false
+            AVAuthorizationStatusNotDetermined -> suspendCancellableCoroutine { cont ->
+                AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { ok ->
+                    if (cont.isActive) cont.resume(ok)
+                }
+            }
+            else -> false
+        }
+        if (!granted) return FilePickResult.PermissionDenied
 
-    private suspend fun pick(types: List<UTType>, readLimit: Int): FilePickResult {
-        val url = withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine<NSURL?> { continuation ->
+        val capturedImage = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<UIImage?> { continuation ->
                 val presenter = topMostPresenter()
                 if (presenter.presentedViewController != null) {
                     if (continuation.isActive) continuation.resume(null)
                     return@suspendCancellableCoroutine
                 }
-                val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
-                val callback = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
-                    override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                val picker = UIImagePickerController().apply {
+                    sourceType = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera
+                }
+                val callback = object : NSObject(),
+                    UIImagePickerControllerDelegateProtocol,
+                    UINavigationControllerDelegateProtocol,
+                    UIAdaptivePresentationControllerDelegateProtocol {
+                    override fun imagePickerController(
+                        picker: UIImagePickerController,
+                        didFinishPickingMediaWithInfo: Map<Any?, *>,
+                    ) {
+                        val image = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
                         delegate = null
-                        if (continuation.isActive) continuation.resume(didPickDocumentsAtURLs.firstOrNull() as? NSURL)
+                        picker.dismissViewControllerAnimated(true) {
+                            if (continuation.isActive) continuation.resume(image)
+                        }
                     }
 
-                    override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                    override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
                         delegate = null
-                        if (continuation.isActive) continuation.resume(null)
+                        picker.dismissViewControllerAnimated(true) {
+                            if (continuation.isActive) continuation.resume(null)
+                        }
                     }
 
                     override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
@@ -96,7 +150,6 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 delegate = callback
                 picker.delegate = callback
                 picker.presentationController?.delegate = callback
-                picker.allowsMultipleSelection = false
                 continuation.invokeOnCancellation {
                     delegate = null
                     picker.dismissViewControllerAnimated(true, null)
@@ -104,7 +157,138 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 presenter.presentViewController(picker, animated = true, completion = null)
             }
         } ?: return FilePickResult.Cancelled
-        return withContext(Dispatchers.IO) { read(url, readLimit) }
+
+        return withContext(Dispatchers.IO) {
+            val normalized = normalizeUiImageToJpeg(capturedImage) ?: return@withContext FilePickResult.Unreadable
+            FilePickResult.Picked(PickedFile("photo.jpg", normalized.second, normalized.first))
+        }
+    }
+
+    /** Picks up to [maxSelection] images via `PHPickerViewController` without requiring full Photos library access. */
+    suspend fun pickPhotos(maxSelection: Int = 5): FilePickResult {
+        val results = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<List<PHPickerResult>> { continuation ->
+                val presenter = topMostPresenter()
+                if (presenter.presentedViewController != null) {
+                    if (continuation.isActive) continuation.resume(emptyList())
+                    return@suspendCancellableCoroutine
+                }
+                val config = PHPickerConfiguration().apply {
+                    filter = PHPickerFilter.imagesFilter
+                    selectionLimit = maxSelection.coerceIn(1, MAX_PENDING_ATTACHMENTS).toLong()
+                    preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent
+                }
+                val picker = PHPickerViewController(configuration = config)
+                val callback = object : NSObject(),
+                    PHPickerViewControllerDelegateProtocol,
+                    UIAdaptivePresentationControllerDelegateProtocol {
+                    override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
+                        val picked = didFinishPicking.filterIsInstance<PHPickerResult>()
+                        delegate = null
+                        picker.dismissViewControllerAnimated(true) {
+                            if (continuation.isActive) continuation.resume(picked)
+                        }
+                    }
+
+                    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                        delegate = null
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+                }
+                delegate = callback
+                picker.delegate = callback
+                picker.presentationController?.delegate = callback
+                continuation.invokeOnCancellation {
+                    delegate = null
+                    picker.dismissViewControllerAnimated(true, null)
+                }
+                presenter.presentViewController(picker, animated = true, completion = null)
+            }
+        }
+        if (results.isEmpty()) return FilePickResult.Cancelled
+        val files = withContext(Dispatchers.IO) {
+            results.mapIndexedNotNull { idx, item -> loadPhotoResult(item, idx) }
+        }
+        return when {
+            files.isEmpty() -> FilePickResult.Unreadable
+            files.size == 1 -> FilePickResult.Picked(files.single())
+            else -> FilePickResult.PickedMany(files)
+        }
+    }
+
+    private suspend fun loadPhotoResult(result: PHPickerResult, index: Int): PickedFile? =
+        suspendCancellableCoroutine { cont ->
+            val provider = result.itemProvider
+            val typeId = UTTypeImage.identifier
+            if (!provider.hasItemConformingToTypeIdentifier(typeId)) {
+                if (cont.isActive) cont.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            provider.loadFileRepresentationForTypeIdentifier(typeId) { url, _ ->
+                // Apple removes the temporary file as soon as this callback returns, so read synchronously here.
+                val picked = if (url != null) {
+                    (read(url, PICK_READ_LIMIT) as? FilePickResult.Picked)?.file?.let { f ->
+                        if (f.name.isBlank()) PickedFile("photo-${index + 1}.jpg", f.mimeType, f.bytes) else f
+                    }
+                } else {
+                    null
+                }
+                if (cont.isActive) cont.resume(picked)
+            }
+        }
+
+    suspend fun pick(): FilePickResult =
+        pick(listOf(UTTypeImage, UTTypePDF, UTTypeText, UTTypeJSON, UTTypeXML, UTTypeAudio), PICK_READ_LIMIT, allowMultiple = true)
+
+    /** Any file, for restoring a backup made on this or another device. */
+    suspend fun pickBackup(): FilePickResult = pick(listOf(UTTypeData), MAX_BACKUP_FILE_BYTES + 1, allowMultiple = false)
+
+    private suspend fun pick(types: List<UTType>, readLimit: Int, allowMultiple: Boolean): FilePickResult {
+        val urls = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<List<NSURL>> { continuation ->
+                val presenter = topMostPresenter()
+                if (presenter.presentedViewController != null) {
+                    if (continuation.isActive) continuation.resume(emptyList())
+                    return@suspendCancellableCoroutine
+                }
+                val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
+                val callback = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+                    override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                        delegate = null
+                        val picked = didPickDocumentsAtURLs.filterIsInstance<NSURL>()
+                        if (continuation.isActive) continuation.resume(picked)
+                    }
+
+                    override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                        delegate = null
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+
+                    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                        delegate = null
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+                }
+                delegate = callback
+                picker.delegate = callback
+                picker.presentationController?.delegate = callback
+                picker.allowsMultipleSelection = allowMultiple
+                continuation.invokeOnCancellation {
+                    delegate = null
+                    picker.dismissViewControllerAnimated(true, null)
+                }
+                presenter.presentViewController(picker, animated = true, completion = null)
+            }
+        }
+        if (urls.isEmpty()) return FilePickResult.Cancelled
+        return withContext(Dispatchers.IO) {
+            if (urls.size == 1) {
+                read(urls.single(), readLimit)
+            } else {
+                val files = urls.take(MAX_PENDING_ATTACHMENTS).mapNotNull { (read(it, readLimit) as? FilePickResult.Picked)?.file }
+                if (files.isEmpty()) FilePickResult.Unreadable else FilePickResult.PickedMany(files)
+            }
+        }
     }
 
     /**

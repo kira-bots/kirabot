@@ -76,6 +76,10 @@ enum class KiraIconKind(internal val iosSymbol: String, internal val outline: St
     CHEVRON_UP("chevron.up", "M6 15 L12 9 L18 15"),
     EYE("eye", "M2 12 C5 6 19 6 22 12 C19 18 5 18 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9"),
     VOLUME("speaker.wave.2", "M11 5 L6 9 H3 V15 H6 L11 19 Z M15.5 8.5 A5 5 0 0 1 15.5 15.5 M18.5 5.5 A9 9 0 0 1 18.5 18.5"),
+    CAMERA("camera", "M4 8 H7 L9 5 H15 L17 8 H20 Q21 8 21 9 V18 Q21 19 20 19 H4 Q3 19 3 18 V9 Q3 8 4 8 Z M12 10 A3.5 3.5 0 1 0 12 17 A3.5 3.5 0 1 0 12 10"),
+    PHOTO("photo.on.rectangle.angled", "M4 5 H20 Q21 5 21 6 V18 Q21 19 20 19 H4 Q3 19 3 18 V6 Q3 5 4 5 Z M4 16 L9 11 L13 15 L16 12 L20 16 M8.5 8.5 A1.2 1.2 0 1 0 8.5 10.9 A1.2 1.2 0 1 0 8.5 8.5"),
+    DOCUMENT("doc", "M6 3 H14 L19 8 V20 Q19 21 18 21 H6 Q5 21 5 20 V4 Q5 3 6 3 Z M14 3 V8 H19 M8 13 H16 M8 17 H13"),
+    THREADS("list.bullet.indent", "M4 6 H20 M9 12 H20 M9 18 H20 M4 11 L6.5 13 L4 15"),
 }
 
 /** The same listening character used on the system launcher. The surrounding heading names Kira. */
@@ -444,9 +448,10 @@ fun KiraVectorIcon(
             KiraIconKind.HISTORY, KiraIconKind.ARCHIVE, KiraIconKind.RESTORE, KiraIconKind.PIN,
             KiraIconKind.UNPIN, KiraIconKind.DOWNLOAD, KiraIconKind.SHARE, KiraIconKind.PLAY,
             KiraIconKind.MENU, KiraIconKind.ARROW_DOWN, KiraIconKind.CHEVRON_DOWN, KiraIconKind.CHEVRON_UP,
-            KiraIconKind.EYE, KiraIconKind.VOLUME -> {
+            KiraIconKind.EYE, KiraIconKind.VOLUME, KiraIconKind.CAMERA, KiraIconKind.PHOTO,
+            KiraIconKind.DOCUMENT, KiraIconKind.THREADS -> {
                 withTransform({
-                    if (isRtl && kind == KiraIconKind.RESTORE) {
+                    if (isRtl && (kind == KiraIconKind.RESTORE || kind == KiraIconKind.THREADS)) {
                         scale(-1f, 1f, Offset(w / 2f, h / 2f))
                     }
                     scale(w / 24f, h / 24f, Offset.Zero)

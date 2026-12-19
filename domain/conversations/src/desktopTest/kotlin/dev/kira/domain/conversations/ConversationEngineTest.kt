@@ -587,6 +587,7 @@ class ConversationEngineTest {
             val replyId = autoSend.assistantMessage!!.id.value
             assertEquals(MessageState.COMPLETE.wire, store.messages.get(replyId)!!.state)
             assertEquals("Served by fallback gpt-4o-mini", store.messages.parts(replyId).first { it.kind == "text" }.body)
+            assertEquals(fallbackRoute.id, store.messages.get(replyId)!!.route_id, "message.route_id must match failover serving route")
 
             // Usage is recorded against the route that actually served the turn.
             val worker = OutboxWorker(store, mapOf(usage.outboxHandler()))
@@ -642,6 +643,170 @@ class ConversationEngineTest {
             assertTrue(engine.cancel(chatId))
             assertEquals(MessageState.STOPPED.wire, store.messages.get(stuckAssistant.id)!!.state)
             assertEquals("stopped", store.runs.get(stuckRun.id)!!.state)
+        }
+    }
+
+    @Test fun strictAutoOnlyComplexityRoutingNeverOverridesManualSelectionAndRunsSingleRetrieval() = runTest {
+        val servedModels = mutableListOf<String>()
+        val capturedPrompts = mutableListOf<String>()
+        var gateCalls = 0
+        var nextComplexity = TurnComplexity.SIMPLE_FAST
+        val gate = RetrievalGate { _, _, _ ->
+            gateCalls++
+            RetrievalDecision(memory = false, complexity = nextComplexity)
+        }
+        withEnv(
+            gate = gate,
+            onStream = { req ->
+                servedModels += req.route.modelId
+                capturedPrompts += req.systemPrompt.orEmpty()
+                flow {
+                    emit(InferenceEvent.TextDelta("reply from ${req.route.modelId}"))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val accountId = store.providers.listAccounts().single().id
+            val mainRouteId = store.providers.listRoutes().single { it.role == ModelRole.MAIN.wire }.id
+            // Add a dedicated FAST route so Auto SIMPLE_FAST can pick it.
+            val fastRoute = store.providers.createRoute(
+                accountId = accountId,
+                modelId = "gpt-4.1-mini",
+                displayName = "GPT-4.1 Mini",
+                role = ModelRole.FAST.wire,
+                priority = 0L,
+                enabled = true,
+                capabilitiesJson = "{}",
+                optionsJson = "{}",
+            )
+
+            // 1. Auto mode + SIMPLE_FAST -> routes to FAST model with exactly 1 gate call.
+            nextComplexity = TurnComplexity.SIMPLE_FAST
+            gateCalls = 0
+            val r1 = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Hey!")).value
+            engine.awaitTurn(chatId)
+            assertEquals("gpt-4.1-mini", servedModels.last())
+            assertEquals(fastRoute.id, store.messages.get(r1.assistantMessage!!.id.value)!!.route_id)
+            assertEquals(1, gateCalls, "retrieval must run once per turn, never duplicated")
+            assertTrue(
+                ConversationEngine.VISION_RECEIPT_LIFE_HUB_HINT !in capturedPrompts.last(),
+                "text-only turns must not receive vision hint (preserves prompt cache)",
+            )
+
+            // 2. Auto mode + COMPLEX_MAIN -> routes to MAIN model.
+            nextComplexity = TurnComplexity.COMPLEX_MAIN
+            val r2 = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Explain Paxos vs Raft")).value
+            engine.awaitTurn(chatId)
+            assertEquals("gpt-4.1", servedModels.last())
+            assertEquals(mainRouteId, store.messages.get(r2.assistantMessage!!.id.value)!!.route_id)
+
+            // 3. HARD INVARIANT: Manual selection is NEVER overridden even when gate returns SIMPLE_FAST.
+            nextComplexity = TurnComplexity.SIMPLE_FAST
+            val r3 = assertIs<Outcome.Success<SendResult>>(
+                engine.send(spaceId, chatId, "Hi", explicitRouteId = dev.kira.core.model.RouteId(mainRouteId)),
+            ).value
+            engine.awaitTurn(chatId)
+            assertEquals("gpt-4.1", servedModels.last(), "Manual model pick must NEVER be downgraded to FAST")
+            assertEquals(mainRouteId, store.messages.get(r3.assistantMessage!!.id.value)!!.route_id)
+
+            // 4. Image attachment on active turn -> stays on MAIN (non-empty requirements) AND injects Vision hint.
+            nextComplexity = TurnComplexity.SIMPLE_FAST
+            val attDir = Files.createTempDirectory("kira-att-test").toFile().apply { deleteOnExit() }
+            val attStore = dev.kira.core.database.AttachmentStore(
+                store,
+                dev.kira.core.database.StoreKey(ByteArray(32) { 7 }),
+                dev.kira.core.database.FileBlobStorage(attDir),
+            )
+            val storedImg = (
+                attStore.put(spaceId.value, "image/jpeg", byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())) as Outcome.Success
+            ).value
+            val r4 = assertIs<Outcome.Success<SendResult>>(
+                engine.send(
+                    spaceId,
+                    chatId,
+                    "Save this receipt",
+                    attachments = listOf(OutgoingAttachment(storedImg.sha256, "receipt.jpg", "image/jpeg")),
+                ),
+            ).value
+            engine.awaitTurn(chatId)
+            assertEquals("gpt-4.1", servedModels.last(), "Attachment turn with capability requirements must stay on MAIN")
+            assertEquals(mainRouteId, store.messages.get(r4.assistantMessage!!.id.value)!!.route_id)
+            assertTrue(
+                ConversationEngine.VISION_RECEIPT_LIFE_HUB_HINT in capturedPrompts.last(),
+                "image attachment turn must include concise vision receipt extraction hint",
+            )
+        }
+    }
+
+    @Test fun homeChatAutoSpawnsChildThreadCopiesAttachmentsTracksLifecycleAndKeepsInMain() = runTest {
+        val gate = object : RetrievalGate {
+            override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String) = RetrievalDecision(memory = false)
+            override suspend fun decideForTurn(
+                spaceId: SpaceId,
+                chatId: ChatId,
+                userText: String,
+                triggerMessageId: dev.kira.core.model.MessageId?,
+                isHomeChat: Boolean,
+                incognito: Boolean,
+            ): RetrievalDecision = RetrievalDecision(
+                memory = false,
+                spawnThread = isHomeChat && !incognito,
+                suggestedThreadTitle = "Deploy K8s Cluster",
+                complexity = TurnComplexity.COMPLEX_MAIN,
+            )
+        }
+        withEnv(
+            gate = gate,
+            onStream = {
+                flow {
+                    emit(InferenceEvent.TextDelta("Step 1: Provision cluster nodes and configure ingress cleanly."))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, _, engine, _ ->
+            val home = store.chats.ensureHomeChat(spaceId.value)
+            assertEquals(1L, home.is_home)
+            val attDir = Files.createTempDirectory("kira-spawn-att").toFile().apply { deleteOnExit() }
+            val attStore = dev.kira.core.database.AttachmentStore(
+                store,
+                dev.kira.core.database.StoreKey(ByteArray(32) { 9 }),
+                dev.kira.core.database.FileBlobStorage(attDir),
+            )
+            val storedSpec = (
+                attStore.put(spaceId.value, "text/plain", "k8s spec".encodeToByteArray()) as Outcome.Success
+            ).value
+            val sendRes = assertIs<Outcome.Success<SendResult>>(
+                engine.send(
+                    spaceId = spaceId,
+                    chatId = ChatId(home.id),
+                    text = "Build a complete Kubernetes deployment plan",
+                    attachments = listOf(OutgoingAttachment(storedSpec.sha256, "spec.txt", "text/plain")),
+                ),
+            ).value
+            val childId = sendRes.spawnedThreadId
+            assertTrue(childId != null, "Main Kira turn must auto-spawn child thread")
+            engine.awaitTurn(childId)
+
+            val childRow = store.chats.get(childId.value)!!
+            assertEquals(home.id, childRow.parent_chat_id)
+            assertEquals(sendRes.userMessage.id.value, childRow.spawn_source_message_id)
+            assertEquals("Deploy K8s Cluster", childRow.title)
+            assertEquals("completed", childRow.thread_status)
+            assertTrue(!childRow.summary_receipt.isNullOrBlank() && childRow.summary_receipt!!.length <= 140)
+
+            // Attachment part must be copied onto child's user message too.
+            val childMsgs = store.messages.list(childId.value)
+            assertEquals(2, childMsgs.size)
+            val childUserParts = store.messages.parts(childMsgs.first().id)
+            assertTrue(childUserParts.any { it.kind == "attachment" && it.ref == storedSpec.sha256 })
+
+            // Keep in Main copies reply inline under u_home and archives the child thread.
+            val kept = assertIs<Outcome.Success<dev.kira.core.model.Message?>>(engine.keepThreadInMain(spaceId, childId)).value
+            assertTrue(kept != null && "Step 1:" in kept.text)
+            assertEquals(sendRes.userMessage.id, kept.parentId)
+            assertEquals("archived", store.chats.get(childId.value)!!.state)
+            val homeMsgs = store.messages.list(home.id)
+            assertEquals(2, homeMsgs.size, "Main Kira now holds both u_home and the inline reply")
         }
     }
 }

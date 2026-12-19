@@ -11,10 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
@@ -104,6 +107,21 @@ class MainActivity : FragmentActivity() {
                 microphoneResult?.invoke(granted)
                 microphoneResult = null
             }
+            var cameraPermissionResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                cameraPermissionResult?.invoke(granted)
+                cameraPermissionResult = null
+            }
+            var takePictureResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+                takePictureResult?.invoke(captured)
+                takePictureResult = null
+            }
+            var photosResult by remember { mutableStateOf<((List<Uri>) -> Unit)?>(null) }
+            val pickPhotosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
+                photosResult?.invoke(uris)
+                photosResult = null
+            }
             var documentResult by remember { mutableStateOf<((Uri?) -> Unit)?>(null) }
             // Android 13+ starts with notifications off; Kira asks once it has a reminder to show.
             val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -116,6 +134,78 @@ class MainActivity : FragmentActivity() {
                 createResult?.invoke(uri)
                 createResult = null
             }
+            val pickFilesSuspend: suspend () -> FilePickResult = {
+                val uri = withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine { continuation ->
+                        documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
+                        document.launch(PICKABLE_MIME_TYPES.toTypedArray())
+                    }
+                }
+                if (uri == null) FilePickResult.Cancelled else withContext(Dispatchers.IO) { readPickedDocument(uri) }
+            }
+            val pickCameraSuspend: suspend () -> FilePickResult = camera@{
+                if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                    return@camera FilePickResult.Unavailable
+                }
+                val hasPermission = withContext(Dispatchers.Main) {
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        true
+                    } else {
+                        suspendCancellableCoroutine { continuation ->
+                            cameraPermissionResult = { granted ->
+                                if (continuation.isActive) continuation.resume(granted)
+                            }
+                            cameraPermission.launch(Manifest.permission.CAMERA)
+                        }
+                    }
+                }
+                if (!hasPermission) return@camera FilePickResult.PermissionDenied
+
+                val captureDir = File(cacheDir, "camera").apply { mkdirs() }
+                val tempFile = File(captureDir, "capture-${System.currentTimeMillis()}.jpg")
+                try {
+                    val photoUri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", tempFile)
+                    val ok = withContext(Dispatchers.Main) {
+                        suspendCancellableCoroutine { continuation ->
+                            takePictureResult = { captured ->
+                                if (continuation.isActive) continuation.resume(captured)
+                            }
+                            takePicture.launch(photoUri)
+                        }
+                    }
+                    if (!ok || !tempFile.isFile || tempFile.length() <= 0L) {
+                        return@camera FilePickResult.Cancelled
+                    }
+                    withContext(Dispatchers.IO) {
+                        val rawBytes = tempFile.inputStream().use { it.readAtMost(PICK_READ_LIMIT) }
+                        val (normBytes, normMime) = normalizeImageForAttachment(rawBytes, "image/jpeg")
+                        FilePickResult.Picked(PickedFile("photo.jpg", normMime, normBytes))
+                    }
+                } catch (_: Throwable) {
+                    FilePickResult.Unreadable
+                } finally {
+                    runCatching { tempFile.delete() }
+                }
+            }
+            val pickPhotosSuspend: suspend () -> FilePickResult = photos@{
+                val uris = withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine { continuation ->
+                        photosResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
+                        pickPhotosLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                }
+                if (uris.isEmpty()) return@photos FilePickResult.Cancelled
+                withContext(Dispatchers.IO) {
+                    val files = uris.take(MAX_PENDING_ATTACHMENTS).mapNotNull { uri ->
+                        (readPickedDocument(uri) as? FilePickResult.Picked)?.file
+                    }
+                    when {
+                        files.isEmpty() -> FilePickResult.Unreadable
+                        files.size == 1 -> FilePickResult.Picked(files.single())
+                        else -> FilePickResult.PickedMany(files)
+                    }
+                }
+            }
             // Test tags become Android resource IDs, so UI automation selects elements by stable IDs.
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                 KiraApp(
@@ -126,15 +216,13 @@ class MainActivity : FragmentActivity() {
                     seedVisualTour = isDebuggable && (intent?.getBooleanExtra("seed_visual_tour", false) == true),
                     onDarkThemeChanged = ::applySystemBars,
                     voiceForeground = foreground,
-                    pickFile = {
-                        val uri = withContext(Dispatchers.Main) {
-                            suspendCancellableCoroutine { continuation ->
-                                documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
-                                document.launch(PICKABLE_MIME_TYPES.toTypedArray())
-                            }
-                        }
-                        if (uri == null) FilePickResult.Cancelled else withContext(Dispatchers.IO) { readPickedDocument(uri) }
-                    },
+                    pickFile = pickFilesSuspend,
+                    attachmentPickers = AttachmentPickers(
+                        pickCamera = pickCameraSuspend,
+                        pickPhotos = pickPhotosSuspend,
+                        pickFiles = pickFilesSuspend,
+                    ),
+                    openAppSettings = ::openAppSettings,
                     saveFile = { name, mimeType, bytes ->
                         val uri = withContext(Dispatchers.Main) {
                             suspendCancellableCoroutine { continuation ->
@@ -252,9 +340,29 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    /** Only Kira's own notifications put a link here (an explicit intent to this activity); the app only navigates. */
-    private fun deepLinkOf(intent: Intent?): String? =
-        intent?.getStringExtra(KiraReminderReceiver.EXTRA_DEEP_LINK)?.takeIf { it.startsWith("kira://") }
+    /** Opens this app's Android system settings screen (used when camera permission was denied). */
+    private fun openAppSettings() {
+        runCatching {
+            val settingsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null),
+            )
+            startActivity(settingsIntent)
+        }
+    }
+
+    /** Routes both notification deep links and `kira://` VIEW intents into [KiraApp]. */
+    private fun deepLinkOf(intent: Intent?): String? {
+        val fromExtra = intent?.getStringExtra(KiraReminderReceiver.EXTRA_DEEP_LINK)?.takeIf { it.startsWith("kira://") }
+        if (fromExtra != null) return fromExtra
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            if (data != null && data.scheme.equals("kira", ignoreCase = true)) {
+                return data.toString()
+            }
+        }
+        return null
+    }
 
     /** Reads a share off the main thread (a file can be up to 50 MB) and hands it to the open chat. */
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {

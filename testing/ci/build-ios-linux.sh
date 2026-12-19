@@ -277,11 +277,24 @@ ${DEVICE_PLIST_FIELDS}
     <string>UIInterfaceOrientationLandscapeRight</string>
   </array>
   <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+  <key>NSCameraUsageDescription</key><string>Kira uses the camera when you take a photo to attach to a chat.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Kira accesses selected photos when you attach images to a chat.</string>
   <key>NSMicrophoneUsageDescription</key><string>Kira uses the microphone when you record voice messages or start a live voice session.</string>
   <key>NSCalendarsUsageDescription</key><string>Kira reads upcoming events from your device calendars to show your Today schedule.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Kira reads upcoming events from your device calendars to show your Today schedule.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Kira connects to local AI model servers and T3 Code machines on your local network.</string>
   <key>NSFaceIDUsageDescription</key><string>Kira uses Face ID to unlock your encrypted local vault.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleURLName</key><string>dev.kira.app</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>kira</string>
+      </array>
+    </dict>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key><false/>

@@ -527,12 +527,15 @@ fun KiraComposerBox(
     inputModifier: Modifier = Modifier,
     attachLabel: String = "",
     onAttach: (() -> Unit)? = null,
+    /** Native attachment menu entries (`Camera`, `Photos`, `Files`). When > 1 item, `+` opens [KiraMenu]; 1 item triggers directly. */
+    attachMenuItems: List<KiraMenuItem> = emptyList(),
     recordLabel: String = "",
     /** Records a voice message (AT-VMSG-01); shown while nothing is typed. Null hides it. */
     onRecord: (() -> Unit)? = null,
 ) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(24.dp)
+    var attachMenuOpen by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = if (value.text.isNotBlank()) colors.navPill.copy(alpha = 0.55f) else colors.borderSubtle,
         animationSpec = tween(KiraMotion.SHORT_MS),
@@ -549,8 +552,39 @@ fun KiraComposerBox(
         // Keep a usable text column when three independently tappable controls would squeeze it.
         val stacked = LocalDensity.current.fontScale >= 1.5f && maxWidth < 380.dp
         val attach: @Composable () -> Unit = {
-            if (onAttach != null) {
-                Box(
+            when {
+                attachMenuItems.size > 1 -> Box(
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.PLUS,
+                        contentDescriptionText = attachLabel,
+                        onClick = { attachMenuOpen = true },
+                        sizeDp = 36,
+                        compact = true,
+                        modifier = Modifier.testTag("chat.composer.attach"),
+                    )
+                    KiraMenu(
+                        expanded = attachMenuOpen,
+                        onDismiss = { attachMenuOpen = false },
+                        items = attachMenuItems,
+                    )
+                }
+                attachMenuItems.size == 1 -> Box(
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.PLUS,
+                        contentDescriptionText = attachLabel,
+                        onClick = attachMenuItems.single().onClick,
+                        sizeDp = 36,
+                        compact = true,
+                        modifier = Modifier.testTag("chat.composer.attach"),
+                    )
+                }
+                onAttach != null -> Box(
                     modifier = Modifier.heightIn(min = 44.dp),
                     contentAlignment = Alignment.Center,
                 ) {

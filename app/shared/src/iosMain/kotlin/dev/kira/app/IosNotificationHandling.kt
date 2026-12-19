@@ -43,8 +43,18 @@ private class KiraNotificationDelegate : NSObject(), UNUserNotificationCenterDel
 /** The center holds its delegate weakly, so this reference keeps it alive for the process. */
 private val notificationDelegate = KiraNotificationDelegate()
 
-/** Deep links from tapped notifications, for [KiraApp]'s `deepLinks`. */
+/** Deep links from tapped notifications and `kira://` URL launches, for [KiraApp]'s `deepLinks`. */
 internal val notificationDeepLinks: StateFlow<String?> get() = notificationDelegate.tappedLinks
+
+/** Routes an inbound `kira://` URL scheme launch (e.g. `kira://voice/start`, `kira://chat/new`) into [KiraApp]. */
+internal fun publishIosDeepLink(url: String): Boolean {
+    val clean = url.trim()
+    if (!clean.startsWith("kira://", ignoreCase = true)) return false
+    // Reset to null first so repeated launches of the same deep link (e.g. kira://chat/new) still re-trigger StateFlow.
+    notificationDelegate.tappedLinks.value = null
+    notificationDelegate.tappedLinks.value = clean
+    return true
+}
 
 /**
  * Installs the delegate. The SwiftUI host calls this from its `init`, before launch finishes, so a tap that cold-starts

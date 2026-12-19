@@ -13,6 +13,9 @@ import dev.kira.ui.designsystem.resources.add_mcp_server
 import dev.kira.ui.designsystem.resources.add_reminder
 import dev.kira.ui.designsystem.resources.app_name
 import dev.kira.ui.designsystem.resources.attach
+import dev.kira.ui.designsystem.resources.attach_camera
+import dev.kira.ui.designsystem.resources.attach_files
+import dev.kira.ui.designsystem.resources.attach_photos
 import dev.kira.ui.designsystem.resources.backup_title
 import dev.kira.ui.designsystem.resources.captions_label
 import dev.kira.ui.designsystem.resources.composer_placeholder
@@ -46,6 +49,7 @@ import dev.kira.ui.designsystem.resources.tab_memory
 import dev.kira.ui.designsystem.resources.tab_search
 import dev.kira.ui.designsystem.resources.tab_settings
 import dev.kira.ui.designsystem.resources.tab_voice
+import dev.kira.ui.designsystem.resources.threads_title
 import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.unlock
 import dev.kira.ui.designsystem.resources.voice_title
@@ -87,6 +91,10 @@ data class KiraStrings(
     val stop: String,
     val retry: String,
     val attach: String,
+    val attachCamera: String,
+    val attachPhotos: String,
+    val attachFiles: String,
+    val threadsTitle: String,
     val searchPlaceholder: String,
     val noResults: String,
     val memoryTitle: String,
@@ -140,6 +148,10 @@ data class KiraStrings(
         "stop" to stop,
         "retry" to retry,
         "attach" to attach,
+        "attachCamera" to attachCamera,
+        "attachPhotos" to attachPhotos,
+        "attachFiles" to attachFiles,
+        "threadsTitle" to threadsTitle,
         "searchPlaceholder" to searchPlaceholder,
         "noResults" to noResults,
         "memoryTitle" to memoryTitle,
@@ -196,6 +208,10 @@ data class KiraStrings(
             stop = "stop",
             retry = "retry",
             attach = "attach",
+            attachCamera = "attachCamera",
+            attachPhotos = "attachPhotos",
+            attachFiles = "attachFiles",
+            threadsTitle = "threadsTitle",
             searchPlaceholder = "searchPlaceholder",
             noResults = "noResults",
             memoryTitle = "memoryTitle",
@@ -254,6 +270,10 @@ fun rememberKiraStrings(): KiraStrings = KiraStrings(
     stop = stringResource(Res.string.stop),
     retry = stringResource(Res.string.retry),
     attach = stringResource(Res.string.attach),
+    attachCamera = stringResource(Res.string.attach_camera),
+    attachPhotos = stringResource(Res.string.attach_photos),
+    attachFiles = stringResource(Res.string.attach_files),
+    threadsTitle = stringResource(Res.string.threads_title),
     searchPlaceholder = stringResource(Res.string.search_placeholder),
     noResults = stringResource(Res.string.no_results),
     memoryTitle = stringResource(Res.string.memory_title),

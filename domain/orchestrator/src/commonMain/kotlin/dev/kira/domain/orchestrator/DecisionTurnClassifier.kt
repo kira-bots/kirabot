@@ -5,6 +5,8 @@ import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.conversations.TitleService
+import dev.kira.domain.conversations.TurnComplexity
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.DecisionAnswer
@@ -63,6 +65,8 @@ class DecisionTurnClassifier(
         memoryFromEntities: Boolean,
         hasSpaceDocs: Boolean,
         hasMemories: Boolean,
+        isHomeChat: Boolean = false,
+        incognito: Boolean = false,
     ): DecisionTurnOutcome? {
         if (!isOnline()) return null
         val trimmed = userMessage.trim()
@@ -96,11 +100,17 @@ class DecisionTurnClassifier(
             hasMemories = hasMemories,
             hasSpaceDocs = hasSpaceDocs,
         )
+        val allowSpawnQuestion = isHomeChat && !incognito
+        val questions = if (allowSpawnQuestion) {
+            ROUTING_QUESTIONS + (Q_SPAWN_THREAD to SPAWN_THREAD_QUESTION)
+        } else {
+            ROUTING_QUESTIONS
+        }
         val req = DecisionRequest(
             account = target.route.account,
             modelId = target.route.route.modelId,
             stateText = stateText,
-            questions = ROUTING_QUESTIONS,
+            questions = questions,
             apiBaseUrl = target.apiBaseUrl,
         )
 
@@ -142,6 +152,7 @@ class DecisionTurnClassifier(
         val pHistory = noul(Q_HISTORY)
         val pCalendar = noul(Q_CALENDAR)
         val pT3Mcp = noul(Q_T3_MCP)
+        val pSpawn = if (allowSpawnQuestion) noul(Q_SPAWN_THREAD) else 0.0
         val intent = (success.answers[Q_INTENT] as? DecisionAnswer.Choice)?.choice ?: INTENT_DIRECT
 
         val enableWeb = pWeb >= WEB_THRESHOLD || intent == INTENT_WEB
@@ -152,6 +163,23 @@ class DecisionTurnClassifier(
         val enableCalendar = heuristicPlan.enableCalendar || pCalendar >= CALENDAR_THRESHOLD
         val t3Machines = if (heuristicPlan.t3Machines.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
         val mcpServers = if (heuristicPlan.mcpServers.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
+        val spawnThread = allowSpawnQuestion && pSpawn >= SPAWN_THREAD_THRESHOLD
+        val suggestedTitle = if (spawnThread) TitleService.heuristicTitle(trimmed) else null
+
+        val complexityAnswer = success.answers[Q_COMPLEXITY] as? DecisionAnswer.Choice
+        val complexityConfidence = complexityAnswer?.confidence
+            ?: complexityAnswer?.probabilities?.get(COMPLEXITY_SIMPLE_FAST)
+            ?: 0.0
+        val complexity = if (
+            complexityAnswer?.choice == COMPLEXITY_SIMPLE_FAST &&
+            complexityConfidence >= COMPLEXITY_CONFIDENCE_THRESHOLD &&
+            intent != INTENT_ACTION &&
+            !spawnThread
+        ) {
+            TurnComplexity.SIMPLE_FAST
+        } else {
+            TurnComplexity.COMPLEX_MAIN
+        }
         val routingHint = buildRoutingHint(enableWeb = enableWeb, retrieveSpaceDocs = retrieveSpaceDocs, retrieveNotes = pNotes >= NOTES_THRESHOLD)
 
         val plan = RetrievalPlan(
@@ -166,20 +194,26 @@ class DecisionTurnClassifier(
             retrieveSpaceDocs = retrieveSpaceDocs,
             retrieveLifeHub = retrieveLifeHub,
             routingHint = routingHint,
+            spawnThread = spawnThread,
+            suggestedThreadTitle = suggestedTitle,
+            complexity = complexity,
         )
 
+        val probs = buildMap<String, Double> {
+            put(Q_WEB, pWeb)
+            put(Q_MEMORY, pMemory)
+            put(Q_NOTES_REMINDERS, pNotes)
+            put(Q_SPACE_DOCS, pDocs)
+            put(Q_HISTORY, pHistory)
+            put(Q_CALENDAR, pCalendar)
+            put(Q_T3_MCP, pT3Mcp)
+            if (allowSpawnQuestion) put(Q_SPAWN_THREAD, pSpawn)
+            if (complexityAnswer != null) put(Q_COMPLEXITY, complexityConfidence)
+        }
         val outcome = DecisionTurnOutcome(
             plan = plan,
             routeIntent = intent,
-            probabilities = mapOf(
-                Q_WEB to pWeb,
-                Q_MEMORY to pMemory,
-                Q_NOTES_REMINDERS to pNotes,
-                Q_SPACE_DOCS to pDocs,
-                Q_HISTORY to pHistory,
-                Q_CALENDAR to pCalendar,
-                Q_T3_MCP to pT3Mcp,
-            ),
+            probabilities = probs,
             latencyMs = success.latencyMs,
             modelId = success.modelId,
         )
@@ -264,11 +298,16 @@ class DecisionTurnClassifier(
         const val Q_CALENDAR = "needs_calendar"
         const val Q_T3_MCP = "needs_t3_or_mcp"
         const val Q_INTENT = "route_intent"
+        const val Q_SPAWN_THREAD = "should_spawn_thread"
+        const val Q_COMPLEXITY = "turn_complexity"
 
         const val INTENT_DIRECT = "direct_chat"
         const val INTENT_WEB = "web_lookup"
         const val INTENT_PERSONAL = "personal_assistant"
         const val INTENT_ACTION = "action_or_coding"
+
+        const val COMPLEXITY_SIMPLE_FAST = "simple_fast"
+        const val COMPLEXITY_COMPLEX_MAIN = "complex_main"
 
         const val WEB_THRESHOLD = 0.55
         const val MEMORY_THRESHOLD = 0.50
@@ -277,6 +316,14 @@ class DecisionTurnClassifier(
         const val HISTORY_THRESHOLD = 0.60
         const val CALENDAR_THRESHOLD = 0.55
         const val T3_MCP_THRESHOLD = 0.55
+        const val SPAWN_THREAD_THRESHOLD = 0.70
+        const val COMPLEXITY_CONFIDENCE_THRESHOLD = 0.75
+
+        val SPAWN_THREAD_QUESTION: DecisionQuestion.Noul = DecisionQuestion.Noul(
+            instructions = "The user sent this message in the Main Kira home stream. Does it start a focused multi-step task, deep research, coding/debugging session, document analysis, or project thread that belongs in its own dedicated child thread rather than a quick inline reply?",
+            trueDescription = "Focused multi-step work, deep analysis, coding, planning, or research that warrants its own dedicated thread",
+            falseDescription = "Quick question, casual chat, short lookup, reminder, note, or single-turn reply best kept inline in Main Kira",
+        )
 
         val ROUTING_QUESTIONS: Map<String, DecisionQuestion> = linkedMapOf(
             Q_WEB to DecisionQuestion.Noul(
@@ -321,6 +368,13 @@ class DecisionTurnClassifier(
                     INTENT_WEB to "Requires live open-web search, current news, docs, URLs, places, or verification",
                     INTENT_PERSONAL to "Involves personal memories, notes, reminders, Life Hub items, calendar, or Space documents",
                     INTENT_ACTION to "Requires external coding agents (T3) or external MCP tool execution",
+                ),
+            ),
+            Q_COMPLEXITY to DecisionQuestion.Choice(
+                instructions = "Classify whether this message can be answered accurately by a fast lightweight model or requires the main flagship reasoning model.",
+                criteria = linkedMapOf(
+                    COMPLEXITY_SIMPLE_FAST to "Greeting, thanks, brief acknowledgement, trivial conversion/translation, or quick simple factual reply needing no deep reasoning or multi-step planning",
+                    COMPLEXITY_COMPLEX_MAIN to "Coding, debugging, architecture, multi-step analysis, nuanced writing, planning, tool orchestration, or anything where higher reasoning quality matters",
                 ),
             ),
         )

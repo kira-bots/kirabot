@@ -21,6 +21,7 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
+import dev.kira.core.model.ThreadStatus
 import dev.kira.core.model.map
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.UserAuthAvailability
@@ -71,6 +72,7 @@ import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
+import dev.kira.ui.chat.SpawnedThreadCardUi
 import dev.kira.ui.chat.TurnCostItemUi
 import dev.kira.ui.chat.VoiceComposerUi
 import dev.kira.ui.chat.VoiceDraftFailure
@@ -399,10 +401,16 @@ class KiraAppController(
         } else {
             when (val picked = open()) {
                 FilePickResult.Cancelled -> return null
-                FilePickResult.Unreadable -> return SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
+                FilePickResult.Unreadable, FilePickResult.PermissionDenied, FilePickResult.Unavailable ->
+                    return SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
                 is FilePickResult.Picked -> {
                     if (picked.file.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
                     picked.file.bytes
+                }
+                is FilePickResult.PickedMany -> {
+                    val first = picked.files.firstOrNull() ?: return null
+                    if (first.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
+                    first.bytes
                 }
             }
         }
@@ -539,9 +547,9 @@ class KiraAppController(
         val spaces = rt.store.spaces.list()
         val initialSpace = spaces.firstOrNull()?.let { SpaceId(it.id) }
         if (initialSpace != null) {
+            val homeChat = rt.store.chats.ensureHomeChat(initialSpace.value)
             val existingChats = rt.store.chats.list(initialSpace.value, state = "active", limit = 50)
-            val initialChat = existingChats.firstOrNull()?.let { ChatId(it.id) }
-                ?: ChatId(rt.store.chats.create(initialSpace.value, "General").id)
+            val initialChat = existingChats.firstOrNull()?.let { ChatId(it.id) } ?: ChatId(homeChat.id)
             conversationSelection.value = ConversationSelection(initialSpace, initialChat)
         }
 
@@ -1118,10 +1126,7 @@ class KiraAppController(
 
             rt.store.settings.delete("ui.sample_workspace")
 
-            val remaining = rt.store.chats.list(sid.value, state = "active", limit = 50)
-            val nextChat = remaining.firstOrNull { it.title == "General" }
-                ?: remaining.firstOrNull()
-                ?: rt.store.chats.create(sid.value, "General")
+            val nextChat = rt.store.chats.ensureHomeChat(sid.value)
             conversationSelection.value = ConversationSelection(sid, ChatId(nextChat.id))
 
             _ui.update { prev ->
@@ -1159,9 +1164,8 @@ class KiraAppController(
     fun selectSpace(spaceName: String) {
         val rt = runtime ?: return
         val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
-        val chats = rt.store.chats.list(match.id, state = "active", limit = 50)
-        val cid = chats.firstOrNull()?.let { ChatId(it.id) }
-            ?: ChatId(rt.store.chats.create(match.id, "General").id)
+        val homeChat = rt.store.chats.ensureHomeChat(match.id)
+        val cid = ChatId(homeChat.id)
         if (conversationSelection.value.spaceId?.value != match.id) clearPendingAttachments()
         conversationSelection.value = ConversationSelection(SpaceId(match.id), cid)
         scope.launch { refreshAll() }
@@ -1181,7 +1185,7 @@ class KiraAppController(
             runCatching { rt.store.spaces.create(trimmed, memoryScope = if (isolated) "isolated" else "shared") }.getOrNull()
         }
         if (created != null) {
-            val chat = rt.store.chats.create(created.id)
+            val chat = rt.store.chats.ensureHomeChat(created.id)
             clearPendingAttachments()
             conversationSelection.value = ConversationSelection(SpaceId(created.id), ChatId(chat.id))
             _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
@@ -1192,57 +1196,116 @@ class KiraAppController(
     }
 
     /**
-     * Stores a picked file encrypted in the active space and lists it for the next message (AT-CHAT-02). Nothing
-     * leaves the device until the user sends. Types no model path can read and files over the size limits are
-     * refused here, before anything is stored.
+     * Stores one picked file encrypted in the active space and lists it for the next message (AT-CHAT-02).
+     * Delegates to [addAttachments] so image normalization, SHA-256 dedupe, and batch capping stay identical.
      */
-    fun addAttachment(file: PickedFile): Job = scope.launch {
+    fun addAttachment(file: PickedFile): Job = addAttachments(listOf(file))
+
+    /**
+     * Stores a batch of picked files encrypted in the active space:
+     * - Normalizes images upright (EXIF bake + downscale + HEIC->JPEG) BEFORE [AttachmentStore.put] strips EXIF.
+     * - Deduplicates by content SHA-256 and caps pending attachments at [MAX_PENDING_ATTACHMENTS] (8).
+     * - Refuses unsupported MIME types and oversized files before storing.
+     */
+    fun addAttachments(files: List<PickedFile>): Job = scope.launch {
+        if (files.isEmpty()) return@launch
         val rt = runtime ?: return@launch
         val sid = conversationSelection.value.spaceId ?: return@launch
-        val mime = file.mimeType.lowercase()
-        val limit = if (mime.startsWith("image/")) MAX_IMAGE_BYTES else MAX_FILE_BYTES
-        val issue = when {
-            InferenceHistory.checkSupported(mime) is Outcome.Failure -> ChatIssue.ATTACHMENT_TYPE
-            file.bytes.size > limit -> ChatIssue.ATTACHMENT_TOO_LARGE
-            else -> null
-        }
-        if (issue != null) {
-            _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
-            return@launch
-        }
         _ui.update { it.copy(chat = it.chat.copy(attachmentBusy = true, issue = null)) }
-        val stored = rt.attachmentStore.put(spaceId = sid.value, mimeType = mime, rawBytes = file.bytes)
-        _ui.update { prev ->
-            val chat = prev.chat.copy(attachmentBusy = false)
-            when {
-                // The user moved to another space while the file was stored; it belongs to the old one.
-                conversationSelection.value.spaceId != sid -> prev.copy(chat = chat)
-                stored is Outcome.Success -> {
-                    val name = file.name.ifBlank { stored.value.sha256.take(12) }
-                    val item = PendingAttachmentUi(stored.value.sha256, name, mime)
-                    pendingSpace = sid
-                    // Index PDF and text documents into Space-scoped Knowledge RAG in the background (Phase 3B).
-                    if (mime == "application/pdf" || mime.startsWith("text/") || mime == "application/json") {
-                        val docId = stored.value.sha256
-                        val bytesCopy = file.bytes
-                        scope.launch {
-                            val pages = if (mime == "application/pdf") {
-                                val parsed = dev.kira.platform.pdf.PdfExtractor.extract(bytesCopy)
-                                parsed.pages.map { it.pageNumber to it.text }
-                            } else {
-                                listOf(1 to bytesCopy.decodeToString())
-                            }
-                            if (pages.any { it.second.isNotBlank() }) {
-                                rt.knowledgeIndex.indexDocument(sid, docId, name, pages)
-                                refreshAll()
-                            }
-                        }
-                    }
-                    prev.copy(chat = chat.copy(pendingAttachments = (chat.pendingAttachments.filter { it.id != item.id } + item)))
+        var firstIssue: ChatIssue? = null
+        val storedItems = mutableListOf<PendingAttachmentUi>()
+        val docsToIndex = mutableListOf<Triple<String, String, Pair<String, ByteArray>>>()
+
+        for (file in files) {
+            val rawMime = file.mimeType.trim().lowercase()
+            if (InferenceHistory.checkSupported(rawMime) is Outcome.Failure) {
+                if (firstIssue == null) firstIssue = ChatIssue.ATTACHMENT_TYPE
+                continue
+            }
+            val (normalizedBytes, normalizedMime) = if (rawMime.startsWith("image/")) {
+                withContext(Dispatchers.Default) { normalizeImageForAttachment(file.bytes, rawMime) }
+            } else {
+                file.bytes to rawMime
+            }
+            val limit = if (normalizedMime.startsWith("image/")) MAX_IMAGE_BYTES else MAX_FILE_BYTES
+            if (normalizedBytes.size > limit) {
+                if (firstIssue == null) firstIssue = ChatIssue.ATTACHMENT_TOO_LARGE
+                continue
+            }
+            val stored = rt.attachmentStore.put(spaceId = sid.value, mimeType = normalizedMime, rawBytes = normalizedBytes)
+            if (stored is Outcome.Success) {
+                val baseName = file.name.ifBlank { stored.value.sha256.take(12) }
+                val finalName = if (normalizedMime == "image/jpeg" && baseName.endsWith(".heic", ignoreCase = true)) {
+                    baseName.dropLast(5) + ".jpg"
+                } else {
+                    baseName
                 }
-                else -> prev.copy(chat = chat.copy(issue = ChatIssue.ATTACHMENT_UNREADABLE))
+                val item = PendingAttachmentUi(stored.value.sha256, finalName, normalizedMime)
+                if (storedItems.none { it.id == item.id }) {
+                    storedItems += item
+                }
+                if (normalizedMime == "application/pdf" || normalizedMime.startsWith("text/") || normalizedMime == "application/json") {
+                    docsToIndex += Triple(stored.value.sha256, finalName, normalizedMime to normalizedBytes)
+                }
+            } else if (firstIssue == null) {
+                firstIssue = ChatIssue.ATTACHMENT_UNREADABLE
             }
         }
+
+        _ui.update { prev ->
+            val chat = prev.chat.copy(attachmentBusy = false)
+            if (conversationSelection.value.spaceId != sid) {
+                prev.copy(chat = chat)
+            } else {
+                val existing = if (pendingSpace == sid) chat.pendingAttachments else emptyList()
+                val merged = LinkedHashMap<String, PendingAttachmentUi>()
+                existing.forEach { merged[it.id] = it }
+                for (item in storedItems) {
+                    if (item.id in merged) {
+                        merged[item.id] = item
+                    } else if (merged.size < MAX_PENDING_ATTACHMENTS) {
+                        merged[item.id] = item
+                    }
+                }
+                if (merged.isNotEmpty()) pendingSpace = sid
+                prev.copy(
+                    chat = chat.copy(
+                        pendingAttachments = merged.values.toList(),
+                        issue = firstIssue ?: chat.issue,
+                    ),
+                )
+            }
+        }
+
+        if (docsToIndex.isNotEmpty() && conversationSelection.value.spaceId == sid) {
+            scope.launch {
+                var indexedAny = false
+                for ((docId, name, mimeAndBytes) in docsToIndex) {
+                    val (mime, bytesCopy) = mimeAndBytes
+                    val pages = if (mime == "application/pdf") {
+                        val parsed = dev.kira.platform.pdf.PdfExtractor.extract(bytesCopy)
+                        parsed.pages.map { it.pageNumber to it.text }
+                    } else {
+                        listOf(1 to bytesCopy.decodeToString())
+                    }
+                    if (pages.any { it.second.isNotBlank() }) {
+                        rt.knowledgeIndex.indexDocument(sid, docId, name, pages)
+                        indexedAny = true
+                    }
+                }
+                if (indexedAny) refreshAll()
+            }
+        }
+    }
+
+    /** Camera permission was refused; chat shows an actionable banner with Open Settings CTA. */
+    fun reportCameraPermissionDenied() {
+        _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.CAMERA_PERMISSION_DENIED, attachmentBusy = false)) }
+    }
+
+    /** Device has no available camera (e.g. simulator or desktop). */
+    fun reportCameraUnavailable() {
+        _ui.update { it.copy(chat = it.chat.copy(issue = ChatIssue.CAMERA_UNAVAILABLE, attachmentBusy = false)) }
     }
 
     /** Files shared from another app are stored like picked ones; shared text waits for the composer to take it. */
@@ -1535,8 +1598,7 @@ class KiraAppController(
         val chat = draft["chat"]?.jsonPrimitive?.contentOrNull
             ?.let { id -> rt.store.chats.get(id) }
             ?.takeIf { it.space_id == space && it.state == "active" }?.id
-            ?: rt.store.chats.list(space, state = "active", limit = 1).firstOrNull()?.id
-            ?: rt.store.chats.create(space, "General").id
+            ?: rt.store.chats.ensureHomeChat(space).id
         conversationSelection.value = ConversationSelection(SpaceId(space), ChatId(chat))
         pendingVoice = PendingVoice(SpaceId(space), sha256, duration)
         val transcript = draft["transcript"]?.jsonPrimitive?.contentOrNull
@@ -1670,6 +1732,32 @@ class KiraAppController(
         scope.launch { refreshAll() }
     }
 
+    /** Switches directly back to the permanent Main Kira home conversation of the active Space. */
+    fun openHomeChat() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val home = rt.store.chats.ensureHomeChat(sid.value)
+        conversationSelection.update { current ->
+            if (current.spaceId == sid) ConversationSelection(sid, ChatId(home.id)) else current
+        }
+        scope.launch { refreshAll() }
+    }
+
+    /** Brings a spawned child thread's reply inline into Main Kira (1-tap "Keep in Main"). */
+    fun keepThreadInMain(threadChatId: String): Job = scope.launch {
+        val rt = runtime ?: return@launch
+        val sid = conversationSelection.value.spaceId ?: return@launch
+        val parentChatId = rt.store.chats.get(threadChatId)?.parent_chat_id?.let(::ChatId)
+        val explicitRoute = parentChatId?.let { modelPicker?.explicitRoute(it.value) }
+        val res = chatMutation.withLock {
+            rt.conversationEngine.keepThreadInMain(sid, ChatId(threadChatId), explicitRouteId = explicitRoute)
+        }
+        if (parentChatId != null && res is Outcome.Success) {
+            rt.conversationEngine.awaitTurn(parentChatId)
+        }
+        refreshAll()
+    }
+
     fun createNewChat() {
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
@@ -1683,6 +1771,7 @@ class KiraAppController(
             prev.copy(
                 chat = prev.chat.copy(
                     activeChatId = created.id,
+                    isHomeChat = false,
                     messages = emptyList(),
                     streaming = false,
                     pendingApprovals = emptyList(),
@@ -1710,6 +1799,7 @@ class KiraAppController(
             prev.copy(
                 chat = prev.chat.copy(
                     activeChatId = created.id,
+                    isHomeChat = false,
                     messages = emptyList(),
                     streaming = false,
                     pendingApprovals = emptyList(),
@@ -1982,7 +2072,7 @@ class KiraAppController(
             val current = conversationSelection.value
             if (ok && leaveChat && current.spaceId == sid && current.chatId == cid) {
                 val next = rt.store.chats.list(sid.value, state = "active", limit = 1).firstOrNull()?.let { ChatId(it.id) }
-                    ?: ChatId(rt.store.chats.create(sid.value).id)
+                    ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id)
                 conversationSelection.compareAndSet(current, ConversationSelection(sid, next))
             }
             _ui.update { it.copy(chatOrganize = it.chatOrganize.copy(failed = !ok, export = null)) }
@@ -2002,7 +2092,7 @@ class KiraAppController(
                 .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
         }
         if (text.isBlank() && attachments.isEmpty()) return
-        val cid = selection.chatId ?: ChatId(rt.store.chats.create(sid.value).id).also {
+        val cid = selection.chatId ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
         }
         val res = chatMutation.withLock {
@@ -2031,9 +2121,14 @@ class KiraAppController(
         when (res) {
             is Outcome.Success -> {
                 _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
-                rt.conversationEngine.awaitTurn(cid)
-                reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(cid)
+                val activeTurnChatId = res.value.spawnedThreadId ?: cid
+                if (res.value.spawnedThreadId != null) {
+                    // Refresh right away so the inline Thread Card appears live under the user message while running.
+                    refreshAll()
+                }
+                rt.conversationEngine.awaitTurn(activeTurnChatId)
+                reportFailedReply(rt, activeTurnChatId)
+                memoryExtraction?.schedule(activeTurnChatId)
             }
             is Outcome.Failure -> {
                 _ui.update {
@@ -2631,9 +2726,32 @@ class KiraAppController(
         val rt = runtime ?: return
         scope.launch {
             val dispatched = rt.effectDispatcher.approveAndDispatch(EffectId(effectId), always = createStandingRule)
+            if (dispatched is Outcome.Success) {
+                syncThreadApprovalStatus(rt, dispatched.value)
+            }
             refreshAll()
             if (dispatched is Outcome.Success) {
                 continueChatAfterApprovedEffects(rt, dispatched.value)
+            }
+        }
+    }
+
+    private suspend fun syncThreadApprovalStatus(rt: KiraRuntime, effect: dev.kira.core.model.Effect) {
+        val runId = effect.runId?.value ?: return
+        withContext(storeDispatcher) {
+            val run = rt.store.runs.get(runId) ?: return@withContext
+            val chat = rt.store.chats.get(run.chat_id) ?: return@withContext
+            if (chat.is_home != 0L) return@withContext
+            val runIds = rt.store.runs.forChat(chat.id).mapTo(HashSet()) { it.id }
+            val stillWaiting = rt.store.effects.inState(dev.kira.core.model.EffectState.AWAITING_APPROVAL.wire)
+                .any { it.run_id != null && it.run_id in runIds }
+            if (!stillWaiting && chat.thread_status == ThreadStatus.WAITING_APPROVAL.wire) {
+                val nextStatus = when (effect.state) {
+                    dev.kira.core.model.EffectState.FAILED,
+                    dev.kira.core.model.EffectState.DENIED -> ThreadStatus.FAILED.wire
+                    else -> ThreadStatus.COMPLETED.wire
+                }
+                rt.store.chats.updateThreadMeta(chat.id, nextStatus)
             }
         }
     }
@@ -2710,6 +2828,9 @@ class KiraAppController(
         val rt = runtime ?: return
         scope.launch {
             val denied = rt.effectDispatcher.denyAndSettle(EffectId(effectId))
+            if (denied is Outcome.Success) {
+                syncThreadApprovalStatus(rt, denied.value)
+            }
             refreshAll()
             if (denied is Outcome.Success) {
                 continueChatAfterApprovedEffects(rt, denied.value)
@@ -3202,17 +3323,36 @@ class KiraAppController(
         }
     }
 
-    /** Saves or clears optional BYOK web search API credentials (Brave / Tavily / Exa). */
-    fun setWebSearchConfig(provider: String?, apiKey: String) {
+    /** Saves or clears optional BYOK web search backend (Brave / Tavily / Exa / self-hosted SearXNG). */
+    fun setWebSearchConfig(
+        provider: String?,
+        apiKey: String,
+        baseUrl: String? = null,
+        exclusiveMode: Boolean = false,
+    ) {
         val rt = runtime ?: return
         scope.launch {
-            val cleanProvider = provider?.trim()?.lowercase()?.takeIf { it in setOf("brave", "tavily", "exa") }
+            val cleanProvider = provider?.trim()?.lowercase()?.takeIf { it in setOf("brave", "tavily", "exa", "searxng") }
             val secretRef = SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF)
             if (cleanProvider == null) {
                 rt.store.settings.delete(WebSearchTool.BYOK_PROVIDER_SETTING)
+                rt.store.settings.delete(WebSearchTool.BYOK_BASE_URL_SETTING)
+                rt.store.settings.delete(WebSearchTool.BYOK_EXCLUSIVE_SETTING)
                 runCatching { rt.secrets.delete(secretRef) }
             } else {
                 rt.store.settings.put(WebSearchTool.BYOK_PROVIDER_SETTING, cleanProvider)
+                if (cleanProvider == "searxng") {
+                    val cleanUrl = baseUrl?.trim().orEmpty()
+                    if (cleanUrl.isNotEmpty()) {
+                        rt.store.settings.put(WebSearchTool.BYOK_BASE_URL_SETTING, cleanUrl)
+                    } else {
+                        rt.store.settings.delete(WebSearchTool.BYOK_BASE_URL_SETTING)
+                    }
+                    rt.store.settings.put(WebSearchTool.BYOK_EXCLUSIVE_SETTING, if (exclusiveMode) "1" else "0")
+                } else {
+                    rt.store.settings.delete(WebSearchTool.BYOK_BASE_URL_SETTING)
+                    rt.store.settings.delete(WebSearchTool.BYOK_EXCLUSIVE_SETTING)
+                }
                 if (apiKey.isNotBlank()) {
                     val bytes = apiKey.trim().encodeToByteArray()
                     try {
@@ -3222,6 +3362,7 @@ class KiraAppController(
                     }
                 }
             }
+            rt.syncSearchDestinations()
             refreshAll()
         }
     }
@@ -3542,11 +3683,22 @@ class KiraAppController(
         runBackupOperation(rt) {
             when (val picked = open()) {
                 FilePickResult.Cancelled -> null
-                FilePickResult.Unreadable -> SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
+                FilePickResult.Unreadable, FilePickResult.PermissionDenied, FilePickResult.Unavailable ->
+                    SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
                 is FilePickResult.Picked -> if (picked.file.bytes.size > maxBytes) {
                     SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
                 } else {
                     restoredStatus(rt, rt.backupVault.restoreFrom(picked.file.bytes, passphrase), passphrase)
+                }
+                is FilePickResult.PickedMany -> {
+                    val first = picked.files.firstOrNull()
+                    if (first == null) {
+                        null
+                    } else if (first.bytes.size > maxBytes) {
+                        SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
+                    } else {
+                        restoredStatus(rt, rt.backupVault.restoreFrom(first.bytes, passphrase), passphrase)
+                    }
                 }
             }
         }
@@ -3633,7 +3785,8 @@ class KiraAppController(
         val msgUis = if (cid != null) {
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
-            val (msgSnapshot, runSnapshot) = rt.store.read {
+            val isHomeActive = activeChat.is_home != 0L
+            val (msgSnapshot, runSnapshot, spawnedBySourceMsg) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
@@ -3655,7 +3808,21 @@ class KiraAppController(
                     }
                 }
                 val (costByTrigger, breakdownByTrigger) = buildTurnCostMap(rt, runs, usageRows)
-                Triple(a, m, toolsByTrigger) to (costByTrigger to breakdownByTrigger)
+                val spawned = if (isHomeActive) {
+                    rt.store.chats.listChildThreads(sid.value, cid.value)
+                        .filter { it.state == "active" && it.spawn_source_message_id != null }
+                        .associate { child ->
+                            child.spawn_source_message_id!! to SpawnedThreadCardUi(
+                                threadId = child.id,
+                                title = child.title.orEmpty(),
+                                status = child.thread_status,
+                                summaryReceipt = child.summary_receipt,
+                            )
+                        }
+                } else {
+                    emptyMap()
+                }
+                Triple(Triple(a, m, toolsByTrigger), costByTrigger to breakdownByTrigger, spawned)
             }
             val (attachmentBytes, messages, toolCallsByTrigger) = msgSnapshot
             val (costByTrigger, breakdownByTrigger) = runSnapshot
@@ -3688,6 +3855,7 @@ class KiraAppController(
                     toolCalls = toolCalls,
                     costMicros = costMicros,
                     costBreakdown = costBreakdown,
+                    spawnedThread = if (m.role.wire == "user") spawnedBySourceMsg[m.id.value] else null,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
@@ -3845,6 +4013,10 @@ class KiraAppController(
                     hasMessages = hasMessages,
                     streaming = c.id in streamingChatIds,
                     hasPendingApproval = c.id in approvalChatIds,
+                    isHome = c.is_home != 0L,
+                    parentChatId = c.parent_chat_id,
+                    threadStatus = c.thread_status,
+                    summaryReceipt = c.summary_receipt,
                 )
             }
         }
@@ -3949,6 +4121,8 @@ class KiraAppController(
         }
         val decisionLabel = decisionSelected?.label ?: savedDecisionKey?.let { parseSettingsModelKey(it)?.second }
         val webSearchProvider = rt.store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.takeIf { it.isNotBlank() }
+        val webSearchBaseUrl = rt.store.settings.get(WebSearchTool.BYOK_BASE_URL_SETTING)?.takeIf { it.isNotBlank() }
+        val webSearchExclusiveMode = rt.store.settings.get(WebSearchTool.BYOK_EXCLUSIVE_SETTING) == "1"
         val webSearchKeyConfigured = webSearchProvider != null && runCatching {
             val bytes = rt.secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF))
             val ok = bytes != null && bytes.isNotEmpty()
@@ -3983,6 +4157,7 @@ class KiraAppController(
                     activeSpace = activeSpaceName,
                     chats = chatItems,
                     activeChatId = cid?.value,
+                    isHomeChat = activeChat?.is_home != 0L,
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
                     messages = withLiveText(msgUis, rt.conversationEngine.liveReplies.value),
@@ -4000,6 +4175,7 @@ class KiraAppController(
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
                     pinned = activeChat?.pinned == 1L,
+                    isHome = activeChat?.is_home != 0L,
                     archived = archivedChats,
                     trashed = trashedChats,
                     otherSpaces = spaces.filter { it.id != sid.value }.map { ChatSpaceUi(it.id, it.name) },
@@ -4060,6 +4236,8 @@ class KiraAppController(
                     decisionModelOptions = decisionModelOptions,
                     webSearchProvider = webSearchProvider,
                     webSearchKeyConfigured = webSearchKeyConfigured,
+                    webSearchBaseUrl = webSearchBaseUrl,
+                    webSearchExclusiveMode = webSearchExclusiveMode,
                     thinkingEffort = thinkingEffort,
                     supportedThinkingEfforts = supportedThinkingEfforts,
                     autoDeleteCompleted = autoDeleteCompleted,

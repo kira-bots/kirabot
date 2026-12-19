@@ -91,6 +91,8 @@ data class ChatSpaceUi(val id: String, val name: String)
 data class ChatOrganizeUi(
     val title: String = "",
     val pinned: Boolean = false,
+    /** True when the open chat is the permanent Main Kira home stream (archive/trash/move hidden). */
+    val isHome: Boolean = false,
     val archived: List<ChatListItemUi> = emptyList(),
     val trashed: List<ChatListItemUi> = emptyList(),
     val export: ChatExportUi? = null,
@@ -287,21 +289,23 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_archive),
-                    icon = KiraIconKind.ARCHIVE,
-                    onClick = { actions.archive(); close() },
-                    style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("chat.actions.archive"),
-                )
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_trash),
-                    icon = KiraIconKind.DELETE,
-                    onClick = { actions.trash(); close() },
-                    style = KiraButtonStyle.Destructive,
-                    modifier = Modifier.testTag("chat.actions.trash"),
-                )
+            if (!organize.isHome) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_archive),
+                        icon = KiraIconKind.ARCHIVE,
+                        onClick = { actions.archive(); close() },
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("chat.actions.archive"),
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_trash),
+                        icon = KiraIconKind.DELETE,
+                        onClick = { actions.trash(); close() },
+                        style = KiraButtonStyle.Destructive,
+                        modifier = Modifier.testTag("chat.actions.trash"),
+                    )
+                }
             }
             if (organize.archived.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_archived))
@@ -366,7 +370,7 @@ fun ChatActionsSheet(
                     }
                 }
             }
-            if (organize.otherSpaces.isNotEmpty()) {
+            if (!organize.isHome && organize.otherSpaces.isNotEmpty()) {
                 Box {
                     KiraButton(
                         text = stringResource(Res.string.chat_move_to_space),

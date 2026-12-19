@@ -110,6 +110,12 @@ fun MainViewController(
             deepLinks = notificationDeepLinks,
             voiceForeground = foreground,
             pickFile = filePicker::pick,
+            attachmentPickers = AttachmentPickers(
+                pickCamera = filePicker::pickCamera,
+                pickPhotos = { filePicker.pickPhotos(5) },
+                pickFiles = filePicker::pick,
+            ),
+            openAppSettings = ::openIosAppSettings,
             saveFile = { name, _, bytes -> filePicker.save(name, bytes) },
             openBackupFile = filePicker::pickBackup,
         )
@@ -120,6 +126,10 @@ fun MainViewController(
 private val iosOAuthBrowser = IosOAuthBrowser(
     httpsCallbackHost = NSBundle.mainBundle.objectForInfoDictionaryKey("KiraOAuthCallbackHost") as? String,
 )
+
+/** Routes an inbound `kira://` deep link (`kira://voice/start`, `kira://chat/new`, etc.) into [KiraApp]. */
+@Suppress("unused")
+fun handleDeepLinkUrl(url: String): Boolean = publishIosDeepLink(url)
 
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
 @Suppress("unused")

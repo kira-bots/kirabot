@@ -176,6 +176,8 @@ class AutomaticMemoryFlowTest {
                 val controller = KiraAppController(koin, scope, memoryDebounceMillis = 3_600_000)
                 val rt = assertNotNull(controller.start())
                 assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                // Create a regular focused thread (Main Kira home stream is pinned to its Space and cannot be moved).
+                controller.createNewChat()
                 controller.sendMessage(FIRST)
                 val chatId = assertNotNull(controller.ui.value.chat.activeChatId)
                 val sharedSpace = SpaceId(assertNotNull(rt.store.chats.get(chatId)).space_id)

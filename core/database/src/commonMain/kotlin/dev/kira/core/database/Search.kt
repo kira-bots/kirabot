@@ -32,7 +32,34 @@ object KiraSchema : SqlSchema<QueryResult.Value<Unit>> {
         if (oldVersion < 3L && newVersion >= 3L) {
             allCallbacks += AfterVersion(2L) { d -> SearchSchema.createLifeHubFts(d) }
         }
+        if (oldVersion < 5L && newVersion >= 5L) {
+            allCallbacks += AfterVersion(4L) { d -> backfillHomeChats(d) }
+        }
         return KiraDatabase.Schema.migrate(driver, oldVersion, newVersion, *allCallbacks.toTypedArray())
+    }
+
+    private fun backfillHomeChats(driver: SqlDriver) {
+        // Promote each space's existing active "General" (or oldest active non-incognito) chat to `is_home = 1`
+        // when no home chat exists yet.
+        driver.execute(
+            null,
+            """
+            UPDATE chat SET is_home = 1, pinned = 1
+            WHERE id IN (
+                SELECT c.id FROM chat c
+                WHERE c.state = 'active' AND c.incognito = 0
+                  AND NOT EXISTS (SELECT 1 FROM chat h WHERE h.space_id = c.space_id AND h.is_home = 1)
+                  AND c.id = (
+                      SELECT c2.id FROM chat c2
+                      WHERE c2.space_id = c.space_id AND c2.state = 'active' AND c2.incognito = 0
+                      ORDER BY CASE WHEN LOWER(COALESCE(c2.title, '')) IN ('main kira', 'general') THEN 0 ELSE 1 END,
+                               c2.created_at ASC, c2.id ASC
+                      LIMIT 1
+                  )
+            )
+            """.trimIndent(),
+            0,
+        )
     }
 }
 

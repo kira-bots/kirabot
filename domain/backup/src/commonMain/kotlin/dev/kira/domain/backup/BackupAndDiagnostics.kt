@@ -68,6 +68,11 @@ data class BackupChat(
     val t3MachineId: String? = null,
     val t3ProjectId: String? = null,
     val incognito: Boolean = false,
+    val isHome: Boolean = false,
+    val parentChatId: String? = null,
+    val spawnSourceMessageId: String? = null,
+    val threadStatus: String = "idle",
+    val summaryReceipt: String? = null,
 )
 
 @Serializable
@@ -338,6 +343,11 @@ class BackupService(
                     t3MachineId = it.t3_machine_id,
                     t3ProjectId = it.t3_project_id,
                     incognito = it.incognito != 0L,
+                    isHome = it.is_home != 0L,
+                    parentChatId = it.parent_chat_id,
+                    spawnSourceMessageId = it.spawn_source_message_id,
+                    threadStatus = it.thread_status,
+                    summaryReceipt = it.summary_receipt,
                 )
             },
             messages = snap.messages.map { m ->
@@ -516,7 +526,23 @@ class BackupService(
                 var chatsRestored = 0
                 for (ch in payload.chats) {
                     val sid = mapSpace(ch.spaceId) ?: continue
-                    if (restoreChat(ch.id, sid, ch.title.ifEmpty { null }, ch.titleSource, ch.pinned, ch.state, ch.t3MachineId, ch.t3ProjectId, ch.incognito)) {
+                    if (restoreChat(
+                            id = ch.id,
+                            spaceId = sid,
+                            title = ch.title.ifEmpty { null },
+                            titleSource = ch.titleSource,
+                            pinned = ch.pinned,
+                            state = ch.state,
+                            t3MachineId = ch.t3MachineId,
+                            t3ProjectId = ch.t3ProjectId,
+                            incognito = ch.incognito,
+                            isHome = ch.isHome,
+                            parentChatId = ch.parentChatId,
+                            spawnSourceMessageId = ch.spawnSourceMessageId,
+                            threadStatus = ch.threadStatus,
+                            summaryReceipt = ch.summaryReceipt,
+                        )
+                    ) {
                         chatsRestored++
                     }
                 }

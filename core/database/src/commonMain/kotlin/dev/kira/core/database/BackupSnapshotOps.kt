@@ -171,6 +171,11 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         t3MachineId: String?,
         t3ProjectId: String?,
         incognito: Boolean,
+        isHome: Boolean = false,
+        parentChatId: String? = null,
+        spawnSourceMessageId: String? = null,
+        threadStatus: String = "idle",
+        summaryReceipt: String? = null,
     ): Boolean {
         if (db.chatQueries.getChat(id).executeAsOneOrNull() != null) return false
         db.chatQueries.insertChat(
@@ -178,15 +183,20 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             space_id = spaceId,
             title = title,
             title_source = titleSource,
+            pinned = if (pinned || isHome) 1L else 0L,
             t3_machine_id = t3MachineId,
             t3_project_id = t3ProjectId,
             incognito = if (incognito) 1L else 0L,
             now = now,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,
+            is_home = if (isHome) 1L else 0L,
+            parent_chat_id = parentChatId,
+            spawn_source_message_id = spawnSourceMessageId,
+            thread_status = threadStatus,
+            summary_receipt = summaryReceipt,
         )
-        if (pinned) db.chatQueries.setChatPinned(1L, now, id)
-        if (state != "active") {
+        if (state != "active" && !isHome) {
             db.chatQueries.setChatState(state, if (state == "trashed") now else null, now, id)
         }
         return true
@@ -594,6 +604,7 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         transport: String,
         endpoint: String,
         authKind: String,
+        daemonId: String? = null,
     ): Boolean {
         if (db.mcpQueries.getServer(id).executeAsOneOrNull() != null) return false
         db.mcpQueries.insertServer(
@@ -608,6 +619,7 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             now = now,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,
+            daemon_id = daemonId,
         )
         return true
     }

@@ -68,18 +68,111 @@ class SpaceRepository internal constructor(private val store: KiraStore) {
 
 /** Chats: create, list, rename, pin, archive, trash, restore and purge (architecture §5.3). */
 class ChatRepository internal constructor(private val store: KiraStore) {
-    fun create(spaceId: String, title: String? = null, incognito: Boolean = false, t3MachineId: String? = null, t3ProjectId: String? = null): Chat =
+    fun create(
+        spaceId: String,
+        title: String? = null,
+        incognito: Boolean = false,
+        t3MachineId: String? = null,
+        t3ProjectId: String? = null,
+        isHome: Boolean = false,
+        parentChatId: String? = null,
+        spawnSourceMessageId: String? = null,
+        threadStatus: String = "idle",
+        summaryReceipt: String? = null,
+        titleSource: String? = null,
+    ): Chat =
         store.write {
             requireNotNull(db.spaceQueries.getSpace(spaceId).executeAsOneOrNull()) { "no space $spaceId" }
             val id = newId()
+            val resolvedTitleSource = titleSource ?: if (title == null) "none" else "user"
             db.chatQueries.insertChat(
-                id = id, space_id = spaceId, title = title, title_source = if (title == null) "none" else "user",
-                t3_machine_id = t3MachineId, t3_project_id = t3ProjectId, incognito = incognito.toLong(),
-                now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
+                id = id,
+                space_id = spaceId,
+                title = title,
+                title_source = resolvedTitleSource,
+                pinned = if (isHome) 1L else 0L,
+                t3_machine_id = t3MachineId,
+                t3_project_id = t3ProjectId,
+                incognito = incognito.toLong(),
+                now = now,
+                lineage_id = identity.lineageId,
+                epoch = identity.epoch,
+                is_home = isHome.toLong(),
+                parent_chat_id = parentChatId,
+                spawn_source_message_id = spawnSourceMessageId,
+                thread_status = threadStatus,
+                summary_receipt = summaryReceipt,
             )
-            event(spaceId, "chat", id, "create", buildJsonObject { put("incognito", incognito) })
+            event(spaceId, "chat", id, "create", buildJsonObject {
+                put("incognito", incognito)
+                put("is_home", isHome)
+            })
             db.chatQueries.getChat(id).executeAsOne()
         }
+
+    /** Idempotently returns (or creates/promotes) the permanent Main Kira home chat for [spaceId]. */
+    fun ensureHomeChat(spaceId: String): Chat = store.write {
+        db.chatQueries.getHomeChat(spaceId).executeAsOneOrNull()?.let { return@write it }
+        requireNotNull(db.spaceQueries.getSpace(spaceId).executeAsOneOrNull()) { "no space $spaceId" }
+        val existingGeneral = db.chatQueries.listChats(spaceId, "active", 200L).executeAsList()
+            .firstOrNull { it.incognito == 0L && (it.title.equals("Main Kira", ignoreCase = true) || it.title.equals("General", ignoreCase = true)) }
+        if (existingGeneral != null) {
+            db.chatQueries.setChatHome(is_home = 1L, now = now, id = existingGeneral.id)
+            event(spaceId, "chat", existingGeneral.id, "set_home")
+            return@write db.chatQueries.getChat(existingGeneral.id).executeAsOne()
+        }
+        val id = newId()
+        db.chatQueries.insertChat(
+            id = id,
+            space_id = spaceId,
+            title = "Main Kira",
+            title_source = "auto",
+            pinned = 1L,
+            t3_machine_id = null,
+            t3_project_id = null,
+            incognito = 0L,
+            now = now,
+            lineage_id = identity.lineageId,
+            epoch = identity.epoch,
+            is_home = 1L,
+            parent_chat_id = null,
+            spawn_source_message_id = null,
+            thread_status = "idle",
+            summary_receipt = null,
+        )
+        event(spaceId, "chat", id, "create", buildJsonObject { put("is_home", true) })
+        db.chatQueries.getChat(id).executeAsOne()
+    }
+
+    fun getHomeChat(spaceId: String): Chat? = store.db.chatQueries.getHomeChat(spaceId).executeAsOneOrNull()
+
+    fun createThread(
+        spaceId: String,
+        parentChatId: String,
+        spawnSourceMessageId: String?,
+        title: String,
+        titleSource: String = "auto",
+        threadStatus: String = "running",
+    ): Chat = create(
+        spaceId = spaceId,
+        title = title,
+        titleSource = titleSource,
+        parentChatId = parentChatId,
+        spawnSourceMessageId = spawnSourceMessageId,
+        threadStatus = threadStatus,
+    )
+
+    fun listChildThreads(spaceId: String, parentChatId: String, limit: Long = 200): List<Chat> =
+        store.db.chatQueries.listChildThreads(space_id = spaceId, parent_chat_id = parentChatId, limit = limit).executeAsList()
+
+    fun listThreadsInSpace(spaceId: String, limit: Long = 200): List<Chat> =
+        store.db.chatQueries.listThreadsInSpace(space_id = spaceId, limit = limit).executeAsList()
+
+    fun updateThreadMeta(id: String, threadStatus: String, summaryReceipt: String? = null) = store.write {
+        val chat = db.chatQueries.getChat(id).executeAsOneOrNull() ?: return@write
+        db.chatQueries.updateThreadMeta(thread_status = threadStatus, summary_receipt = summaryReceipt, now = now, id = id)
+        event(chat.space_id, "chat", id, "thread_meta", buildJsonObject { put("status", threadStatus) })
+    }
 
     fun get(id: String): Chat? = store.db.chatQueries.getChat(id).executeAsOneOrNull()
 
@@ -93,7 +186,7 @@ class ChatRepository internal constructor(private val store: KiraStore) {
     fun move(id: String, source: String, target: String): Boolean = store.write {
         val chat = db.chatQueries.getChat(id).executeAsOneOrNull() ?: return@write false
         val destination = db.spaceQueries.getSpace(target).executeAsOneOrNull()
-        if (chat.space_id != source || chat.state != "active" || source == target || destination?.archived != 0L) {
+        if (chat.space_id != source || chat.state != "active" || chat.is_home != 0L || source == target || destination?.archived != 0L) {
             return@write false
         }
         if (db.messageQueries.hasPendingChatMessages(id).executeAsOne() != 0L ||
@@ -138,6 +231,7 @@ class ChatRepository internal constructor(private val store: KiraStore) {
 
     private fun setState(id: String, state: String) = store.write {
         val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
+        if (chat.is_home != 0L && state != "active") return@write
         db.chatQueries.setChatState(state = state, trashed_at = if (state == "trashed") now else null, now = now, id = id)
         event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", state) })
     }

@@ -55,6 +55,12 @@ fun ChatRow.toModel() = Chat(
     incognito = incognito != 0L,
     createdAt = created_at,
     updatedAt = updated_at,
+    isHome = is_home != 0L,
+    parentChatId = parent_chat_id?.let(::ChatId),
+    spawnSourceMessageId = spawn_source_message_id?.let(::MessageId),
+    threadStatus = runCatching { wireValueOf<dev.kira.core.model.ThreadStatus>(thread_status) }
+        .getOrDefault(dev.kira.core.model.ThreadStatus.IDLE),
+    summaryReceipt = summary_receipt,
 )
 
 fun PartRow.toModel() = MessagePart(index = idx.toInt(), kind = wireValueOf(kind), body = body, ref = ref)

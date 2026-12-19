@@ -27,6 +27,18 @@ enum class EgressPurpose {
 
     /** User-approved outgoing webhooks from `webhook_call` (HITL-gated and SSRF-checked). */
     WEBHOOK,
+
+    /** Paired self-hosted `kira-daemon` companion servers (SPKI-pinned TLS + Ed25519). */
+    DAEMON,
+
+    /** User-configured private/BYOK search backends such as self-hosted SearXNG. */
+    SEARCH,
+
+    /** End-to-end encrypted multi-device sync endpoints (WebDAV, S3, or daemon sync hub). */
+    SYNC,
+
+    /** Zero-knowledge stateless APNs/FCM push relay carrying opaque E2EE ciphertext envelopes. */
+    PUSH_RELAY,
 }
 
 /** Scheme, canonical host and effective port. Paths never matter for egress decisions. */

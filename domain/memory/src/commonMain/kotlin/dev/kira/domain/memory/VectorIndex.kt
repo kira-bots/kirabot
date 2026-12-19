@@ -84,7 +84,9 @@ data class VectorHit(
  * Lazy-loaded in-memory int8 vector matrix backed by `embedding` table (T-R1-MEM-04).
  * Switch criterion to `sqlite-vec`: > 200k vectors or p95 scan > 100 ms.
  */
-class VectorIndex(private val store: KiraStore) {
+class VectorIndex(private val store: KiraStore) : VectorSearchBackend {
+    override val backendName: String = "int8-memory"
+
     private data class Entry(val ownerId: String, val vec: ByteArray, val intNorm: Float)
 
     private val lock = SimpleLock()
@@ -92,12 +94,12 @@ class VectorIndex(private val store: KiraStore) {
     private var loadedCommit: Long = -1L
     private var entries: List<Entry> = emptyList()
 
-    fun search(
+    override fun search(
         ownerKind: String,
         modelId: String,
         query: FloatArray,
-        allowedIds: Set<String>? = null,
-        limit: Int = 30,
+        allowedIds: Set<String>?,
+        limit: Int,
     ): List<VectorHit> {
         val matrix = ensureLoaded(ownerKind, modelId)
         if (matrix.isEmpty() || query.isEmpty()) return emptyList()

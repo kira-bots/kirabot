@@ -12,24 +12,43 @@ CREATE TABLE chat (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    is_home INTEGER NOT NULL DEFAULT 0,
+    parent_chat_id TEXT,
+    spawn_source_message_id TEXT,
+    thread_status TEXT NOT NULL DEFAULT 'idle' CHECK (thread_status IN ('idle', 'running', 'waiting_approval', 'completed', 'failed')),
+    summary_receipt TEXT
 );
 CREATE INDEX chat_by_space ON chat(space_id, state, pinned DESC, updated_at DESC);
+CREATE INDEX chat_by_space_home ON chat(space_id, is_home DESC, state, pinned DESC, updated_at DESC);
+CREATE INDEX chat_by_parent ON chat(parent_chat_id, spawn_source_message_id);
+CREATE INDEX chat_by_space_thread_status ON chat(space_id, parent_chat_id, thread_status, updated_at DESC);
 
 insertChat:
-INSERT INTO chat(id, space_id, title, title_source, pinned, state, trashed_at, t3_machine_id, t3_project_id, incognito, created_at, updated_at, lineage_id, epoch)
-VALUES (:id, :space_id, :title, :title_source, 0, 'active', NULL, :t3_machine_id, :t3_project_id, :incognito, :now, :now, :lineage_id, :epoch);
+INSERT INTO chat(id, space_id, title, title_source, pinned, state, trashed_at, t3_machine_id, t3_project_id, incognito, created_at, updated_at, lineage_id, epoch, is_home, parent_chat_id, spawn_source_message_id, thread_status, summary_receipt)
+VALUES (:id, :space_id, :title, :title_source, :pinned, 'active', NULL, :t3_machine_id, :t3_project_id, :incognito, :now, :now, :lineage_id, :epoch, :is_home, :parent_chat_id, :spawn_source_message_id, :thread_status, :summary_receipt);
 
 getChat:
 SELECT * FROM chat WHERE id = :id;
 
+getHomeChat:
+SELECT * FROM chat WHERE space_id = :space_id AND is_home = 1 AND state = 'active' LIMIT 1;
+
 listChats:
 SELECT * FROM chat WHERE space_id = :space_id AND state = :state
-ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
+ORDER BY is_home DESC, pinned DESC, updated_at DESC, id DESC LIMIT :limit;
+
+listChildThreads:
+SELECT * FROM chat WHERE space_id = :space_id AND parent_chat_id = :parent_chat_id AND state != 'trashed'
+ORDER BY updated_at DESC, id DESC LIMIT :limit;
+
+listThreadsInSpace:
+SELECT * FROM chat WHERE space_id = :space_id AND is_home = 0 AND state = 'active'
+ORDER BY CASE thread_status WHEN 'waiting_approval' THEN 0 WHEN 'running' THEN 1 ELSE 2 END, pinned DESC, updated_at DESC, id DESC LIMIT :limit;
 
 chatsForExport:
 SELECT * FROM chat WHERE space_id = :space_id AND state != 'trashed'
-ORDER BY pinned DESC, updated_at DESC, id DESC;
+ORDER BY is_home DESC, pinned DESC, updated_at DESC, id DESC;
 
 moveChat:
 UPDATE chat SET space_id = :target, updated_at = :now WHERE id = :chat;
@@ -39,6 +58,12 @@ UPDATE chat SET title = :title, title_source = :title_source, updated_at = :now 
 
 setChatPinned:
 UPDATE chat SET pinned = :pinned, updated_at = :now WHERE id = :id;
+
+setChatHome:
+UPDATE chat SET is_home = :is_home, pinned = CASE WHEN :is_home = 1 THEN 1 ELSE pinned END, updated_at = :now WHERE id = :id;
+
+updateThreadMeta:
+UPDATE chat SET thread_status = :thread_status, summary_receipt = COALESCE(:summary_receipt, summary_receipt), updated_at = :now WHERE id = :id;
 
 setChatState:
 UPDATE chat SET state = :state, trashed_at = :trashed_at, updated_at = :now WHERE id = :id;

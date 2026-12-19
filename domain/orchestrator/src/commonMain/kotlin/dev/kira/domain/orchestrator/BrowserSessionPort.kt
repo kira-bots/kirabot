@@ -1,0 +1,149 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+
+/** Which browser execution tier handles an interactive web session. */
+enum class BrowserTarget(val wire: String) {
+    AUTO("auto"),
+    PHONE("phone"),
+    DAEMON("daemon"),
+}
+
+enum class BrowserAgentStatus(val wire: String) {
+    IDLE("idle"),
+    LOADING("loading"),
+    BROWSING("browsing"),
+    WAITING_APPROVAL("waiting_approval"),
+    USER_CONTROL("user_control"),
+    ERROR("error"),
+}
+
+data class BrowserSessionState(
+    val url: String,
+    val domain: String,
+    val title: String,
+    val loading: Boolean = false,
+    val status: BrowserAgentStatus = BrowserAgentStatus.IDLE,
+    val target: BrowserTarget = BrowserTarget.PHONE,
+    val userHasControl: Boolean = false,
+    val sheetOpen: Boolean = false,
+    val incognito: Boolean = false,
+    val lastStepLabel: String? = null,
+    val daemonId: String? = null,
+)
+
+@Serializable
+data class BrowserRefElement(
+    val ref: String,
+    val role: String,
+    val tag: String,
+    val label: String,
+    val inputType: String? = null,
+    val valuePreview: String? = null,
+    val disabled: Boolean = false,
+    val checked: Boolean? = null,
+    val sensitive: Boolean = false,
+    val irreversibleHint: Boolean = false,
+)
+
+@Serializable
+data class BrowserPageSnapshot(
+    val snapshotId: String,
+    val url: String,
+    val title: String,
+    val domain: String,
+    val elements: List<BrowserRefElement>,
+    val visibleTextExcerpt: String,
+    val truncated: Boolean = false,
+    val hasPasswordField: Boolean = false,
+    val hasPaymentField: Boolean = false,
+    val scrollPercent: Int = 0,
+)
+
+sealed interface BrowserAction {
+    data class Click(val snapshotId: String, val ref: String) : BrowserAction
+
+    data class Type(val snapshotId: String, val ref: String, val text: String, val submit: Boolean = false) : BrowserAction
+
+    data class Select(val snapshotId: String, val ref: String, val value: String) : BrowserAction
+
+    data class Scroll(val direction: String, val pixels: Int = 600) : BrowserAction
+
+    data class PressEnter(val snapshotId: String, val ref: String) : BrowserAction
+}
+
+data class BrowserScreenshot(
+    val mimeType: String,
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+)
+
+/**
+ * Unified SPI for both Tier 1 on-device live browser (`WKWebView` / Android `WebView`) and Tier 2
+ * authenticated server browser inside `kira-daemon`. Keeps domain tools strictly decoupled from UI/platform.
+ */
+interface BrowserSessionPort {
+    val supported: Boolean
+    val session: StateFlow<BrowserSessionState?>
+
+    suspend fun open(
+        url: String,
+        incognito: Boolean = false,
+        target: BrowserTarget = BrowserTarget.AUTO,
+    ): Outcome<BrowserPageSnapshot>
+
+    suspend fun snapshot(maxElements: Int = 80): Outcome<BrowserPageSnapshot>
+
+    suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot>
+
+    suspend fun screenshot(highlightRef: String? = null): Outcome<BrowserScreenshot>
+
+    suspend fun navigateBack(): Outcome<BrowserPageSnapshot>
+
+    suspend fun close()
+
+    fun presentInteractive(userTakeControl: Boolean)
+
+    fun dismissInteractive()
+
+    fun setUserControl(active: Boolean)
+
+    suspend fun clearPersistentSessionData(): Outcome<Unit>
+
+    object Unsupported : BrowserSessionPort {
+        private val empty = MutableStateFlow<BrowserSessionState?>(null)
+        override val supported: Boolean = false
+        override val session: StateFlow<BrowserSessionState?> = empty.asStateFlow()
+
+        override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget): Outcome<BrowserPageSnapshot> =
+            Outcome.Failure(KiraError.Policy("Live browser is not available on this platform"))
+
+        override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+            Outcome.Failure(KiraError.Policy("Live browser is not available on this platform"))
+
+        override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> =
+            Outcome.Failure(KiraError.Policy("Live browser is not available on this platform"))
+
+        override suspend fun screenshot(highlightRef: String?): Outcome<BrowserScreenshot> =
+            Outcome.Failure(KiraError.Policy("Live browser is not available on this platform"))
+
+        override suspend fun navigateBack(): Outcome<BrowserPageSnapshot> =
+            Outcome.Failure(KiraError.Policy("Live browser is not available on this platform"))
+
+        override suspend fun close() = Unit
+
+        override fun presentInteractive(userTakeControl: Boolean) = Unit
+
+        override fun dismissInteractive() = Unit
+
+        override fun setUserControl(active: Boolean) = Unit
+
+        override suspend fun clearPersistentSessionData(): Outcome<Unit> = Outcome.Success(Unit)
+    }
+}

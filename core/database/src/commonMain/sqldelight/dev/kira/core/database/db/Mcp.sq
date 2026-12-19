@@ -15,8 +15,10 @@ CREATE TABLE mcp_server (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    daemon_id TEXT
 );
+CREATE INDEX mcp_server_by_daemon ON mcp_server(daemon_id);
 
 CREATE TABLE mcp_tool (
     server_id TEXT NOT NULL REFERENCES mcp_server(id) ON DELETE CASCADE,
@@ -42,8 +44,8 @@ CREATE TABLE mcp_tool_policy (
 );
 
 insertServer:
-INSERT INTO mcp_server(id, label, transport, endpoint, auth_kind, secret_ref, enabled, consecutive_failures, last_error, last_connected_at, quarantined, created_at, updated_at, lineage_id, epoch)
-VALUES (:id, :label, :transport, :endpoint, :auth_kind, :secret_ref, :enabled, 0, NULL, NULL, :quarantined, :now, :now, :lineage_id, :epoch);
+INSERT INTO mcp_server(id, label, transport, endpoint, auth_kind, secret_ref, enabled, consecutive_failures, last_error, last_connected_at, quarantined, created_at, updated_at, lineage_id, epoch, daemon_id)
+VALUES (:id, :label, :transport, :endpoint, :auth_kind, :secret_ref, :enabled, 0, NULL, NULL, :quarantined, :now, :now, :lineage_id, :epoch, :daemon_id);
 
 getServer:
 SELECT * FROM mcp_server WHERE id = :id;

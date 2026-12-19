@@ -75,6 +75,20 @@ internal fun Route.toDomain(): ProviderRoute {
     )
 }
 
+/** Read-only provider account lookup SPI for sibling domain modules (architecture §2). */
+interface AccountLookup {
+    fun listCached(): List<ProviderAccount>
+
+    fun getCached(id: ProviderAccountId): ProviderAccount?
+}
+
+/** Read-only provider route lookup SPI for sibling domain modules (architecture §2). */
+interface RouteLookup {
+    fun listCached(): List<ProviderRoute>
+
+    fun getCached(id: RouteId): ProviderRoute?
+}
+
 /**
  * Cached provider account repository with keystore custody and live [DestinationPolicy] allowlist sync
  * (T-R1-PROV-01). Reads hit an in-memory snapshot invalidated on store commits (≤ 1 ms lookup target).
@@ -83,7 +97,7 @@ class AccountRepository(
     private val store: KiraStore,
     private val secrets: SecretStore,
     private val dispatcher: CoroutineDispatcher = storeDispatcher,
-) {
+) : AccountLookup {
     private val cacheLock = SimpleLock()
     private var cachedCommit: Long = -1L
     private var cachedAccounts: List<ProviderAccount> = emptyList()
@@ -91,7 +105,7 @@ class AccountRepository(
     fun observeAll(): Flow<List<ProviderAccount>> =
         store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
 
-    fun listCached(): List<ProviderAccount> {
+    override fun listCached(): List<ProviderAccount> {
         val before = store.changes.value
         val hit = cacheLock.withLock { if (cachedCommit == before) cachedAccounts else null }
         if (hit != null) return hit
@@ -105,7 +119,7 @@ class AccountRepository(
         }
     }
 
-    fun getCached(id: ProviderAccountId): ProviderAccount? = listCached().firstOrNull { it.id == id }
+    override fun getCached(id: ProviderAccountId): ProviderAccount? = listCached().firstOrNull { it.id == id }
 
     /**
      * Stores [apiKey] in [SecretStore] under `provider/<accountId>` (when non-null) and creates the account row.
@@ -259,7 +273,7 @@ class AccountRepository(
 class RouteRepository(
     private val store: KiraStore,
     private val dispatcher: CoroutineDispatcher = storeDispatcher,
-) {
+) : RouteLookup {
     private val cacheLock = SimpleLock()
     private var cachedCommit: Long = -1L
     private var cachedRoutes: List<ProviderRoute> = emptyList()
@@ -267,7 +281,7 @@ class RouteRepository(
     fun observeAll(): Flow<List<ProviderRoute>> =
         store.changes.map { listCached() }.distinctUntilChanged().flowOn(dispatcher)
 
-    fun listCached(): List<ProviderRoute> {
+    override fun listCached(): List<ProviderRoute> {
         val before = store.changes.value
         val hit = cacheLock.withLock { if (cachedCommit == before) cachedRoutes else null }
         if (hit != null) return hit
@@ -281,7 +295,7 @@ class RouteRepository(
         }
     }
 
-    fun getCached(id: RouteId): ProviderRoute? = listCached().firstOrNull { it.id == id }
+    override fun getCached(id: RouteId): ProviderRoute? = listCached().firstOrNull { it.id == id }
 
     fun routesForAccount(accountId: ProviderAccountId): List<ProviderRoute> =
         listCached().filter { it.accountId == accountId }

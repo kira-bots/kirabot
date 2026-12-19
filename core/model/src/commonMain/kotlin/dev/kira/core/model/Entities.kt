@@ -47,6 +47,14 @@ enum class TitleSource(override val wire: String) : WireValue {
     USER("user"),
 }
 
+enum class ThreadStatus(override val wire: String) : WireValue {
+    IDLE("idle"),
+    RUNNING("running"),
+    WAITING_APPROVAL("waiting_approval"),
+    COMPLETED("completed"),
+    FAILED("failed"),
+}
+
 data class Chat(
     val id: ChatId,
     val spaceId: SpaceId,
@@ -61,6 +69,14 @@ data class Chat(
     val incognito: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
+    /** True for the permanent Main Kira home conversation of this Space. */
+    val isHome: Boolean = false,
+    /** Non-null when this focused thread was spawned from a parent chat (typically Main Kira). */
+    val parentChatId: ChatId? = null,
+    /** Triggering user message inside [parentChatId] where the inline Thread Card appears. */
+    val spawnSourceMessageId: MessageId? = null,
+    val threadStatus: ThreadStatus = ThreadStatus.IDLE,
+    val summaryReceipt: String? = null,
 )
 
 enum class MessageRole(override val wire: String) : WireValue {

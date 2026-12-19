@@ -23,6 +23,7 @@ enum class ToolScope {
     BASE,
     MEMORY,
     WEB,
+    BROWSER,
     CALENDAR,
     T3,
     MCP,

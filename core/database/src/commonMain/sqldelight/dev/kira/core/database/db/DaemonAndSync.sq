@@ -1,0 +1,99 @@
+-- Paired self-hosted `kira-daemon` hosts and E2EE incremental multi-device sync state.
+
+CREATE TABLE kira_daemon (
+    id TEXT NOT NULL PRIMARY KEY,
+    label TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL,
+    spki_sha256 TEXT NOT NULL,
+    host_pubkey_hex TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'pairing', 'locked', 'error')),
+    version TEXT NOT NULL DEFAULT '',
+    os_arch TEXT NOT NULL DEFAULT '',
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
+    last_seen_at INTEGER,
+    last_event_seq INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+CREATE TABLE sync_state (
+    hub_id TEXT NOT NULL PRIMARY KEY,
+    hub_kind TEXT NOT NULL CHECK (hub_kind IN ('daemon', 'webdav', 'icloud', 's3')),
+    endpoint_url TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    last_pushed_seq INTEGER NOT NULL DEFAULT 0,
+    remote_cursors_json TEXT NOT NULL DEFAULT '{}',
+    hlc_last TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_synced_at INTEGER,
+    last_error TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+upsertDaemon:
+INSERT INTO kira_daemon(id, label, endpoint_url, spki_sha256, host_pubkey_hex, status, version, os_arch, capabilities_json, last_seen_at, last_event_seq, enabled, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :label, :endpoint_url, :spki_sha256, :host_pubkey_hex, :status, :version, :os_arch, :capabilities_json, :last_seen_at, :last_event_seq, :enabled, :now, :now, :lineage_id, :epoch)
+ON CONFLICT(id) DO UPDATE SET
+    label = excluded.label,
+    endpoint_url = excluded.endpoint_url,
+    spki_sha256 = excluded.spki_sha256,
+    host_pubkey_hex = excluded.host_pubkey_hex,
+    status = excluded.status,
+    version = excluded.version,
+    os_arch = excluded.os_arch,
+    capabilities_json = excluded.capabilities_json,
+    last_seen_at = COALESCE(excluded.last_seen_at, kira_daemon.last_seen_at),
+    enabled = excluded.enabled,
+    updated_at = excluded.updated_at;
+
+getDaemon:
+SELECT * FROM kira_daemon WHERE id = :id;
+
+listDaemons:
+SELECT * FROM kira_daemon ORDER BY created_at ASC;
+
+updateDaemonStatus:
+UPDATE kira_daemon
+SET status = :status,
+    version = COALESCE(:version, version),
+    os_arch = COALESCE(:os_arch, os_arch),
+    capabilities_json = COALESCE(:capabilities_json, capabilities_json),
+    last_seen_at = COALESCE(:last_seen_at, last_seen_at),
+    updated_at = :now
+WHERE id = :id;
+
+advanceDaemonEventSeq:
+UPDATE kira_daemon SET last_event_seq = :last_event_seq, updated_at = :now WHERE id = :id AND :last_event_seq > last_event_seq;
+
+setDaemonEnabled:
+UPDATE kira_daemon SET enabled = :enabled, updated_at = :now WHERE id = :id;
+
+deleteDaemon:
+DELETE FROM kira_daemon WHERE id = :id;
+
+upsertSyncState:
+INSERT INTO sync_state(hub_id, hub_kind, endpoint_url, device_id, last_pushed_seq, remote_cursors_json, hlc_last, enabled, last_synced_at, last_error, updated_at)
+VALUES (:hub_id, :hub_kind, :endpoint_url, :device_id, :last_pushed_seq, :remote_cursors_json, :hlc_last, :enabled, :last_synced_at, :last_error, :now)
+ON CONFLICT(hub_id) DO UPDATE SET
+    hub_kind = excluded.hub_kind,
+    endpoint_url = excluded.endpoint_url,
+    device_id = excluded.device_id,
+    last_pushed_seq = excluded.last_pushed_seq,
+    remote_cursors_json = excluded.remote_cursors_json,
+    hlc_last = excluded.hlc_last,
+    enabled = excluded.enabled,
+    last_synced_at = COALESCE(excluded.last_synced_at, sync_state.last_synced_at),
+    last_error = excluded.last_error,
+    updated_at = excluded.updated_at;
+
+getSyncState:
+SELECT * FROM sync_state WHERE hub_id = :hub_id;
+
+listSyncStates:
+SELECT * FROM sync_state ORDER BY updated_at DESC;
+
+deleteSyncState:
+DELETE FROM sync_state WHERE hub_id = :hub_id;

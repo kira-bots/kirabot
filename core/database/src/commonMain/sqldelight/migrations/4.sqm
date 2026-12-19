@@ -1,0 +1,34 @@
+-- Schema v4 -> v5:
+-- 1. Main Kira home stream & auto-spawned task threads on `chat`.
+-- 2. Space-scoped Markdown Skills / Playbooks (`skill`).
+
+ALTER TABLE chat ADD COLUMN is_home INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chat ADD COLUMN parent_chat_id TEXT;
+ALTER TABLE chat ADD COLUMN spawn_source_message_id TEXT;
+ALTER TABLE chat ADD COLUMN thread_status TEXT NOT NULL DEFAULT 'idle'
+    CHECK (thread_status IN ('idle', 'running', 'waiting_approval', 'completed', 'failed'));
+ALTER TABLE chat ADD COLUMN summary_receipt TEXT;
+
+CREATE INDEX IF NOT EXISTS chat_by_space_home ON chat(space_id, is_home DESC, state, pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS chat_by_parent ON chat(parent_chat_id, spawn_source_message_id);
+CREATE INDEX IF NOT EXISTS chat_by_space_thread_status ON chat(space_id, parent_chat_id, thread_status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS skill (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    activation TEXT NOT NULL DEFAULT 'on_demand' CHECK (activation IN ('always', 'on_demand')),
+    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    trust TEXT NOT NULL DEFAULT 'user_authored' CHECK (trust IN ('user_authored', 'imported')),
+    sha256 TEXT NOT NULL,
+    body_md TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS skill_by_space_slug ON skill(COALESCE(space_id, ''), slug) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS skill_by_space_activation ON skill(space_id, activation, deleted_at);

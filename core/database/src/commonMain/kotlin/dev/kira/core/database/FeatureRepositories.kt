@@ -25,6 +25,7 @@ class McpRepository internal constructor(private val store: KiraStore) {
         secretRef: String? = null,
         enabled: Boolean = true,
         quarantined: Boolean = false,
+        daemonId: String? = null,
     ): Mcp_server = store.write {
         db.mcpQueries.insertServer(
             id = id,
@@ -38,6 +39,7 @@ class McpRepository internal constructor(private val store: KiraStore) {
             now = now,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,
+            daemon_id = daemonId,
         )
         event("global", "mcp_server", id, "create", buildJsonObject { put("transport", transport) })
         db.mcpQueries.getServer(id).executeAsOne()

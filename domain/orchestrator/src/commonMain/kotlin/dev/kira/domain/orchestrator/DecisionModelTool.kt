@@ -8,7 +8,7 @@ import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
-import dev.kira.domain.providers.AccountRepository
+import dev.kira.domain.providers.AccountLookup
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
@@ -25,7 +25,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResolvedRoute
-import dev.kira.domain.providers.RouteRepository
+import dev.kira.domain.providers.RouteLookup
 import dev.kira.domain.providers.ThinkingEffortSupport
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.ToolChoice
@@ -49,8 +49,8 @@ import kotlinx.serialization.json.put
  */
 class DecisionModelConfigResolver(
     private val store: KiraStore,
-    private val accounts: AccountRepository,
-    private val routes: RouteRepository,
+    private val accounts: AccountLookup,
+    private val routes: RouteLookup,
     private val catalog: ModelCatalogLookup,
     private val hasCredential: suspend (ProviderAccount) -> Boolean = { true },
     private val decisionBaseUrlLookup: (ProviderAccountId, String) -> String? = { _, _ -> null },

@@ -1,0 +1,63 @@
+-- Space-scoped Markdown Skills & Playbooks (prompt-cache-safe two-tier injection + trust/taint pinning).
+
+CREATE TABLE skill (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    activation TEXT NOT NULL DEFAULT 'on_demand' CHECK (activation IN ('always', 'on_demand')),
+    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    trust TEXT NOT NULL DEFAULT 'user_authored' CHECK (trust IN ('user_authored', 'imported')),
+    sha256 TEXT NOT NULL,
+    body_md TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX skill_by_space_slug ON skill(COALESCE(space_id, ''), slug) WHERE deleted_at IS NULL;
+CREATE INDEX skill_by_space_activation ON skill(space_id, activation, deleted_at);
+
+insertSkill:
+INSERT INTO skill(id, space_id, slug, name, description, activation, allowed_tools_json, trust, sha256, body_md, created_at, updated_at, deleted_at, lineage_id, epoch)
+VALUES (:id, :space_id, :slug, :name, :description, :activation, :allowed_tools_json, :trust, :sha256, :body_md, :now, :now, NULL, :lineage_id, :epoch);
+
+getSkill:
+SELECT * FROM skill WHERE id = :id;
+
+getSkillBySlug:
+SELECT * FROM skill
+WHERE deleted_at IS NULL
+  AND slug = :slug
+  AND (space_id = :space_id OR space_id IS NULL)
+ORDER BY CASE WHEN space_id = :space_id THEN 0 ELSE 1 END
+LIMIT 1;
+
+listActiveSkillsForSpace:
+SELECT * FROM skill
+WHERE deleted_at IS NULL
+  AND (space_id = :space_id OR space_id IS NULL)
+ORDER BY slug ASC, id ASC;
+
+updateSkill:
+UPDATE skill
+SET name = :name,
+    description = :description,
+    activation = :activation,
+    allowed_tools_json = :allowed_tools_json,
+    trust = :trust,
+    sha256 = :sha256,
+    body_md = :body_md,
+    updated_at = :now
+WHERE id = :id;
+
+softDeleteSkill:
+UPDATE skill SET deleted_at = :now, updated_at = :now WHERE id = :id;
+
+restoreSkill:
+UPDATE skill SET deleted_at = NULL, updated_at = :now WHERE id = :id;
+
+deleteSkillPermanently:
+DELETE FROM skill WHERE id = :id;

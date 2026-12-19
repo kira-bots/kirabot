@@ -1,0 +1,40 @@
+-- Schema v5 -> v6:
+-- 1. Paired self-hosted `kira-daemon` companion hosts (`kira_daemon`).
+-- 2. Daemon-hosted MCP server linkage (`mcp_server.daemon_id`).
+-- 3. E2EE multi-device incremental sync cursor state (`sync_state`).
+
+CREATE TABLE IF NOT EXISTS kira_daemon (
+    id TEXT NOT NULL PRIMARY KEY,
+    label TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL,
+    spki_sha256 TEXT NOT NULL,
+    host_pubkey_hex TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'pairing', 'locked', 'error')),
+    version TEXT NOT NULL DEFAULT '',
+    os_arch TEXT NOT NULL DEFAULT '',
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
+    last_seen_at INTEGER,
+    last_event_seq INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+
+ALTER TABLE mcp_server ADD COLUMN daemon_id TEXT;
+CREATE INDEX IF NOT EXISTS mcp_server_by_daemon ON mcp_server(daemon_id);
+
+CREATE TABLE IF NOT EXISTS sync_state (
+    hub_id TEXT NOT NULL PRIMARY KEY,
+    hub_kind TEXT NOT NULL CHECK (hub_kind IN ('daemon', 'webdav', 'icloud', 's3')),
+    endpoint_url TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    last_pushed_seq INTEGER NOT NULL DEFAULT 0,
+    remote_cursors_json TEXT NOT NULL DEFAULT '{}',
+    hlc_last TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_synced_at INTEGER,
+    last_error TEXT,
+    updated_at INTEGER NOT NULL
+);

@@ -235,7 +235,7 @@ class AssistantAndRoutineService(
  * Blocks tainted runs from leaking credential-shaped tokens into outbound web/MCP/webhook tool arguments.
  */
 object ToolGuardrail {
-    private val OUTBOUND_SCOPES = setOf(ToolScope.WEB, ToolScope.MCP, ToolScope.T3)
+    private val OUTBOUND_SCOPES = setOf(ToolScope.WEB, ToolScope.BROWSER, ToolScope.MCP, ToolScope.T3)
 
     fun checkArgs(toolName: String, scope: ToolScope, args: JsonObject, tainted: Boolean): String? {
         if (!tainted || scope !in OUTBOUND_SCOPES) return null

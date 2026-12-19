@@ -24,6 +24,10 @@ class UsageRepository internal constructor(private val store: KiraStore) {
         estimated: Boolean,
         priceVersion: String,
         atMillis: Long? = null,
+        triggerMessageId: String? = null,
+        purpose: String = "chat",
+        tokensReasoning: Long = 0L,
+        latencyMs: Long = 0L,
     ): Usage_record = store.write {
         val id = newId()
         val ts = atMillis ?: now
@@ -47,10 +51,15 @@ class UsageRepository internal constructor(private val store: KiraStore) {
             now = ts,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,
+            trigger_message_id = triggerMessageId,
+            purpose = purpose,
+            tokens_reasoning = tokensReasoning,
+            latency_ms = latencyMs,
         )
         event(spaceId, "usage_record", id, "create", buildJsonObject {
             put("account_id", accountId)
             put("route_id", routeId)
+            put("purpose", purpose)
             put("cost_micros", costMicros)
             put("estimated", estimated)
         })
@@ -59,6 +68,12 @@ class UsageRepository internal constructor(private val store: KiraStore) {
 
     fun listSince(sinceMillis: Long): List<Usage_record> =
         store.db.usageQueries.listUsageSince(sinceMillis).executeAsList()
+
+    fun forChat(chatId: String): List<Usage_record> =
+        store.db.usageQueries.listUsageForChat(chatId).executeAsList()
+
+    fun forTrigger(triggerMessageId: String): List<Usage_record> =
+        store.db.usageQueries.listUsageForTrigger(triggerMessageId).executeAsList()
 
     fun totalCostSince(sinceMillis: Long, accountId: String? = null): Long = if (accountId == null) {
         store.db.usageQueries.sumCostSinceGlobal(sinceMillis).executeAsOne()

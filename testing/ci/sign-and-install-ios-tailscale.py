@@ -5,6 +5,7 @@ ui-test-actions v5.5.0's RemotePhysicalIosDriver (backend_mode="native", wan_tun
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import ipaddress
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +205,88 @@ def _package_ipa(app_dir: Path, ipa_path: Path) -> None:
                         zf.writestr(info, fh.read(), compress_type=zipfile.ZIP_DEFLATED)
 
 
+def _read_executable_name(app_dir: Path) -> str:
+    info_plist = app_dir / "Info.plist"
+    if info_plist.is_file():
+        with suppress(Exception):
+            doc = plistlib.loads(info_plist.read_bytes())
+            if isinstance(doc, dict):
+                exe = str(doc.get("CFBundleExecutable") or "").strip()
+                if exe:
+                    return exe
+    return app_dir.stem
+
+
+async def _async_terminate_installed_bundle(rsd: Any, bundle_id: str, executable_name: str) -> list[int]:
+    """Terminate any running process belonging specifically to ``bundle_id`` before IPA install.
+
+    Matches by installed container path (via installation_proxy) first so a sibling release install
+    with the same executable name on the same iPhone is never killed, then falls back to bundle ID
+    / app bundle path matching if installation_proxy returns no container path.
+    """
+    from pymobiledevice3.services import installation_proxy
+    from pymobiledevice3.services.dvt.instruments import device_info as dvt_di, dvt_provider, process_control
+
+    installed_path = ""
+    with suppress(Exception):
+        async with installation_proxy.InstallationProxyService(lockdown=rsd) as installer:
+            looked = await asyncio.wait_for(
+                installer.get_apps(
+                    options={
+                        "BundleIDs": [bundle_id],
+                        "ApplicationType": "User",
+                        "ReturnAttributes": ["CFBundleIdentifier", "Path", "CFBundleExecutable"],
+                    }
+                ),
+                timeout=15.0,
+            )
+            if isinstance(looked, dict) and isinstance(looked.get(bundle_id), dict):
+                installed_path = str(looked[bundle_id].get("Path") or "").rstrip("/")
+
+    bundle_l = bundle_id.lower()
+    exe_l = executable_name.lower()
+    path_l = installed_path.lower()
+    killed: list[int] = []
+
+    async with dvt_provider.DvtProvider(rsd) as dvt:
+        procs: list[Any] = []
+        with suppress(Exception):
+            async with dvt_di.DeviceInfo(dvt) as di:
+                procs = list(await asyncio.wait_for(di.proclist(), timeout=15.0) or [])
+
+        target_pids: list[int] = []
+        for proc in procs:
+            if not isinstance(proc, dict):
+                continue
+            pid = proc.get("pid")
+            if not pid:
+                continue
+            name = str(proc.get("name") or "")
+            real_app = str(proc.get("realAppName") or "")
+            proc_bundle = str(proc.get("bundleIdentifier") or proc.get("CFBundleIdentifier") or "")
+            haystack = f"{name}\n{real_app}\n{proc_bundle}".lower()
+
+            matched = False
+            if proc_bundle.lower() == bundle_l or bundle_l in haystack:
+                matched = True
+            elif path_l and (path_l in real_app.lower() or path_l in name.lower()):
+                matched = True
+            elif not path_l and exe_l and (name.lower() == exe_l or real_app.lower().endswith(f"/{exe_l}.app/{exe_l}")):
+                matched = True
+
+            if matched:
+                target_pids.append(int(pid))
+
+        if target_pids:
+            async with process_control.ProcessControl(dvt) as pc:
+                for pid in target_pids:
+                    with suppress(Exception):
+                        await asyncio.wait_for(pc.kill(pid), timeout=10.0)
+                        killed.append(pid)
+
+    return killed
+
+
 def main() -> int:
     raw_ip = os.environ.get("IOS_DEVICE_IP", "").strip().strip("[]")
     if not raw_ip:
@@ -265,25 +349,67 @@ def main() -> int:
     sys.path.insert(0, str(harness_dir))
     from ios_physical_driver import RemotePhysicalIosDriver  # type: ignore[import-not-found]
 
+    executable_name = _read_executable_name(kira_app)
     print(f"Connecting to physical iPhone over Tailscale (native backend, wan_tuning=True)...", flush=True)
+    # Leave target_bundle_id=None so driver.start() never launches the old installed app before we
+    # replace it; launching an existing app right before installation_proxy blocks IPA replacement.
     driver = RemotePhysicalIosDriver(
         remote_host=validated_ip,
         pairing_bundle=pairing_bundle,
         backend_mode="native",
         transport_label="tailscale",
-        target_bundle_id=bundle_id,
+        target_bundle_id=None,
         app_ids={bundle_id},
         app_installs={bundle_id: str(ipa_path)},
         wan_tuning=True,
     )
     try:
         driver.start()
-        print("Connected to physical iPhone. Installing signed IPA...", flush=True)
+        print("Connected to physical iPhone. Checking for running instance before install...", flush=True)
+        try:
+            killed = driver._loop_thread.run(
+                _async_terminate_installed_bundle(driver._rsd, bundle_id, executable_name),
+                timeout=30.0,
+            )
+            if killed:
+                print(
+                    f"Terminated running {bundle_id} PIDs {killed} before install; waiting for iOS to release lock...",
+                    flush=True,
+                )
+                time.sleep(1.5)
+            else:
+                print(f"No running {bundle_id} process detected before install.", flush=True)
+        except Exception as exc:
+            print(f"Pre-install process termination check skipped ({exc}); proceeding to install.", flush=True)
+
+        print("Installing signed IPA...", flush=True)
         # Over Tailscale WAN/DERP, uploading a ~28 MiB IPA plus iOS installation_proxy unpack can exceed 420s.
         _orig_run = driver._loop_thread.run
         driver._loop_thread.run = lambda coro, timeout=60.0: _orig_run(coro, timeout=max(float(timeout), 900.0))
         try:
-            install_res = driver.execute("app.install", {"id": bundle_id})
+            install_res: dict[str, Any] | None = None
+            last_exc: Exception | None = None
+            for attempt in range(1, 3):
+                try:
+                    install_res = driver.execute("app.install", {"id": bundle_id})
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 2:
+                        raise
+                    print(
+                        f"Install attempt {attempt} failed ({exc}); terminating any lingering {bundle_id} process and retrying...",
+                        flush=True,
+                    )
+                    with suppress(Exception):
+                        retry_killed = _orig_run(
+                            _async_terminate_installed_bundle(driver._rsd, bundle_id, executable_name),
+                            timeout=30.0,
+                        )
+                        if retry_killed:
+                            print(f"Terminated lingering {bundle_id} PIDs {retry_killed}.", flush=True)
+                    time.sleep(2.5)
+            assert install_res is not None
         finally:
             driver._loop_thread.run = _orig_run
         print(

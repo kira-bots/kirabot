@@ -1,6 +1,7 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.conversations.RetrievalDecision
 import dev.kira.domain.conversations.RetrievalGate
@@ -21,6 +22,8 @@ import kotlin.time.TimeSource
  */
 class TurnRouter(
     private val planner: ContextPlanner? = null,
+    /** Optional dedicated single-pass Decision Model classifier (`gemini-decision-2`, `jev-1.16`, etc.). */
+    private val decisionClassifier: DecisionTurnClassifier? = null,
     /** Per-space switch for T1; off leaves retrieval to T0's heuristics (architecture §6.2). */
     private val plannerEnabled: (SpaceId) -> Boolean = { true },
     private val webEnabled: (SpaceId) -> Boolean = { true },
@@ -32,6 +35,8 @@ class TurnRouter(
     private val knownT3Names: () -> Set<String> = { emptySet() },
     /** Whether the space has any memory T1's queries could find. */
     private val hasMemories: (SpaceId) -> Boolean = { false },
+    /** Whether the space has uploaded documents for Space RAG. */
+    private val hasSpaceDocs: (SpaceId) -> Boolean = { false },
 ) : RetrievalGate {
     private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
@@ -50,8 +55,16 @@ class TurnRouter(
             (t0.needsPlanner || t0.plannerUseful)
     }
 
-    override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
-        val planned = route(spaceId, chatId, userText)
+    override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision =
+        decideForTurn(spaceId, chatId, userText, null)
+
+    override suspend fun decideForTurn(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId?,
+    ): RetrievalDecision {
+        val planned = route(spaceId, chatId, userText, triggerMessageId)
         // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)
         // the engine tells the model that memory was searched with the user's words only.
         val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK && planned.route.plannerRequired &&
@@ -70,6 +83,10 @@ class TurnRouter(
             queries = planned.plan.memoryQueries,
             contextLimited = limited || fallbackSearch,
             rewriteAllowed = rewriteAllowed && !fallbackSearch,
+            spaceDocs = planned.plan.retrieveSpaceDocs,
+            lifeHub = planned.plan.retrieveLifeHub,
+            enableWeb = planned.plan.enableWeb,
+            routingHint = planned.plan.routingHint,
         )
     }
 
@@ -80,35 +97,65 @@ class TurnRouter(
         return ToolSubsetter.scopesFor(plan, webEnabled(spaceId), hasMcpServers(), hasT3Machines())
     }
 
-    /** Runs T0 and, when needed, T1 for [userText], and remembers the plan for the chat's turn. */
-    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalPlan =
-        route(spaceId, chatId, userText).plan
+    /** Runs T0 and, when needed, dedicated Decision Model or T1 for [userText], and remembers the plan for the chat's turn. */
+    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String, triggerMessageId: MessageId? = null): RetrievalPlan =
+        route(spaceId, chatId, userText, triggerMessageId).plan
 
-    private suspend fun route(spaceId: SpaceId, chatId: ChatId, userText: String): Planned {
+    private suspend fun route(spaceId: SpaceId, chatId: ChatId, userText: String, triggerMessageId: MessageId?): Planned {
         val route: TurnRoute
         val plan = when (
             val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
         ) {
-            is T0Decision.ProceedToModel -> when {
-                planner != null && (t0.needsPlanner || (t0.plannerUseful && hasMemories(spaceId))) -> {
-                    val started = TimeSource.Monotonic.markNow()
-                    val planned = planner.plan(
-                        chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId),
-                        fallbackMemoryBinding = t0.memoryFromEntities,
-                    )
-                    val fallback = planner.lastFallback?.takeIf { it.chatId == chatId }
-                    route = TurnRoute(
+            is T0Decision.ProceedToModel -> {
+                val spaceHasMem = hasMemories(spaceId)
+                val spaceHasDocs = hasSpaceDocs(spaceId)
+                val decisionOutcome = if (decisionClassifier != null && t0.plannerUseful) {
+                    decisionClassifier.classify(
+                        spaceId = spaceId,
                         chatId = chatId,
-                        tier = if (fallback == null) RouteTier.PLANNED else RouteTier.PLANNER_FALLBACK,
-                        plannerMillis = started.elapsedNow().inWholeMilliseconds,
-                        fallbackReason = fallback?.reason,
-                        plannerRequired = t0.needsPlanner,
+                        userMessage = userText,
+                        triggerMessageId = triggerMessageId,
+                        heuristicPlan = t0.heuristicPlan,
+                        memoryFromEntities = t0.memoryFromEntities,
+                        hasSpaceDocs = spaceHasDocs,
+                        hasMemories = spaceHasMem,
                     )
-                    planned
+                } else {
+                    null
                 }
-                else -> {
-                    route = TurnRoute(chatId, RouteTier.DETERMINISTIC)
-                    t0.heuristicPlan
+                when {
+                    decisionOutcome != null -> {
+                        route = TurnRoute(
+                            chatId = chatId,
+                            tier = RouteTier.DECISION_MODEL,
+                            plannerMillis = decisionOutcome.latencyMs,
+                            plannerRequired = t0.needsPlanner,
+                            decisionModelId = decisionOutcome.modelId,
+                            decisionIntent = decisionOutcome.routeIntent,
+                        )
+                        decisionOutcome.plan
+                    }
+                    planner != null && (t0.needsPlanner || (t0.plannerUseful && spaceHasMem)) -> {
+                        val started = TimeSource.Monotonic.markNow()
+                        val planned = planner.plan(
+                            chatId, userText, t0.heuristicPlan, plannerEnabled(spaceId),
+                            fallbackMemoryBinding = t0.memoryFromEntities,
+                            triggerMessageId = triggerMessageId,
+                        )
+                        val fallback = planner.lastFallback?.takeIf { it.chatId == chatId }
+                        route = TurnRoute(
+                            chatId = chatId,
+                            tier = if (fallback == null) RouteTier.PLANNED else RouteTier.PLANNER_FALLBACK,
+                            plannerMillis = started.elapsedNow().inWholeMilliseconds,
+                            fallbackReason = fallback?.reason,
+                            plannerRequired = t0.needsPlanner,
+                        )
+                        planned
+                    }
+                    else -> {
+                        route = TurnRoute(chatId, RouteTier.DETERMINISTIC)
+                        t0.heuristicPlan
+                    }
                 }
             }
             // Slash commands, "stop" and whole-message math need no retrieval and only the base tools.
@@ -148,6 +195,9 @@ enum class RouteTier {
     /** T0's deterministic plan, with no planner call. */
     DETERMINISTIC,
 
+    /** Dedicated single-pass Decision Model (`gemini-decision-2`, `jev-1.16`, etc.) routed the turn. */
+    DECISION_MODEL,
+
     /** T1 answered, or its topic cache did. */
     PLANNED,
 
@@ -155,15 +205,17 @@ enum class RouteTier {
     PLANNER_FALLBACK,
 }
 
-/** How one turn was routed and how long T1 took, for diagnostics and the live benchmark. */
+/** How one turn was routed and how long T1 or Decision Model took, for diagnostics and the live benchmark. */
 data class TurnRoute(
     val chatId: ChatId,
     val tier: RouteTier,
-    /** Wall time spent in T1, or null when T1 did not run. */
+    /** Wall time spent in T1 or Decision Model, or null when neither ran. */
     val plannerMillis: Long? = null,
     val fallbackReason: PlannerFallbackReason? = null,
     /** The plan the turn used: its retrieval and, through [ToolSubsetter], its tools (routing eval, AT-ORCH-01/02). */
     val plan: RetrievalPlan = RetrievalPlan(),
     /** T0 asked for T1 (its own plan is likely incomplete), rather than T1 running because the space has memories. */
     val plannerRequired: Boolean = false,
+    val decisionModelId: String? = null,
+    val decisionIntent: String? = null,
 )

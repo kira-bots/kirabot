@@ -3,11 +3,17 @@ package dev.kira.core.net
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import io.ktor.client.HttpClient
+import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
+import io.ktor.http.contentType
 import io.ktor.http.takeFrom
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
@@ -42,7 +48,7 @@ class UrlReader internal constructor(
         val record: (origin: String, result: EgressResult, status: Int?, reason: DenialReason?) -> Unit,
     )
 
-    suspend fun read(url: String): Outcome<UrlReadResult> {
+    suspend fun read(url: String, headers: Map<String, String> = emptyMap()): Outcome<UrlReadResult> {
         var current = runCatching { Url(url) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
         var redirects = 0
@@ -51,7 +57,11 @@ class UrlReader internal constructor(
                 return Outcome.Failure(KiraError.Policy("credentials in URL"))
             }
             val outcome = try {
-                if (pinned != null) pinnedHop(pinned, current, redirects) else clientHop(checkNotNull(client), current, redirects)
+                if (pinned != null) {
+                    pinnedHop(pinned, current, redirects, method = "GET", body = null, contentType = null, headers = headers)
+                } else {
+                    clientHop(checkNotNull(client), current, redirects, method = "GET", body = null, contentType = null, headers = headers)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -70,46 +80,123 @@ class UrlReader internal constructor(
         }
     }
 
-    private suspend fun clientHop(client: HttpClient, current: Url, redirects: Int): Hop =
-        client.prepareGet(current).execute { response ->
-                    val status = response.status.value
-                    val location = response.headers[HttpHeaders.Location]
-                    if (status in 300..399 && location != null) {
-                        Hop.Redirect(URLBuilder(current).takeFrom(location).build())
-                    } else {
-                        val channel = response.bodyAsChannel()
-                        val buffer = ByteArray(8 * 1024)
-                        val out = Buffer()
-                        var truncated = false
-                        while (true) {
-                            val n = channel.readAvailable(buffer, 0, buffer.size)
-                            if (n == -1) break
-                            val room = maxBodyBytes - out.size
-                            if (n > room) {
-                                out.write(buffer, 0, room.toInt())
-                                truncated = true
-                                break
-                            }
-                            out.write(buffer, 0, n)
-                        }
-                        Hop.Done(
-                            UrlReadResult(
-                                finalUrl = current.toString(),
-                                status = status,
-                                contentType = response.headers[HttpHeaders.ContentType],
-                                body = out.readByteArray(),
-                                truncated = truncated,
-                                redirects = redirects,
-                            ),
-                        )
-                    }
+    /**
+     * SSRF-guarded HTTP POST (for public search endpoints such as DuckDuckGo Lite or BYOK search APIs).
+     * Never forwards request bodies across redirects; redirect hops degrade to GET.
+     */
+    suspend fun post(
+        url: String,
+        body: String,
+        contentType: String = "application/x-www-form-urlencoded",
+        headers: Map<String, String> = emptyMap(),
+    ): Outcome<UrlReadResult> {
+        var current = runCatching { Url(url) }.getOrNull()
+            ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
+        var redirects = 0
+        var activeMethod = "POST"
+        var activeBody: ByteArray? = body.encodeToByteArray()
+        var activeContentType: String? = contentType
+        while (true) {
+            if (current.user != null || current.password != null) {
+                return Outcome.Failure(KiraError.Policy("credentials in URL"))
+            }
+            val outcome = try {
+                if (pinned != null) {
+                    pinnedHop(pinned, current, redirects, activeMethod, activeBody, activeContentType, headers)
+                } else {
+                    clientHop(checkNotNull(client), current, redirects, activeMethod, activeBody, activeContentType, headers)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                return Outcome.Failure(t.toKiraError())
+            }
+            when (outcome) {
+                is Hop.Done -> return Outcome.Success(outcome.result)
+                is Hop.Redirect -> {
+                    redirects++
+                    if (redirects > maxRedirects) {
+                        return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
+                    }
+                    current = outcome.target
+                    activeMethod = "GET"
+                    activeBody = null
+                    activeContentType = null
+                }
+            }
+        }
+    }
+
+    private suspend fun clientHop(
+        client: HttpClient,
+        current: Url,
+        redirects: Int,
+        method: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+    ): Hop {
+        val statement = if (method == "POST") {
+            client.preparePost(current) {
+                headers.forEach { (k, v) -> header(k, v) }
+                if (!contentType.isNullOrBlank()) {
+                    contentType(runCatching { ContentType.parse(contentType) }.getOrDefault(ContentType.Application.FormUrlEncoded))
+                }
+                if (body != null) setBody(body)
+            }
+        } else {
+            client.prepareGet(current) {
+                headers.forEach { (k, v) -> header(k, v) }
+            }
+        }
+        return statement.execute { response: HttpResponse ->
+            val status = response.status.value
+            val location = response.headers[HttpHeaders.Location]
+            if (status in 300..399 && location != null) {
+                Hop.Redirect(URLBuilder(current).takeFrom(location).build())
+            } else {
+                val channel = response.bodyAsChannel()
+                val buffer = ByteArray(8 * 1024)
+                val out = Buffer()
+                var truncated = false
+                while (true) {
+                    val n = channel.readAvailable(buffer, 0, buffer.size)
+                    if (n == -1) break
+                    val room = maxBodyBytes - out.size
+                    if (n > room) {
+                        out.write(buffer, 0, room.toInt())
+                        truncated = true
+                        break
+                    }
+                    out.write(buffer, 0, n)
+                }
+                Hop.Done(
+                    UrlReadResult(
+                        finalUrl = current.toString(),
+                        status = status,
+                        contentType = response.headers[HttpHeaders.ContentType],
+                        body = out.readByteArray(),
+                        truncated = truncated,
+                        redirects = redirects,
+                    ),
+                )
+            }
+        }
+    }
 
     /**
      * One hop on a platform that cannot pin through its HTTP stack (#122): the guard approves the host's addresses,
      * and the connection goes to one of exactly those, so a second lookup can never pick another address.
      */
-    private suspend fun pinnedHop(pinned: PinnedHops, current: Url, redirects: Int): Hop {
+    private suspend fun pinnedHop(
+        pinned: PinnedHops,
+        current: Url,
+        redirects: Int,
+        method: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+    ): Hop {
         val origin = Origin.of(current)
             ?: throw EgressDeniedException(DenialReason.UNSUPPORTED_SCHEME, current.protocol.name)
         val addresses = when (val r = pinned.guard.check(origin)) {
@@ -120,7 +207,11 @@ class UrlReader internal constructor(
             }
         }
         val response = try {
-            pinned.fetcher.get(current, addresses, maxBodyBytes)
+            if (method == "POST") {
+                pinned.fetcher.post(current, addresses, maxBodyBytes, body ?: ByteArray(0), contentType ?: "application/x-www-form-urlencoded", headers)
+            } else {
+                pinned.fetcher.get(current, addresses, maxBodyBytes, headers)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

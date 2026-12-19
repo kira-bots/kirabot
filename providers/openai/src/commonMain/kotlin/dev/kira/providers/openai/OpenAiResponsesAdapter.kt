@@ -438,10 +438,12 @@ class OpenAiResponsesAdapter(
     private fun parseUsage(obj: JsonObject?): TokenUsage? {
         if (obj == null) return null
         val inputDetails = obj["input_tokens_details"] as? JsonObject
+        val outputDetails = obj["output_tokens_details"] as? JsonObject
         return TokenUsage(
             inputTokens = obj["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
             cachedInputTokens = inputDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
             outputTokens = obj["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+            reasoningTokens = outputDetails?.get("reasoning_tokens")?.jsonPrimitive?.longOrNull ?: 0L,
         )
     }
 

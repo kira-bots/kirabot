@@ -6,9 +6,14 @@ import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.toKiraError
+import dev.kira.domain.providers.CapabilitySet
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionAnswer
 import dev.kira.domain.providers.DecisionProfile
 import dev.kira.domain.providers.DecisionProfiles
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
+import dev.kira.domain.providers.DecisionResult
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
@@ -19,6 +24,7 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.RemoteModelKind
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.ToolChoice
@@ -42,6 +48,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -101,11 +108,37 @@ class GeminiAdapter(
                     val obj = el as? JsonObject ?: return@forEach
                     val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
                     val id = rawName.removePrefix("models/")
+                    val methods = obj["supportedGenerationMethods"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                        .orEmpty()
+                    val lowerId = id.lowercase()
+                    val isDecision = "decision" in lowerId || methods.any { "decide" in it || "decision" in it }
+                    val isEmbedding = "embed" in lowerId || (methods.isNotEmpty() && methods.all { "embed" in it })
+                    val kind = when {
+                        isDecision -> RemoteModelKind.DECISION
+                        isEmbedding -> RemoteModelKind.EMBEDDING
+                        else -> RemoteModelKind.CHAT
+                    }
+                    val ctx = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
                     models += RemoteModel(
                         id = id,
                         displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
                         ownedBy = "google",
-                        contextWindow = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull,
+                        contextWindow = ctx,
+                        capabilities = if (isDecision) {
+                            CapabilitySet(
+                                vision = true,
+                                pdf = true,
+                                audioIn = true,
+                                decision = true,
+                                contextWindow = ctx ?: 262_144,
+                                maxOutputTokens = 0,
+                            )
+                        } else {
+                            null
+                        },
+                        kind = kind,
+                        recommendedApi = if (isDecision) "google-decisions" else null,
                     )
                 }
                 pageToken = root["nextPageToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -190,6 +223,7 @@ class GeminiAdapter(
                             inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
                             cachedInputTokens = u["cachedContentTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
                             outputTokens = candidateOut + thoughtsOut,
+                            reasoningTokens = thoughtsOut,
                         )
                     }
 
@@ -315,6 +349,158 @@ class GeminiAdapter(
             throw e
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    /**
+     * Google Gemini Decisions API (`POST /v1beta/decisions`) for `gemini-decision-2` and `gemini-decision-1`.
+     * Always authenticates via `x-goog-api-key` header and returns calibrated probabilities with zero prose output tokens.
+     */
+    override suspend fun decide(request: DecisionRequest): Outcome<DecisionResult> {
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value ?: return Outcome.Failure(KiraError.Auth("Gemini requires an API key"))
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/decisions")
+        val payload = buildGoogleDecisionsBody(request).toString()
+        val started = TimeSource.Monotonic.markNow()
+        return try {
+            val response = client.post(url) {
+                contentType(ContentType.Application.Json)
+                header("x-goog-api-key", apiKey)
+                request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                setBody(payload)
+            }
+            val raw = response.bodyAsText()
+            val latencyMs = started.elapsedNow().inWholeMilliseconds
+            if (response.status.value !in 200..299) {
+                KiraLog.e("GeminiAdapter", "decide HTTP ${response.status.value} model=${request.modelId} body=${raw.take(260)}")
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, raw, response.headers))
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val answersObj = root["answers"] as? JsonObject
+                ?: return Outcome.Failure(KiraError.ProviderUnavailable("Gemini decisions response missing answers"))
+            val parsedAnswers = parseGoogleDecisionAnswers(answersObj)
+            val usageObj = root["usage"] as? JsonObject
+            val usage = usageObj?.let { u ->
+                TokenUsage(
+                    inputTokens = u["total_input_tokens"]?.jsonPrimitive?.longOrNull
+                        ?: u["input_tokens"]?.jsonPrimitive?.longOrNull
+                        ?: 0L,
+                    outputTokens = u["total_output_tokens"]?.jsonPrimitive?.longOrNull
+                        ?: u["output_tokens"]?.jsonPrimitive?.longOrNull
+                        ?: 0L,
+                )
+            }
+            KiraLog.i(
+                "GeminiAdapter",
+                "decide done model=${request.modelId} ms=$latencyMs in=${usage?.inputTokens ?: 0} answers=${parsedAnswers.size}",
+            )
+            Outcome.Success(
+                DecisionResult(
+                    modelId = request.modelId,
+                    answers = parsedAnswers,
+                    usage = usage,
+                    latencyMs = latencyMs,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    internal fun buildGoogleDecisionsBody(request: DecisionRequest): JsonObject = buildJsonObject {
+        put("model", request.modelId.removePrefix("models/"))
+        put(
+            "input",
+            buildJsonArray {
+                add(buildJsonObject { put("type", "text"); put("text", request.stateText) })
+            },
+        )
+        put(
+            "questions",
+            buildJsonObject {
+                request.questions.forEach { (name, q) ->
+                    put(
+                        name,
+                        buildJsonObject {
+                            when (q) {
+                                is DecisionQuestion.Noul -> {
+                                    put("type", "noul")
+                                    put("instructions", q.instructions)
+                                    if (q.trueDescription != null || q.falseDescription != null) {
+                                        put(
+                                            "criteria",
+                                            buildJsonObject {
+                                                q.trueDescription?.let { put("true_description", it) }
+                                                q.falseDescription?.let { put("false_description", it) }
+                                            },
+                                        )
+                                    }
+                                }
+                                is DecisionQuestion.Choice -> {
+                                    put("type", "choice")
+                                    put("instructions", q.instructions)
+                                    put(
+                                        "criteria",
+                                        buildJsonObject {
+                                            q.criteria.forEach { (k, v) -> put(k, v) }
+                                        },
+                                    )
+                                }
+                                is DecisionQuestion.Score -> {
+                                    put("type", "score")
+                                    put("instructions", q.instructions)
+                                    put(
+                                        "criteria",
+                                        buildJsonArray {
+                                            q.criteria.forEach { add(JsonPrimitive(it)) }
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private fun parseGoogleDecisionAnswers(obj: JsonObject): Map<String, DecisionAnswer> = buildMap {
+        for ((name, el) in obj) {
+            val a = el as? JsonObject ?: continue
+            when (a["type"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                "noul" -> (a["noul"] ?: a["probability"])?.jsonPrimitive?.doubleOrNull?.let { put(name, DecisionAnswer.Noul(it)) }
+                "choice" -> {
+                    val choice = a["choice"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val probs = (a["probabilities"] as? JsonObject)?.entries
+                        ?.mapNotNull { (k, v) -> v.jsonPrimitive.doubleOrNull?.let { k to it } }
+                        ?.toMap()
+                        .orEmpty()
+                    val conf = a["confidence"]?.jsonPrimitive?.doubleOrNull
+                    put(name, DecisionAnswer.Choice(choice, probs, conf))
+                }
+                "score" -> {
+                    val score = a["score"]?.jsonPrimitive?.doubleOrNull ?: continue
+                    val probs = (a["probabilities"] as? JsonObject)?.entries
+                        ?.mapNotNull { (k, v) -> v.jsonPrimitive.doubleOrNull?.let { k to it } }
+                        ?.toMap()
+                        .orEmpty()
+                    val conf = a["confidence"]?.jsonPrimitive?.doubleOrNull
+                    put(name, DecisionAnswer.Score(score, probs, conf))
+                }
+                "refusal" -> put(name, DecisionAnswer.Refusal(a["message"]?.jsonPrimitive?.contentOrNull))
+                else -> {
+                    a["noul"]?.jsonPrimitive?.doubleOrNull?.let { put(name, DecisionAnswer.Noul(it)) }
+                        ?: a["choice"]?.jsonPrimitive?.contentOrNull?.let { put(name, DecisionAnswer.Choice(it)) }
+                }
+            }
         }
     }
 
@@ -553,6 +739,7 @@ class GeminiAdapter(
             "\n\n## Retrieved Memories",
             "\n\n## Relevant Past Excerpts",
             "\n\n## Memory Note",
+            "\n\n## Routing Hint",
             "\n\n## Life Hub Context",
             "\n\n## Current Time",
         )

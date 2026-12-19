@@ -30,12 +30,14 @@ CREATE TABLE life_items (
     stale_after_days INTEGER,
     source_turn_id TEXT,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    deleted_at INTEGER
 );
 CREATE INDEX life_items_by_space_status ON life_items(space_id, status, updated_at DESC);
 CREATE INDEX life_items_by_entity_archetype ON life_items(space_id, entity_id, archetype, status);
 CREATE INDEX life_items_by_context ON life_items(space_id, context_tag, status);
 CREATE INDEX life_items_by_turn_dedupe ON life_items(space_id, source_turn_id, archetype, normalized_title);
+CREATE INDEX life_items_by_deleted ON life_items(space_id, deleted_at);
 
 CREATE TABLE life_items_search (
     doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,35 +77,50 @@ VALUES (
 );
 
 getLifeItem:
+SELECT * FROM life_items WHERE id = :id AND deleted_at IS NULL;
+
+getLifeItemIncludingTrashed:
 SELECT * FROM life_items WHERE id = :id;
 
 listLifeItemsInSpace:
-SELECT * FROM life_items WHERE space_id = :space_id ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pinned' THEN 1 ELSE 2 END, updated_at DESC LIMIT :limit;
+SELECT * FROM life_items WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pinned' THEN 1 ELSE 2 END, updated_at DESC LIMIT :limit;
+
+listTrashedLifeItemsInSpace:
+SELECT * FROM life_items WHERE space_id = :space_id AND COALESCE(deleted_at, 0) > 0 ORDER BY deleted_at DESC, id DESC;
+
+listExpiredTrashedLifeItems:
+SELECT * FROM life_items WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
 
 listOpenLifeItemsByEntityAndArchetype:
 SELECT * FROM life_items
-WHERE space_id = :space_id AND entity_id = :entity_id AND archetype = :archetype AND status IN ('open', 'pinned')
+WHERE space_id = :space_id AND entity_id = :entity_id AND archetype = :archetype AND status IN ('open', 'pinned') AND deleted_at IS NULL
 ORDER BY updated_at DESC;
 
 findByTurnIdempotency:
 SELECT * FROM life_items
-WHERE space_id = :space_id AND source_turn_id = :source_turn_id AND archetype = :archetype AND normalized_title = :normalized_title
+WHERE space_id = :space_id AND source_turn_id = :source_turn_id AND archetype = :archetype AND normalized_title = :normalized_title AND deleted_at IS NULL
 LIMIT 1;
 
 findOpenByExactNormalizedTitle:
 SELECT * FROM life_items
-WHERE space_id = :space_id AND archetype = :archetype AND normalized_title = :normalized_title AND status IN ('open', 'pinned')
+WHERE space_id = :space_id AND archetype = :archetype AND normalized_title = :normalized_title AND status IN ('open', 'pinned') AND deleted_at IS NULL
 ORDER BY updated_at DESC;
 
 listDistinctCategories:
-SELECT DISTINCT category FROM life_items WHERE space_id = :space_id AND category != '' ORDER BY category ASC;
+SELECT DISTINCT category FROM life_items WHERE space_id = :space_id AND category != '' AND deleted_at IS NULL ORDER BY category ASC;
 
 updateLifeItem:
 UPDATE life_items
 SET status = :status, title = :title, normalized_title = :normalized_title, category = :category,
     entity_id = :entity_id, context_tag = :context_tag, attributes_json = :attributes_json,
     stale_after_days = :stale_after_days, updated_at = :now
-WHERE id = :id;
+WHERE id = :id AND deleted_at IS NULL;
+
+trashLifeItem:
+UPDATE life_items SET deleted_at = :now, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
+
+restoreLifeItem:
+UPDATE life_items SET deleted_at = NULL, updated_at = :now WHERE id = :id AND deleted_at IS NOT NULL;
 
 deleteLifeItem:
 DELETE FROM life_items WHERE id = :id;

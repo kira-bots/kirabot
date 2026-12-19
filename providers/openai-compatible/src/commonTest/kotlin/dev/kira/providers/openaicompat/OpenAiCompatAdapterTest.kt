@@ -17,6 +17,9 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionAnswer
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferenceMessage
@@ -26,14 +29,17 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.RemoteModelKind
 import dev.kira.domain.providers.StopReason
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -406,6 +412,139 @@ class OpenAiCompatAdapterTest {
         assertEquals("You are Kira.", messages[0].jsonObject["content"]!!.jsonPrimitive.content)
         val userText = messages[1].jsonObject["content"]!!.jsonPrimitive.content
         assertTrue("## Memory Note" in userText && "## Current Time" in userText && "favorite coffee" in userText, userText)
+        broker.close()
+    }
+
+    @Test fun openCodeGoDiscoversDecisionModelsAndCallsSystemOneWireFormat() = runTest {
+        var capturedUrl: String? = null
+        var capturedAuth: String? = null
+        var capturedBody: String? = null
+        val mockEngine = MockEngine { request ->
+            val url = request.url.toString()
+            when {
+                url.endsWith("/models") -> respond(
+                    content = """
+                        {
+                          "data": [
+                            {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "type": "chat"},
+                            {
+                              "id": "gemini-decision-2",
+                              "name": "Gemini Decision 2",
+                              "type": "decision",
+                              "recommended_api": "systemone",
+                              "api": {
+                                "systemone": {
+                                  "base_url": "https://opencode.ai/inference/go/systemone/v1"
+                                }
+                              },
+                              "pricing": {"input": 0.5}
+                            },
+                            {
+                              "id": "jev-1.16",
+                              "name": "Jev 1.16",
+                              "type": "decision"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                url.endsWith("/systemone") -> {
+                    capturedUrl = url
+                    capturedAuth = request.headers[HttpHeaders.Authorization]
+                    capturedBody = (request.body as? TextContent)?.text
+                    respond(
+                        content = """
+                            {
+                              "model": "gemini-decision-2",
+                              "answers": {
+                                "needs_web_search": {"type": "noul", "noul": 0.92},
+                                "route_intent": {"type": "choice", "choice": "web_lookup", "probabilities": {"web_lookup": 0.91, "direct": 0.09}, "confidence": 0.91}
+                              },
+                              "usage": {"input_tokens": 210, "output_tokens": 0, "cost": 0.000105}
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(
+            DestinationPolicy(
+                listOf(AllowedDestination(Origin("https", "opencode.ai", 443), setOf(EgressPurpose.PROVIDER), label = "OpenCode Go")),
+            ),
+            InMemoryEgressLog(),
+            engines = EngineFactory { mockEngine },
+        )
+        val secrets = InMemorySecretStore()
+        secrets.put(SecretRef.provider("acc-oc-dec"), "oc-secret-key".encodeToByteArray())
+        val account = ProviderAccount(
+            id = ProviderAccountId("acc-oc-dec"),
+            label = "OpenCode Go",
+            dialect = Dialect.OPENAI_CHAT_COMPAT,
+            authKind = AuthKind.API_KEY,
+            baseUrl = "https://opencode.ai/inference/go/openai/v1",
+            allowCleartext = false,
+            secretRef = SecretRef.provider("acc-oc-dec"),
+            extraHeaders = emptyMap(),
+            enabled = true,
+            validatedAt = null,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val adapter = OpenAiCompatAdapter(broker, CredentialResolver(secrets))
+
+        val listed = assertIs<Outcome.Success<List<RemoteModel>>>(adapter.listModels(account)).value
+        val chatModel = listed.first { it.id == "deepseek-v4.1-flash" }
+        val decModel = listed.first { it.id == "gemini-decision-2" }
+        val jevModel = listed.first { it.id == "jev-1.16" }
+        assertEquals(RemoteModelKind.CHAT, chatModel.kind)
+        assertEquals(RemoteModelKind.DECISION, decModel.kind)
+        assertTrue(decModel.capabilities?.decision == true)
+        assertEquals("https://opencode.ai/inference/go/systemone/v1", decModel.decisionBaseUrl)
+        assertEquals(RemoteModelKind.DECISION, jevModel.kind)
+
+        val decided = assertIs<Outcome.Success<dev.kira.domain.providers.DecisionResult>>(
+            adapter.decide(
+                DecisionRequest(
+                    account = account,
+                    modelId = "gemini-decision-2",
+                    stateText = "User message: latest Kotlin 2.2 release notes",
+                    questions = mapOf(
+                        "needs_web_search" to DecisionQuestion.Noul(
+                            instructions = "Does this need live open-web search?",
+                            trueDescription = "Needs web",
+                            falseDescription = "No web needed",
+                        ),
+                        "route_intent" to DecisionQuestion.Choice(
+                            instructions = "Best route",
+                            criteria = mapOf("web_lookup" to "Needs web", "direct" to "Direct chat"),
+                        ),
+                    ),
+                    apiBaseUrl = decModel.decisionBaseUrl,
+                ),
+            ),
+        ).value
+
+        assertEquals("https://opencode.ai/inference/go/systemone/v1/systemone", capturedUrl)
+        assertEquals("Bearer oc-secret-key", capturedAuth)
+        val reqJson = Json.parseToJsonElement(capturedBody!!).jsonObject
+        assertEquals("gemini-decision-2", reqJson["model"]!!.jsonPrimitive.content)
+        assertTrue(reqJson["state"]!!.jsonPrimitive.content.contains("Kotlin 2.2"))
+        val qWeb = reqJson["questions"]!!.jsonObject["needs_web_search"]!!.jsonObject
+        assertEquals("noul", qWeb["type"]!!.jsonPrimitive.content)
+        assertEquals("Needs web", qWeb["criteria"]!!.jsonObject["true"]!!.jsonPrimitive.content)
+        assertEquals("No web needed", qWeb["criteria"]!!.jsonObject["false"]!!.jsonPrimitive.content)
+
+        val webAns = assertIs<DecisionAnswer.Noul>(decided.answers["needs_web_search"])
+        assertEquals(0.92, webAns.probability)
+        val intentAns = assertIs<DecisionAnswer.Choice>(decided.answers["route_intent"])
+        assertEquals("web_lookup", intentAns.choice)
+        assertEquals(210L, decided.usage?.inputTokens)
+        assertEquals(105L, decided.costMicrosOverride)
         broker.close()
     }
 }

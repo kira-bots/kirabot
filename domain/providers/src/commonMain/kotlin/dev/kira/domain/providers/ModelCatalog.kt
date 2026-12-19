@@ -431,6 +431,84 @@ object BundledCatalog {
                 pricing = ModelPricing(inputMicrosPerMillion = 150_000, outputMicrosPerMillion = 0),
                 evidenceDate = EVIDENCE_DATE,
             ),
+            // Dedicated single-pass Decision models (Google Decisions API & OpenCode Go System One API).
+            CatalogModel(
+                id = "gemini-decision-2",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini Decision 2",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, audioIn = true, decision = true,
+                    contextWindow = 262_144, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 100_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "gemini-decision-1",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini Decision 1",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, audioIn = true, decision = true,
+                    contextWindow = 262_144, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 100_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "gemini-decision-2",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "Gemini Decision 2",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, audioIn = true, decision = true,
+                    contextWindow = 262_144, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 100_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "gemini-decision-1",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "Gemini Decision 1",
+                capabilities = CapabilitySet(
+                    vision = true, pdf = true, audioIn = true, decision = true,
+                    contextWindow = 262_144, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 100_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "jev-1.16",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "Jev 1.16",
+                capabilities = CapabilitySet(
+                    vision = true, decision = true,
+                    contextWindow = 64_000, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 21_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "jev-1.14",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "Jev 1.14",
+                capabilities = CapabilitySet(
+                    vision = true, decision = true,
+                    contextWindow = 64_000, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 42_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
+            CatalogModel(
+                id = "gpt-6-luna-decision",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "GPT-6 Luna Decision",
+                capabilities = CapabilitySet(
+                    vision = true, decision = true,
+                    contextWindow = 1_050_000, maxOutputTokens = 0,
+                ),
+                pricing = ModelPricing(inputMicrosPerMillion = 100_000, outputMicrosPerMillion = 0),
+                evidenceDate = "2026-12-19",
+            ),
         ),
     )
 }

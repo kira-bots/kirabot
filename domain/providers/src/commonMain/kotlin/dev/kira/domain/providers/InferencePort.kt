@@ -24,6 +24,10 @@ interface InferencePort {
     fun stream(request: InferenceRequest): Flow<InferenceEvent>
 
     suspend fun embed(request: EmbedRequest): Outcome<EmbedResult>
+
+    /** Single-pass dedicated Decisions API (`gemini-decision-2`, `jev-1.16`, etc.); unsupported dialects return failure. */
+    suspend fun decide(request: DecisionRequest): Outcome<DecisionResult> =
+        Outcome.Failure(KiraError.InvalidRequest("decisions api is not supported for ${dialect.wire}"))
 }
 
 /** Resolves the registered [InferencePort] for a [Dialect]. */

@@ -28,10 +28,12 @@ CREATE TABLE memory_item (
     epoch INTEGER NOT NULL,
     -- Multilingual search terms the extractor gave for this memory (Arabic memory option 2, schema v2), space separated.
     -- Last, as ALTER TABLE adds it in migrations/1.sqm, so SELECT * reads the same columns on new and migrated stores.
-    search_terms TEXT NOT NULL DEFAULT ''
+    search_terms TEXT NOT NULL DEFAULT '',
+    deleted_at INTEGER
 );
 CREATE INDEX memory_item_by_space_status ON memory_item(space_id, status);
 CREATE INDEX memory_item_by_subject_pred ON memory_item(subject, predicate, status);
+CREATE INDEX memory_item_by_deleted ON memory_item(deleted_at);
 
 CREATE TABLE memory_source (
     memory_id TEXT NOT NULL REFERENCES memory_item(id),
@@ -105,26 +107,46 @@ SELECT * FROM memory_item WHERE id = :id;
 
 listMemoriesVisibleInSharedSpace:
 SELECT * FROM memory_item
-WHERE (scope = 'personal' OR space_id = :space_id) AND status = :status
+WHERE (scope = 'personal' OR space_id = :space_id) AND status = :status AND deleted_at IS NULL
 ORDER BY pinned DESC, use_count DESC, updated_at DESC;
 
 listMemoriesInIsolatedSpace:
 SELECT * FROM memory_item
-WHERE scope = 'space' AND space_id = :space_id AND status = :status
+WHERE scope = 'space' AND space_id = :space_id AND status = :status AND deleted_at IS NULL
 ORDER BY pinned DESC, use_count DESC, updated_at DESC;
 
+listTrashedMemoriesInSharedSpace:
+SELECT * FROM memory_item
+WHERE (scope = 'personal' OR space_id = :space_id) AND COALESCE(deleted_at, 0) > 0
+ORDER BY deleted_at DESC, id DESC;
+
+listTrashedMemoriesInIsolatedSpace:
+SELECT * FROM memory_item
+WHERE scope = 'space' AND space_id = :space_id AND COALESCE(deleted_at, 0) > 0
+ORDER BY deleted_at DESC, id DESC;
+
+listExpiredTrashedMemories:
+SELECT * FROM memory_item
+WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
+
 listAllMemories:
-SELECT * FROM memory_item ORDER BY recorded_at ASC, id ASC;
+SELECT * FROM memory_item WHERE deleted_at IS NULL ORDER BY recorded_at ASC, id ASC;
 
 findActiveBySubjectPredicate:
 SELECT * FROM memory_item
-WHERE subject = :subject AND predicate = :predicate AND status = 'active'
+WHERE subject = :subject AND predicate = :predicate AND status = 'active' AND deleted_at IS NULL
   AND (scope = 'personal' OR space_id = :space_id)
 ORDER BY updated_at DESC;
 
 findBySubject:
 SELECT * FROM memory_item
-WHERE subject = :subject AND (scope = 'personal' OR space_id = :space_id);
+WHERE subject = :subject AND deleted_at IS NULL AND (scope = 'personal' OR space_id = :space_id);
+
+trashMemoryItem:
+UPDATE memory_item SET deleted_at = :now, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
+
+restoreMemoryItem:
+UPDATE memory_item SET deleted_at = NULL, updated_at = :now WHERE id = :id AND deleted_at IS NOT NULL;
 
 updateMemoryValue:
 UPDATE memory_item
@@ -170,7 +192,7 @@ setMemorySearchTerms:
 UPDATE memory_item SET search_terms = :search_terms WHERE id = :id;
 
 listAllMemoryItems:
-SELECT * FROM memory_item;
+SELECT * FROM memory_item WHERE deleted_at IS NULL;
 
 upsertMemorySearch:
 INSERT INTO memory_search(memory_id, space_id, scope, status, body_norm)

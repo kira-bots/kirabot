@@ -96,6 +96,7 @@ data class CapabilitySet(
     val webSearch: Boolean = false,
     val promptCaching: Boolean = false,
     val embeddings: Boolean = false,
+    val decision: Boolean = false,
     val reasoning: Boolean = false,
     val contextWindow: Int = 32_768,
     val maxOutputTokens: Int = 4_096,
@@ -112,6 +113,7 @@ data class CapabilitySet(
         webSearch = o.webSearch ?: webSearch,
         promptCaching = o.promptCaching ?: promptCaching,
         embeddings = o.embeddings ?: embeddings,
+        decision = decision,
         reasoning = o.reasoning ?: reasoning,
         contextWindow = o.contextWindow ?: contextWindow,
         maxOutputTokens = o.maxOutputTokens ?: maxOutputTokens,
@@ -143,6 +145,9 @@ data class CapabilityRequirements(
     val minContextTokens: Int = 0,
 )
 
+/** High-level model category advertised by a provider's model-list endpoint. */
+enum class RemoteModelKind { CHAT, DECISION, EMBEDDING, OTHER }
+
 /** One model returned by a provider's model-list endpoint. */
 data class RemoteModel(
     val id: String,
@@ -150,6 +155,69 @@ data class RemoteModel(
     val ownedBy: String? = null,
     val contextWindow: Int? = null,
     val capabilities: CapabilitySet? = null,
+    val kind: RemoteModelKind = RemoteModelKind.CHAT,
+    val recommendedApi: String? = null,
+    val decisionBaseUrl: String? = null,
+    val inputPriceMicrosPerMillion: Long? = null,
+)
+
+/** A typed question sent to a dedicated Decisions API (`gemini-decision-2`, `jev-1.16`, System One, etc.). */
+sealed interface DecisionQuestion {
+    val instructions: String
+
+    /** Yes/No calibrated probability (`type = "noul"`). */
+    data class Noul(
+        override val instructions: String,
+        val trueDescription: String? = null,
+        val falseDescription: String? = null,
+    ) : DecisionQuestion
+
+    /** Single-select classification (`type = "choice"`). Keys are option IDs; values are descriptions. */
+    data class Choice(
+        override val instructions: String,
+        val criteria: Map<String, String>,
+    ) : DecisionQuestion
+
+    /** Ordinal rubric scoring (`type = "score"`). */
+    data class Score(
+        override val instructions: String,
+        val criteria: List<String>,
+    ) : DecisionQuestion
+}
+
+/** Single-pass structured decision request (zero generated prose tokens, zero tools). */
+data class DecisionRequest(
+    val account: ProviderAccount,
+    val modelId: String,
+    val stateText: String,
+    val questions: Map<String, DecisionQuestion>,
+    /** Optional explicit API base URL discovered from `/models` (e.g. `https://opencode.ai/inference/go/systemone/v1`). */
+    val apiBaseUrl: String? = null,
+)
+
+/** Typed calibrated answer returned by a Decisions API model. */
+sealed interface DecisionAnswer {
+    data class Noul(val probability: Double) : DecisionAnswer
+    data class Choice(
+        val choice: String,
+        val probabilities: Map<String, Double> = emptyMap(),
+        val confidence: Double? = null,
+    ) : DecisionAnswer
+    data class Score(
+        val score: Double,
+        val probabilities: Map<String, Double> = emptyMap(),
+        val confidence: Double? = null,
+    ) : DecisionAnswer
+    data class Refusal(val message: String? = null) : DecisionAnswer
+}
+
+/** Result of a single-pass Decisions API call. */
+data class DecisionResult(
+    val modelId: String,
+    val answers: Map<String, DecisionAnswer>,
+    val usage: TokenUsage? = null,
+    val costMicrosOverride: Long? = null,
+    val latencyMs: Long = 0L,
 )
 
 /** Prompt-caching markers mapped by adapters (Anthropic `cache_control`, OpenAI `prompt_cache_key`, Gemini). */
@@ -244,6 +312,7 @@ data class TokenUsage(
     val cachedInputTokens: Long = 0,
     val cacheWriteTokens: Long = 0,
     val outputTokens: Long = 0,
+    val reasoningTokens: Long = 0,
     val audioInputSeconds: Double = 0.0,
     val audioOutputSeconds: Double = 0.0,
 )

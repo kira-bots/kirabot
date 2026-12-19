@@ -4,6 +4,7 @@ import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.common.SelfReference
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
@@ -76,6 +77,9 @@ data class RetrievalPlan(
     val mcpServers: List<String> = emptyList(),
     val enableWeb: Boolean = false,
     val enableCalendar: Boolean = false,
+    val retrieveSpaceDocs: Boolean = true,
+    val retrieveLifeHub: Boolean = true,
+    val routingHint: String? = null,
 )
 
 /**
@@ -478,7 +482,10 @@ class ContextPlanner(
      * English and Modern Standard Arabic, the languages memories are indexed in. It sees only the user's text, never a
      * memory, gets no tools, and is not subject to T1's 600 ms budget or slow-route pause: the engine bounds it.
      */
-    override suspend fun rewrite(chatId: ChatId, userText: String): List<String> {
+    override suspend fun rewrite(chatId: ChatId, userText: String): List<String> =
+        rewriteForTurn(chatId, userText, null)
+
+    override suspend fun rewriteForTurn(chatId: ChatId, userText: String, triggerMessageId: MessageId?): List<String> {
         val fastRoute = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return emptyList()
         val port = (dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return emptyList()
         val profile = port.decisionProfile
@@ -492,7 +499,7 @@ class ContextPlanner(
             responseSchema = ResponseSchema(name = "memory_queries", schema = REWRITE_SCHEMA, strict = true),
             profile = profile,
         )
-        val attempt = attempt(port, req, resolved, chatId, REWRITE_PURPOSE)
+        val attempt = attempt(port, req, resolved, chatId, REWRITE_PURPOSE, triggerMessageId)
         if (attempt.failure != null || attempt.text.isBlank()) return emptyList()
         return runCatching { json.decodeFromString<RewrittenQueries>(attempt.text.trim()).queries }.getOrDefault(emptyList())
     }
@@ -545,6 +552,7 @@ class ContextPlanner(
         plannerEnabled: Boolean = true,
         /** False when [fallback]'s memory search rests only on a word such as "my": then T1's answer decides it. */
         fallbackMemoryBinding: Boolean = true,
+        triggerMessageId: MessageId? = null,
     ): RetrievalPlan {
         // T0's memory signal binds unless the caller says it rests only on a word such as "my"; then T1 decides, and
         // when T1 does search, T0's raw-text query still joins T1's keywords.
@@ -611,7 +619,7 @@ class ContextPlanner(
         // Detached SupervisorJob keeps the optional late-cache keeper from blocking the caller's coroutineScope,
         // while every exit path cancels [scope] deterministically so no hedged calls ever leak.
         val scope = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
-        val calls = List(effectiveHedge) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE) } }
+        val calls = List(effectiveHedge) { scope.async { attempt(port, req, resolved, chatId, PLANNER_PURPOSE, triggerMessageId) } }
         val outcome = try {
             withTimeoutOrNull(effectiveBudget) {
                 val pending = calls.toMutableList()
@@ -694,11 +702,19 @@ class ContextPlanner(
             if (failure != null || text.isBlank()) null else runCatching { json.decodeFromString<RetrievalPlan>(text.trim()) }.getOrNull()
     }
 
-    private suspend fun attempt(port: InferencePort, req: InferenceRequest, route: ResolvedRoute, chatId: ChatId, purpose: String): Attempt {
+    private suspend fun attempt(
+        port: InferencePort,
+        req: InferenceRequest,
+        route: ResolvedRoute,
+        chatId: ChatId,
+        purpose: String,
+        triggerMessageId: MessageId? = null,
+    ): Attempt {
         val out = StringBuilder()
         var failure: String? = null
         var stopReason: StopReason? = null
         var usage: TokenUsage? = null
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
         try {
             port.stream(req).collect { ev ->
                 when (ev) {
@@ -712,8 +728,20 @@ class ContextPlanner(
         } finally {
             // A cancelled or late call was still sent; without a usage event the ledger marks it estimated.
             // Ignore post-close store errors if the runtime shut down while a background call unwound.
+            val latencyMs = started.elapsedNow().inWholeMilliseconds
             withContext(NonCancellable) {
-                runCatching { usageSink?.record(BackgroundCall(purpose, route, usage, chatId = chatId)) }
+                runCatching {
+                    usageSink?.record(
+                        BackgroundCall(
+                            purpose = purpose,
+                            route = route,
+                            usage = usage,
+                            chatId = chatId,
+                            triggerMessageId = triggerMessageId,
+                            latencyMs = latencyMs,
+                        ),
+                    )
+                }
             }
         }
         return Attempt(out.toString(), failure, stopReason)
@@ -764,6 +792,9 @@ class ContextPlanner(
             mcpServers = (planned.mcpServers + heuristic.mcpServers).distinct(),
             enableWeb = planned.enableWeb || heuristic.enableWeb,
             enableCalendar = planned.enableCalendar || heuristic.enableCalendar,
+            retrieveSpaceDocs = planned.retrieveSpaceDocs,
+            retrieveLifeHub = planned.retrieveLifeHub,
+            routingHint = planned.routingHint ?: heuristic.routingHint,
         )
 
         /** Request option the Gemini adapter reads as `thinkingConfig.thinkingLevel` (GeminiAdapter.THINKING_LEVEL). */

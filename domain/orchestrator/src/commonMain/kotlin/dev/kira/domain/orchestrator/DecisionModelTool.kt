@@ -3,6 +3,7 @@ package dev.kira.domain.orchestrator
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
@@ -39,9 +40,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * Resolves the user's configured Decision Model (`<accountId>::<modelId>` in `agent.decision_model`).
- * Returns `null` whenever disabled, unconfigured, missing a live account, or lacking credentials so the
- * [ConsultDecisionModelTool] automatically stays hidden until ready.
+ * Resolves the user's configured Decision Model (`<accountId>::<modelId>` in `agent.decision_model`, gated by
+ * `agent.decision_model.enabled`).
+ * - [resolveDedicatedDecision] returns a [DedicatedDecisionTarget] for single-pass Decisions API routing
+ *   (`gemini-decision-2`, `jev-1.16`, `gpt-6-luna-decision`).
+ * - [resolve] returns a generative chat [ResolvedRoute] for `consult_decision_model` ONLY when enabled and
+ *   configured to a generative chat model (never returning a non-generative `systemone`/`google-decisions` model).
  */
 class DecisionModelConfigResolver(
     private val store: KiraStore,
@@ -49,8 +53,32 @@ class DecisionModelConfigResolver(
     private val routes: RouteRepository,
     private val catalog: ModelCatalogLookup,
     private val hasCredential: suspend (ProviderAccount) -> Boolean = { true },
+    private val decisionBaseUrlLookup: (ProviderAccountId, String) -> String? = { _, _ -> null },
 ) {
+    fun isEnabled(): Boolean {
+        val flag = store.settings.get(DECISION_MODEL_ENABLED_SETTING)?.trim()
+        if (flag == "0" || flag.equals("false", ignoreCase = true)) return false
+        if (flag == "1" || flag.equals("true", ignoreCase = true)) return true
+        // Legacy compatibility: if a model key was configured before the explicit switch existed, treat as enabled.
+        return !store.settings.get(ConsultDecisionModelTool.DECISION_MODEL_SETTING).isNullOrBlank()
+    }
+
+    suspend fun resolveDedicatedDecision(): DedicatedDecisionTarget? {
+        if (!isEnabled()) return null
+        val (resolved, isDedicated) = resolveInternal() ?: return null
+        if (!isDedicated) return null
+        val apiBaseUrl = decisionBaseUrlLookup(resolved.account.id, resolved.route.modelId)
+        return DedicatedDecisionTarget(route = resolved, apiBaseUrl = apiBaseUrl)
+    }
+
     suspend fun resolve(): ResolvedRoute? {
+        if (!isEnabled()) return null
+        val (resolved, isDedicated) = resolveInternal() ?: return null
+        // Never send /chat/completions or generateContent to non-generative decision classifier models.
+        return if (isDedicated) null else resolved
+    }
+
+    private suspend fun resolveInternal(): Pair<ResolvedRoute, Boolean>? {
         val raw = store.settings.get(ConsultDecisionModelTool.DECISION_MODEL_SETTING)?.trim().orEmpty()
         if (raw.isEmpty()) return null
         val sep = raw.indexOf("::")
@@ -66,24 +94,37 @@ class DecisionModelConfigResolver(
             it.enabled && it.accountId == account.id && it.modelId.equals(modelId, ignoreCase = true)
         }
         val entry = catalog.lookup(account.dialect, modelId)
+        val isDedicated = entry?.capabilities?.decision == true || isDedicatedDecisionModelId(modelId)
         val route = existing ?: ProviderRoute(
             id = RouteId("decision:${account.id.value}:$modelId"),
             accountId = account.id,
             modelId = modelId,
             displayName = entry?.displayName ?: modelId,
-            role = ModelRole.MAIN,
+            role = ModelRole.FAST,
             priority = 0,
             enabled = true,
             createdAt = 0L,
             updatedAt = 0L,
         )
-        val capabilities = (entry?.capabilities ?: CapabilitySet()).withOverrides(route.capabilityOverrides)
+        val capabilities = (entry?.capabilities ?: CapabilitySet(decision = isDedicated)).withOverrides(route.capabilityOverrides)
         return ResolvedRoute(
             account = account,
             route = route,
             capabilities = capabilities,
             pricing = entry?.pricing,
-        )
+        ) to isDedicated
+    }
+
+    companion object {
+        const val DECISION_MODEL_ENABLED_SETTING = "agent.decision_model.enabled"
+
+        fun isDedicatedDecisionModelId(modelId: String): Boolean {
+            val id = modelId.trim().lowercase()
+            return id.startsWith("gemini-decision") ||
+                id.startsWith("jev-") ||
+                id.endsWith("-decision") ||
+                id.contains("/gemini-decision")
+        }
     }
 }
 
@@ -201,6 +242,7 @@ class ConsultDecisionModelTool(
         var reply = ""
         var usage: TokenUsage? = null
         var failureReason: String? = null
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
         val completed = withTimeoutOrNull(timeoutMillis) {
             try {
                 val sb = StringBuilder()
@@ -220,6 +262,7 @@ class ConsultDecisionModelTool(
                 true
             }
         }
+        val latencyMs = started.elapsedNow().inWholeMilliseconds
 
         if (usage != null) {
             runCatching {
@@ -230,6 +273,8 @@ class ConsultDecisionModelTool(
                         usage = usage,
                         chatId = ctx.chatId,
                         spaceId = ctx.spaceId,
+                        triggerMessageId = ctx.userMessageId?.let(::MessageId),
+                        latencyMs = latencyMs,
                     ),
                 )
             }

@@ -369,6 +369,35 @@ class ReminderService(
         return Outcome.Success(deleted)
     }
 
+    fun listTrashed(spaceId: SpaceId): List<Reminder> =
+        store.notifications.listTrashedReminders(spaceId.value)
+
+    suspend fun restore(spaceId: SpaceId, reminderId: String): Outcome<Reminder?> {
+        val existing = store.notifications.getReminderIncludingTrashed(reminderId) ?: return Outcome.Success(null)
+        if (existing.space_id != spaceId.value) {
+            return Outcome.Failure(KiraError.Policy("reminder $reminderId does not belong to this space"))
+        }
+        val restored = store.notifications.restoreReminder(spaceId.value, reminderId) ?: return Outcome.Success(null)
+        if (restored.state in setOf("done", "cancelled") && restored.due_at > clock.nowMillis()) {
+            store.notifications.setReminderState(reminderId, "scheduled")
+        }
+        reconciler?.reconcile()
+        return Outcome.Success(store.notifications.getReminder(reminderId) ?: restored)
+    }
+
+    suspend fun deletePermanently(spaceId: SpaceId, reminderId: String): Outcome<Boolean> {
+        val existing = store.notifications.getReminderIncludingTrashed(reminderId) ?: return Outcome.Success(false)
+        if (existing.space_id != spaceId.value) {
+            return Outcome.Failure(KiraError.Policy("reminder $reminderId does not belong to this space"))
+        }
+        val deleted = store.notifications.hardDeleteReminder(spaceId.value, reminderId)
+        if (deleted) reconciler?.reconcile()
+        return Outcome.Success(deleted)
+    }
+
+    fun purgeExpiredTrash(cutoffMillis: Long): Int =
+        store.notifications.purgeExpiredTrash(cutoffMillis)
+
     /**
      * Promotes overdue scheduled/snoozed reminders past [graceMillis] to `missed` and posts them to the inbox.
      * Delivered or just-fired reminders within the grace window are never marked missed (Issue #30); reminders the

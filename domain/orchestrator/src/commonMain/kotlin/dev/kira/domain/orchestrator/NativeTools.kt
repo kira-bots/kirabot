@@ -3,9 +3,12 @@ package dev.kira.domain.orchestrator
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.SearchQuery
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.Origin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -678,38 +681,57 @@ class NoteDeleteTool(private val store: KiraStore) : KiraTool {
     }
 }
 
+/** Optional user-configured BYOK web search API credentials (Brave Search, Tavily, or Exa). */
+data class WebSearchByokConfig(
+    /** `"brave"`, `"tavily"`, or `"exa"`. */
+    val provider: String,
+    val apiKey: String,
+)
+
+/** One structured open-web search result returned by [WebSearchTool] or provider-native grounding. */
+data class WebSearchResultItem(
+    val title: String,
+    val url: String,
+    val snippet: String,
+    val source: String,
+    val domain: String = extractWebDomain(url),
+    val publishedAt: String? = null,
+)
+
+internal fun extractWebDomain(url: String): String =
+    Origin.parse(url)?.host?.removePrefix("www.") ?: url.substringAfter("://", "").substringBefore('/').removePrefix("www.")
+
 /**
- * Multi-source public internet search tool (`web_search`) working across all providers and models without
- * requiring a separate search API key. Queries DuckDuckGo Instant Answers, Google News RSS (EN/AR), and
- * Wikipedia Search API (EN/AR) in parallel through the SSRF-guarded [EgressBroker].
+ * True full-internet open-web search tool (`web_search`) working across all providers and models in EN + AR:
+ * 1. Optional BYOK Search API (Brave Search / Tavily / Exa) when user configures a key.
+ * 2. Direct open-web SERP (`POST https://lite.duckduckgo.com/lite/` + Bing Web RSS) searching GitHub,
+ *    StackOverflow, official docs, forums, blogs, product pages, and Arabic/regional sites with zero CAPTCHA.
+ * 3. Optional provider-native Google Search Grounding (when user has an enabled Gemini account).
+ * 4. Parallel fallback & enrichment via DuckDuckGo Instant Answers, Google News RSS, and Wikipedia API.
  */
-class WebSearchTool(private val broker: EgressBroker) : KiraTool {
+class WebSearchTool(
+    private val broker: EgressBroker,
+    private val byokConfigProvider: (suspend () -> WebSearchByokConfig?)? = null,
+    private val googleGroundingProvider: (suspend (query: String, spaceId: SpaceId?, chatId: ChatId?, triggerMessageId: MessageId?) -> List<WebSearchResultItem>)? = null,
+) : KiraTool {
     override val name = "web_search"
-    override val description = "Search the public internet for current news, facts, prices, documentation, and web links. Follow up with url_read to inspect a specific result page."
+    override val description = "Search the entire open internet (official docs, GitHub, StackOverflow, forums, blogs, product pages, local sites, and current news in English & Arabic). Returns real URLs, domains, titles, and snippets; follow up with url_read to read any result page in full."
     override val effectClass = EffectClass.EXTERNAL_READ
     override val scope = ToolScope.WEB
     override val inputSchema = objectSchema(
         mapOf(
             "query" to stringProp("Search query in English or Arabic"),
-            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max results (default 6, max 10)") },
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max results (default 8, max 12)") },
         ),
         required = listOf("query"),
     )
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    internal data class SearchResultItem(
-        val title: String,
-        val url: String,
-        val snippet: String,
-        val source: String,
-        val publishedAt: String? = null,
-    )
-
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (query.isEmpty()) return ToolOutcome.Error("invalid_args", "query is required")
-        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 10)
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
         // Guard against covert private-data exfiltration via query parameters after reading private data or untrusted input.
         if (ctx.isTainted || ctx.privateDataAccessed) {
             return ToolOutcome.ProposedEffect(
@@ -717,7 +739,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
                 displaySummary = "Search the web for \"$query\"",
             )
         }
-        val items = search(query, limit)
+        val items = search(query, limit, ctx.spaceId, ctx.chatId, ctx.userMessageId?.let(::MessageId))
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("query", query)
@@ -727,6 +749,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
                         add(buildJsonObject {
                             put("title", item.title)
                             put("url", item.url)
+                            put("domain", item.domain)
                             put("snippet", item.snippet)
                             put("source", item.source)
                             item.publishedAt?.let { put("published_at", it) }
@@ -739,37 +762,91 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
             } else {
                 items.joinToString("\n") { item ->
                     val pub = item.publishedAt?.let { " ($it)" }.orEmpty()
-                    "- [${item.source}] ${item.title}$pub — ${item.snippet.take(220)} (${item.url})"
+                    val dom = item.domain.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    "- [${item.source}$dom] ${item.title}$pub — ${item.snippet.take(260)} (${item.url})"
                 }
             },
             tainted = true,
             taintSource = TaintSource.URL_READ,
-            provenanceRefs = items.map { "url:${it.url}" },
+            provenanceRefs = items.mapNotNull { it.url.takeIf(String::isNotBlank)?.let { u -> "url:$u" } },
         )
     }
 
-    suspend fun searchFormatted(query: String, limit: Int = 6): String {
+    suspend fun searchFormatted(query: String, limit: Int = 8): String {
         val items = search(query, limit)
         return if (items.isEmpty()) {
             "No public web search results found for \"$query\"."
         } else {
             items.joinToString("\n") { item ->
                 val pub = item.publishedAt?.let { " ($it)" }.orEmpty()
-                "- [${item.source}] ${item.title}$pub — ${item.snippet.take(220)} (${item.url})"
+                val dom = item.domain.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "- [${item.source}$dom] ${item.title}$pub — ${item.snippet.take(260)} (${item.url})"
             }
         }
     }
 
-    internal suspend fun search(query: String, limit: Int = 6): List<SearchResultItem> = withContext(Dispatchers.Default) {
+    suspend fun search(
+        query: String,
+        limit: Int = 8,
+        spaceId: SpaceId? = null,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): List<WebSearchResultItem> = withContext(Dispatchers.Default) {
         coroutineScope {
             val encoded = encodeQueryParam(query)
             val hasArabic = query.any { it in '\u0600'..'\u06FF' }
-            val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 512L * 1024L)
+            val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 768L * 1024L)
+            val byok = runCatching { byokConfigProvider?.invoke() }.getOrNull()
 
-            val ddgJob = async {
+            val byokJob = async {
+                if (byok == null || byok.apiKey.isBlank()) return@async emptyList()
+                runCatching {
+                    withTimeoutOrNull(8_000L) { searchByok(reader, byok, query, encoded, limit) }.orEmpty()
+                }.getOrDefault(emptyList())
+            }
+            val ddgLiteJob = async {
+                runCatching {
+                    val formBody = if (hasArabic) "q=$encoded&kl=xa-ar" else "q=$encoded"
+                    val res = withTimeoutOrNull(9_000L) {
+                        reader.post(
+                            url = "https://lite.duckduckgo.com/lite/",
+                            body = formBody,
+                            contentType = "application/x-www-form-urlencoded",
+                            headers = mapOf(
+                                "User-Agent" to SERP_USER_AGENT,
+                                "Accept" to "text/html,application/xhtml+xml",
+                                "Accept-Language" to if (hasArabic) "ar,en-US;q=0.8,en;q=0.7" else "en-US,en;q=0.9,ar;q=0.6",
+                            ),
+                        )
+                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    if (res.value.status !in 200..299) return@runCatching emptyList()
+                    parseDuckDuckGoLiteHtml(res.value.body.decodeToString(), maxItems = limit)
+                }.getOrDefault(emptyList())
+            }
+            val googleGroundingJob = async {
+                val provider = googleGroundingProvider ?: return@async emptyList()
+                runCatching {
+                    withTimeoutOrNull(10_000L) { provider(query, spaceId, chatId, triggerMessageId) }.orEmpty()
+                }.getOrDefault(emptyList())
+            }
+            val bingWebJob = async {
+                runCatching {
+                    val locale = if (hasArabic) "&setlang=ar&cc=EG" else "&setlang=en&cc=US"
+                    val url = "https://www.bing.com/search?q=$encoded&format=rss$locale"
+                    val res = withTimeoutOrNull(8_000L) {
+                        reader.read(
+                            url,
+                            headers = mapOf("User-Agent" to SERP_USER_AGENT),
+                        )
+                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    if (res.value.status !in 200..299) return@runCatching emptyList()
+                    parseBingWebRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(6))
+                }.getOrDefault(emptyList())
+            }
+            val ddgInstantJob = async {
                 runCatching {
                     val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
-                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    val res = withTimeoutOrNull(6_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
                     parseDuckDuckGo(res.value.body.decodeToString())
                 }.getOrDefault(emptyList())
             }
@@ -777,30 +854,174 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
                 runCatching {
                     val locale = if (hasArabic) "hl=ar&gl=EG&ceid=EG:ar" else "hl=en-US&gl=US&ceid=US:en"
                     val url = "https://news.google.com/rss/search?q=$encoded&$locale"
-                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
-                    parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit)
+                    val res = withTimeoutOrNull(7_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(4))
                 }.getOrDefault(emptyList())
             }
             val wikiJob = async {
                 runCatching {
                     val lang = if (hasArabic) "ar" else "en"
-                    val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=${limit.coerceAtMost(4)}"
-                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=3"
+                    val res = withTimeoutOrNull(6_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
                     parseWikipedia(res.value.body.decodeToString(), lang)
                 }.getOrDefault(emptyList())
             }
 
-            val combined = ddgJob.await() + newsJob.await() + wikiJob.await()
-            combined.distinctBy { it.url.ifBlank { it.title.lowercase() } }.take(limit)
+            // Priority order: BYOK open-web API -> DuckDuckGo Lite full-web SERP -> Google Grounding -> Bing Web SERP -> Instant Answers -> News -> Wikipedia.
+            val primaryOpenWeb = byokJob.await() + ddgLiteJob.await() + googleGroundingJob.await() + bingWebJob.await()
+            val enrichment = ddgInstantJob.await() + newsJob.await() + wikiJob.await()
+            val combined = if (primaryOpenWeb.size >= limit) {
+                // Keep top open-web results plus at most 2 enrichment hits (e.g., instant answer or breaking news) when relevant.
+                primaryOpenWeb.take((limit - 2).coerceAtLeast(1)) + enrichment.take(2) + primaryOpenWeb.drop((limit - 2).coerceAtLeast(1))
+            } else {
+                primaryOpenWeb + enrichment
+            }
+            combined.distinctBy { canonicalDedupKey(it) }.take(limit)
         }
     }
 
-    private fun parseDuckDuckGo(raw: String): List<SearchResultItem> {
+    private suspend fun searchByok(
+        reader: dev.kira.core.net.UrlReader,
+        cfg: WebSearchByokConfig,
+        query: String,
+        encodedQuery: String,
+        limit: Int,
+    ): List<WebSearchResultItem> = when (cfg.provider.trim().lowercase()) {
+        "brave" -> {
+            val url = "https://api.search.brave.com/res/v1/web/search?q=$encodedQuery&count=${limit.coerceAtMost(10)}"
+            val res = reader.read(
+                url,
+                headers = mapOf(
+                    "Accept" to "application/json",
+                    "X-Subscription-Token" to cfg.apiKey,
+                ),
+            ) as? Outcome.Success ?: return emptyList()
+            if (res.value.status !in 200..299) return emptyList()
+            val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
+            ((root["web"] as? JsonObject)?.get("results")?.jsonArray).orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val link = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val desc = obj["description"]?.jsonPrimitive?.contentOrNull?.replace(HTML_TAG_REGEX, "")?.let(::decodeXmlEntities)?.trim().orEmpty()
+                if (title.isEmpty() || link.isEmpty()) null
+                else WebSearchResultItem(title = title, url = link, snippet = desc.ifBlank { title }.take(340), source = "Brave Search")
+            }
+        }
+        "tavily" -> {
+            val body = buildJsonObject {
+                put("api_key", cfg.apiKey)
+                put("query", query)
+                put("max_results", limit.coerceAtMost(10))
+                put("search_depth", "basic")
+            }.toString()
+            val res = reader.post("https://api.tavily.com/search", body, "application/json") as? Outcome.Success ?: return emptyList()
+            if (res.value.status !in 200..299) return emptyList()
+            val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
+            root["results"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val link = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val desc = obj["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (title.isEmpty() || link.isEmpty()) null
+                else WebSearchResultItem(title = title, url = link, snippet = desc.ifBlank { title }.take(340), source = "Tavily")
+            }
+        }
+        "exa" -> {
+            val body = buildJsonObject {
+                put("query", query)
+                put("numResults", limit.coerceAtMost(10))
+                put("contents", buildJsonObject { put("highlights", true) })
+            }.toString()
+            val res = reader.post(
+                "https://api.exa.ai/search",
+                body,
+                "application/json",
+                headers = mapOf("x-api-key" to cfg.apiKey),
+            ) as? Outcome.Success ?: return emptyList()
+            if (res.value.status !in 200..299) return emptyList()
+            val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
+            root["results"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val link = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val highlights = obj["highlights"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.joinToString(" ").orEmpty()
+                val desc = highlights.ifBlank { obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }.trim()
+                if (title.isEmpty() || link.isEmpty()) null
+                else WebSearchResultItem(title = title, url = link, snippet = desc.ifBlank { title }.take(340), source = "Exa")
+            }
+        }
+        else -> emptyList()
+    }
+
+    internal fun parseDuckDuckGoLiteHtml(html: String, maxItems: Int): List<WebSearchResultItem> {
+        val links = DDG_LITE_LINK_A.findAll(html).toList().ifEmpty { DDG_LITE_LINK_B.findAll(html).toList() }
+        if (links.isEmpty()) return emptyList()
+        val snippets = DDG_LITE_SNIPPET.findAll(html).map { m ->
+            m.groupValues[1].replace(HTML_TAG_REGEX, " ").let(::decodeXmlEntities).replace(MULTI_SPACE_REGEX, " ").trim()
+        }.toList()
+        val out = mutableListOf<WebSearchResultItem>()
+        for ((idx, m) in links.withIndex()) {
+            if (out.size >= maxItems) break
+            val rawHref = decodeXmlEntities(m.groupValues[1]).trim()
+            val url = unwrapDdgRedirect(rawHref)
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            // Skip DuckDuckGo internal ad/tracker links.
+            if (url.contains("duckduckgo.com/y.js")) continue
+            val title = m.groupValues[2].replace(HTML_TAG_REGEX, "").let(::decodeXmlEntities).replace(MULTI_SPACE_REGEX, " ").trim()
+            if (title.isEmpty()) continue
+            val snippet = snippets.getOrNull(idx).orEmpty().ifBlank { title }.take(340)
+            out += WebSearchResultItem(
+                title = title,
+                url = url,
+                snippet = snippet,
+                source = "Web",
+            )
+        }
+        return out
+    }
+
+    internal fun unwrapDdgRedirect(rawHref: String): String {
+        val href = when {
+            rawHref.startsWith("//") -> "https:$rawHref"
+            else -> rawHref
+        }
+        if (href.contains("duckduckgo.com/y.js") || href.contains("ad_domain=")) return ""
+        val marker = "uddg="
+        val idx = href.indexOf(marker)
+        if (idx < 0) return href
+        val encoded = href.substring(idx + marker.length).substringBefore('&')
+        return percentDecodeUtf8(encoded).takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: href
+    }
+
+    private fun parseBingWebRss(xml: String, maxItems: Int): List<WebSearchResultItem> {
+        val out = mutableListOf<WebSearchResultItem>()
+        val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        for (match in itemRegex.findAll(xml)) {
+            if (out.size >= maxItems) break
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title").let(::decodeXmlEntities).trim()
+            val link = extractXmlTag(block, "link").let(::decodeXmlEntities).trim()
+            val desc = extractXmlTag(block, "description").replace(HTML_TAG_REGEX, "").let(::decodeXmlEntities).trim()
+            val pubDate = extractXmlTag(block, "pubDate").trim().takeIf { it.isNotEmpty() }
+            if (title.isNotEmpty() && (link.startsWith("http://") || link.startsWith("https://"))) {
+                out += WebSearchResultItem(
+                    title = title,
+                    url = link,
+                    snippet = desc.ifBlank { title }.take(340),
+                    source = "Bing Web",
+                    publishedAt = pubDate,
+                )
+            }
+        }
+        return out
+    }
+
+    private fun parseDuckDuckGo(raw: String): List<WebSearchResultItem> {
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
-        val out = mutableListOf<SearchResultItem>()
+        val out = mutableListOf<WebSearchResultItem>()
         val answer = obj["Answer"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (answer.isNotEmpty()) {
-            out += SearchResultItem(
+            out += WebSearchResultItem(
                 title = obj["Heading"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Instant Answer",
                 url = obj["AbstractURL"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 snippet = answer,
@@ -810,7 +1031,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
         val abstractText = obj["AbstractText"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val abstractUrl = obj["AbstractURL"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (abstractText.isNotEmpty()) {
-            out += SearchResultItem(
+            out += WebSearchResultItem(
                 title = obj["Heading"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Summary",
                 url = abstractUrl,
                 snippet = abstractText.take(360),
@@ -822,7 +1043,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
             val text = topic["Text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val url = topic["FirstURL"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (text.isNotEmpty() && url.isNotEmpty()) {
-                out += SearchResultItem(
+                out += WebSearchResultItem(
                     title = text.substringBefore(" - ").take(90),
                     url = url,
                     snippet = text.take(260),
@@ -833,8 +1054,8 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
         return out
     }
 
-    private fun parseGoogleNewsRss(xml: String, maxItems: Int): List<SearchResultItem> {
-        val out = mutableListOf<SearchResultItem>()
+    private fun parseGoogleNewsRss(xml: String, maxItems: Int): List<WebSearchResultItem> {
+        val out = mutableListOf<WebSearchResultItem>()
         val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         for (match in itemRegex.findAll(xml)) {
             if (out.size >= maxItems) break
@@ -844,7 +1065,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
             val pubDate = extractXmlTag(block, "pubDate").trim().takeIf { it.isNotEmpty() }
             val source = extractXmlTag(block, "source").let(::decodeXmlEntities).trim().ifEmpty { "Google News" }
             if (title.isNotEmpty() && link.isNotEmpty()) {
-                out += SearchResultItem(
+                out += WebSearchResultItem(
                     title = title,
                     url = link,
                     snippet = title,
@@ -856,7 +1077,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
         return out
     }
 
-    private fun parseWikipedia(raw: String, lang: String): List<SearchResultItem> {
+    private fun parseWikipedia(raw: String, lang: String): List<WebSearchResultItem> {
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
         val hits = (obj["query"] as? JsonObject)?.get("search")?.jsonArray.orEmpty()
         return hits.mapNotNull { el ->
@@ -866,7 +1087,7 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
             val rawSnippet = item["snippet"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val snippet = rawSnippet.replace(HTML_TAG_REGEX, "").let(::decodeXmlEntities).trim()
             if (title.isEmpty() || pageId.isEmpty()) return@mapNotNull null
-            SearchResultItem(
+            WebSearchResultItem(
                 title = title,
                 url = "https://$lang.wikipedia.org/?curid=$pageId",
                 snippet = snippet.take(300),
@@ -874,6 +1095,9 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
             )
         }
     }
+
+    private fun canonicalDedupKey(item: WebSearchResultItem): String =
+        item.url.trim().trimEnd('/').lowercase().ifBlank { item.title.trim().lowercase() }
 
     private fun extractXmlTag(xml: String, tag: String): String {
         val regex = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -887,7 +1111,41 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
         .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+
+    private fun percentDecodeUtf8(input: String): String {
+        val bytes = ArrayList<Byte>(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val hi = hexNibble(input[i + 1])
+                val lo = hexNibble(input[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    bytes.add(((hi shl 4) or lo).toByte())
+                    i += 3
+                    continue
+                }
+            }
+            if (ch == '+') {
+                bytes.add(' '.code.toByte())
+                i++
+            } else {
+                ch.toString().encodeToByteArray().forEach { bytes.add(it) }
+                i++
+            }
+        }
+        return bytes.toByteArray().decodeToString()
+    }
+
+    private fun hexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
 
     private fun encodeQueryParam(value: String): String = buildString {
         for (b in value.encodeToByteArray()) {
@@ -906,7 +1164,24 @@ class WebSearchTool(private val broker: EgressBroker) : KiraTool {
     }
 
     companion object {
+        const val BYOK_PROVIDER_SETTING = "web_search.byok.provider"
+        const val BYOK_KEY_SECRET_REF = "web_search.byok.api_key"
+        private const val SERP_USER_AGENT =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val DDG_LITE_LINK_A = Regex(
+            """<a[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val DDG_LITE_LINK_B = Regex(
+            """<a[^>]*href=['"]([^'"]+)['"][^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        private val DDG_LITE_SNIPPET = Regex(
+            """<td[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>(.*?)</td>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
     }
 }
 
@@ -978,6 +1253,8 @@ fun registerNativeTools(
     egressBroker: EgressBroker,
     clock: KiraClock = KiraClock.System,
     queryEmbedder: (suspend (String, SpaceId) -> Pair<String, FloatArray>?)? = null,
+    webSearchByokConfig: (suspend () -> WebSearchByokConfig?)? = null,
+    webSearchGrounding: (suspend (query: String, spaceId: SpaceId?, chatId: ChatId?, triggerMessageId: MessageId?) -> List<WebSearchResultItem>)? = null,
 ) {
     listOf(
         CalculatorTool(),
@@ -993,7 +1270,7 @@ fun registerNativeTools(
         NoteDeleteTool(store),
         ChecklistAddTool(store),
         ChecklistToggleTool(store),
-        WebSearchTool(egressBroker),
+        WebSearchTool(egressBroker, webSearchByokConfig, webSearchGrounding),
         UrlReadTool(egressBroker),
     ).forEach(registry::register)
 }

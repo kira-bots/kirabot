@@ -16,8 +16,13 @@ class NoteRepository internal constructor(private val store: KiraStore) {
 
     fun getNote(id: String): Note? = store.db.noteQueries.getNote(id).executeAsOneOrNull()
 
+    fun getNoteIncludingTrashed(id: String): Note? = store.db.noteQueries.getNoteIncludingTrashed(id).executeAsOneOrNull()
+
     fun listNotes(spaceId: String, limit: Long = 100): List<Note> =
         store.db.noteQueries.listNotesInSpace(spaceId, limit).executeAsList()
+
+    fun listTrashedNotes(spaceId: String): List<Note> =
+        store.db.noteQueries.listTrashedNotesInSpace(spaceId).executeAsList()
 
     fun updateNote(id: String, title: String, body: String): Note = store.write {
         val old = requireNotNull(db.noteQueries.getNote(id).executeAsOneOrNull()) { "no note $id" }
@@ -26,12 +31,33 @@ class NoteRepository internal constructor(private val store: KiraStore) {
         db.noteQueries.getNote(id).executeAsOne()
     }
 
+    /** Soft-deletes a note into 7-day Recently Deleted trash while keeping checklist items intact for restore. */
     fun deleteNote(id: String): Boolean = store.write {
         val old = db.noteQueries.getNote(id).executeAsOneOrNull() ?: return@write false
+        db.noteQueries.trashNote(now, id)
+        event(old.space_id, "note", id, "trash")
+        true
+    }
+
+    fun restoreNote(spaceId: String, id: String): Note? = store.write {
+        val old = db.noteQueries.getNoteIncludingTrashed(id).executeAsOneOrNull() ?: return@write null
+        if (old.space_id != spaceId || old.deleted_at == null) return@write null
+        db.noteQueries.restoreNote(now, id)
+        event(old.space_id, "note", id, "restore")
+        db.noteQueries.getNote(id).executeAsOneOrNull()
+    }
+
+    fun hardDeleteNote(id: String): Boolean = store.write {
+        val old = db.noteQueries.getNoteIncludingTrashed(id).executeAsOneOrNull() ?: return@write false
         db.noteQueries.deleteChecklistForNote(id)
         db.noteQueries.deleteNote(id)
         event(old.space_id, "note", id, "delete")
         true
+    }
+
+    fun purgeExpiredTrash(cutoffMillis: Long): Int = store.write {
+        val expired = db.noteQueries.listExpiredTrashedNotes(cutoffMillis).executeAsList()
+        expired.count { hardDeleteNote(it.id) }
     }
 
     fun addChecklistItem(spaceId: String, noteId: String, text: String, position: Long = 0L): Checklist_item = store.write {

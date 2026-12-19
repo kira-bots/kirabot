@@ -157,10 +157,15 @@ data class UsageRecordPayload(
     val tokensCached: Long = 0,
     val tokensCacheWrite: Long = 0,
     val tokensOut: Long = 0,
+    val tokensReasoning: Long = 0,
     val audioInSeconds: Double = 0.0,
     val audioOutSeconds: Double = 0.0,
     val usageMissing: Boolean = false,
     val atMillis: Long,
+    val triggerMessageId: String? = null,
+    val purpose: String = "chat",
+    val latencyMs: Long = 0L,
+    val costMicrosOverride: Long? = null,
 )
 
 data class UsageSummary(
@@ -185,6 +190,10 @@ interface UsageRecorder {
         dialect: Dialect,
         modelId: String,
         usage: TokenUsage?,
+        triggerMessageId: String? = null,
+        purpose: String = "chat",
+        latencyMs: Long = 0L,
+        costMicrosOverride: Long? = null,
     ): Outcome<Boolean>
 }
 
@@ -211,6 +220,10 @@ class UsageService(
         dialect: Dialect,
         modelId: String,
         usage: TokenUsage?,
+        triggerMessageId: String?,
+        purpose: String,
+        latencyMs: Long,
+        costMicrosOverride: Long?,
     ): Outcome<Boolean> = withContext(dispatcher) {
         try {
             val payload = UsageRecordPayload(
@@ -225,10 +238,15 @@ class UsageService(
                 tokensCached = usage?.cachedInputTokens ?: 0L,
                 tokensCacheWrite = usage?.cacheWriteTokens ?: 0L,
                 tokensOut = usage?.outputTokens ?: 0L,
+                tokensReasoning = usage?.reasoningTokens ?: 0L,
                 audioInSeconds = usage?.audioInputSeconds ?: 0.0,
                 audioOutSeconds = usage?.audioOutputSeconds ?: 0.0,
                 usageMissing = usage == null,
                 atMillis = clock.nowMillis(),
+                triggerMessageId = triggerMessageId,
+                purpose = purpose,
+                latencyMs = latencyMs,
+                costMicrosOverride = costMicrosOverride,
             )
             val enqueued = store.write {
                 enqueue(OUTBOX_KIND, "$OUTBOX_KIND:$dedupeKey", json.encodeToString(payload))
@@ -251,16 +269,22 @@ class UsageService(
                 cachedInputTokens = payload.tokensCached,
                 cacheWriteTokens = payload.tokensCacheWrite,
                 outputTokens = payload.tokensOut,
+                reasoningTokens = payload.tokensReasoning,
                 audioInputSeconds = payload.audioInSeconds,
                 audioOutputSeconds = payload.audioOutSeconds,
             )
         }
-        val calc = CostCalculator.calculate(
+        val baseCalc = CostCalculator.calculate(
             usage = usage,
             pricing = entry?.pricing,
             priceVersion = catalog.current.version,
             priceStale = catalog.isPriceStale(payload.atMillis),
         )
+        val calc = if (payload.costMicrosOverride != null && payload.costMicrosOverride > 0L) {
+            baseCalc.copy(costMicros = payload.costMicrosOverride, estimated = false)
+        } else {
+            baseCalc
+        }
         store.usage.record(
             spaceId = payload.spaceId,
             chatId = payload.chatId,
@@ -278,6 +302,10 @@ class UsageService(
             estimated = calc.estimated,
             priceVersion = calc.priceVersion,
             atMillis = payload.atMillis,
+            triggerMessageId = payload.triggerMessageId,
+            purpose = payload.purpose,
+            tokensReasoning = payload.tokensReasoning,
+            latencyMs = payload.latencyMs,
         )
         return calc
     }

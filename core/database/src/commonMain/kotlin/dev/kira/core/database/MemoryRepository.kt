@@ -117,11 +117,20 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
 
     fun get(id: String): Memory_item? = store.db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()
 
+    fun getActive(id: String): Memory_item? = get(id)?.takeIf { it.deleted_at == null }
+
     fun listVisible(spaceId: String, isolatedSpace: Boolean, status: String = "active"): List<Memory_item> =
         if (isolatedSpace) {
             store.db.memoryQueries.listMemoriesInIsolatedSpace(spaceId, status).executeAsList()
         } else {
             store.db.memoryQueries.listMemoriesVisibleInSharedSpace(spaceId, status).executeAsList()
+        }
+
+    fun listTrashed(spaceId: String, isolatedSpace: Boolean): List<Memory_item> =
+        if (isolatedSpace) {
+            store.db.memoryQueries.listTrashedMemoriesInIsolatedSpace(spaceId).executeAsList()
+        } else {
+            store.db.memoryQueries.listTrashedMemoriesInSharedSpace(spaceId).executeAsList()
         }
 
     fun findActive(spaceId: String, subject: String, predicate: String): List<Memory_item> =
@@ -289,7 +298,68 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
     }
 
     /**
-     * Transactional forget (T-R1-MEM-01, AT-AMEM-05): removes the memory item, its FTS row,
+     * Soft-deletes a memory into the 7-day Recently Deleted trash: sets `deleted_at = now` and immediately
+     * removes its FTS5 shadow row and vector embeddings so it has zero effect on prompt injection, memory_search,
+     * or retrieval while in Trash.
+     */
+    fun trash(id: String): Boolean = store.write {
+        val existing = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() ?: return@write false
+        if (existing.deleted_at != null) return@write false
+        db.memoryQueries.trashMemoryItem(now, id)
+        db.memoryQueries.deleteMemorySearch(id)
+        db.memoryQueries.deleteEmbeddingsForOwner("memory", id)
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = id,
+            change = "retracted",
+            before_json = buildJsonObject { put("status", existing.status) }.toString(),
+            after_json = buildJsonObject { put("trashed_at", now) }.toString(),
+            reason = "moved_to_trash",
+            now = now,
+            by_actor = "user",
+        )
+        event(existing.space_id, "memory_item", id, "trash")
+        true
+    }
+
+    /** Restores a trashed memory back to active state and re-indexes its FTS5 search row immediately. */
+    fun restore(id: String): Memory_item? = store.write {
+        val existing = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() ?: return@write null
+        if (existing.deleted_at == null) return@write existing
+        db.memoryQueries.restoreMemoryItem(now, id)
+        indexSearch(
+            this,
+            id,
+            existing.space_id,
+            existing.scope,
+            existing.status,
+            existing.subject,
+            existing.predicate,
+            existing.value_text,
+            existing.display_text,
+        )
+        db.memoryQueries.insertMemoryHistory(
+            id = newId(),
+            memory_id = id,
+            change = "confirmed",
+            before_json = buildJsonObject { put("trashed_at", existing.deleted_at) }.toString(),
+            after_json = buildJsonObject { put("status", existing.status) }.toString(),
+            reason = "restored_from_trash",
+            now = now,
+            by_actor = "user",
+        )
+        event(existing.space_id, "memory_item", id, "restore")
+        db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()
+    }
+
+    /** Permanently deletes all trashed memories whose `deleted_at <= cutoffMillis` (writing deletion_log entries). */
+    fun purgeExpiredTrash(cutoffMillis: Long): Int = store.write {
+        val expired = db.memoryQueries.listExpiredTrashedMemories(cutoffMillis).executeAsList()
+        expired.count { forget(it.id) }
+    }
+
+    /**
+     * Transactional forget (T-R1-MEM-01, AT-AMEM-05): permanently removes the memory item, its FTS row,
      * its embedding rows, its sources and history, and writes a content-free `deletion_log` entry.
      */
     fun forget(id: String): Boolean = store.write {

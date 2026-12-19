@@ -113,6 +113,22 @@ import dev.kira.ui.designsystem.resources.memory_tab_life_hub
 import dev.kira.ui.designsystem.resources.memory_tab_memories
 import dev.kira.ui.designsystem.resources.memory_tab_notes
 import dev.kira.ui.designsystem.resources.memory_tab_reminders
+import dev.kira.ui.designsystem.resources.memory_tab_trash
+import dev.kira.ui.designsystem.resources.memory_trash_days_left
+import dev.kira.ui.designsystem.resources.memory_trash_delete_forever
+import dev.kira.ui.designsystem.resources.memory_trash_empty_all
+import dev.kira.ui.designsystem.resources.memory_trash_empty_confirm_body
+import dev.kira.ui.designsystem.resources.memory_trash_empty_confirm_title
+import dev.kira.ui.designsystem.resources.memory_trash_empty_subtitle
+import dev.kira.ui.designsystem.resources.memory_trash_empty_title
+import dev.kira.ui.designsystem.resources.memory_trash_kind_life_item
+import dev.kira.ui.designsystem.resources.memory_trash_kind_memory
+import dev.kira.ui.designsystem.resources.memory_trash_kind_note
+import dev.kira.ui.designsystem.resources.memory_trash_kind_reminder
+import dev.kira.ui.designsystem.resources.memory_trash_less_than_day
+import dev.kira.ui.designsystem.resources.memory_trash_restore
+import dev.kira.ui.designsystem.resources.memory_trash_subtitle
+import dev.kira.ui.designsystem.resources.memory_trash_title
 import dev.kira.ui.designsystem.resources.memory_type_commitment
 import dev.kira.ui.designsystem.resources.memory_type_context
 import dev.kira.ui.designsystem.resources.memory_type_date
@@ -201,6 +217,17 @@ data class PendingApprovalUi(
 )
 
 @Immutable
+data class TrashedItemUi(
+    val id: String,
+    /** `"memory"`, `"note"`, `"reminder"`, or `"life_item"`. */
+    val kind: String,
+    val title: String,
+    val subtitle: String = "",
+    /** Remaining whole days until automatic 7-day permanent purge (0 means `<1d left`). */
+    val daysRemaining: Int = 7,
+)
+
+@Immutable
 data class MemoryScreenState(
     val activeMemories: List<MemoryItemUi> = emptyList(),
     val pendingConfirmations: List<MemoryItemUi> = emptyList(),
@@ -211,6 +238,7 @@ data class MemoryScreenState(
     val knowledgeDocs: List<KnowledgeDocUi> = emptyList(),
     val lifeItems: List<LifeItemUi> = emptyList(),
     val reminders: List<MemoryReminderUi> = emptyList(),
+    val trashedItems: List<TrashedItemUi> = emptyList(),
 ) {
     fun containsMemory(id: String): Boolean =
         activeMemories.any { it.id == id } || pendingConfirmations.any { it.id == id }
@@ -222,6 +250,7 @@ private enum class MemoryHubTab(val key: String) {
     NOTES("notes"),
     REMINDERS("reminders"),
     DOCS("docs"),
+    TRASH("trash"),
 }
 
 private class MemoryInspection(val memoryId: String)
@@ -256,6 +285,9 @@ fun MemoryScreen(
     onDeleteLifeItem: ((id: String) -> Unit)? = null,
     onMarkReminderDone: ((id: String) -> Unit)? = null,
     onDeleteReminder: ((id: String) -> Unit)? = null,
+    onRestoreTrashedItem: ((kind: String, id: String) -> Unit)? = null,
+    onDeleteTrashedPermanently: ((kind: String, id: String) -> Unit)? = null,
+    onEmptyTrash: (() -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var activeTabKey by rememberSaveable { mutableStateOf(MemoryHubTab.MEMORIES.key) }
@@ -267,6 +299,7 @@ fun MemoryScreen(
 
     var memoryToForget by remember { mutableStateOf<String?>(null) }
     var docToDelete by remember { mutableStateOf<KnowledgeDocUi?>(null) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
     var memoryToInspect by remember { mutableStateOf<MemoryInspection?>(null) }
     var showAddMemory by remember { mutableStateOf(false) }
     var showAddNote by remember { mutableStateOf(false) }
@@ -322,6 +355,7 @@ fun MemoryScreen(
                             Triple(MemoryHubTab.NOTES, Res.string.memory_tab_notes, state.notes.size),
                             Triple(MemoryHubTab.REMINDERS, Res.string.memory_tab_reminders, state.reminders.size),
                             Triple(MemoryHubTab.DOCS, Res.string.memory_tab_docs, state.knowledgeDocs.size),
+                            Triple(MemoryHubTab.TRASH, Res.string.memory_tab_trash, state.trashedItems.size),
                         )
                         items(tabs, key = { it.first.key }) { (tab, labelRes, count) ->
                             val title = stringResource(labelRes)
@@ -907,10 +941,135 @@ fun MemoryScreen(
                         }
                     }
                 }
+                MemoryHubTab.TRASH -> {
+                    item(key = "trash.header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(Res.string.memory_trash_title),
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.memory_trash_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
+                            if (state.trashedItems.isNotEmpty() && onEmptyTrash != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.memory_trash_empty_all),
+                                    icon = KiraIconKind.DELETE,
+                                    style = KiraButtonStyle.Secondary,
+                                    onClick = { confirmEmptyTrash = true },
+                                    modifier = Modifier.testTag("memory.trash.empty"),
+                                )
+                            }
+                        }
+                    }
+                    if (state.trashedItems.isEmpty()) {
+                        item(key = "trash.empty") {
+                            KiraEmptyState(
+                                title = stringResource(Res.string.memory_trash_empty_title),
+                                subtitle = stringResource(Res.string.memory_trash_empty_subtitle),
+                                icon = KiraIconKind.DELETE,
+                                modifier = Modifier.testTag("memory.trash.empty-state"),
+                            )
+                        }
+                    } else {
+                        items(state.trashedItems, key = { "trash:${it.kind}:${it.id}" }) { item ->
+                            val kindLabel = when (item.kind) {
+                                "memory" -> stringResource(Res.string.memory_trash_kind_memory)
+                                "note" -> stringResource(Res.string.memory_trash_kind_note)
+                                "reminder" -> stringResource(Res.string.memory_trash_kind_reminder)
+                                "life_item" -> stringResource(Res.string.memory_trash_kind_life_item)
+                                else -> item.kind
+                            }
+                            val remainingLabel = if (item.daysRemaining <= 0) {
+                                stringResource(Res.string.memory_trash_less_than_day)
+                            } else {
+                                stringResource(Res.string.memory_trash_days_left, item.daysRemaining)
+                            }
+                            KiraCard(
+                                containerColor = Kira.colors.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth().testTag("memory.trash.${item.kind}.${item.id}"),
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    KiraStatusPill(kindLabel, tone = KiraPillTone.NEUTRAL)
+                                    KiraStatusPill(
+                                        remainingLabel,
+                                        tone = if (item.daysRemaining <= 1) KiraPillTone.WARNING else KiraPillTone.ACCENT,
+                                    )
+                                }
+                                Text(
+                                    text = item.title,
+                                    style = Kira.typography.body.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = Kira.colors.onSurface,
+                                )
+                                if (item.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = item.subtitle,
+                                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                        color = Kira.colors.onSurfaceVariant,
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (onRestoreTrashedItem != null) {
+                                        KiraButton(
+                                            text = stringResource(Res.string.memory_trash_restore),
+                                            icon = KiraIconKind.RESTORE,
+                                            style = KiraButtonStyle.Secondary,
+                                            onClick = { onRestoreTrashedItem(item.kind, item.id) },
+                                            modifier = Modifier.testTag("memory.trash.restore.${item.kind}.${item.id}"),
+                                        )
+                                    }
+                                    if (onDeleteTrashedPermanently != null) {
+                                        KiraButton(
+                                            text = stringResource(Res.string.memory_trash_delete_forever),
+                                            icon = KiraIconKind.DELETE,
+                                            style = KiraButtonStyle.Destructive,
+                                            onClick = { onDeleteTrashedPermanently(item.kind, item.id) },
+                                            modifier = Modifier.testTag("memory.trash.delete.${item.kind}.${item.id}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             item(key = "hub.bottom.spacer") { Spacer(Modifier.height(8.dp)) }
         }
+    }
+
+    if (confirmEmptyTrash && onEmptyTrash != null) {
+        KiraDialog(
+            title = stringResource(Res.string.memory_trash_empty_confirm_title),
+            text = stringResource(Res.string.memory_trash_empty_confirm_body, state.trashedItems.size),
+            confirmText = stringResource(Res.string.memory_trash_empty_all),
+            dismissText = strings.cancel,
+            destructive = true,
+            onConfirm = {
+                onEmptyTrash()
+                confirmEmptyTrash = false
+            },
+            onDismiss = { confirmEmptyTrash = false },
+            modifier = Modifier.testTag("memory.trash.empty.dialog"),
+        )
     }
 
     if (showAddMemory && onAddMemory != null) {

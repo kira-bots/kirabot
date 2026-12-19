@@ -9,9 +9,11 @@ CREATE TABLE note (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    deleted_at INTEGER
 );
 CREATE INDEX note_by_space ON note(space_id, pinned DESC, updated_at DESC);
+CREATE INDEX note_by_deleted ON note(space_id, deleted_at);
 
 CREATE TABLE checklist_item (
     id TEXT NOT NULL PRIMARY KEY,
@@ -32,13 +34,28 @@ INSERT INTO note(id, space_id, title, body, pinned, created_at, updated_at, line
 VALUES (:id, :space_id, :title, :body, :pinned, :now, :now, :lineage_id, :epoch);
 
 getNote:
+SELECT * FROM note WHERE id = :id AND deleted_at IS NULL;
+
+getNoteIncludingTrashed:
 SELECT * FROM note WHERE id = :id;
 
 listNotesInSpace:
-SELECT * FROM note WHERE space_id = :space_id ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
+SELECT * FROM note WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
+
+listTrashedNotesInSpace:
+SELECT * FROM note WHERE space_id = :space_id AND COALESCE(deleted_at, 0) > 0 ORDER BY deleted_at DESC, id DESC;
+
+listExpiredTrashedNotes:
+SELECT * FROM note WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
 
 updateNote:
-UPDATE note SET title = :title, body = :body, updated_at = :now WHERE id = :id;
+UPDATE note SET title = :title, body = :body, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
+
+trashNote:
+UPDATE note SET deleted_at = :now, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
+
+restoreNote:
+UPDATE note SET deleted_at = NULL, updated_at = :now WHERE id = :id AND deleted_at IS NOT NULL;
 
 deleteNote:
 DELETE FROM note WHERE id = :id;

@@ -286,6 +286,7 @@ class Orchestrator(
                                 cachedInputTokens = totalUsage.cachedInputTokens + event.usage.cachedInputTokens,
                                 cacheWriteTokens = totalUsage.cacheWriteTokens + event.usage.cacheWriteTokens,
                                 outputTokens = totalUsage.outputTokens + event.usage.outputTokens,
+                                reasoningTokens = totalUsage.reasoningTokens + event.usage.reasoningTokens,
                                 audioInputSeconds = totalUsage.audioInputSeconds + event.usage.audioInputSeconds,
                                 audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
                             )

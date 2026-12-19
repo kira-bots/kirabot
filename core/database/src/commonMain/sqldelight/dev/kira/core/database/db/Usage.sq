@@ -20,9 +20,14 @@ CREATE TABLE usage_record (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    trigger_message_id TEXT,
+    purpose TEXT NOT NULL DEFAULT 'chat',
+    tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX usage_record_by_account_time ON usage_record(account_id, created_at);
+CREATE INDEX usage_record_by_chat_trigger ON usage_record(chat_id, trigger_message_id);
 
 CREATE TABLE budget (
     id TEXT NOT NULL PRIMARY KEY,
@@ -43,17 +48,25 @@ INSERT INTO usage_record(
     id, space_id, chat_id, run_id, account_id, route_id, model_id,
     tokens_in, tokens_cached, tokens_cache_write, tokens_out,
     audio_in_seconds, audio_out_seconds, cost_micros, estimated, price_version,
-    created_at, updated_at, lineage_id, epoch
+    created_at, updated_at, lineage_id, epoch,
+    trigger_message_id, purpose, tokens_reasoning, latency_ms
 )
 VALUES (
     :id, :space_id, :chat_id, :run_id, :account_id, :route_id, :model_id,
     :tokens_in, :tokens_cached, :tokens_cache_write, :tokens_out,
     :audio_in_seconds, :audio_out_seconds, :cost_micros, :estimated, :price_version,
-    :now, :now, :lineage_id, :epoch
+    :now, :now, :lineage_id, :epoch,
+    :trigger_message_id, :purpose, :tokens_reasoning, :latency_ms
 );
 
 listUsageSince:
 SELECT * FROM usage_record WHERE created_at >= :since ORDER BY created_at DESC, id DESC;
+
+listUsageForChat:
+SELECT * FROM usage_record WHERE chat_id = :chat_id ORDER BY created_at ASC, id ASC;
+
+listUsageForTrigger:
+SELECT * FROM usage_record WHERE trigger_message_id = :trigger_message_id ORDER BY created_at ASC, id ASC;
 
 sumCostSinceForAccount:
 SELECT COALESCE(SUM(cost_micros), 0) FROM usage_record WHERE account_id = :account_id AND created_at >= :since;

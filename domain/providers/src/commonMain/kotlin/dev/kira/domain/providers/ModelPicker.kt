@@ -248,8 +248,10 @@ class ModelPickerService(
                     )
                 }
                 for (remote in found[account.id].orEmpty()) {
+                    if (remote.kind != RemoteModelKind.CHAT) continue
                     if (!seen.add("${account.id.value}/${remote.id}")) continue
                     val entry = catalog.lookup(account.dialect, remote.id)
+                    if (entry?.capabilities?.decision == true) continue
                     models += PickerModel(
                         key = "discovered:${account.id.value}:${remote.id}",
                         family = family,
@@ -352,6 +354,68 @@ class ModelPickerService(
     fun modelForRoute(routeId: RouteId): PickerModel? =
         sections().asSequence().flatMap { it.models }.firstOrNull { it.routeId == routeId }
 
+    /** Discovered chat models across all enabled accounts, for Default/Fast model pickers in Settings. */
+    fun discoveredChatModels(): List<Pair<ProviderAccount, RemoteModel>> {
+        val enabledAccounts = accounts.listCached().filter { it.enabled }.associateBy { it.id }
+        val snap = lock.withLock { discovered.toMap() }
+        return buildList {
+            for ((accountId, remotes) in snap) {
+                val acc = enabledAccounts[accountId] ?: continue
+                remotes.filter { it.kind == RemoteModelKind.CHAT && !it.id.looksNonChat() }.forEach { add(acc to it) }
+            }
+        }
+    }
+
+    /**
+     * Dedicated decision models (`type == "decision"`, e.g. `gemini-decision-2`, `jev-1.16`, `gpt-6-luna-decision`)
+     * discovered from live provider catalogs plus bundled direct-API decision models for enabled Gemini accounts.
+     */
+    fun discoveredDecisionModels(): List<Pair<ProviderAccount, RemoteModel>> {
+        val enabledAccounts = accounts.listCached().filter { it.enabled }
+        val snap = lock.withLock { discovered.toMap() }
+        val seen = mutableSetOf<String>()
+        return buildList {
+            for (acc in enabledAccounts) {
+                snap[acc.id].orEmpty()
+                    .filter { it.kind == RemoteModelKind.DECISION || it.capabilities?.decision == true }
+                    .forEach { remote ->
+                        if (seen.add("${acc.id.value}::${remote.id}")) add(acc to remote)
+                    }
+                // Google's /v1beta/models may omit decision-only models even when /v1beta/decisions accepts them.
+                if (acc.dialect == Dialect.GEMINI) {
+                    for (entry in catalog.current.models) {
+                        if (entry.dialect == Dialect.GEMINI.wire && entry.capabilities.decision) {
+                            if (seen.add("${acc.id.value}::${entry.id}")) {
+                                add(
+                                    acc to RemoteModel(
+                                        id = entry.id,
+                                        displayName = entry.displayName,
+                                        ownedBy = "google",
+                                        contextWindow = entry.capabilities.contextWindow,
+                                        capabilities = entry.capabilities,
+                                        kind = RemoteModelKind.DECISION,
+                                        recommendedApi = "google-decisions",
+                                        inputPriceMicrosPerMillion = entry.pricing.inputMicrosPerMillion,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }.sortedWith(
+            compareBy<Pair<ProviderAccount, RemoteModel>>(
+                { if (it.second.id == "gemini-decision-2") 0 else if (it.second.id.startsWith("jev-1.16")) 1 else 2 },
+                { it.second.displayName ?: it.second.id },
+            ),
+        )
+    }
+
+    /** Looks up a discovered decision model's API base URL (e.g. OpenCode Go's `systemone/v1` base URL). */
+    fun decisionBaseUrlFor(accountId: ProviderAccountId, modelId: String): String? = lock.withLock {
+        discovered[accountId]?.firstOrNull { it.id.equals(modelId, ignoreCase = true) }?.decisionBaseUrl
+    }
+
     /** Fetches each enabled account's live model list (through the egress broker inside the adapters). */
     suspend fun refreshDiscovery(family: ProviderFamily? = null): Map<ProviderAccountId, Outcome<Int>> {
         val registry = dialects ?: return emptyMap()
@@ -360,12 +424,15 @@ class ModelPickerService(
             val port = registry.port(account.dialect) ?: continue
             when (val listed = port.listModels(account)) {
                 is Outcome.Success -> {
-                    val chat = listed.value.filter { it.id.isNotBlank() && !it.id.looksNonChat() }
+                    val kept = listed.value.filter {
+                        it.id.isNotBlank() && (it.kind == RemoteModelKind.DECISION || (it.kind == RemoteModelKind.CHAT && !it.id.looksNonChat()))
+                    }
+                    val chatCount = kept.count { it.kind == RemoteModelKind.CHAT }
                     lock.withLock {
-                        discovered[account.id] = chat
+                        discovered[account.id] = kept
                         discoveryErrors.remove(account.id)
                     }
-                    results[account.id] = Outcome.Success(chat.size)
+                    results[account.id] = Outcome.Success(chatCount)
                 }
                 is Outcome.Failure -> {
                     lock.withLock { discoveryErrors[account.id] = listed.error }
@@ -394,7 +461,8 @@ class ModelPickerService(
 
     private fun ModelRole?.isChatRole(): Boolean = this == null || this == ModelRole.MAIN || this == ModelRole.FAST
 
-    private fun CatalogModel.isChatModel(): Boolean = !capabilities.embeddings && !id.looksNonChat()
+    private fun CatalogModel.isChatModel(): Boolean =
+        !capabilities.embeddings && !capabilities.decision && !id.looksNonChat()
 
     private fun String.looksNonChat(): Boolean {
         val id = lowercase()
@@ -419,7 +487,9 @@ class ModelPickerService(
 
     companion object {
         const val LONG_CONTEXT_TOKENS: Int = 200_000
-        private val NON_CHAT_MARKERS = listOf("embedding", "transcribe", "whisper", "tts", "realtime", "moderation", "dall-e", "image")
+        private val NON_CHAT_MARKERS = listOf(
+            "embedding", "transcribe", "whisper", "tts", "realtime", "moderation", "dall-e", "image", "decision",
+        )
 
         fun tierOf(pricing: ModelPricing?): PriceTier = when {
             pricing == null -> PriceTier.UNKNOWN

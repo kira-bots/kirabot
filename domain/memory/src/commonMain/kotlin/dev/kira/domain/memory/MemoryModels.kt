@@ -348,6 +348,44 @@ class MemoryService(
         )
     }
 
+    /** Soft-deletes a memory into 7-day Recently Deleted trash (immediately invisible to search, prompts, and active lists). */
+    suspend fun trash(spaceId: SpaceId, id: String): Outcome<Boolean> = withContext(io) {
+        val existing = store.memories.get(id) ?: return@withContext Outcome.Success(false)
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
+            return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
+        }
+        runCatching { store.memories.trash(id) }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
+    /** Restores a memory from 7-day Recently Deleted trash and re-indexes it in FTS5. */
+    suspend fun restore(spaceId: SpaceId, id: String): Outcome<MemoryItem?> = withContext(io) {
+        val existing = store.memories.get(id) ?: return@withContext Outcome.Success(null)
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
+            return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
+        }
+        runCatching { store.memories.restore(id)?.toDomain() }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
+        )
+    }
+
+    suspend fun listTrashed(spaceId: SpaceId): List<Pair<MemoryItem, Long>> = withContext(io) {
+        store.memories.listTrashed(spaceId.value, isIsolated(spaceId)).mapNotNull { row ->
+            val deletedAt = row.deleted_at ?: return@mapNotNull null
+            row.toDomain() to deletedAt
+        }
+    }
+
+    suspend fun purgeExpiredTrash(cutoffMillis: Long): Int = withContext(io) {
+        store.memories.purgeExpiredTrash(cutoffMillis)
+    }
+
+    override suspend fun forgetFromTool(spaceId: SpaceId, id: String): Outcome<Boolean> =
+        trash(spaceId, id)
+
     /** Whether a memory of [memorySpaceId] with [scope] is visible from [spaceId] (isolation, Issue #14). */
     fun visibleIn(spaceId: SpaceId, memorySpaceId: String, scope: String): Boolean =
         if (isIsolated(spaceId)) {
@@ -368,7 +406,7 @@ class MemoryService(
         if (CredentialFilter.containsCredential(value)) {
             return@withContext MemoryEdit.Failed("credentials_not_allowed")
         }
-        val existing = store.memories.get(id) ?: return@withContext MemoryEdit.NotFound
+        val existing = store.memories.getActive(id) ?: return@withContext MemoryEdit.NotFound
         if (existing.status != MemoryStatus.ACTIVE.wire && existing.status != MemoryStatus.PENDING_CONFIRMATION.wire) {
             return@withContext MemoryEdit.NotFound
         }
@@ -379,8 +417,6 @@ class MemoryService(
             onFailure = { MemoryEdit.Failed(it::class.simpleName ?: "error") },
         )
     }
-
-    override suspend fun forgetFromTool(spaceId: SpaceId, id: String): Outcome<Boolean> = forget(spaceId, id)
 
     override suspend fun updateFromTool(
         spaceId: SpaceId,
@@ -394,7 +430,7 @@ class MemoryService(
         if (CredentialFilter.containsCredential(cleanVal) || CredentialFilter.containsCredential(cleanDisplay)) {
             return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be stored in memory"))
         }
-        val existing = store.memories.get(id)
+        val existing = store.memories.getActive(id)
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("memory $id not found"))
         if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
             return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))

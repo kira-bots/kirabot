@@ -529,6 +529,9 @@ fun KiraApp(
                                                 onDeleteLifeItem = { id -> controller?.deleteLifeItem(id) },
                                                 onMarkReminderDone = { id -> controller?.markReminderDone(id) },
                                                 onDeleteReminder = { id -> controller?.deleteReminder(id) },
+                                                onRestoreTrashedItem = { kind, id -> controller?.restoreTrashedItem(kind, id) },
+                                                onDeleteTrashedPermanently = { kind, id -> controller?.deleteTrashedPermanently(kind, id) },
+                                                onEmptyTrash = { controller?.emptyTrash() },
                                             )
                                         }
                                     }
@@ -641,9 +644,12 @@ fun KiraApp(
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                             onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
                                             onSelectDefaultChatModel = { controller?.setDefaultChatModel(it) },
+                                            onSelectFastModel = { controller?.setFastModel(it) },
+                                            onToggleDecisionModelEnabled = { controller?.setDecisionModelEnabled(it) },
                                             onSelectDecisionModel = { controller?.setDecisionModel(it) },
                                             onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },
                                             onSelectTranscriptionModel = { controller?.setTranscriptionModel(it) },
+                                            onSaveWebSearchConfig = { provider, apiKey -> controller?.setWebSearchConfig(provider, apiKey) },
                                             onSelectThinkingEffort = { controller?.setThinkingEffort(it) },
                                             onToggleAutoDeleteCompleted = { controller?.setAutoDeleteCompleted(it) },
                                             onToggleShowMessageCost = { controller?.setShowMessageCost(it) },

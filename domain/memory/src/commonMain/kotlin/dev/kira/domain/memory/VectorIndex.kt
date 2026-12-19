@@ -4,6 +4,8 @@ import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Memory_item
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.providers.BackgroundCall
@@ -195,13 +197,30 @@ class EmbeddingService(
     }
 
     /** Embeds one query string; returns null when no embedding route is configured. */
-    suspend fun embedQuery(text: String, spaceId: SpaceId? = null): Pair<String, FloatArray>? {
+    suspend fun embedQuery(
+        text: String,
+        spaceId: SpaceId? = null,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): Pair<String, FloatArray>? {
         val resolved = (routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true)) as? Outcome.Success)?.value
             ?: return null
         val port = (dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return null
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
         val res = (port.embed(EmbedRequest(resolved.route, resolved.account, listOf(text), targetDimensions)) as? Outcome.Success)?.value
             ?: return null
-        usageSink?.record(BackgroundCall("memory_query_embedding", resolved, res.usage, spaceId = spaceId))
+        val latencyMs = started.elapsedNow().inWholeMilliseconds
+        usageSink?.record(
+            BackgroundCall(
+                purpose = "memory_query_embedding",
+                route = resolved,
+                usage = res.usage,
+                chatId = chatId,
+                spaceId = spaceId,
+                triggerMessageId = triggerMessageId,
+                latencyMs = latencyMs,
+            ),
+        )
         val vec = res.vectors.firstOrNull() ?: return null
         return resolved.route.modelId to vec
     }

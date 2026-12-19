@@ -186,14 +186,30 @@ data class RetrievalDecision(
      * after any missed budget, against 54 before).
      */
     val rewriteAllowed: Boolean = true,
+    /** Whether Space-scoped document RAG lookup should run for this turn (defaults true when no decision model overrides). */
+    val spaceDocs: Boolean = true,
+    /** Whether Life Hub context lookup should run for this turn (defaults true when no decision model overrides). */
+    val lifeHub: Boolean = true,
+    /** Whether live open-web search was flagged as needed by the Decision Model. */
+    val enableWeb: Boolean = false,
+    /** Optional concise routing hint emitted by a dedicated Decision Model (volatile suffix, cache-safe). */
+    val routingHint: String? = null,
 )
 
 /**
- * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner (T-R1-ORCH-02, architecture
- * §6.2). The orchestrator layer implements it; without one the engine retrieves for every turn.
+ * Decides a turn's retrieval from the T0 router and, when needed, the T1 planner or dedicated Decision Model
+ * (T-R1-ORCH-02, architecture §6.2). The orchestrator layer implements it; without one the engine retrieves for every turn.
  */
 fun interface RetrievalGate {
     suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision
+
+    /** Turn-aware overload carrying [triggerMessageId] so decision/planner usage correlates to the user turn. */
+    suspend fun decideForTurn(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId?,
+    ): RetrievalDecision = decide(spaceId, chatId, userText)
 
     /**
      * Whether [ConversationEngine] should start the fallback memory search for [userText] concurrently while
@@ -210,6 +226,10 @@ fun interface RetrievalGate {
  */
 fun interface MemoryQueryRewriter {
     suspend fun rewrite(chatId: ChatId, userText: String): List<String>
+
+    /** Turn-aware overload carrying [triggerMessageId] so rewrite usage correlates to the user turn. */
+    suspend fun rewriteForTurn(chatId: ChatId, userText: String, triggerMessageId: MessageId?): List<String> =
+        rewrite(chatId, userText)
 }
 
 /** Direct single-step provider turn executor using [ContextAssembler] and context-window budgeting. */
@@ -298,6 +318,8 @@ class ConversationEngine(
      * boss" finds "manager"). Null, or a null result, keeps retrieval FTS only.
      */
     private val queryEmbedder: (suspend (query: String, spaceId: SpaceId) -> Pair<String, FloatArray>?)? = null,
+    /** Optional turn-correlated query embedder carrying [ChatId] and [MessageId] for per-turn cost attribution. */
+    private val turnQueryEmbedder: (suspend (query: String, spaceId: SpaceId, chatId: ChatId, triggerMessageId: MessageId?) -> Pair<String, FloatArray>?)? = null,
     /** Hard cases only: rewrites a question whose first memory search found nothing (see [MemoryQueryRewriter]). */
     private val queryRewriter: MemoryQueryRewriter? = null,
     /** The device's timezone: every turn tells the model the local date and time, so "tomorrow at 9" has a date. */
@@ -428,7 +450,16 @@ class ConversationEngine(
 
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
         val incognito = chat.incognito != 0L
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, text, activeHistory, resolved.capabilities.contextWindow, incognito = incognito)
+        val assembledSystem = buildEnrichedSystemPrompt(
+            spaceId = spaceId,
+            chatId = chatId,
+            spaceInstructions = space.instructions,
+            userText = text,
+            activeHistory = activeHistory,
+            contextWindow = resolved.capabilities.contextWindow,
+            incognito = incognito,
+            triggerMessageId = userMsg.id,
+        )
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -480,7 +511,16 @@ class ConversationEngine(
         val resolved = candidates.first()
         val activeHistory = loadActiveBranch(chatId, userMsg.id)
         val incognito = store.chats.get(chatId.value)?.incognito != 0L
-        val assembledSystem = buildEnrichedSystemPrompt(spaceId, chatId, space.instructions, userMsg.text, activeHistory, resolved.capabilities.contextWindow, incognito = incognito)
+        val assembledSystem = buildEnrichedSystemPrompt(
+            spaceId = spaceId,
+            chatId = chatId,
+            spaceInstructions = space.instructions,
+            userText = userMsg.text,
+            activeHistory = activeHistory,
+            contextWindow = resolved.capabilities.contextWindow,
+            incognito = incognito,
+            triggerMessageId = userMsg.id,
+        )
         val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
             estimatedInputTokens = estimatedInputTokens,
@@ -674,6 +714,7 @@ class ConversationEngine(
         activeHistory: List<Message>,
         contextWindow: Int,
         incognito: Boolean = false,
+        triggerMessageId: MessageId? = null,
     ): String {
         // Ephemeral/incognito chats never read personal memories or write rolling summaries (Phase 3C).
         val profileBlock = if (incognito) {
@@ -684,9 +725,13 @@ class ConversationEngine(
                 .map { it.toDomain() }
             ProfileBlockBuilder.build(activeMemories)
         }
-        val retrieval = if (incognito) Retrieval(emptyList()) else retrieveFor(spaceId, chatId, userText)
-        val docExcerpts = if (incognito) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
-        val lifeHubBlock = if (incognito) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
+        val retrieval = if (incognito) {
+            Retrieval(emptyList())
+        } else {
+            retrieveFor(spaceId, chatId, userText, triggerMessageId)
+        }
+        val docExcerpts = if (incognito || !retrieval.spaceDocs) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
+        val lifeHubBlock = if (incognito || !retrieval.lifeHub) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
         val rollingSummary = if (incognito) null else rollingSummaryFor(chatId, activeHistory)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
@@ -706,6 +751,10 @@ class ConversationEngine(
             retrieval.note?.let { note ->
                 append("\n\n")
                 append(note)
+            }
+            retrieval.routingHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                append("\n\n")
+                append(hint)
             }
             lifeHubBlock?.takeIf { it.isNotBlank() }?.let { block ->
                 append("\n\n")
@@ -745,7 +794,13 @@ class ConversationEngine(
      * the user's language (memory eval 46876784713: "في أي شركة أعمل الآن؟" searched only "current employer" and
      * "work company", missed the Arabic fact the question itself finds, and the reply said it did not know).
      */
-    private class Retrieval(val memories: List<RetrievedMemory>, val note: String? = null)
+    private class Retrieval(
+        val memories: List<RetrievedMemory>,
+        val note: String? = null,
+        val spaceDocs: Boolean = true,
+        val lifeHub: Boolean = true,
+        val routingHint: String? = null,
+    )
 
     /**
      * The text of each memory this space may cite (active ones, and candidates still waiting for the user's
@@ -768,13 +823,21 @@ class ConversationEngine(
     private fun hasVisibleMemories(spaceId: SpaceId): Boolean =
         store.memories.listVisible(spaceId.value, MemoryIsolation.isIsolated(store, spaceId), MemoryStatus.ACTIVE.wire).isNotEmpty()
 
-    private suspend fun rescue(spaceId: SpaceId, chatId: ChatId, userText: String, tried: List<String>): List<RetrievedMemory> {
+    private suspend fun rescue(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        tried: List<String>,
+        triggerMessageId: MessageId?,
+    ): List<RetrievedMemory> {
         val retriever = retriever ?: return emptyList()
         val rewriter = queryRewriter ?: return emptyList()
-        val extra = withTimeoutOrNull(RESCUE_BUDGET_MILLIS) { runCatching { rewriter.rewrite(chatId, userText) }.getOrNull() }
+        val extra = withTimeoutOrNull(RESCUE_BUDGET_MILLIS) {
+            runCatching { rewriter.rewriteForTurn(chatId, userText, triggerMessageId) }.getOrNull()
+        }
             .orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in tried }.distinct().take(MAX_RESCUE_QUERIES)
         if (extra.isEmpty()) return emptyList()
-        val embeddings = coroutineScope { extra.map { async { embed(it, spaceId) } }.awaitAll() }
+        val embeddings = coroutineScope { extra.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
         return extra.zip(embeddings)
             .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
@@ -782,16 +845,23 @@ class ConversationEngine(
             .take(MemoryRetriever.DEFAULT_MAX_RESULTS)
     }
 
-    private suspend fun retrieveFor(spaceId: SpaceId, chatId: ChatId, userText: String): Retrieval {
+    private suspend fun retrieveFor(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId? = null,
+    ): Retrieval {
         val retriever = retriever ?: return Retrieval(emptyList())
-        val gate = retrievalGate ?: return Retrieval(retriever.retrieve(spaceId, userText, embed(userText, spaceId), matchAnyTerm = true))
+        val gate = retrievalGate ?: return Retrieval(
+            retriever.retrieve(spaceId, userText, embed(userText, spaceId, chatId, triggerMessageId), matchAnyTerm = true),
+        )
         val trimmedUserText = userText.trim()
         val (decision, prefetchedUserHits) = if (trimmedUserText.isNotEmpty() && gate.shouldPrefetchFallbackMemory(spaceId, userText)) {
             coroutineScope {
                 val prefetched = async {
-                    retriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId), matchAnyTerm = true)
+                    retriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId, chatId, triggerMessageId), matchAnyTerm = true)
                 }
-                val d = gate.decide(spaceId, chatId, userText)
+                val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId)
                 if (!d.memory) {
                     prefetched.cancel()
                     d to null
@@ -800,9 +870,16 @@ class ConversationEngine(
                 }
             }
         } else {
-            gate.decide(spaceId, chatId, userText) to null
+            gate.decideForTurn(spaceId, chatId, userText, triggerMessageId) to null
         }
-        if (!decision.memory) return Retrieval(emptyList())
+        if (!decision.memory) {
+            return Retrieval(
+                memories = emptyList(),
+                spaceDocs = decision.spaceDocs,
+                lifeHub = decision.lifeHub,
+                routingHint = decision.routingHint,
+            )
+        }
         val extraQueries = if (prefetchedUserHits != null) {
             decision.queries.map { it.trim() }.filter { it.isNotEmpty() && it != trimmedUserText }.distinct()
         } else {
@@ -812,7 +889,7 @@ class ConversationEngine(
         val extraFound = if (extraQueries.isEmpty()) {
             emptyList()
         } else {
-            val embeddings = coroutineScope { extraQueries.map { async { embed(it, spaceId) } }.awaitAll() }
+            val embeddings = coroutineScope { extraQueries.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
             extraQueries.zip(embeddings)
                 .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
         }
@@ -825,7 +902,8 @@ class ConversationEngine(
         // latency gate's paused route waited 2.5 s per turn) and when the space holds no memory a rewrite could find
         // (a new user would otherwise pay for a call on every personal question).
         val memories = found.ifEmpty {
-            if (!decision.rewriteAllowed || !hasVisibleMemories(spaceId)) emptyList() else rescue(spaceId, chatId, userText, triedQueries)
+            if (!decision.rewriteAllowed || !hasVisibleMemories(spaceId)) emptyList()
+            else rescue(spaceId, chatId, userText, triedQueries, triggerMessageId)
         }
         // The turn asked for personal context. When none was found, or the planner that would have searched better
         // did not answer, the model is told so rather than left to fill the gap with a confident guess.
@@ -834,14 +912,30 @@ class ConversationEngine(
             decision.contextLimited -> LIMITED_MEMORY_SEARCH_NOTE
             else -> null
         }
-        return Retrieval(memories, note)
+        return Retrieval(
+            memories = memories,
+            note = note,
+            spaceDocs = decision.spaceDocs,
+            lifeHub = decision.lifeHub,
+            routingHint = decision.routingHint,
+        )
     }
 
     /** The query's vector within [QUERY_EMBEDDING_BUDGET_MS], or null: a slow or failed call falls back to FTS only. */
-    private suspend fun embed(query: String, spaceId: SpaceId): Pair<String, FloatArray>? {
-        val embedder = queryEmbedder ?: return null
+    private suspend fun embed(
+        query: String,
+        spaceId: SpaceId,
+        chatId: ChatId,
+        triggerMessageId: MessageId?,
+    ): Pair<String, FloatArray>? {
+        val turnEmb = turnQueryEmbedder
+        val simpleEmb = queryEmbedder
+        if (turnEmb == null && simpleEmb == null) return null
         return try {
-            withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) { embedder(query, spaceId) }
+            withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) {
+                if (turnEmb != null) turnEmb(query, spaceId, chatId, triggerMessageId)
+                else simpleEmb?.invoke(query, spaceId)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -878,6 +972,7 @@ class ConversationEngine(
 
         // Start LAZY so the job is ALWAYS registered in activeTurns before running (fixes stuck-streaming race, Issue #25).
         val job = scope.launch(context = io, start = CoroutineStart.LAZY) {
+            val turnStartMark = kotlin.time.TimeSource.Monotonic.markNow()
             val textBuf = StringBuilder()
             val reasoningBuf = StringBuilder()
             var lastCheckpoint = clock.nowMillis()
@@ -921,6 +1016,9 @@ class ConversationEngine(
                     dialect = servedRoute.account.dialect,
                     modelId = servedRoute.route.modelId,
                     usage = effectiveUsage,
+                    triggerMessageId = userMessage.id.value,
+                    purpose = "chat",
+                    latencyMs = turnStartMark.elapsedNow().inWholeMilliseconds,
                 )
             }
 

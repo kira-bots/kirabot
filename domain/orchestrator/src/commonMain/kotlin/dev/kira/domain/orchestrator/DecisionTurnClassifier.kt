@@ -1,0 +1,328 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
+import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.BackgroundCall
+import dev.kira.domain.providers.BackgroundUsageSink
+import dev.kira.domain.providers.DecisionAnswer
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
+import dev.kira.domain.providers.DialectPortResolver
+import dev.kira.domain.providers.ResolvedRoute
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Resolved target for single-pass dedicated Decisions API routing (`gemini-decision-2`, `jev-1.16`, etc.). */
+data class DedicatedDecisionTarget(
+    val route: ResolvedRoute,
+    val apiBaseUrl: String? = null,
+)
+
+/** Calibrated single-pass routing decision returned by [DecisionTurnClassifier]. */
+data class DecisionTurnOutcome(
+    val plan: RetrievalPlan,
+    val routeIntent: String,
+    val probabilities: Map<String, Double>,
+    val latencyMs: Long,
+    val modelId: String,
+)
+
+/**
+ * Smart single-pass turn router powered by dedicated Decision Models (`gemini-decision-2`, `gemini-decision-1`,
+ * `jev-1.16`, `gpt-6-luna-decision` via Google Decisions API or OpenCode Go System One API).
+ *
+ * Hard guardrails:
+ * 1. Runs ONLY when the user explicitly enabled Decision Model routing and selected a dedicated decision model.
+ * 2. Hard cap of **1 call per user turn** (`triggerMessageId` dedupe cache — never loops or re-invokes mid-turn).
+ * 3. Zero tools, zero prose output tokens, strict wall-clock timeout ([timeoutMillis]).
+ * 4. Consecutive-failure circuit breaker automatically falls back to [ContextPlanner] / T0 heuristics without errors.
+ * 5. Records exact token usage, latency, and cost under `purpose = "decision"` linked to [triggerMessageId].
+ */
+class DecisionTurnClassifier(
+    private val resolveTarget: suspend () -> DedicatedDecisionTarget?,
+    private val dialects: DialectPortResolver,
+    private val usageSink: BackgroundUsageSink? = null,
+    private val isOnline: () -> Boolean = { true },
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
+) {
+    private class BreakerState(var consecutiveFailures: Int = 0, var skipsLeft: Int = 0)
+
+    private val lock = SimpleLock()
+    private val breakers = mutableMapOf<String, BreakerState>()
+    private val turnCache = linkedMapOf<String, DecisionTurnOutcome>()
+
+    suspend fun classify(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessage: String,
+        triggerMessageId: MessageId?,
+        heuristicPlan: RetrievalPlan,
+        memoryFromEntities: Boolean,
+        hasSpaceDocs: Boolean,
+        hasMemories: Boolean,
+    ): DecisionTurnOutcome? {
+        if (!isOnline()) return null
+        val trimmed = userMessage.trim()
+        if (trimmed.isEmpty()) return null
+
+        // Hard anti-loop cap: at most 1 decision API call per user turn.
+        val cacheKey = triggerMessageId?.value?.takeIf { it.isNotBlank() }
+        if (cacheKey != null) {
+            lock.withLock { turnCache[cacheKey] }?.let { return it }
+        }
+
+        val target = resolveTarget() ?: return null
+        val port = (dialects.requirePort(target.route.account.dialect) as? Outcome.Success)?.value ?: return null
+        val breakerKey = "${target.route.account.id.value}:${target.route.route.modelId}"
+
+        val skipped = lock.withLock {
+            val st = breakers.getOrPut(breakerKey) { BreakerState() }
+            if (st.skipsLeft > 0) {
+                st.skipsLeft--
+                true
+            } else {
+                false
+            }
+        }
+        if (skipped) {
+            return null
+        }
+
+        val stateText = buildStateContext(
+            userMessage = trimmed,
+            hasMemories = hasMemories,
+            hasSpaceDocs = hasSpaceDocs,
+        )
+        val req = DecisionRequest(
+            account = target.route.account,
+            modelId = target.route.route.modelId,
+            stateText = stateText,
+            questions = ROUTING_QUESTIONS,
+            apiBaseUrl = target.apiBaseUrl,
+        )
+
+        val result = try {
+            withTimeoutOrNull(timeoutMillis) { port.decide(req) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        }
+
+        val success = (result as? Outcome.Success)?.value
+        if (success == null) {
+            recordFailure(breakerKey)
+            return null
+        }
+
+        recordSuccess(breakerKey)
+        runCatching {
+            usageSink?.record(
+                BackgroundCall(
+                    purpose = DECISION_PURPOSE,
+                    route = target.route,
+                    usage = success.usage,
+                    chatId = chatId,
+                    spaceId = spaceId,
+                    triggerMessageId = triggerMessageId,
+                    latencyMs = success.latencyMs,
+                    costMicrosOverride = success.costMicrosOverride,
+                ),
+            )
+        }
+
+        fun noul(key: String): Double = (success.answers[key] as? DecisionAnswer.Noul)?.probability ?: 0.0
+        val pWeb = noul(Q_WEB)
+        val pMemory = noul(Q_MEMORY)
+        val pNotes = noul(Q_NOTES_REMINDERS)
+        val pDocs = noul(Q_SPACE_DOCS)
+        val pHistory = noul(Q_HISTORY)
+        val pCalendar = noul(Q_CALENDAR)
+        val pT3Mcp = noul(Q_T3_MCP)
+        val intent = (success.answers[Q_INTENT] as? DecisionAnswer.Choice)?.choice ?: INTENT_DIRECT
+
+        val enableWeb = pWeb >= WEB_THRESHOLD || intent == INTENT_WEB
+        val retrieveMemory = memoryFromEntities || (hasMemories && (pMemory >= MEMORY_THRESHOLD))
+        val retrieveSpaceDocs = hasSpaceDocs && (pDocs >= DOCS_THRESHOLD)
+        val retrieveLifeHub = pNotes >= NOTES_THRESHOLD || intent == INTENT_PERSONAL
+        val retrieveHistory = heuristicPlan.retrieveHistory || pHistory >= HISTORY_THRESHOLD
+        val enableCalendar = heuristicPlan.enableCalendar || pCalendar >= CALENDAR_THRESHOLD
+        val t3Machines = if (heuristicPlan.t3Machines.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
+        val mcpServers = if (heuristicPlan.mcpServers.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
+        val routingHint = buildRoutingHint(enableWeb = enableWeb, retrieveSpaceDocs = retrieveSpaceDocs, retrieveNotes = pNotes >= NOTES_THRESHOLD)
+
+        val plan = RetrievalPlan(
+            retrieveMemory = retrieveMemory,
+            retrieveHistory = retrieveHistory,
+            memoryQueries = if (retrieveMemory) (heuristicPlan.memoryQueries + trimmed).map(String::trim).filter(String::isNotEmpty).distinct() else emptyList(),
+            historyQueries = if (retrieveHistory) (heuristicPlan.historyQueries + trimmed).map(String::trim).filter(String::isNotEmpty).distinct() else emptyList(),
+            t3Machines = t3Machines,
+            mcpServers = mcpServers,
+            enableWeb = enableWeb,
+            enableCalendar = enableCalendar,
+            retrieveSpaceDocs = retrieveSpaceDocs,
+            retrieveLifeHub = retrieveLifeHub,
+            routingHint = routingHint,
+        )
+
+        val outcome = DecisionTurnOutcome(
+            plan = plan,
+            routeIntent = intent,
+            probabilities = mapOf(
+                Q_WEB to pWeb,
+                Q_MEMORY to pMemory,
+                Q_NOTES_REMINDERS to pNotes,
+                Q_SPACE_DOCS to pDocs,
+                Q_HISTORY to pHistory,
+                Q_CALENDAR to pCalendar,
+                Q_T3_MCP to pT3Mcp,
+            ),
+            latencyMs = success.latencyMs,
+            modelId = success.modelId,
+        )
+
+        if (cacheKey != null) {
+            lock.withLock {
+                turnCache[cacheKey] = outcome
+                while (turnCache.size > MAX_CACHED_TURNS) {
+                    val firstKey = turnCache.keys.firstOrNull() ?: break
+                    turnCache.remove(firstKey)
+                }
+            }
+        }
+        return outcome
+    }
+
+    private fun recordFailure(key: String) = lock.withLock {
+        val st = breakers.getOrPut(key) { BreakerState() }
+        st.consecutiveFailures++
+        if (st.consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+            st.skipsLeft = BREAKER_SKIP_TURNS
+            st.consecutiveFailures = 0
+        }
+    }
+
+    private fun recordSuccess(key: String) = lock.withLock {
+        breakers[key]?.let {
+            it.consecutiveFailures = 0
+            it.skipsLeft = 0
+        }
+    }
+
+    private fun buildStateContext(
+        userMessage: String,
+        hasMemories: Boolean,
+        hasSpaceDocs: Boolean,
+    ): String = buildString {
+        appendLine("User message to route for personal AI assistant Kira:")
+        appendLine(userMessage.take(MAX_STATE_CHARS))
+        appendLine()
+        append("Workspace state: has_saved_memories=").append(hasMemories)
+        append(", has_space_documents=").append(hasSpaceDocs)
+    }
+
+    private fun buildRoutingHint(
+        enableWeb: Boolean,
+        retrieveSpaceDocs: Boolean,
+        retrieveNotes: Boolean,
+    ): String? {
+        val lines = mutableListOf<String>()
+        if (enableWeb) {
+            lines += "This turn likely requires current, regional, or open-web information. Prefer calling web_search to verify facts and provide real URLs rather than guessing from stale training data."
+        }
+        if (retrieveSpaceDocs) {
+            lines += "The user may be referring to uploaded documents in this Space; use knowledge_search if the excerpt above is incomplete."
+        }
+        if (retrieveNotes) {
+            lines += "Check local notes, reminders, or Life Hub items with the matching tools when answering or updating personal items."
+        }
+        if (lines.isEmpty()) return null
+        return "## Routing Hint\n" + lines.joinToString("\n")
+    }
+
+    private fun fmt(p: Double): String {
+        val pct = (p * 100.0).toInt().coerceIn(0, 100)
+        return "$pct%"
+    }
+
+    companion object {
+        const val DECISION_PURPOSE = "decision"
+        const val DEFAULT_TIMEOUT_MILLIS = 3_000L
+        const val BREAKER_FAILURE_THRESHOLD = 3
+        const val BREAKER_SKIP_TURNS = 5
+        private const val MAX_CACHED_TURNS = 64
+        private const val MAX_STATE_CHARS = 2_000
+
+        const val Q_WEB = "needs_web_search"
+        const val Q_MEMORY = "needs_memory"
+        const val Q_NOTES_REMINDERS = "needs_notes_reminders"
+        const val Q_SPACE_DOCS = "needs_space_docs"
+        const val Q_HISTORY = "needs_history"
+        const val Q_CALENDAR = "needs_calendar"
+        const val Q_T3_MCP = "needs_t3_or_mcp"
+        const val Q_INTENT = "route_intent"
+
+        const val INTENT_DIRECT = "direct_chat"
+        const val INTENT_WEB = "web_lookup"
+        const val INTENT_PERSONAL = "personal_assistant"
+        const val INTENT_ACTION = "action_or_coding"
+
+        const val WEB_THRESHOLD = 0.55
+        const val MEMORY_THRESHOLD = 0.50
+        const val NOTES_THRESHOLD = 0.55
+        const val DOCS_THRESHOLD = 0.55
+        const val HISTORY_THRESHOLD = 0.60
+        const val CALENDAR_THRESHOLD = 0.55
+        const val T3_MCP_THRESHOLD = 0.55
+
+        val ROUTING_QUESTIONS: Map<String, DecisionQuestion> = linkedMapOf(
+            Q_WEB to DecisionQuestion.Noul(
+                instructions = "Does answering this user message accurately require searching the live open internet (recent events, live news, prices, weather, local businesses/restaurants, GitHub repos, library docs, URLs, or external facts after training)?",
+                trueDescription = "Needs live/current or external web lookup beyond static general knowledge",
+                falseDescription = "Can be answered directly from general knowledge, personal stores, or local tools without web search",
+            ),
+            Q_MEMORY to DecisionQuestion.Noul(
+                instructions = "Does answering this user message depend on recalling personal facts, preferences, diet, family, friends, work, home, habits, or past details the user previously told the assistant?",
+                trueDescription = "Depends on stored personal context about the user",
+                falseDescription = "General question, writing, math, coding, or standalone request needing no personal profile lookup",
+            ),
+            Q_NOTES_REMINDERS to DecisionQuestion.Noul(
+                instructions = "Is the user asking about, creating, updating, checking off, or deleting personal notes, checklists, reminders, tasks, debts/exchanges, or Life Hub items?",
+                trueDescription = "Involves personal notes, checklists, reminders, or Life Hub tracking",
+                falseDescription = "Does not involve notes, reminders, or Life Hub items",
+            ),
+            Q_SPACE_DOCS to DecisionQuestion.Noul(
+                instructions = "Is the user asking about uploaded documents, PDFs, files, or knowledge stored in the current Space?",
+                trueDescription = "Refers to or depends on uploaded Space documents or files",
+                falseDescription = "Does not refer to uploaded Space documents",
+            ),
+            Q_HISTORY to DecisionQuestion.Noul(
+                instructions = "Does this message refer back to an earlier conversation, previous chat, or something previously discussed?",
+                trueDescription = "Explicitly references prior conversations",
+                falseDescription = "Self-contained turn not asking to search old chats",
+            ),
+            Q_CALENDAR to DecisionQuestion.Noul(
+                instructions = "Does this message involve checking or managing calendar events, schedule, meetings, appointments, or free/busy time?",
+                trueDescription = "Involves calendar schedule or meetings",
+                falseDescription = "Does not involve calendar events",
+            ),
+            Q_T3_MCP to DecisionQuestion.Noul(
+                instructions = "Does this message ask to inspect or run coding agents on a connected T3 machine, check PRs/repos on a paired machine, or call external MCP tools?",
+                trueDescription = "Requires paired T3 coding agent or external MCP tool",
+                falseDescription = "Does not require T3 machines or MCP tools",
+            ),
+            Q_INTENT to DecisionQuestion.Choice(
+                instructions = "Pick the primary handling mode for this user message.",
+                criteria = linkedMapOf(
+                    INTENT_DIRECT to "Direct conversational reply, explanation, writing, translation, brainstorming, or static general knowledge",
+                    INTENT_WEB to "Requires live open-web search, current news, docs, URLs, places, or verification",
+                    INTENT_PERSONAL to "Involves personal memories, notes, reminders, Life Hub items, calendar, or Space documents",
+                    INTENT_ACTION to "Requires external coding agents (T3) or external MCP tool execution",
+                ),
+            ),
+        )
+    }
+}

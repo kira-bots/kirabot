@@ -2,6 +2,7 @@ package dev.kira.app
 
 import dev.kira.app.di.KiraRuntime
 import dev.kira.app.di.PlatformServices
+import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
@@ -33,16 +34,19 @@ import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ReminderService
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
+import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.KiraAssistant
 import dev.kira.domain.orchestrator.KiraRoutine
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineStep
+import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ModelSelection
 import dev.kira.domain.providers.ProviderAccount
+import dev.kira.domain.providers.ProviderFamily
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.ThinkingEffortSupport
 import dev.kira.domain.t3.T3ModeLimit
@@ -67,6 +71,7 @@ import dev.kira.ui.chat.ChatSpaceUi
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
+import dev.kira.ui.chat.TurnCostItemUi
 import dev.kira.ui.chat.VoiceComposerUi
 import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.chat.VoiceDraftUi
@@ -109,6 +114,7 @@ import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.MemorySourceUi
 import dev.kira.ui.memory.NoteItemUi
 import dev.kira.ui.memory.PendingApprovalUi
+import dev.kira.ui.memory.TrashedItemUi
 import dev.kira.ui.search.SearchHitUi
 import dev.kira.ui.search.SearchScreenState
 import dev.kira.ui.settings.AppLockFailure
@@ -229,12 +235,18 @@ private const val VOICE_DIRECT_SEND_SETTING = "ui.voice_direct_send"
 private const val DEFAULT_CHAT_MODEL_SETTING = "chat.default_model"
 /** Route ID corresponding to [DEFAULT_CHAT_MODEL_SETTING]. */
 private const val DEFAULT_CHAT_ROUTE_SETTING = "chat.default_route_id"
+/** Optional user-selected Fast / Background model (`accountId::modelId`) overriding [ModelRole.FAST]. */
+private const val FAST_MODEL_SETTING = "models.fast_model"
+/** Route ID created/pinned for [FAST_MODEL_SETTING] so resetting to Auto restores provider default cleanly. */
+private const val FAST_MODEL_ROUTE_SETTING = "models.fast_model_route_id"
 /** When "1", completed reminders and fully-checked checklist notes are deleted automatically. */
 private const val AUTO_DELETE_COMPLETED_SETTING = ReminderService.AUTO_DELETE_COMPLETED_SETTING
 /** When "1", minimal estimated API cost is displayed beneath each assistant reply in chat. */
 private const val SHOW_MESSAGE_COST_SETTING = "ui.show_message_cost"
-/** Optional Decision Model (`accountId::modelId`) that auto-activates `consult_decision_model`. */
+/** Optional Decision Model (`accountId::modelId`) for smart single-pass routing or reasoning escalation. */
 private const val DECISION_MODEL_SETTING = ConsultDecisionModelTool.DECISION_MODEL_SETTING
+/** Explicit on/off switch for Decision Model routing (`"1"` / `"0"`). */
+private const val DECISION_MODEL_ENABLED_SETTING = DecisionModelConfigResolver.DECISION_MODEL_ENABLED_SETTING
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -509,6 +521,7 @@ class KiraAppController(
             onSetupRequested = { request -> _ui.update { it.copy(modelSetupRequest = request) } },
         )
         modelPicker = picker
+        rt.decisionBaseUrlLookup = { accId, modelId -> picker.service.decisionBaseUrlFor(accId, modelId) }
         scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
         val lockEnabled = koin.get<StoreKeyLock>().isOn()
@@ -2198,7 +2211,7 @@ class KiraAppController(
                 }
             }
 
-            val fastRoute = accountRoutes.filter { it.role == ModelRole.FAST }.minByOrNull { it.priority }
+            val fastRoute = accountRoutes.filter { it.role == ModelRole.FAST && it.priority >= 0 }.minByOrNull { it.priority }
             val preferredFast = pickBestGeminiFastModel(ids)
             val deprecatedFast25 = fastRoute != null && fastRoute.modelId.startsWith("gemini-2.5-") && preferredFast != null && !preferredFast.startsWith("gemini-2.5-")
             if (preferredFast != null && (fastRoute == null || fastRoute.modelId !in ids || deprecatedFast25)) {
@@ -2410,7 +2423,6 @@ class KiraAppController(
             "error.rate_limit" -> ChatIssue.RATE_LIMIT
             "error.provider_unavailable" -> ChatIssue.PROVIDER_UNAVAILABLE
             "error.auth", "error.quota", "error.policy" -> ChatIssue.PROVIDER_SETTINGS
-            "error.invalid_request" -> ChatIssue.MODEL_UNAVAILABLE
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
@@ -2464,10 +2476,10 @@ class KiraAppController(
         }
         searchJob?.cancel()
         if (!searchable) return null
-        val request = SearchQuery(spaceId = sid!!.value, text = nextQuery, role = roleFilter, hasAttachment = nextAttach, limit = 50)
+        val request = SearchQuery(spaceId = sid.value, text = nextQuery, role = roleFilter, hasAttachment = nextAttach, limit = 50)
         return scope.launch {
             val hits = withContext(storeDispatcher) {
-                val found = rt!!.store.search.search(request)
+                val found = rt.store.search.search(request)
                 // One title read per chat, not per hit.
                 val titles = found.map { it.chatId }.distinct().associateWith { rt.store.chats.get(it)?.title.orEmpty() }
                 found.map { hit -> SearchHitUi(hit.messageId, hit.chatId, titles[hit.chatId].orEmpty(), hit.role, hit.snippet) }
@@ -2494,7 +2506,70 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
-            rt.memoryService.forget(sid, memoryId)
+            rt.memoryService.trash(sid, memoryId)
+            refreshAll()
+        }
+    }
+
+    /** Restores a soft-deleted Memory, Note, Reminder, or Life Hub item from 7-day Recently Deleted trash. */
+    fun restoreTrashedItem(kind: String, id: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                when (kind) {
+                    "memory" -> rt.memoryService.restore(sid, id)
+                    "note" -> rt.store.notes.restoreNote(sid.value, id)
+                    "reminder" -> rt.reminderService.restore(sid, id)
+                    "life_item" -> rt.store.lifeHub.restoreItem(sid.value, id)
+                }
+            }
+            refreshAll()
+            if (kind == "memory") {
+                rt.syncMemoryEmbeddings()
+            }
+        }
+    }
+
+    /** Permanently deletes a single item from Recently Deleted trash (cannot be undone). */
+    fun deleteTrashedPermanently(kind: String, id: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                when (kind) {
+                    "memory" -> rt.memoryService.forget(sid, id)
+                    "note" -> {
+                        val note = rt.store.notes.getNoteIncludingTrashed(id)
+                        if (note != null && note.space_id == sid.value) rt.store.notes.hardDeleteNote(id)
+                    }
+                    "reminder" -> rt.reminderService.deletePermanently(sid, id)
+                    "life_item" -> rt.store.lifeHub.hardDeleteItem(sid.value, id)
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    /** Permanently deletes all items currently in Recently Deleted trash for the active Space. */
+    fun emptyTrash() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.memoryService.listTrashed(sid).forEach { (mem, _) ->
+                    rt.memoryService.forget(sid, mem.id)
+                }
+                rt.store.notes.listTrashedNotes(sid.value).forEach { note ->
+                    rt.store.notes.hardDeleteNote(note.id)
+                }
+                rt.reminderService.listTrashed(sid).forEach { rem ->
+                    rt.reminderService.deletePermanently(sid, rem.id)
+                }
+                rt.store.lifeHub.listTrashedItems(sid.value).forEach { life ->
+                    rt.store.lifeHub.hardDeleteItem(sid.value, life.item.id)
+                }
+            }
             refreshAll()
         }
     }
@@ -2507,7 +2582,7 @@ class KiraAppController(
     suspend fun memoryDetail(memoryId: String): MemoryDetailUi? {
         val rt = runtime ?: return null
         val sid = conversationSelection.value.spaceId ?: return null
-        val row = rt.store.memories.get(memoryId) ?: return null
+        val row = rt.store.memories.getActive(memoryId) ?: return null
         if (row.status == "retracted" || !rt.memoryService.visibleIn(sid, row.space_id, row.scope)) return null
         return MemoryDetailUi(
             id = row.id,
@@ -2984,11 +3059,95 @@ class KiraAppController(
         }
     }
 
-    /** Configures (or clears when null) the Decision Model (`consult_decision_model` auto-activation). */
+    /** Enables or disables Decision Model routing, auto-selecting the best discovered decision model when turning ON. */
+    fun setDecisionModelEnabled(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.store.settings.put(DECISION_MODEL_ENABLED_SETTING, if (enabled) "1" else "0")
+            if (enabled && rt.store.settings.get(DECISION_MODEL_SETTING).isNullOrBlank()) {
+                val enabledAccounts = rt.accounts.listCached().filter { it.enabled }
+                val options = buildDecisionModelOptions(rt, enabledAccounts, rt.routes.listCached().filter { it.enabled }, modelPicker)
+                val preferred = options.firstOrNull()
+                if (preferred != null) {
+                    rt.store.settings.put(DECISION_MODEL_SETTING, preferred.key)
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    /** Configures (or turns off when null) the Decision Model (`gemini-decision-2`, `jev-1.16`, or chat escalation). */
     fun setDecisionModel(optionKey: String?) {
         val rt = runtime ?: return
         scope.launch {
-            rt.store.settings.put(DECISION_MODEL_SETTING, optionKey?.trim().orEmpty())
+            val clean = optionKey?.trim().orEmpty()
+            rt.store.settings.put(DECISION_MODEL_SETTING, clean)
+            rt.store.settings.put(DECISION_MODEL_ENABLED_SETTING, if (clean.isEmpty()) "0" else "1")
+            refreshAll()
+        }
+    }
+
+    /** Configures (or resets to Auto when null) the user-selected Fast / Background model (`ModelRole.FAST`). */
+    fun setFastModel(optionKey: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            val prevPinnedRouteId = rt.store.settings.get(FAST_MODEL_ROUTE_SETTING)?.takeIf { it.isNotBlank() }
+            if (optionKey.isNullOrBlank()) {
+                if (prevPinnedRouteId != null) {
+                    rt.routes.removeRoute(RouteId(prevPinnedRouteId))
+                }
+                rt.store.settings.put(FAST_MODEL_SETTING, "")
+                rt.store.settings.put(FAST_MODEL_ROUTE_SETTING, "")
+                rt.syncAllDestinations()
+                modelPicker?.rebuild()
+                refreshAll()
+                return@launch
+            }
+            val parsed = parseSettingsModelKey(optionKey) ?: return@launch
+            val (accountId, modelId) = parsed
+            val account = rt.accounts.getCached(dev.kira.core.model.ProviderAccountId(accountId)) ?: return@launch
+            // Remove any earlier user-override FAST route so the newly chosen model cleanly takes top priority (-1)
+            // without mutating or losing the original Auto priorities of existing FAST routes.
+            if (prevPinnedRouteId != null) {
+                rt.routes.removeRoute(RouteId(prevPinnedRouteId))
+            }
+            val entry = rt.catalog.lookup(account.dialect, modelId)
+            val added = rt.routes.addRoute(
+                accountId = account.id,
+                modelId = modelId,
+                displayName = entry?.displayName ?: modelId,
+                role = ModelRole.FAST,
+                priority = -1,
+            )
+            val routeId = (added as? Outcome.Success)?.value?.id ?: return@launch
+            rt.store.settings.put(FAST_MODEL_SETTING, optionKey)
+            rt.store.settings.put(FAST_MODEL_ROUTE_SETTING, routeId.value)
+            rt.syncAllDestinations()
+            modelPicker?.rebuild()
+            refreshAll()
+        }
+    }
+
+    /** Saves or clears optional BYOK web search API credentials (Brave / Tavily / Exa). */
+    fun setWebSearchConfig(provider: String?, apiKey: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            val cleanProvider = provider?.trim()?.lowercase()?.takeIf { it in setOf("brave", "tavily", "exa") }
+            val secretRef = SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF)
+            if (cleanProvider == null) {
+                rt.store.settings.delete(WebSearchTool.BYOK_PROVIDER_SETTING)
+                runCatching { rt.secrets.delete(secretRef) }
+            } else {
+                rt.store.settings.put(WebSearchTool.BYOK_PROVIDER_SETTING, cleanProvider)
+                if (apiKey.isNotBlank()) {
+                    val bytes = apiKey.trim().encodeToByteArray()
+                    try {
+                        rt.secrets.put(secretRef, bytes)
+                    } finally {
+                        bytes.fill(0)
+                    }
+                }
+            }
             refreshAll()
         }
     }
@@ -3405,6 +3564,7 @@ class KiraAppController(
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
                 val runs = rt.store.runs.forChat(cid.value)
+                val usageRows = rt.store.usage.forChat(cid.value)
                 val toolsByTrigger = buildMap<String, List<WorkLogToolItem>> {
                     runs.forEach { run ->
                         val items = rt.store.runs.toolCalls(run.id).map { tc ->
@@ -3420,15 +3580,11 @@ class KiraAppController(
                         if (items.isNotEmpty()) put(run.trigger_message_id, items)
                     }
                 }
-                val costByTrigger = buildMap<String, Long> {
-                    runs.forEach { run ->
-                        if (run.cost_micros > 0L) put(run.trigger_message_id, run.cost_micros)
-                    }
-                }
-                (a to m) to (toolsByTrigger to costByTrigger)
+                val (costByTrigger, breakdownByTrigger) = buildTurnCostMap(rt, runs, usageRows)
+                Triple(a, m, toolsByTrigger) to (costByTrigger to breakdownByTrigger)
             }
-            val (attachmentBytes, messages) = msgSnapshot
-            val (toolCallsByTrigger, costByTrigger) = runSnapshot
+            val (attachmentBytes, messages, toolCallsByTrigger) = msgSnapshot
+            val (costByTrigger, breakdownByTrigger) = runSnapshot
             val versions = ActiveBranchResolver.versions(messages)
             ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
@@ -3439,6 +3595,7 @@ class KiraAppController(
                     .takeIf { it.isNotBlank() }
                 val toolCalls = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(toolCallsByTrigger::get).orEmpty()
                 val costMicros = if (m.role.wire == "user") null else m.parentId?.value?.let(costByTrigger::get)
+                val costBreakdown = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(breakdownByTrigger::get).orEmpty()
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
                 val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
@@ -3456,6 +3613,7 @@ class KiraAppController(
                     reasoningSummary = reasoning,
                     toolCalls = toolCalls,
                     costMicros = costMicros,
+                    costBreakdown = costBreakdown,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
@@ -3686,6 +3844,7 @@ class KiraAppController(
             )
         }
         val memoryReminders = reminderRows.map { MemoryReminderUi(it.id, it.title, it.local_iso, it.state) }
+        val trashedItems = buildTrashedItemsUi(rt, sid, rt.clock.nowMillis())
         val supportedThinkingEfforts = modelPicker?.ui?.value?.supportedThinkingEfforts.orEmpty()
         val storedThinkingEffort = ThinkingEffortSupport.normalize(rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING))
             ?: Orchestrator.DEFAULT_THINKING_EFFORT
@@ -3693,16 +3852,35 @@ class KiraAppController(
             ?: storedThinkingEffort
         val enabledAccounts = rt.accounts.listCached().filter { it.enabled }
         val allRoutes = rt.routes.listCached().filter { it.enabled }
-        val defaultChatModelOptions = buildDefaultChatModelOptions(rt, enabledAccounts, allRoutes)
+        val defaultChatModelOptions = buildDefaultChatModelOptions(rt, enabledAccounts, allRoutes, modelPicker)
         val savedDefaultKey = rt.store.settings.get(DEFAULT_CHAT_MODEL_SETTING)?.takeIf { it.isNotBlank() }
         val defaultChatSelected = savedDefaultKey?.let { key ->
             defaultChatModelOptions.firstOrNull { it.key == key }
         }
-        val savedDecisionKey = rt.store.settings.get(DECISION_MODEL_SETTING)?.takeIf { it.isNotBlank() }
-        val decisionSelected = savedDecisionKey?.let { key ->
+        val savedFastKey = rt.store.settings.get(FAST_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val fastSelected = savedFastKey?.let { key ->
             defaultChatModelOptions.firstOrNull { it.key == key }
         }
+        val fastLabel = fastSelected?.label ?: savedFastKey?.let { parseSettingsModelKey(it)?.second }
+        val decisionModelOptions = buildDecisionModelOptions(rt, enabledAccounts, allRoutes, modelPicker)
+        val savedDecisionKey = rt.store.settings.get(DECISION_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val decisionEnabledFlag = rt.store.settings.get(DECISION_MODEL_ENABLED_SETTING)?.trim()
+        val decisionModelEnabled = when (decisionEnabledFlag) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> savedDecisionKey != null
+        }
+        val decisionSelected = savedDecisionKey?.let { key ->
+            decisionModelOptions.firstOrNull { it.key == key }
+        }
         val decisionLabel = decisionSelected?.label ?: savedDecisionKey?.let { parseSettingsModelKey(it)?.second }
+        val webSearchProvider = rt.store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.takeIf { it.isNotBlank() }
+        val webSearchKeyConfigured = webSearchProvider != null && runCatching {
+            val bytes = rt.secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF))
+            val ok = bytes != null && bytes.isNotEmpty()
+            bytes?.fill(0)
+            ok
+        }.getOrDefault(false)
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
@@ -3762,6 +3940,7 @@ class KiraAppController(
                     knowledgeDocs = knowledgeDocs,
                     lifeItems = lifeItems,
                     reminders = memoryReminders,
+                    trashedItems = trashedItems,
                 ),
                 assistants = prev.assistants.copy(
                     assistants = assistantUis,
@@ -3792,15 +3971,21 @@ class KiraAppController(
                     defaultChatModel = defaultChatSelected?.label,
                     defaultChatModelKey = defaultChatSelected?.key,
                     defaultChatModelOptions = defaultChatModelOptions,
+                    fastModel = fastLabel,
+                    fastModelKey = savedFastKey,
+                    fastModelOptions = defaultChatModelOptions,
                     liveVoiceModel = idleVoiceRouteLabel,
                     liveVoiceModelKey = liveVoiceSelectedKey,
                     liveVoiceModelOptions = liveVoiceModelOptions,
                     transcriptionModel = transcriptionSelectedLabel,
                     transcriptionModelKey = transcriptionSelectedKey,
                     transcriptionModelOptions = transcriptionModelOptions,
+                    decisionModelEnabled = decisionModelEnabled,
                     decisionModel = decisionLabel,
                     decisionModelKey = savedDecisionKey,
-                    decisionModelOptions = defaultChatModelOptions,
+                    decisionModelOptions = decisionModelOptions,
+                    webSearchProvider = webSearchProvider,
+                    webSearchKeyConfigured = webSearchKeyConfigured,
                     thinkingEffort = thinkingEffort,
                     supportedThinkingEfforts = supportedThinkingEfforts,
                     autoDeleteCompleted = autoDeleteCompleted,
@@ -3889,19 +4074,33 @@ private fun buildDefaultChatModelOptions(
     rt: KiraRuntime,
     accounts: List<ProviderAccount>,
     routes: List<dev.kira.domain.providers.ProviderRoute>,
+    picker: ChatModelPicker? = null,
 ): List<SettingsModelOptionUi> {
     val accountById = accounts.associateBy { it.id }
     val seen = linkedMapOf<String, SettingsModelOptionUi>()
     routes.filter {
-        it.role != ModelRole.VOICE_LIVE && it.role != ModelRole.TRANSCRIPTION && it.role != ModelRole.EMBEDDINGS
+        it.role != ModelRole.VOICE_LIVE &&
+            it.role != ModelRole.TRANSCRIPTION &&
+            it.role != ModelRole.EMBEDDINGS &&
+            !DecisionModelConfigResolver.isDedicatedDecisionModelId(it.modelId)
     }.sortedBy { it.priority }.forEach { r ->
         val acc = accountById[r.accountId] ?: return@forEach
         val key = "${acc.id.value}::${r.modelId}"
         seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
     }
+    picker?.service?.discoveredChatModels().orEmpty().forEach { (acc, remote) ->
+        val key = "${acc.id.value}::${remote.id}"
+        val label = remote.displayName?.takeIf { it.isNotBlank() } ?: remote.id
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · $label", remote.id) }
+    }
     val catalogModels = rt.catalog.state.value.catalog.models
     accounts.forEach { acc ->
-        catalogModels.filter { it.dialect == acc.dialect.wire && it.deprecatedAt == null }.forEach { cm ->
+        catalogModels.filter {
+            it.dialect == acc.dialect.wire &&
+                it.deprecatedAt == null &&
+                !it.capabilities.decision &&
+                !it.capabilities.embeddings
+        }.forEach { cm ->
             val lower = cm.id.lowercase()
             if ("live" in lower || "realtime" in lower || "embed" in lower || "transcribe" in lower) return@forEach
             val key = "${acc.id.value}::${cm.id}"
@@ -3909,6 +4108,190 @@ private fun buildDefaultChatModelOptions(
         }
     }
     return seen.values.toList()
+}
+
+private fun buildDecisionModelOptions(
+    rt: KiraRuntime,
+    accounts: List<ProviderAccount>,
+    routes: List<dev.kira.domain.providers.ProviderRoute>,
+    picker: ChatModelPicker? = null,
+): List<SettingsModelOptionUi> {
+    val seen = linkedMapOf<String, SettingsModelOptionUi>()
+    // 1. Live discovered dedicated decision models (`gemini-decision-2`, `jev-1.16`, `gpt-6-luna-decision`, etc.).
+    picker?.service?.discoveredDecisionModels().orEmpty().forEach { (acc, remote) ->
+        val key = "${acc.id.value}::${remote.id}"
+        val label = remote.displayName?.takeIf { it.isNotBlank() } ?: remote.id
+        val priceDetail = remote.inputPriceMicrosPerMillion?.let { micros ->
+            val usd = micros / 1_000_000.0
+            "${remote.id} · Decision API (~$${((usd * 1000).toInt() / 1000.0)}/1M in)"
+        } ?: "${remote.id} · Decision API"
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · $label", priceDetail) }
+    }
+    // 2. Bundled dedicated decision models for connected Gemini & OpenCode Go accounts (available even offline before discovery).
+    val catalogDecision = rt.catalog.state.value.catalog.models.filter { it.capabilities.decision && it.deprecatedAt == null }
+    accounts.forEach { acc ->
+        val family = ProviderFamily.of(acc)
+        val allowBundled = acc.dialect == Dialect.GEMINI || family == ProviderFamily.OPENCODE_GO
+        if (!allowBundled) return@forEach
+        catalogDecision.filter { it.dialect == acc.dialect.wire }
+            .sortedBy { if (it.id == "gemini-decision-2") 0 else if (it.id == "jev-1.16") 1 else 2 }
+            .forEach { cm ->
+                val key = "${acc.id.value}::${cm.id}"
+                val usd = cm.pricing.inputMicrosPerMillion / 1_000_000.0
+                val detail = "${cm.id} · Decision API (~$${((usd * 1000).toInt() / 1000.0)}/1M in)"
+                seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${cm.displayName}", detail) }
+            }
+    }
+    // 3. Generative chat models as optional reasoning escalation fallback (`consult_decision_model`).
+    buildDefaultChatModelOptions(rt, accounts, routes, picker).forEach { opt ->
+        seen.getOrPut(opt.key) { opt }
+    }
+    return seen.values.toList()
+}
+
+private suspend fun buildTrashedItemsUi(
+    rt: KiraRuntime,
+    spaceId: SpaceId,
+    nowMillis: Long,
+): List<TrashedItemUi> {
+    data class RawTrashed(val deletedAt: Long, val ui: TrashedItemUi)
+    fun daysLeft(deletedAt: Long): Int {
+        val remainingMs = (deletedAt + SEVEN_DAY_TRASH_MILLIS) - nowMillis
+        if (remainingMs <= 0L) return 0
+        return (remainingMs / 86_400_000L).toInt().coerceIn(0, 7)
+    }
+    val out = mutableListOf<RawTrashed>()
+    rt.memoryService.listTrashed(spaceId).forEach { (mem, deletedAt) ->
+        out += RawTrashed(
+            deletedAt,
+            TrashedItemUi(
+                id = mem.id,
+                kind = "memory",
+                title = mem.displayText,
+                subtitle = mem.type.wire,
+                daysRemaining = daysLeft(deletedAt),
+            ),
+        )
+    }
+    rt.store.notes.listTrashedNotes(spaceId.value).forEach { note ->
+        val deletedAt = note.deleted_at ?: return@forEach
+        out += RawTrashed(
+            deletedAt,
+            TrashedItemUi(
+                id = note.id,
+                kind = "note",
+                title = note.title,
+                subtitle = note.body.take(120),
+                daysRemaining = daysLeft(deletedAt),
+            ),
+        )
+    }
+    rt.reminderService.listTrashed(spaceId).forEach { rem ->
+        val deletedAt = rem.deleted_at ?: return@forEach
+        out += RawTrashed(
+            deletedAt,
+            TrashedItemUi(
+                id = rem.id,
+                kind = "reminder",
+                title = rem.title,
+                subtitle = rem.local_iso,
+                daysRemaining = daysLeft(deletedAt),
+            ),
+        )
+    }
+    rt.store.lifeHub.listTrashedItems(spaceId.value).forEach { entry ->
+        val deletedAt = entry.item.deleted_at ?: return@forEach
+        out += RawTrashed(
+            deletedAt,
+            TrashedItemUi(
+                id = entry.item.id,
+                kind = "life_item",
+                title = entry.item.title,
+                subtitle = listOfNotNull(entry.item.archetype, entry.entityName, entry.item.category.takeIf(String::isNotBlank)).joinToString(" · "),
+                daysRemaining = daysLeft(deletedAt),
+            ),
+        )
+    }
+    return out.sortedByDescending { it.deletedAt }.map { it.ui }
+}
+
+private fun buildTurnCostMap(
+    rt: KiraRuntime,
+    runs: List<dev.kira.core.database.db.Run>,
+    usageRows: List<dev.kira.core.database.db.Usage_record>,
+): Pair<Map<String, Long>, Map<String, List<TurnCostItemUi>>> {
+    val runTriggerById = runs.associate { it.id to it.trigger_message_id }
+    val runStepsByTrigger = runs.associate { it.trigger_message_id to it.steps.toInt().coerceAtLeast(1) }
+    val routesById = rt.routes.listCached().associateBy { it.id.value }
+    val accountsById = rt.accounts.listCached().associateBy { it.id.value }
+
+    fun roleKeyFor(purpose: String): String = when (purpose.lowercase()) {
+        "chat" -> "main"
+        "decision", "decision_model" -> "decision"
+        "web_search" -> "web_search"
+        "memory_embedding", "memory_query_embedding", "embeddings" -> "embeddings"
+        else -> "fast"
+    }
+
+    fun roleOrder(roleKey: String): Int = when (roleKey) {
+        "main" -> 0
+        "decision" -> 1
+        "fast" -> 2
+        "web_search" -> 3
+        "embeddings" -> 4
+        else -> 5
+    }
+
+    val rowsByTrigger = mutableMapOf<String, MutableList<dev.kira.core.database.db.Usage_record>>()
+    usageRows.forEach { row ->
+        val trigger = row.trigger_message_id?.takeIf { it.isNotBlank() }
+            ?: row.run_id?.let(runTriggerById::get)
+            ?: return@forEach
+        rowsByTrigger.getOrPut(trigger) { mutableListOf() }.add(row)
+    }
+
+    val totals = mutableMapOf<String, Long>()
+    val breakdowns = mutableMapOf<String, List<TurnCostItemUi>>()
+
+    for ((triggerId, rows) in rowsByTrigger) {
+        val grouped = rows.groupBy { row -> roleKeyFor(row.purpose) to row.model_id }
+        val entries = grouped.entries.map { (key, list) ->
+            val (roleKey, modelId) = key
+            val first = list.first()
+            val accLabel = accountsById[first.account_id]?.label
+            val routeDisplay = routesById[first.route_id]?.displayName?.takeIf { it.isNotBlank() }
+            val catalogDisplay = accountsById[first.account_id]?.dialect?.let { d -> rt.catalog.lookup(d, modelId)?.displayName }
+            val baseModelName = routeDisplay ?: catalogDisplay ?: modelId
+            val modelLabel = if (accLabel != null && !baseModelName.startsWith(accLabel)) "$accLabel · $baseModelName" else baseModelName
+            val rawCalls = list.size
+            val callCount = if (roleKey == "main") maxOf(rawCalls, runStepsByTrigger[triggerId] ?: rawCalls) else rawCalls
+            TurnCostItemUi(
+                modelId = modelId,
+                modelLabel = modelLabel,
+                roleKey = roleKey,
+                callCount = callCount,
+                tokensIn = list.sumOf { it.tokens_in },
+                tokensCached = list.sumOf { it.tokens_cached },
+                tokensReasoning = list.sumOf { it.tokens_reasoning },
+                tokensOut = list.sumOf { it.tokens_out },
+                latencyMs = list.sumOf { it.latency_ms },
+                costMicros = list.sumOf { it.cost_micros },
+                estimated = list.any { it.estimated != 0L },
+            )
+        }.sortedWith(compareBy<TurnCostItemUi> { roleOrder(it.roleKey) }.thenByDescending { it.costMicros })
+
+        breakdowns[triggerId] = entries
+        totals[triggerId] = entries.sumOf { it.costMicros }
+    }
+
+    // Fallback for legacy pre-v4 turns that recorded cost on `run.cost_micros` without `usage_record.trigger_message_id`.
+    runs.forEach { run ->
+        if (run.trigger_message_id !in totals && run.cost_micros > 0L) {
+            totals[run.trigger_message_id] = run.cost_micros
+        }
+    }
+
+    return totals to breakdowns
 }
 
 private fun buildLiveVoiceModelOptions(

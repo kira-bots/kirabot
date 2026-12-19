@@ -265,7 +265,23 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         sources: List<RestoredMemorySource>,
         history: List<RestoredMemoryHistory>,
     ): Boolean {
-        if (db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() != null) return false
+        val existing = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull()
+        if (existing != null) {
+            if (existing.deleted_at == null) return false
+            db.memoryQueries.restoreMemoryItem(now, id)
+            db.memoryQueries.upsertMemorySearch(
+                memory_id = id,
+                space_id = existing.space_id,
+                scope = existing.scope,
+                status = existing.status,
+                body_norm = ArabicNormalizer.normalizeText(
+                    listOf(existing.subject, existing.predicate, existing.value_text, existing.display_text, existing.search_terms)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" "),
+                ),
+            )
+            return true
+        }
         db.memoryQueries.insertMemoryItem(
             id = id,
             space_id = spaceId,
@@ -336,7 +352,12 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         pinned: Boolean,
         checklist: List<RestoredChecklistItem>,
     ): Boolean {
-        if (db.noteQueries.getNote(id).executeAsOneOrNull() != null) return false
+        val existing = db.noteQueries.getNoteIncludingTrashed(id).executeAsOneOrNull()
+        if (existing != null) {
+            if (existing.deleted_at == null) return false
+            db.noteQueries.restoreNote(now, id)
+            return true
+        }
         db.noteQueries.insertNote(id, spaceId, title, body, if (pinned) 1L else 0L, now, identity.lineageId, identity.epoch)
         val existingItems = db.noteQueries.listChecklistForNote(id).executeAsList().mapTo(mutableSetOf()) { it.id }
         for (item in checklist) {
@@ -397,7 +418,12 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         state: String,
         sourceMemoryId: String?,
     ): Boolean {
-        if (db.notificationsQueries.getReminder(id).executeAsOneOrNull() != null) return false
+        val existing = db.notificationsQueries.getReminderIncludingTrashed(id).executeAsOneOrNull()
+        if (existing != null) {
+            if (existing.deleted_at == null) return false
+            db.notificationsQueries.restoreReminder(now, id)
+            return true
+        }
         db.notificationsQueries.insertReminder(
             id = id,
             space_id = spaceId,
@@ -529,6 +555,10 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             now = createdAt,
             lineage_id = identity.lineageId,
             epoch = identity.epoch,
+            trigger_message_id = null,
+            purpose = "chat",
+            tokens_reasoning = 0L,
+            latency_ms = 0L,
         )
     }
 

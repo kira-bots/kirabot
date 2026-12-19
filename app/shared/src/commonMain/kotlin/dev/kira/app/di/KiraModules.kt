@@ -74,12 +74,15 @@ import dev.kira.domain.orchestrator.AssistantAndRoutineService
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.ContextPlanner
 import dev.kira.domain.orchestrator.DecisionModelConfigResolver
+import dev.kira.domain.orchestrator.DecisionTurnClassifier
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineEngine
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.TurnRouter
+import dev.kira.domain.orchestrator.WebSearchByokConfig
+import dev.kira.domain.orchestrator.WebSearchResultItem
 import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.orchestrator.registerLifeHubTools
 import dev.kira.domain.orchestrator.registerNativeTools
@@ -87,19 +90,28 @@ import dev.kira.domain.orchestrator.registerPhase3Tools
 import dev.kira.domain.orchestrator.webhookEffectExecutor
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
+import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.CatalogPersistence
 import dev.kira.domain.providers.CatalogService
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.DialectRegistry
+import dev.kira.domain.providers.InferenceEvent
+import dev.kira.domain.providers.InferenceMessage
+import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
+import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelCatalogLookup
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.RouteRepository
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.providers.StoredAttachment
+import dev.kira.domain.providers.TokenUsage
+import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.syncProviderDestinations
 import dev.kira.domain.t3.MachineService
 import dev.kira.domain.t3.T3EffectAdapter
@@ -226,6 +238,7 @@ class KiraRuntime(
     val effectBroker: EffectBroker,
     val effectDispatcher: EffectDispatcher,
     val toolRegistry: ToolRegistry,
+    val decisionModelResolver: DecisionModelConfigResolver,
     val contextPlanner: ContextPlanner,
     /** T0/T1 routing for every turn; its recent routes feed diagnostics and the live benchmark. */
     val turnRouter: TurnRouter,
@@ -291,6 +304,19 @@ class KiraRuntime(
         }
     }
 
+    /** Optional dynamic lookup populated by ModelPickerService for discovered decision API base URLs. */
+    var decisionBaseUrlLookup: (dev.kira.core.model.ProviderAccountId, String) -> String? = { _, _ -> null }
+
+    /** Purges trashed Memories, Notes, Reminders, and Life Hub items older than 7 days. */
+    suspend fun purgeSevenDayTrash(): Int {
+        val cutoff = clock.nowMillis() - SEVEN_DAY_TRASH_MILLIS
+        val mem = memoryService.purgeExpiredTrash(cutoff)
+        val notes = store.notes.purgeExpiredTrash(cutoff)
+        val rems = reminderService.purgeExpiredTrash(cutoff)
+        val life = store.lifeHub.purgeExpiredTrash(cutoff)
+        return mem + notes + rems + life
+    }
+
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
         // Accounts whose key could not be deleted when they were removed are removed now (#113).
@@ -308,8 +334,11 @@ class KiraRuntime(
         startupStep("notifications") { notificationReconciler.reconcile() }
         // Reminders that fired while Kira was closed become delivered; ones that could not fire go to the inbox (#100).
         startupStep("missed reminders") { reminderService.sweepMissed() }
-        // The 30-day trash purge (C-04) also runs at each start, so it happens even if no purge job was queued.
-        startupStep("trash purge") { conversationManagement.purgeExpiredTrash() }
+        // The 30-day chat trash purge (C-04) and 7-day Memory/Note/Reminder/Life Hub trash purge run at each start.
+        startupStep("trash purge") {
+            conversationManagement.purgeExpiredTrash()
+            purgeSevenDayTrash()
+        }
         // Bind live background runner and schedule periodic OS jobs (T-R1-NOTIF-03).
         startupStep("background jobs") { registerAndScheduleBackgroundJobs() }
     }
@@ -331,6 +360,7 @@ class KiraRuntime(
             }
             BackgroundJobKind.TRASH_PURGE -> {
                 conversationManagement.purgeExpiredTrash()
+                purgeSevenDayTrash()
             }
             BackgroundJobKind.ATTACHMENT_GC -> {
                 attachmentStore.runGc()
@@ -779,11 +809,123 @@ class KiraRuntime(
                 else if (store.lifeHub.deleteItem(eff.spaceId.value, id)) DispatchResult.Succeeded(id)
                 else DispatchResult.Failed("life item $id not found")
             })
-            val webSearchHelper = WebSearchTool(broker)
+            val usageSink = backgroundUsageSink(store, usageService)
+            val webSearchByokProvider: suspend () -> WebSearchByokConfig? = {
+                val provider = store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.trim().orEmpty()
+                if (provider.isEmpty()) {
+                    null
+                } else {
+                    val bytes = runCatching { secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF)) }.getOrNull()
+                    if (bytes == null || bytes.isEmpty()) {
+                        null
+                    } else {
+                        val key = bytes.decodeToString().trim()
+                        bytes.fill(0)
+                        key.takeIf { it.isNotEmpty() }?.let { WebSearchByokConfig(provider, it) }
+                    }
+                }
+            }
+            val googleGroundingProvider: suspend (String, SpaceId?, dev.kira.core.model.ChatId?, dev.kira.core.model.MessageId?) -> List<WebSearchResultItem> =
+                provider@{ query, spaceId, chatId, triggerMessageId ->
+                    val geminiAccount = accounts.listCached().firstOrNull { acc ->
+                        acc.enabled && acc.dialect == Dialect.GEMINI && acc.secretRef != null
+                    } ?: return@provider emptyList()
+                    val port = (dialects.requirePort(Dialect.GEMINI) as? Outcome.Success)?.value
+                        ?: return@provider emptyList()
+                    val modelId = routes.listCached()
+                        .firstOrNull { it.accountId == geminiAccount.id && it.enabled && it.role == ModelRole.FAST }
+                        ?.modelId ?: "gemini-3.5-flash-lite"
+                    val entry = catalog.lookup(Dialect.GEMINI, modelId)
+                    val route = ProviderRoute(
+                        id = dev.kira.core.model.RouteId("web-grounding:${geminiAccount.id.value}:$modelId"),
+                        accountId = geminiAccount.id,
+                        modelId = modelId,
+                        displayName = entry?.displayName ?: modelId,
+                        role = ModelRole.FAST,
+                        priority = 0,
+                        enabled = true,
+                        createdAt = 0L,
+                        updatedAt = 0L,
+                    )
+                    val resolved = ResolvedRoute(
+                        account = geminiAccount,
+                        route = route,
+                        capabilities = entry?.capabilities ?: dev.kira.domain.providers.CapabilitySet(webSearch = true),
+                        pricing = entry?.pricing,
+                    )
+                    val req = InferenceRequest(
+                        route = route,
+                        account = geminiAccount,
+                        systemPrompt = "Search Google for the user's query and provide a concise, factual 2-3 sentence summary of the top current open-web findings.",
+                        messages = listOf(
+                            InferenceMessage(
+                                dev.kira.core.model.MessageRole.USER,
+                                listOf(InferencePart.Text(query)),
+                            ),
+                        ),
+                        tools = emptyList(),
+                        toolChoice = ToolChoice.None,
+                        maxOutputTokens = 320,
+                        temperature = 0.0,
+                        enableWebSearch = true,
+                    )
+                    val started = kotlin.time.TimeSource.Monotonic.markNow()
+                    val summary = StringBuilder()
+                    val citations = mutableListOf<Pair<String?, String>>()
+                    var usage: TokenUsage? = null
+                    runCatching {
+                        port.stream(req).collect { ev ->
+                            when (ev) {
+                                is InferenceEvent.TextDelta -> summary.append(ev.text)
+                                is InferenceEvent.Citation -> citations += (ev.title to ev.url)
+                                is InferenceEvent.Usage -> usage = ev.usage
+                                else -> Unit
+                            }
+                        }
+                    }
+                    val latencyMs = started.elapsedNow().inWholeMilliseconds
+                    if (usage != null) {
+                        runCatching {
+                            usageSink.record(
+                                BackgroundCall(
+                                    purpose = "web_search",
+                                    route = resolved,
+                                    usage = usage,
+                                    chatId = chatId,
+                                    spaceId = spaceId,
+                                    triggerMessageId = triggerMessageId,
+                                    latencyMs = latencyMs,
+                                ),
+                            )
+                        }
+                    }
+                    val summaryText = summary.toString().trim()
+                    val out = mutableListOf<WebSearchResultItem>()
+                    citations.distinctBy { it.second }.take(5).forEachIndexed { idx, (title, url) ->
+                        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: url
+                        val snip = if (idx == 0 && summaryText.isNotEmpty()) summaryText.take(340) else cleanTitle
+                        out += WebSearchResultItem(
+                            title = cleanTitle,
+                            url = url,
+                            snippet = snip,
+                            source = "Google Search",
+                        )
+                    }
+                    if (out.isEmpty() && summaryText.isNotEmpty()) {
+                        out += WebSearchResultItem(
+                            title = "Google Search Summary",
+                            url = "",
+                            snippet = summaryText.take(360),
+                            source = "Google Search",
+                        )
+                    }
+                    out
+                }
+            val webSearchHelper = WebSearchTool(broker, webSearchByokProvider, googleGroundingProvider)
             effectDispatcher.registerExecutor("web.search", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val query = args?.get("query")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val limit = (args?.get("limit")?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 10)
+                val limit = (args?.get("limit")?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 if (query.isBlank()) DispatchResult.Failed("missing query")
                 else DispatchResult.Succeeded(webSearchHelper.searchFormatted(query, limit))
             })
@@ -807,6 +949,7 @@ class KiraRuntime(
                 runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
             })
 
+            lateinit var runtimeRef: KiraRuntime
             val decisionModelResolver = DecisionModelConfigResolver(
                 store = store,
                 accounts = accounts,
@@ -819,6 +962,14 @@ class KiraRuntime(
                     bytes.fill(0)
                     ok
                 },
+                decisionBaseUrlLookup = { accId, modelId ->
+                    runCatching { runtimeRef.decisionBaseUrlLookup(accId, modelId) }.getOrNull()
+                },
+            )
+            val decisionTurnClassifier = DecisionTurnClassifier(
+                resolveTarget = decisionModelResolver::resolveDedicatedDecision,
+                dialects = dialects,
+                usageSink = usageSink,
             )
             val toolRegistry = ToolRegistry()
             registerNativeTools(
@@ -829,13 +980,15 @@ class KiraRuntime(
                 broker,
                 clock,
                 queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
+                webSearchByokConfig = webSearchByokProvider,
+                webSearchGrounding = googleGroundingProvider,
             )
             registerLifeHubTools(toolRegistry, store, clock)
             toolRegistry.register(
                 ConsultDecisionModelTool(
                     resolveRoute = decisionModelResolver::resolve,
                     dialects = dialects,
-                    usageSink = backgroundUsageSink(store, usageService),
+                    usageSink = usageSink,
                 ),
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
@@ -843,12 +996,12 @@ class KiraRuntime(
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
-            val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService))
-            // T0 then, when needed or when the space has memories, T1 decide each turn's retrieval and tools (T-R1-ORCH-02). Without it every turn
-            // got only the base and memory tools, so paired T3 machines, MCP servers, the calendar and url_read were
-            // never offered to the model.
+            val contextPlanner = ContextPlanner(routeSelector, dialects, usageSink = usageSink)
+            // T0 then, when enabled, dedicated Decision Model (`gemini-decision-2`, `jev-1.16`, etc.) or T1 decide
+            // each turn's retrieval and tools (T-R1-ORCH-02).
             val turnRouter = TurnRouter(
                 planner = contextPlanner,
+                decisionClassifier = decisionTurnClassifier,
                 hasMcpServers = { store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L } },
                 hasT3Machines = { t3Machines.listMachines().any { it.quarantined == 0L } },
                 knownEntities = { space ->
@@ -862,6 +1015,7 @@ class KiraRuntime(
                 hasMemories = { space ->
                     store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire).isNotEmpty()
                 },
+                hasSpaceDocs = { space -> knowledgeIndex.hasDocuments(space) },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             effectDispatcher.registerExecutor(
@@ -927,6 +1081,9 @@ class KiraRuntime(
                 retriever = hybridRetriever,
                 retrievalGate = turnRouter,
                 queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
+                turnQueryEmbedder = { query, spaceId, chatId, triggerMessageId ->
+                    memoryEmbeddings.query(query, spaceId, chatId, triggerMessageId)
+                },
                 // Hard cases only: a turn that needed memory and found none asks the planner model for new queries.
                 queryRewriter = contextPlanner,
                 knowledgeSearch = { space, query ->
@@ -959,7 +1116,7 @@ class KiraRuntime(
             val backupService = BackupService(clock)
             val diagnosticsService = DiagnosticsService(store, logs, platform.appVersion, clock)
 
-            return KiraRuntime(
+            runtimeRef = KiraRuntime(
                 store = store,
                 appVersion = platform.appVersion,
                 clock = clock,
@@ -985,6 +1142,7 @@ class KiraRuntime(
                 effectBroker = effectBroker,
                 effectDispatcher = effectDispatcher,
                 toolRegistry = toolRegistry,
+                decisionModelResolver = decisionModelResolver,
                 contextPlanner = contextPlanner,
                 turnRouter = turnRouter,
                 orchestrator = orchestrator,
@@ -1016,6 +1174,7 @@ class KiraRuntime(
                 shareIntake = platform.shareIntake,
                 blobs = platform.blobs,
             )
+            return runtimeRef
         }
     }
 }
@@ -1145,7 +1304,13 @@ internal fun backgroundUsageSink(store: KiraStore, usageService: UsageService) =
             dialect = call.route.account.dialect,
             modelId = call.route.route.modelId,
             usage = usage,
+            triggerMessageId = call.triggerMessageId?.value,
+            purpose = call.purpose,
+            latencyMs = call.latencyMs,
+            costMicrosOverride = call.costMicrosOverride,
         )
     }
 }
+
+internal const val SEVEN_DAY_TRASH_MILLIS: Long = 7L * 24L * 60L * 60L * 1000L
 

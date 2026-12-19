@@ -302,13 +302,49 @@ class LifeHubRepository internal constructor(private val store: KiraStore) {
         }
     }
 
+    /** Soft-deletes a Life Hub item into 7-day Recently Deleted trash and removes it from FTS5 immediately. */
     fun deleteItem(spaceId: String, id: String): Boolean = store.write {
         val existing = db.lifeHubQueries.getLifeItem(id).executeAsOneOrNull() ?: return@write false
+        if (existing.space_id != spaceId) return@write false
+        db.lifeHubQueries.trashLifeItem(now, id)
+        db.lifeHubQueries.deleteLifeItemSearch(id)
+        event(spaceId, "life_item", id, "trash")
+        true
+    }
+
+    fun listTrashedItems(spaceId: String): List<LifeItemWithEntity> = store.read {
+        store.db.lifeHubQueries.listTrashedLifeItemsInSpace(spaceId).executeAsList().map(::attachEntity)
+    }
+
+    fun restoreItem(spaceId: String, id: String): LifeItemWithEntity? = store.write {
+        val existing = db.lifeHubQueries.getLifeItemIncludingTrashed(id).executeAsOneOrNull() ?: return@write null
+        if (existing.space_id != spaceId || existing.deleted_at == null) return@write null
+        db.lifeHubQueries.restoreLifeItem(now, id)
+        val restored = db.lifeHubQueries.getLifeItem(id).executeAsOneOrNull() ?: return@write null
+        val ent = restored.entity_id?.let { db.lifeHubQueries.getEntity(it).executeAsOneOrNull() }
+        val bodyNorm = buildSearchBody(restored.title, restored.category, ent?.name, restored.context_tag, restored.attributes_json)
+        db.lifeHubQueries.upsertLifeItemSearch(id, spaceId, restored.archetype, restored.status, bodyNorm)
+        event(spaceId, "life_item", id, "restore")
+        LifeItemWithEntity(item = restored, entityName = ent?.name, entityKind = ent?.kind)
+    }
+
+    fun hardDeleteItem(spaceId: String, id: String): Boolean = store.write {
+        val existing = db.lifeHubQueries.getLifeItemIncludingTrashed(id).executeAsOneOrNull() ?: return@write false
         if (existing.space_id != spaceId) return@write false
         db.lifeHubQueries.deleteLifeItemSearch(id)
         db.lifeHubQueries.deleteLifeItem(id)
         event(spaceId, "life_item", id, "delete")
         true
+    }
+
+    fun purgeExpiredTrash(cutoffMillis: Long): Int = store.write {
+        val expired = db.lifeHubQueries.listExpiredTrashedLifeItems(cutoffMillis).executeAsList()
+        expired.count {
+            db.lifeHubQueries.deleteLifeItemSearch(it.id)
+            db.lifeHubQueries.deleteLifeItem(it.id)
+            event(it.space_id, "life_item", it.id, "delete")
+            true
+        }
     }
 
     private fun attachEntity(row: Life_items): LifeItemWithEntity {

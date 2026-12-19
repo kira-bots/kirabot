@@ -105,6 +105,20 @@ import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_cancel_queued
 import dev.kira.ui.designsystem.resources.chat_citation_title
+import dev.kira.ui.designsystem.resources.chat_close_picker
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_action
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_cached
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_empty
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_estimated_note
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_reasoning
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_role_decision
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_role_embeddings
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_role_fast
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_role_main
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_role_web
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_title
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_tokens
+import dev.kira.ui.designsystem.resources.chat_cost_breakdown_total
 import dev.kira.ui.designsystem.resources.hide_keyboard
 import dev.kira.ui.designsystem.resources.chat_inline_memory_prompt
 import dev.kira.ui.designsystem.resources.chat_jump_to_latest
@@ -208,6 +222,22 @@ data class ChatMemoryConfirmUi(
 )
 
 @Immutable
+data class TurnCostItemUi(
+    val modelId: String,
+    val modelLabel: String,
+    /** `"main"`, `"decision"`, `"fast"`, `"web_search"`, or `"embeddings"`. */
+    val roleKey: String,
+    val callCount: Int = 1,
+    val tokensIn: Long = 0L,
+    val tokensCached: Long = 0L,
+    val tokensReasoning: Long = 0L,
+    val tokensOut: Long = 0L,
+    val latencyMs: Long = 0L,
+    val costMicros: Long = 0L,
+    val estimated: Boolean = false,
+)
+
+@Immutable
 data class ChatMessageUi(
     val id: String,
     val isUser: Boolean,
@@ -227,8 +257,10 @@ data class ChatMessageUi(
     val reasoningSummary: String? = null,
     /** Persisted tool calls executed during this reply's run. */
     val toolCalls: List<WorkLogToolItem> = emptyList(),
-    /** Estimated API cost in USD micros (1_000_000 = $1.00) recorded for this assistant reply's run. */
+    /** Total estimated API cost in USD micros (1_000_000 = $1.00) across ALL model calls for this user turn. */
     val costMicros: Long? = null,
+    /** Per-model/role cost & token breakdown for this turn (Main, Decision, Fast/Extraction, Web, Embeddings). */
+    val costBreakdown: List<TurnCostItemUi> = emptyList(),
 )
 
 @Immutable
@@ -371,6 +403,7 @@ fun ChatScreen(
     var showNewSpace by remember { mutableStateOf(false) }
     var activeArtifact by remember { mutableStateOf<Pair<String, String>?>(null) }
     var activeCitation by remember { mutableStateOf<String?>(null) }
+    var activeCostBreakdownMsgId by remember { mutableStateOf<String?>(null) }
     val spaceMenu = state.spaceNames.size > 1 || onCreateSpace != null
     var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
@@ -780,7 +813,7 @@ fun ChatScreen(
                                         )
                                     }
                                     val hasRouteMeta = !msg.isUser && (msg.routeLabel != null || msg.routeRemoved)
-                                    val costMicros = msg.costMicros?.takeIf { state.showMessageCost && !msg.isUser && it > 0L }
+                                    val costMicros = msg.costMicros?.takeIf { state.showMessageCost && !msg.isUser && (it > 0L || msg.costBreakdown.isNotEmpty()) }
                                     if (hasRouteMeta || costMicros != null) {
                                         FlowRow(
                                             modifier = Modifier.padding(top = 4.dp),
@@ -801,12 +834,35 @@ fun ChatScreen(
                                             }
                                             if (costMicros != null) {
                                                 val prefix = if (hasRouteMeta) "· " else ""
-                                                Text(
-                                                    text = prefix + formatMessageCost(costMicros),
-                                                    style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
-                                                    color = colors.onSurfaceVariant.copy(alpha = 0.85f),
-                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.cost"),
-                                                )
+                                                val breakdownLabel = stringResource(Res.string.chat_cost_breakdown_action)
+                                                val pillShape = RoundedCornerShape(8.dp)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(pillShape)
+                                                        .kiraClickable(
+                                                            shape = pillShape,
+                                                            role = Role.Button,
+                                                            onClick = { activeCostBreakdownMsgId = msg.id },
+                                                        )
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        .testTag("chat.msg.${msg.id}.cost"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Text(
+                                                        text = prefix + formatMessageCost(costMicros),
+                                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.9f),
+                                                    )
+                                                    Text(
+                                                        text = "ⓘ",
+                                                        style = Kira.typography.caption,
+                                                        color = colors.accent.copy(alpha = 0.85f),
+                                                        modifier = Modifier
+                                                            .testTag("chat.msg.${msg.id}.cost.info")
+                                                            .clearAndSetSemantics { contentDescription = breakdownLabel },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1199,7 +1255,182 @@ fun ChatScreen(
                 onSubmit = { text -> onEditMessage(message.id, text) },
             )
         }
+        activeCostBreakdownMsgId?.let { targetMsgId ->
+            val targetMsg = state.messages.firstOrNull { it.id == targetMsgId }
+            if (targetMsg == null) {
+                activeCostBreakdownMsgId = null
+            } else {
+                TurnCostBreakdownSheet(
+                    totalMicros = targetMsg.costMicros ?: 0L,
+                    entries = targetMsg.costBreakdown,
+                    onDismiss = { activeCostBreakdownMsgId = null },
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun TurnCostBreakdownSheet(
+    totalMicros: Long,
+    entries: List<TurnCostItemUi>,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.cost-breakdown.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(Res.string.chat_cost_breakdown_title),
+                        style = Kira.typography.title,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "${stringResource(Res.string.chat_cost_breakdown_total)}: ${formatMessageCost(totalMicros)}",
+                        style = Kira.typography.body.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
+                        color = colors.accent,
+                        modifier = Modifier.testTag("chat.cost-breakdown.total"),
+                    )
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 34,
+                )
+            }
+            if (entries.isEmpty()) {
+                Text(
+                    text = stringResource(Res.string.chat_cost_breakdown_empty),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entries.forEach { entry ->
+                        val roleLabel = when (entry.roleKey) {
+                            "main" -> stringResource(Res.string.chat_cost_breakdown_role_main)
+                            "decision" -> stringResource(Res.string.chat_cost_breakdown_role_decision)
+                            "fast" -> stringResource(Res.string.chat_cost_breakdown_role_fast)
+                            "web_search" -> stringResource(Res.string.chat_cost_breakdown_role_web)
+                            "embeddings" -> stringResource(Res.string.chat_cost_breakdown_role_embeddings)
+                            else -> entry.roleKey
+                        }
+                        val roleTone = when (entry.roleKey) {
+                            "main" -> KiraPillTone.ACCENT
+                            "decision" -> KiraPillTone.SUCCESS
+                            else -> KiraPillTone.NEUTRAL
+                        }
+                        KiraCard(
+                            containerColor = colors.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().testTag("chat.cost-breakdown.row.${entry.roleKey}.${entry.modelId}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    KiraStatusPill(text = roleLabel, tone = roleTone)
+                                    val countSuffix = if (entry.callCount > 1) " ×${entry.callCount}" else ""
+                                    Text(
+                                        text = entry.modelLabel + countSuffix,
+                                        style = Kira.typography.body.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            textDirection = TextDirection.Content,
+                                        ),
+                                        color = colors.onSurface,
+                                    )
+                                }
+                                Text(
+                                    text = formatMessageCost(entry.costMicros),
+                                    style = Kira.typography.body.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        Res.string.chat_cost_breakdown_tokens,
+                                        formatCompactTokens(entry.tokensIn),
+                                        formatCompactTokens(entry.tokensOut),
+                                    ),
+                                    style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.onSurfaceVariant,
+                                )
+                                if (entry.tokensCached > 0L) {
+                                    Text(
+                                        text = "· " + stringResource(
+                                            Res.string.chat_cost_breakdown_cached,
+                                            formatCompactTokens(entry.tokensCached),
+                                        ),
+                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (entry.tokensReasoning > 0L) {
+                                    Text(
+                                        text = "· " + stringResource(
+                                            Res.string.chat_cost_breakdown_reasoning,
+                                            formatCompactTokens(entry.tokensReasoning),
+                                        ),
+                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (entry.latencyMs > 0L) {
+                                    Text(
+                                        text = "· " + formatLatencyMs(entry.latencyMs),
+                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (entries.any { it.estimated }) {
+                        Text(
+                            text = stringResource(Res.string.chat_cost_breakdown_estimated_note),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> "${(tokens / 100_000L) / 10.0}M"
+    tokens >= 10_000L -> "${(tokens / 100L) / 10.0}k"
+    else -> tokens.toString()
+}
+
+private fun formatLatencyMs(ms: Long): String = when {
+    ms < 1_000L -> "${ms}ms"
+    else -> "${((ms + 50L) / 100L) / 10.0}s"
 }
 
 @Composable

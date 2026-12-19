@@ -8,8 +8,12 @@ import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.CapabilitySet
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionAnswer
 import dev.kira.domain.providers.DecisionProfile
 import dev.kira.domain.providers.DecisionProfiles
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
+import dev.kira.domain.providers.DecisionResult
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
@@ -20,6 +24,7 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.RemoteModelKind
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.StrictJsonSchema
 import dev.kira.domain.providers.TokenUsage
@@ -46,6 +51,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -54,6 +60,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToLong
 
 /**
  * OpenAI-compatible Chat Completions adapter for OpenRouter, Ollama, LM Studio, `llama.cpp` server,
@@ -99,11 +106,19 @@ class OpenAiCompatAdapter(
             val models = list.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
                 val modelType = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
-                // OpenCode Go lists decision and embedding models alongside chat models; keep chat models for chat discovery.
-                if (modelType == "decision" || modelType == "embedding" || modelType == "embeddings") return@mapNotNull null
+                if (modelType == "embedding" || modelType == "embeddings") return@mapNotNull null
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull
                     ?: obj["name"]?.jsonPrimitive?.contentOrNull
                     ?: return@mapNotNull null
+                val recommendedApi = obj["recommended_api"]?.jsonPrimitive?.contentOrNull?.lowercase()
+                val apiObj = obj["api"] as? JsonObject
+                val systemOneBaseUrl = (apiObj?.get("systemone") as? JsonObject)
+                    ?.get("base_url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val isDecision = modelType == "decision" || recommendedApi == "systemone"
+                val kind = if (isDecision) RemoteModelKind.DECISION else RemoteModelKind.CHAT
+                val inputPriceUsd = (((obj["cost"] as? JsonObject)?.get("text") as? JsonObject)?.get("input") as? JsonObject)
+                    ?.get("price")?.jsonPrimitive?.doubleOrNull
+                val inputPriceMicros = inputPriceUsd?.let { (it * 1_000_000.0).roundToLong() }
                 val limitObj = obj["limit"] as? JsonObject
                 val ctx = obj["context_length"]?.jsonPrimitive?.intOrNull
                     ?: obj["context_window"]?.jsonPrimitive?.intOrNull
@@ -130,16 +145,17 @@ class OpenAiCompatAdapter(
                     ?.filter { it.isNotEmpty() }
                     .orEmpty()
                 val capStructured = capObj?.get("structured_output")?.jsonPrimitive?.booleanOrNull
-                val caps = if (ctx != null || supported != null || capObj != null || inputModalities.isNotEmpty()) {
+                val caps = if (ctx != null || supported != null || capObj != null || inputModalities.isNotEmpty() || isDecision) {
                     CapabilitySet(
                         vision = hasVision,
                         pdf = hasPdf,
                         audioIn = hasAudioIn,
                         tools = capTools ?: supported?.contains("tools") ?: false,
+                        decision = isDecision,
                         reasoning = capReasoning ?: false,
                         jsonSchema = capStructured ?: supported?.contains("response_format") ?: false,
                         contextWindow = ctx ?: 32_768,
-                        maxOutputTokens = maxOut ?: 4_096,
+                        maxOutputTokens = if (isDecision) 0 else (maxOut ?: 4_096),
                         reasoningEfforts = capEfforts,
                     )
                 } else {
@@ -151,6 +167,10 @@ class OpenAiCompatAdapter(
                     ownedBy = obj["owned_by"]?.jsonPrimitive?.contentOrNull,
                     contextWindow = ctx,
                     capabilities = caps,
+                    kind = kind,
+                    recommendedApi = recommendedApi,
+                    decisionBaseUrl = systemOneBaseUrl,
+                    inputPriceMicrosPerMillion = inputPriceMicros,
                 )
             }
             Outcome.Success(models)
@@ -229,13 +249,16 @@ class OpenAiCompatAdapter(
 
                     (chunk["usage"] as? JsonObject)?.let { u ->
                         val promptDetails = u["prompt_tokens_details"] as? JsonObject
+                        val completionDetails = u["completion_tokens_details"] as? JsonObject
                         val cached = promptDetails?.get("cached_tokens")?.jsonPrimitive?.longOrNull
                             ?: u["prompt_cache_hit_tokens"]?.jsonPrimitive?.longOrNull
                             ?: 0L
+                        val reasoningTokens = completionDetails?.get("reasoning_tokens")?.jsonPrimitive?.longOrNull ?: 0L
                         lastUsage = TokenUsage(
                             inputTokens = u["prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
                             cachedInputTokens = cached,
                             outputTokens = u["completion_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            reasoningTokens = reasoningTokens,
                         )
                     }
 
@@ -356,6 +379,167 @@ class OpenAiCompatAdapter(
             throw e
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    /**
+     * Single-pass System One Decisions API (`POST .../systemone/v1/systemone`) supporting OpenCode Go,
+     * TypeSafe AI, and OpenRouter decision models (`gemini-decision-2`, `jev-1.16`, `gpt-6-luna-decision`).
+     */
+    override suspend fun decide(request: DecisionRequest): Outcome<DecisionResult> {
+        val apiKey = when (val k = credentials.resolveApiKey(request.account)) {
+            is Outcome.Failure -> return k
+            is Outcome.Success -> k.value
+        }
+        val client = when (val c = ProviderHttp.clientFor(broker, request.account)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
+        val url = resolveSystemOneEndpoint(request.account.baseUrl, request.apiBaseUrl)
+        val body = buildSystemOneDecisionBody(request).toString()
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
+        return try {
+            val response = client.post(url) {
+                contentType(ContentType.Application.Json)
+                applyHeaders(request.account, apiKey)
+                setBody(body)
+            }
+            val raw = response.bodyAsText()
+            val latencyMs = started.elapsedNow().inWholeMilliseconds
+            if (response.status.value !in 200..299) {
+                KiraLog.e("OpenAiCompat", "decide HTTP ${response.status.value} model=${request.modelId} url=$url body=${raw.take(260)}")
+                return Outcome.Failure(ProviderHttp.mapHttpError(response.status.value, raw, response.headers))
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val answersObj = root["answers"] as? JsonObject
+                ?: return Outcome.Failure(KiraError.ProviderUnavailable("decisions response missing answers"))
+            val parsedAnswers = parseSystemOneAnswers(answersObj)
+            val usageObj = root["usage"] as? JsonObject
+            val usage = usageObj?.let { u ->
+                TokenUsage(
+                    inputTokens = u["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    outputTokens = u["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L,
+                )
+            }
+            val costMicrosOverride = usageObj?.get("cost")?.jsonPrimitive?.doubleOrNull
+                ?.takeIf { it > 0.0 }
+                ?.let { (it * 1_000_000.0).roundToLong() }
+            KiraLog.i(
+                "OpenAiCompat",
+                "decide done model=${request.modelId} ms=$latencyMs in=${usage?.inputTokens ?: 0} answers=${parsedAnswers.size}",
+            )
+            Outcome.Success(
+                DecisionResult(
+                    modelId = root["model"]?.jsonPrimitive?.contentOrNull ?: request.modelId,
+                    answers = parsedAnswers,
+                    usage = usage,
+                    costMicrosOverride = costMicrosOverride,
+                    latencyMs = latencyMs,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+    }
+
+    internal fun resolveSystemOneEndpoint(accountBaseUrl: String, discoveredApiBaseUrl: String?): String {
+        val explicit = discoveredApiBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (explicit != null) {
+            return if (explicit.endsWith("/systemone")) explicit else "$explicit/systemone"
+        }
+        val clean = accountBaseUrl.trim().trimEnd('/')
+        val lower = clean.lowercase()
+        return when {
+            lower.endsWith("/systemone") -> clean
+            lower.endsWith("/systemone/v1") -> "$clean/systemone"
+            lower.endsWith("/openai/v1") -> clean.substring(0, clean.length - "/openai/v1".length) + "/systemone/v1/systemone"
+            else -> "$clean/systemone"
+        }
+    }
+
+    internal fun buildSystemOneDecisionBody(request: DecisionRequest): JsonObject = buildJsonObject {
+        put("model", request.modelId)
+        put("state", request.stateText)
+        put(
+            "questions",
+            buildJsonObject {
+                request.questions.forEach { (name, q) ->
+                    put(
+                        name,
+                        buildJsonObject {
+                            when (q) {
+                                is DecisionQuestion.Noul -> {
+                                    put("type", "noul")
+                                    put("instructions", q.instructions)
+                                    if (q.trueDescription != null || q.falseDescription != null) {
+                                        put(
+                                            "criteria",
+                                            buildJsonObject {
+                                                q.trueDescription?.let { put("true", it) }
+                                                q.falseDescription?.let { put("false", it) }
+                                            },
+                                        )
+                                    }
+                                }
+                                is DecisionQuestion.Choice -> {
+                                    put("type", "choice")
+                                    put("instructions", q.instructions)
+                                    put(
+                                        "criteria",
+                                        buildJsonObject {
+                                            q.criteria.forEach { (k, v) -> put(k, v) }
+                                        },
+                                    )
+                                }
+                                is DecisionQuestion.Score -> {
+                                    put("type", "score")
+                                    put("instructions", q.instructions)
+                                    put(
+                                        "criteria",
+                                        buildJsonArray {
+                                            q.criteria.forEach { add(JsonPrimitive(it)) }
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private fun parseSystemOneAnswers(obj: JsonObject): Map<String, DecisionAnswer> = buildMap {
+        for ((name, el) in obj) {
+            val a = el as? JsonObject ?: continue
+            when (a["type"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                "noul" -> (a["noul"] ?: a["probability"])?.jsonPrimitive?.doubleOrNull?.let { put(name, DecisionAnswer.Noul(it)) }
+                "choice" -> {
+                    val choice = a["choice"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val probs = (a["probabilities"] as? JsonObject)?.entries
+                        ?.mapNotNull { (k, v) -> v.jsonPrimitive.doubleOrNull?.let { k to it } }
+                        ?.toMap()
+                        .orEmpty()
+                    val conf = a["confidence"]?.jsonPrimitive?.doubleOrNull
+                    put(name, DecisionAnswer.Choice(choice, probs, conf))
+                }
+                "score" -> {
+                    val score = a["score"]?.jsonPrimitive?.doubleOrNull ?: continue
+                    val probs = (a["probabilities"] as? JsonObject)?.entries
+                        ?.mapNotNull { (k, v) -> v.jsonPrimitive.doubleOrNull?.let { k to it } }
+                        ?.toMap()
+                        .orEmpty()
+                    val conf = a["confidence"]?.jsonPrimitive?.doubleOrNull
+                    put(name, DecisionAnswer.Score(score, probs, conf))
+                }
+                "refusal" -> put(name, DecisionAnswer.Refusal(a["message"]?.jsonPrimitive?.contentOrNull))
+                else -> {
+                    a["noul"]?.jsonPrimitive?.doubleOrNull?.let { put(name, DecisionAnswer.Noul(it)) }
+                        ?: a["choice"]?.jsonPrimitive?.contentOrNull?.let { put(name, DecisionAnswer.Choice(it)) }
+                }
+            }
         }
     }
 
@@ -563,6 +747,7 @@ class OpenAiCompatAdapter(
             "\n\n## Retrieved Memories",
             "\n\n## Relevant Past Excerpts",
             "\n\n## Memory Note",
+            "\n\n## Routing Hint",
             "\n\n## Life Hub Context",
             "\n\n## Current Time",
         )

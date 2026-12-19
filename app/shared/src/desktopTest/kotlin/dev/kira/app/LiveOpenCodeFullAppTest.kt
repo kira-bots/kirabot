@@ -8,6 +8,11 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.ExtractionPolicy
 import dev.kira.domain.memory.UserTurnSample
+import dev.kira.domain.orchestrator.DecisionTurnClassifier
+import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.domain.providers.DecisionAnswer
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
 import dev.kira.ui.chat.ChatMessageUi
@@ -343,7 +348,9 @@ class LiveOpenCodeFullAppTest {
                 )
 
                 // 9. Live Decision Model smart auto-activation + pure-reasoning consultation — must return a real recommendation (not unavailable)!
-                val accountId = rt.accounts.listCached().first { it.enabled }.id.value
+                val ocAccount = rt.accounts.listCached().first { it.enabled }
+                val accountId = ocAccount.id.value
+                controller.setShowMessageCost(true)
                 controller.setDecisionModel("$accountId::$targetModel")
                 withTimeoutOrNull(10_000) { controller.ui.first { it.settings.decisionModelKey == "$accountId::$targetModel" } }
                 controller.createNewChat()
@@ -364,6 +371,137 @@ class LiveOpenCodeFullAppTest {
                     "ms=$decMs tools=${decReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${decReply?.text.orEmpty().take(220).replace("\n", " ")}\"",
                 )
                 controller.setDecisionModel(null)
+
+                // 10. Dedicated Decision Models discovery (`gemini-decision-2`, `jev-1.16`) + live System One wire test
+                //     + smart routing end-to-end + anti-loop cap + fallback when OFF + Total Turn Cost Breakdown!
+                val discoveredDecisionModels = picker.service.discoveredDecisionModels()
+                val decisionIds = discoveredDecisionModels.map { it.second.id }
+                val chatPickerIds = discoveredSection?.models?.map { it.modelId }.orEmpty()
+                val dec2Meta = discoveredDecisionModels.firstOrNull { it.second.id == "gemini-decision-2" }?.second
+                record(
+                    "decision-models-discovery",
+                    "gemini-decision-2" in decisionIds && "gemini-decision-2" !in chatPickerIds,
+                    "discoveredDecisions=$decisionIds baseUrl=${dec2Meta?.decisionBaseUrl} keptOutOfChatPicker=${"gemini-decision-2" !in chatPickerIds}",
+                )
+
+                val sysOneBase = dec2Meta?.decisionBaseUrl ?: picker.service.decisionBaseUrlFor(ocAccount.id, "gemini-decision-2")
+                if (compatPort != null) {
+                    val webDecRes = compatPort.decide(
+                        DecisionRequest(
+                            account = ocAccount,
+                            modelId = "gemini-decision-2",
+                            stateText = "User message: Search the web for the latest SQLite FTS5 porter tokenizer docs and release date\nSpace has saved memories: true\nSpace has indexed PDF/document files: false",
+                            questions = DecisionTurnClassifier.ROUTING_QUESTIONS,
+                            apiBaseUrl = sysOneBase,
+                        ),
+                    )
+                    val webDec = (webDecRes as? Outcome.Success)?.value
+                    val pWeb = (webDec?.answers?.get("needs_web_search") as? DecisionAnswer.Noul)?.probability
+                    val webIntent = (webDec?.answers?.get("route_intent") as? DecisionAnswer.Choice)?.choice
+                    record(
+                        "live-gemini-decision-2-systemone",
+                        webDec != null && pWeb != null && pWeb >= 0.5,
+                        "outcome=${if (webDec != null) "OK" else webDecRes} pWeb=$pWeb intent=$webIntent in=${webDec?.usage?.inputTokens} costMicros=${webDec?.costMicrosOverride} ms=${webDec?.latencyMs}",
+                    )
+
+                    if ("jev-1.16" in decisionIds) {
+                        val jevRes = compatPort.decide(
+                            DecisionRequest(
+                                account = ocAccount,
+                                modelId = "jev-1.16",
+                                stateText = "User message: What is my favorite specialty coffee from what you remember about me?\nSpace has saved memories: true\nSpace has indexed PDF/document files: false",
+                                questions = DecisionTurnClassifier.ROUTING_QUESTIONS,
+                                apiBaseUrl = picker.service.decisionBaseUrlFor(ocAccount.id, "jev-1.16") ?: sysOneBase,
+                            ),
+                        )
+                        val jevDec = (jevRes as? Outcome.Success)?.value
+                        val pMem = (jevDec?.answers?.get("needs_memory") as? DecisionAnswer.Noul)?.probability
+                        record(
+                            "live-jev-1.16-systemone",
+                            jevDec != null && pMem != null && pMem >= 0.5,
+                            "outcome=${if (jevDec != null) "OK" else jevRes} pMem=$pMem in=${jevDec?.usage?.inputTokens} ms=${jevDec?.latencyMs}",
+                        )
+                    }
+                }
+
+                // Enable `gemini-decision-2` in controller -> run real turn -> assert <=1 decision call + multi-model Turn Cost Breakdown!
+                controller.setDecisionModel("$accountId::gemini-decision-2")
+                withTimeoutOrNull(10_000) {
+                    controller.ui.first { it.settings.decisionModelEnabled && it.settings.decisionModelKey == "$accountId::gemini-decision-2" }
+                }
+                controller.createNewChat()
+                val decisionCountBefore = rt.store.usage.listSince(0L).count { it.purpose == "decision" }
+                val (routedReply, routedMs) = sendTurn(
+                    "decision-routed-turn",
+                    "From my saved memories, remind me what specialty coffee I prefer in one short sentence.",
+                )
+                delay(1_000)
+                controller.refreshAll()
+                val refreshedRouted = controller.ui.value.chat.messages.lastOrNull { !it.isUser } ?: routedReply
+                val decisionCallsAdded = rt.store.usage.listSince(0L).count { it.purpose == "decision" } - decisionCountBefore
+                val breakdownRoles = refreshedRouted?.costBreakdown?.map { it.roleKey }?.toSet().orEmpty()
+                val breakdownSum = refreshedRouted?.costBreakdown?.sumOf { it.costMicros } ?: 0L
+                val costConsistent = refreshedRouted?.costMicros != null &&
+                    refreshedRouted.costMicros == breakdownSum &&
+                    "main" in breakdownRoles &&
+                    "decision" in breakdownRoles
+                record(
+                    "decision-routed-turn-and-cost-breakdown",
+                    controller.ui.value.chat.issue == null && decisionCallsAdded == 1 && costConsistent,
+                    "ms=$routedMs decisionCalls=$decisionCallsAdded totalCostMicros=${refreshedRouted?.costMicros} breakdown=${refreshedRouted?.costBreakdown?.map { "${it.roleKey}:${it.modelId}=${it.costMicros}" }} reply=\"${refreshedRouted?.text.orEmpty().take(120).replace("\n", " ")}\"",
+                )
+
+                // Disable Decision Model routing -> send turn -> verify 0 new decision calls (clean fallback!).
+                controller.setDecisionModelEnabled(false)
+                withTimeoutOrNull(10_000) { controller.ui.first { !it.settings.decisionModelEnabled } }
+                val decCountOffBefore = rt.store.usage.listSince(0L).count { it.purpose == "decision" }
+                val (offReply, offMs) = sendTurn("decision-off-fallback", "What is 12 + 30 in one short sentence?")
+                val decCountOffAdded = rt.store.usage.listSince(0L).count { it.purpose == "decision" } - decCountOffBefore
+                record(
+                    "decision-off-fallback",
+                    controller.ui.value.chat.issue == null && decCountOffAdded == 0 && offReply?.text.orEmpty().contains("42"),
+                    "ms=$offMs decisionCallsAdded=$decCountOffAdded reply=\"${offReply?.text.orEmpty().take(80).replace("\n", " ")}\"",
+                )
+
+                // 11. Live Full-Internet Open-Web `web_search` (EN + AR, non-Wikipedia / non-News sites!)
+                val webTool = (rt.toolRegistry.get("web_search") as? WebSearchTool) ?: WebSearchTool(rt.broker)
+                val enItems = webTool.search("SQLite FTS5 porter tokenizer unicode61", limit = 8)
+                val enOpenDomains = enItems.map { it.domain.lowercase() }.filter { d ->
+                    d.isNotBlank() && "wikipedia.org" !in d && "news.google.com" !in d
+                }.distinct()
+                record(
+                    "open-web-search-en",
+                    enOpenDomains.isNotEmpty(),
+                    "count=${enItems.size} openDomains=$enOpenDomains sources=${enItems.map { it.source }.distinct()} top=${enItems.firstOrNull()?.url}",
+                )
+                val arItems = webTool.search("أفضل مطاعم في القاهرة الجديدة", limit = 8)
+                val arOpenDomains = arItems.map { it.domain.lowercase() }.filter { d ->
+                    d.isNotBlank() && "wikipedia.org" !in d && "news.google.com" !in d
+                }.distinct()
+                record(
+                    "open-web-search-ar",
+                    arOpenDomains.isNotEmpty(),
+                    "count=${arItems.size} openDomains=$arOpenDomains sources=${arItems.map { it.source }.distinct()} top=${arItems.firstOrNull()?.url}",
+                )
+
+                // 12. 7-day Soft-Delete Trash & Restore live check on created note
+                if (matchedNote != null) {
+                    controller.deleteNote(matchedNote.id)
+                    val inTrash = withTimeoutOrNull(10_000) {
+                        controller.ui.first { ui ->
+                            ui.memory.notes.none { it.id == matchedNote.id } &&
+                                ui.memory.trashedItems.any { it.kind == "note" && it.id == matchedNote.id }
+                        }
+                    } != null
+                    controller.restoreTrashedItem("note", matchedNote.id)
+                    val restored = withTimeoutOrNull(10_000) {
+                        controller.ui.first { ui ->
+                            ui.memory.notes.any { it.id == matchedNote.id } &&
+                                ui.memory.trashedItems.none { it.kind == "note" && it.id == matchedNote.id }
+                        }
+                    } != null
+                    record("trash-and-restore", inTrash && restored, "noteId=${matchedNote.id} inTrash=$inTrash restored=$restored")
+                }
 
                 // Wait briefly for outbox worker to flush usage records, then dump full telemetry!
                 delay(1_500)

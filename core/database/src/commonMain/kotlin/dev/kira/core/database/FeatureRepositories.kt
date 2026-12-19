@@ -245,7 +245,9 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
     }
 
     fun getReminder(id: String): Reminder? = store.db.notificationsQueries.getReminder(id).executeAsOneOrNull()
+    fun getReminderIncludingTrashed(id: String): Reminder? = store.db.notificationsQueries.getReminderIncludingTrashed(id).executeAsOneOrNull()
     fun listReminders(spaceId: String): List<Reminder> = store.db.notificationsQueries.listRemindersInSpace(spaceId).executeAsList()
+    fun listTrashedReminders(spaceId: String): List<Reminder> = store.db.notificationsQueries.listTrashedRemindersInSpace(spaceId).executeAsList()
     fun listScheduled(limit: Long = 200): List<Reminder> = store.db.notificationsQueries.listScheduledReminders(limit).executeAsList()
 
     /** Scheduled or snoozed reminders stored as due after [afterMillis], earliest first. */
@@ -280,12 +282,38 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         db.notificationsQueries.getReminder(id).executeAsOneOrNull()
     }
 
+    /** Soft-deletes a reminder into 7-day Recently Deleted trash (excluded from active lists and OS schedules). */
     fun deleteReminder(spaceId: String, id: String): Boolean = store.write {
         val existing = db.notificationsQueries.getReminder(id).executeAsOneOrNull() ?: return@write false
+        if (existing.space_id != spaceId) return@write false
+        db.notificationsQueries.trashReminder(now, id)
+        event(spaceId, "reminder", id, "trash")
+        true
+    }
+
+    fun restoreReminder(spaceId: String, id: String): Reminder? = store.write {
+        val existing = db.notificationsQueries.getReminderIncludingTrashed(id).executeAsOneOrNull() ?: return@write null
+        if (existing.space_id != spaceId || existing.deleted_at == null) return@write null
+        db.notificationsQueries.restoreReminder(now, id)
+        event(spaceId, "reminder", id, "restore")
+        db.notificationsQueries.getReminder(id).executeAsOneOrNull()
+    }
+
+    fun hardDeleteReminder(spaceId: String, id: String): Boolean = store.write {
+        val existing = db.notificationsQueries.getReminderIncludingTrashed(id).executeAsOneOrNull() ?: return@write false
         if (existing.space_id != spaceId) return@write false
         db.notificationsQueries.deleteReminder(id)
         event(spaceId, "reminder", id, "delete")
         true
+    }
+
+    fun purgeExpiredTrash(cutoffMillis: Long): Int = store.write {
+        val expired = db.notificationsQueries.listExpiredTrashedReminders(cutoffMillis).executeAsList()
+        expired.count {
+            db.notificationsQueries.deleteReminder(it.id)
+            event(it.space_id, "reminder", it.id, "delete")
+            true
+        }
     }
 
     fun postInboxItem(

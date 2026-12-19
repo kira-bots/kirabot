@@ -3,7 +3,9 @@ package dev.kira.domain.memory
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Memory_item
+import dev.kira.core.model.ChatId
 import dev.kira.core.model.KiraError
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -827,15 +829,18 @@ class AutomaticMemoryExtractor(
         chatIncognito: Boolean = false,
         memoryPaused: Boolean = false,
         policy: ExtractionPolicy = ExtractionPolicy(),
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
     ): Outcome<List<ExtractionOutcome>> {
         val cleanTurns = userTurns.filter { !it.tainted && it.text.isNotBlank() }
         if (!CandidateGate.shouldExtract(cleanTurns.map { it.text }, chatIncognito, memoryPaused)) {
             return Outcome.Success(emptyList())
         }
+        val effectiveTrigger = triggerMessageId ?: cleanTurns.lastOrNull()?.messageId?.let(::MessageId)
         // A long unread window is read in slices so one reply never needs more than its output limit.
         val applied = mutableListOf<ExtractionOutcome>()
         for (slice in cleanTurns.chunked(TURNS_PER_CALL)) {
-            when (val result = extractSlice(spaceId, route, slice, policy)) {
+            when (val result = extractSlice(spaceId, route, slice, policy, chatId, effectiveTrigger)) {
                 is Outcome.Failure -> return result
                 is Outcome.Success -> applied += result.value
             }
@@ -848,6 +853,8 @@ class AutomaticMemoryExtractor(
         route: ResolvedRoute,
         cleanTurns: List<UserTurnSample>,
         policy: ExtractionPolicy,
+        chatId: ChatId?,
+        triggerMessageId: MessageId?,
     ): Outcome<List<ExtractionOutcome>> {
         val existing = memoryService.listActive(spaceId)
         val existingSummary = if (existing.isEmpty()) "(none)" else existing.joinToString("\n") {
@@ -899,6 +906,7 @@ class AutomaticMemoryExtractor(
         var streamError: dev.kira.core.model.KiraError? = null
         var usage: TokenUsage? = null
         var stop: StopReason? = null
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
         inference.stream(request).collect { event ->
             when (event) {
                 is InferenceEvent.TextDelta -> raw.append(event.text)
@@ -908,7 +916,18 @@ class AutomaticMemoryExtractor(
                 else -> Unit
             }
         }
-        usageSink?.record(BackgroundCall(EXTRACTION_PURPOSE, route, usage, spaceId = spaceId))
+        val latencyMs = started.elapsedNow().inWholeMilliseconds
+        usageSink?.record(
+            BackgroundCall(
+                purpose = EXTRACTION_PURPOSE,
+                route = route,
+                usage = usage,
+                chatId = chatId,
+                spaceId = spaceId,
+                triggerMessageId = triggerMessageId,
+                latencyMs = latencyMs,
+            ),
+        )
         streamError?.let { return Outcome.Failure(it) }
         val text = raw.toString().trim()
         val cutOff = stop == StopReason.MAX_TOKENS

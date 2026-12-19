@@ -62,6 +62,7 @@ import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
+import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -99,11 +100,16 @@ import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitl
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_title
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
 import dev.kira.ui.designsystem.resources.settings_decision_model
+import dev.kira.ui.designsystem.resources.settings_decision_model_enabled_subtitle
+import dev.kira.ui.designsystem.resources.settings_decision_model_enabled_title
 import dev.kira.ui.designsystem.resources.settings_decision_model_off
 import dev.kira.ui.designsystem.resources.settings_decision_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_default_chat_model
 import dev.kira.ui.designsystem.resources.settings_default_chat_model_auto
 import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
+import dev.kira.ui.designsystem.resources.settings_fast_model
+import dev.kira.ui.designsystem.resources.settings_fast_model_auto
+import dev.kira.ui.designsystem.resources.settings_fast_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_models_voice_section
@@ -125,6 +131,13 @@ import dev.kira.ui.designsystem.resources.settings_usage_title
 import dev.kira.ui.designsystem.resources.settings_usage_window_30d
 import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
+import dev.kira.ui.designsystem.resources.settings_web_search_clear
+import dev.kira.ui.designsystem.resources.settings_web_search_default
+import dev.kira.ui.designsystem.resources.settings_web_search_key_placeholder
+import dev.kira.ui.designsystem.resources.settings_web_search_provider_none
+import dev.kira.ui.designsystem.resources.settings_web_search_save
+import dev.kira.ui.designsystem.resources.settings_web_search_subtitle
+import dev.kira.ui.designsystem.resources.settings_web_search_title
 import dev.kira.ui.designsystem.resources.thinking_high
 import dev.kira.ui.designsystem.resources.thinking_low
 import dev.kira.ui.designsystem.resources.thinking_max
@@ -224,15 +237,22 @@ data class SettingsScreenState(
     val defaultChatModel: String? = null,
     val defaultChatModelKey: String? = null,
     val defaultChatModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val fastModel: String? = null,
+    val fastModelKey: String? = null,
+    val fastModelOptions: List<SettingsModelOptionUi> = emptyList(),
     val liveVoiceModel: String? = null,
     val liveVoiceModelKey: String? = null,
     val liveVoiceModelOptions: List<SettingsModelOptionUi> = emptyList(),
     val transcriptionModel: String? = null,
     val transcriptionModelKey: String? = null,
     val transcriptionModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val decisionModelEnabled: Boolean = false,
     val decisionModel: String? = null,
     val decisionModelKey: String? = null,
     val decisionModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    /** Optional BYOK search provider (`"brave"`, `"tavily"`, `"exa"`, or null for built-in open web). */
+    val webSearchProvider: String? = null,
+    val webSearchKeyConfigured: Boolean = false,
     val thinkingEffort: String = "low",
     /** Exact thinking effort levels supported by the active chat model; empty when unsupported. */
     val supportedThinkingEfforts: List<String> = emptyList(),
@@ -273,9 +293,12 @@ fun SettingsScreen(
     onToggleMemorySearch: (Boolean) -> Unit = {},
     onSetMonthlyBudgetDollars: ((Int?) -> Unit)? = null,
     onSelectDefaultChatModel: (String?) -> Unit = {},
+    onSelectFastModel: (String?) -> Unit = {},
+    onToggleDecisionModelEnabled: (Boolean) -> Unit = {},
     onSelectDecisionModel: (String?) -> Unit = {},
     onSelectLiveVoiceModel: (String) -> Unit = {},
     onSelectTranscriptionModel: (String) -> Unit = {},
+    onSaveWebSearchConfig: ((provider: String?, apiKey: String) -> Unit)? = null,
     onSelectThinkingEffort: (String) -> Unit = {},
     onToggleAutoDeleteCompleted: (Boolean) -> Unit = {},
     onToggleShowMessageCost: (Boolean) -> Unit = {},
@@ -415,8 +438,29 @@ fun SettingsScreen(
                         )
                         KiraDivider()
                         KiraListRow(
+                            title = stringResource(Res.string.settings_fast_model),
+                            subtitle = state.fastModel ?: stringResource(Res.string.settings_fast_model_auto),
+                            leadingIcon = KiraIconKind.CLOCK,
+                            showChevron = true,
+                            onClick = { activeModelSheet = "fast_model" },
+                            modifier = Modifier.testTag("settings.fast-model"),
+                        )
+                        KiraDivider()
+                        SettingsToggleRow(
+                            title = stringResource(Res.string.settings_decision_model_enabled_title),
+                            subtitle = stringResource(Res.string.settings_decision_model_enabled_subtitle),
+                            checked = state.decisionModelEnabled,
+                            onCheckedChange = onToggleDecisionModelEnabled,
+                            testTag = "settings.decision-model.enabled",
+                        )
+                        KiraDivider()
+                        KiraListRow(
                             title = stringResource(Res.string.settings_decision_model),
-                            subtitle = state.decisionModel ?: stringResource(Res.string.settings_decision_model_off),
+                            subtitle = if (state.decisionModelEnabled) {
+                                state.decisionModel ?: stringResource(Res.string.settings_decision_model_off)
+                            } else {
+                                stringResource(Res.string.settings_decision_model_off)
+                            },
                             leadingIcon = KiraIconKind.SPARKLES,
                             showChevron = true,
                             onClick = { activeModelSheet = "decision_model" },
@@ -440,6 +484,22 @@ fun SettingsScreen(
                             onClick = { activeModelSheet = "transcription" },
                             modifier = Modifier.testTag("settings.transcription-model"),
                         )
+                        if (onSaveWebSearchConfig != null) {
+                            KiraDivider()
+                            val webSub = if (state.webSearchKeyConfigured && !state.webSearchProvider.isNullOrBlank()) {
+                                "${state.webSearchProvider.replaceFirstChar { it.uppercase() }} API + Open Web"
+                            } else {
+                                stringResource(Res.string.settings_web_search_default)
+                            }
+                            KiraListRow(
+                                title = stringResource(Res.string.settings_web_search_title),
+                                subtitle = webSub,
+                                leadingIcon = KiraIconKind.GLOBE,
+                                showChevron = true,
+                                onClick = { activeModelSheet = "web_search" },
+                                modifier = Modifier.testTag("settings.web-search"),
+                            )
+                        }
                     }
                     Text(
                         text = stringResource(Res.string.preferences),
@@ -782,11 +842,24 @@ fun SettingsScreen(
             },
             onDismiss = { activeModelSheet = null },
         )
+        "fast_model" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_fast_model),
+            subtitle = stringResource(Res.string.settings_fast_model_subtitle),
+            options = state.fastModelOptions,
+            selectedKey = state.fastModelKey,
+            nullOptionLabel = stringResource(Res.string.settings_fast_model_auto),
+            nullOptionDetail = stringResource(Res.string.settings_fast_model_subtitle),
+            onSelect = { key ->
+                onSelectFastModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
         "decision_model" -> SettingsModelPickerSheet(
             title = stringResource(Res.string.settings_decision_model),
             subtitle = stringResource(Res.string.settings_decision_model_subtitle),
             options = state.decisionModelOptions,
-            selectedKey = state.decisionModelKey,
+            selectedKey = if (state.decisionModelEnabled) state.decisionModelKey else null,
             nullOptionLabel = stringResource(Res.string.settings_decision_model_off),
             nullOptionDetail = stringResource(Res.string.settings_decision_model_subtitle),
             onSelect = { key ->
@@ -795,6 +868,17 @@ fun SettingsScreen(
             },
             onDismiss = { activeModelSheet = null },
         )
+        "web_search" -> if (onSaveWebSearchConfig != null) {
+            SettingsWebSearchSheet(
+                currentProvider = state.webSearchProvider,
+                keyConfigured = state.webSearchKeyConfigured,
+                onSave = { provider, apiKey ->
+                    onSaveWebSearchConfig(provider, apiKey)
+                    activeModelSheet = null
+                },
+                onDismiss = { activeModelSheet = null },
+            )
+        }
         "live_voice" -> SettingsModelPickerSheet(
             title = stringResource(Res.string.settings_live_voice_model),
             subtitle = stringResource(Res.string.settings_live_voice_model_subtitle),
@@ -1040,4 +1124,85 @@ private fun formatCompactTokens(tokens: Long): String = when {
     tokens >= 1_000_000L -> "${tokens / 1_000_000L}.${(tokens % 1_000_000L) / 100_000L}M"
     tokens >= 1_000L -> "${tokens / 1_000L}.${(tokens % 1_000L) / 100L}k"
     else -> tokens.toString()
+}
+
+@Composable
+private fun SettingsWebSearchSheet(
+    currentProvider: String?,
+    keyConfigured: Boolean,
+    onSave: (provider: String?, apiKey: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    var selectedProvider by remember(currentProvider) { mutableStateOf(currentProvider ?: "none") }
+    var apiKey by remember { mutableStateOf("") }
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.web-search.sheet")) { close ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(Res.string.settings_web_search_title), style = Kira.typography.title, color = colors.onSurface)
+                    Text(stringResource(Res.string.settings_web_search_subtitle), style = Kira.typography.caption, color = colors.onSurfaceVariant)
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 34,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val options = listOf(
+                    "none" to stringResource(Res.string.settings_web_search_provider_none),
+                    "brave" to "Brave Search",
+                    "tavily" to "Tavily",
+                    "exa" to "Exa",
+                )
+                options.forEach { (id, label) ->
+                    KiraChip(
+                        label = label,
+                        selected = selectedProvider == id,
+                        onClick = { selectedProvider = id },
+                        modifier = Modifier.testTag("settings.web-search.provider.$id"),
+                    )
+                }
+            }
+            if (selectedProvider != "none") {
+                KiraTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    placeholder = stringResource(Res.string.settings_web_search_key_placeholder),
+                    singleLine = true,
+                    inputModifier = Modifier.testTag("settings.web-search.key"),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiraButton(
+                    text = stringResource(Res.string.settings_web_search_save),
+                    enabled = selectedProvider == "none" || apiKey.trim().isNotEmpty() || (keyConfigured && selectedProvider == currentProvider),
+                    onClick = {
+                        onSave(selectedProvider.takeUnless { it == "none" }, apiKey.trim())
+                    },
+                    modifier = Modifier.testTag("settings.web-search.save"),
+                )
+                if (keyConfigured) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_web_search_clear),
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { onSave(null, "") },
+                        modifier = Modifier.testTag("settings.web-search.clear"),
+                    )
+                }
+            }
+        }
+    }
 }

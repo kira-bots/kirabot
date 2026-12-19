@@ -2,6 +2,8 @@ package dev.kira.domain.memory
 
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Memory_item
+import dev.kira.core.model.ChatId
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 
@@ -37,8 +39,13 @@ class MemoryEmbeddings(
     }
 
     /** The query's vector and its model id, or null when no embedding route is configured or the call failed. */
-    suspend fun query(text: String, spaceId: SpaceId): Pair<String, FloatArray>? =
-        text.takeIf { it.isNotBlank() }?.let { service.embedQuery(it, spaceId) }
+    suspend fun query(
+        text: String,
+        spaceId: SpaceId,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): Pair<String, FloatArray>? =
+        text.takeIf { it.isNotBlank() }?.let { service.embedQuery(it, spaceId, chatId, triggerMessageId) }
 
     companion object {
         const val OWNER_KIND = "memory"

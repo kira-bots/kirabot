@@ -14,9 +14,11 @@ CREATE TABLE reminder (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     lineage_id TEXT NOT NULL,
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    deleted_at INTEGER
 );
 CREATE INDEX reminder_by_due ON reminder(state, due_at ASC);
+CREATE INDEX reminder_by_deleted ON reminder(space_id, deleted_at);
 
 CREATE TABLE inbox_item (
     id TEXT NOT NULL PRIMARY KEY,
@@ -48,17 +50,26 @@ INSERT INTO reminder(id, space_id, title, notes, due_at, timezone, local_iso, st
 VALUES (:id, :space_id, :title, :notes, :due_at, :timezone, :local_iso, 'scheduled', 0, :source_memory_id, :now, :now, :lineage_id, :epoch);
 
 getReminder:
+SELECT * FROM reminder WHERE id = :id AND deleted_at IS NULL;
+
+getReminderIncludingTrashed:
 SELECT * FROM reminder WHERE id = :id;
 
 listRemindersInSpace:
-SELECT * FROM reminder WHERE space_id = :space_id ORDER BY due_at ASC;
+SELECT * FROM reminder WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY due_at ASC;
+
+listTrashedRemindersInSpace:
+SELECT * FROM reminder WHERE space_id = :space_id AND COALESCE(deleted_at, 0) > 0 ORDER BY deleted_at DESC, id DESC;
+
+listExpiredTrashedReminders:
+SELECT * FROM reminder WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
 
 listScheduledReminders:
-SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') ORDER BY due_at ASC LIMIT :limit;
+SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') AND deleted_at IS NULL ORDER BY due_at ASC LIMIT :limit;
 
 -- Rows still to arm: past rows must not take the slots the OS schedule is built from (#100).
 listUpcomingReminders:
-SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') AND due_at > :after ORDER BY due_at ASC LIMIT :limit;
+SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') AND deleted_at IS NULL AND due_at > :after ORDER BY due_at ASC LIMIT :limit;
 
 updateReminderState:
 UPDATE reminder SET state = :state, updated_at = :now WHERE id = :id;
@@ -71,6 +82,12 @@ UPDATE reminder SET due_at = :due_at, local_iso = :local_iso, state = 'snoozed',
 
 updateReminderDetails:
 UPDATE reminder SET title = :title, notes = :notes, due_at = :due_at, timezone = :timezone, local_iso = :local_iso, updated_at = :now WHERE id = :id;
+
+trashReminder:
+UPDATE reminder SET deleted_at = :now, updated_at = :now WHERE id = :id AND deleted_at IS NULL;
+
+restoreReminder:
+UPDATE reminder SET deleted_at = NULL, updated_at = :now WHERE id = :id AND deleted_at IS NOT NULL;
 
 deleteReminder:
 DELETE FROM reminder WHERE id = :id;

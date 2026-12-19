@@ -8,6 +8,10 @@ import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
+import dev.kira.domain.orchestrator.DecisionTurnClassifier
+import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.domain.providers.DecisionAnswer
+import dev.kira.domain.providers.DecisionRequest
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderRoute
@@ -127,9 +131,19 @@ class LiveGeminiFullAppTest {
                     )
                 }
 
-                // 2. Real Arabic turn on Auto (all 20+ production tools sent to Gemini).
+                // 2. Real Arabic turn on Auto (all 20+ production tools sent to Gemini) + Per-message Cost tracking.
+                controller.setShowMessageCost(true)
                 controller.createNewChat()
                 sendAndVerify("auto-arabic-turn", "هاي")
+                delay(800)
+                controller.refreshAll()
+                val firstReplyCost = controller.ui.value.chat.messages.lastOrNull { !it.isUser }
+                val firstBreakdownSum = firstReplyCost?.costBreakdown?.sumOf { it.costMicros } ?: 0L
+                record(
+                    "gemini-turn-cost-breakdown",
+                    firstReplyCost?.costMicros != null && firstReplyCost.costMicros!! > 0L && firstReplyCost.costMicros == firstBreakdownSum,
+                    "costMicros=${firstReplyCost?.costMicros} breakdown=${firstReplyCost?.costBreakdown?.map { "${it.roleKey}:${it.modelId}=${it.costMicros}" }}",
+                )
 
                 // 3. Explicit Gemini 4 Hydrogen Arabic turn.
                 val pickedHydrogen = choose("gemini-4-hydrogen")
@@ -270,6 +284,56 @@ class LiveGeminiFullAppTest {
                         connected && liveFail == null && speechOk,
                         "model=$DEFAULT_GEMINI_LIVE_MODEL tools=${voiceTools.size} connected=$connected turns=$turnsCompleted reconnects=$reconnects synth16kBytes=${spoken16k.size} userHeard=\"${userHeard.take(80)}\" reply=\"${assistantText.take(80)}\" outAudioBytes=$assistantAudioBytes fail=${liveFail?.error}",
                     )
+
+                    // 7. Live Full-Internet Open-Web `web_search` via production WebSearchTool (Google Search Grounding + DDG Lite SERP, EN + AR).
+                    val webTool = (rt.toolRegistry.get("web_search") as? WebSearchTool) ?: WebSearchTool(rt.broker)
+                    val enResults = webTool.search("SQLite FTS5 porter tokenizer unicode61", limit = 8, spaceId = spaceId)
+                    val enOpenDomains = enResults.map { it.domain.lowercase() }.filter { d ->
+                        d.isNotBlank() && "wikipedia.org" !in d && "news.google.com" !in d
+                    }.distinct()
+                    record(
+                        "gemini-open-web-search-en",
+                        enOpenDomains.isNotEmpty(),
+                        "count=${enResults.size} openDomains=$enOpenDomains sources=${enResults.map { it.source }.distinct()} top=${enResults.firstOrNull()?.url}",
+                    )
+                    val arResults = webTool.search("أفضل مطاعم في القاهرة الجديدة", limit = 8, spaceId = spaceId)
+                    val arOpenDomains = arResults.map { it.domain.lowercase() }.filter { d ->
+                        d.isNotBlank() && "wikipedia.org" !in d && "news.google.com" !in d
+                    }.distinct()
+                    record(
+                        "gemini-open-web-search-ar",
+                        arOpenDomains.isNotEmpty(),
+                        "count=${arResults.size} openDomains=$arOpenDomains sources=${arResults.map { it.source }.distinct()} top=${arResults.firstOrNull()?.url}",
+                    )
+
+                    // 8. Live Google Decisions API (`gemini-decision-2` -> /v1beta/decisions) probe + graceful fallback check.
+                    val geminiPort = rt.dialects.port(Dialect.GEMINI)
+                    if (geminiPort != null) {
+                        val decRes = geminiPort.decide(
+                            DecisionRequest(
+                                account = geminiAccount,
+                                modelId = "gemini-decision-2",
+                                stateText = "User message: Check the latest Kotlin 2.2 release notes online\nSpace has saved memories: false\nSpace has indexed PDF/document files: false",
+                                questions = DecisionTurnClassifier.ROUTING_QUESTIONS,
+                            ),
+                        )
+                        val decSuccess = (decRes as? Outcome.Success)?.value
+                        val decErr = (decRes as? Outcome.Failure)?.error
+                        val pWeb = (decSuccess?.answers?.get("needs_web_search") as? DecisionAnswer.Noul)?.probability
+                        val hasGeminiDecInCatalog = allIds.any { it.contains("decision", ignoreCase = true) }
+                        // If Google exposes gemini-decision-2 on this key's /v1beta/decisions endpoint, require valid probability;
+                        // if Google returns 404/403 (endpoint/model not enabled on public key), verify graceful non-crashing fallback!
+                        val okOrNotProvisioned = if (decSuccess != null) {
+                            pWeb != null && pWeb in 0.0..1.0
+                        } else {
+                            !hasGeminiDecInCatalog
+                        }
+                        record(
+                            "gemini-decisions-api-live",
+                            okOrNotProvisioned,
+                            "inCatalog=$hasGeminiDecInCatalog status=${if (decSuccess != null) "200 OK pWeb=$pWeb in=${decSuccess.usage?.inputTokens} ms=${decSuccess.latencyMs}" else "fallback(${decErr})"}",
+                        )
+                    }
                 }
 
                 if (failures.isNotEmpty()) {

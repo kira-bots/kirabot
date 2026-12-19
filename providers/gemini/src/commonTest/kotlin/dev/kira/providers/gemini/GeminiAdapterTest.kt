@@ -16,6 +16,10 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.CredentialResolver
+import dev.kira.domain.providers.DecisionAnswer
+import dev.kira.domain.providers.DecisionQuestion
+import dev.kira.domain.providers.DecisionRequest
+import dev.kira.domain.providers.DecisionResult
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.EmbedRequest
 import dev.kira.domain.providers.EmbedResult
@@ -26,6 +30,8 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
+import dev.kira.domain.providers.RemoteModel
+import dev.kira.domain.providers.RemoteModelKind
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.ToolDefinition
@@ -33,9 +39,11 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -319,6 +327,119 @@ class GeminiAdapterTest {
         assertTrue("## Current Time" in lastUserParts[0].jsonObject["text"]!!.jsonPrimitive.content)
         assertEquals("Second", lastUserParts[1].jsonObject["text"]!!.jsonPrimitive.content)
 
+        broker.close()
+    }
+
+    @Test fun geminiAdapterDiscoversDecisionModelsAndCallsGoogleDecisionsApi() = runTest {
+        var capturedUrl: String? = null
+        var capturedKey: String? = null
+        var capturedBody: String? = null
+        val engine = MockEngine { request ->
+            val url = request.url.toString()
+            when {
+                url.contains("/v1beta/models") -> respond(
+                    content = """
+                        {
+                          "models": [
+                            {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-decision-2", "displayName": "Gemini Decision 2", "supportedGenerationMethods": ["decide"]}
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                url.endsWith("/v1beta/decisions") -> {
+                    capturedUrl = url
+                    capturedKey = request.headers["x-goog-api-key"]
+                    capturedBody = (request.body as? TextContent)?.text
+                    respond(
+                        content = """
+                            {
+                              "answers": {
+                                "needs_memory": {"type": "noul", "noul": 0.88},
+                                "route_intent": {"type": "choice", "choice": "personal_memory", "probabilities": {"personal_memory": 0.85, "direct": 0.15}}
+                              },
+                              "usage": {"total_input_tokens": 180, "total_output_tokens": 0, "total_tokens": 180}
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(
+            DestinationPolicy(
+                listOf(
+                    AllowedDestination(Origin("https", "generativelanguage.googleapis.com", 443), setOf(EgressPurpose.PROVIDER), label = "Gemini"),
+                ),
+            ),
+            InMemoryEgressLog(),
+            engines = EngineFactory { engine },
+        )
+        val secrets = InMemorySecretStore()
+        secrets.put(SecretRef.provider("acc-gem-dec"), "gem-secret-key".encodeToByteArray())
+        val account = ProviderAccount(
+            id = ProviderAccountId("acc-gem-dec"),
+            label = "Gemini",
+            dialect = Dialect.GEMINI,
+            authKind = AuthKind.API_KEY,
+            baseUrl = "https://generativelanguage.googleapis.com",
+            allowCleartext = false,
+            secretRef = SecretRef.provider("acc-gem-dec"),
+            extraHeaders = emptyMap(),
+            enabled = true,
+            validatedAt = null,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val adapter = GeminiAdapter(broker, CredentialResolver(secrets))
+
+        val models = assertIs<Outcome.Success<List<RemoteModel>>>(adapter.listModels(account)).value
+        val decModel = models.first { it.id == "gemini-decision-2" }
+        assertEquals(RemoteModelKind.DECISION, decModel.kind)
+        assertTrue(decModel.capabilities?.decision == true)
+
+        val decided = assertIs<Outcome.Success<DecisionResult>>(
+            adapter.decide(
+                DecisionRequest(
+                    account = account,
+                    modelId = "gemini-decision-2",
+                    stateText = "User message: what is my favorite coffee?",
+                    questions = mapOf(
+                        "needs_memory" to DecisionQuestion.Noul(
+                            instructions = "Needs personal memory?",
+                            trueDescription = "Needs memory",
+                            falseDescription = "Does not need memory",
+                        ),
+                        "route_intent" to DecisionQuestion.Choice(
+                            instructions = "Route intent",
+                            criteria = mapOf("personal_memory" to "Memory recall", "direct" to "Direct chat"),
+                        ),
+                    ),
+                ),
+            ),
+        ).value
+
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/decisions", capturedUrl)
+        assertEquals("gem-secret-key", capturedKey)
+        val reqJson = Json.parseToJsonElement(capturedBody!!).jsonObject
+        assertEquals("gemini-decision-2", reqJson["model"]!!.jsonPrimitive.content)
+        val inputArr = reqJson["input"]!!.jsonArray
+        assertEquals("text", inputArr[0].jsonObject["type"]!!.jsonPrimitive.content)
+        val qMem = reqJson["questions"]!!.jsonObject["needs_memory"]!!.jsonObject
+        assertEquals("noul", qMem["type"]!!.jsonPrimitive.content)
+        val qMemCriteria = qMem["criteria"]!!.jsonObject
+        assertEquals("Needs memory", qMemCriteria["true_description"]!!.jsonPrimitive.content)
+        assertEquals("Does not need memory", qMemCriteria["false_description"]!!.jsonPrimitive.content)
+
+        val memAns = assertIs<DecisionAnswer.Noul>(decided.answers["needs_memory"])
+        assertEquals(0.88, memAns.probability)
+        val choiceAns = assertIs<DecisionAnswer.Choice>(decided.answers["route_intent"])
+        assertEquals("personal_memory", choiceAns.choice)
+        assertEquals(180L, decided.usage?.inputTokens)
         broker.close()
     }
 }

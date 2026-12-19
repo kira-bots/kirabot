@@ -4,6 +4,7 @@ import dev.kira.app.di.KiraRuntime
 import dev.kira.core.database.toModel
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.KiraError
+import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.domain.memory.ExtractionOutcome
@@ -115,6 +116,8 @@ class PostTurnMemoryExtraction(
             userTurns = turns,
             chatIncognito = chat.incognito != 0L,
             memoryPaused = runtime.memoryService.isLearningPaused(),
+            chatId = chatId,
+            triggerMessageId = MessageId(turns.last().messageId),
         )
         return when (result) {
             is Outcome.Failure -> {

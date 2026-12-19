@@ -48,7 +48,31 @@ class PinnedHttpFetcher(
     private val requestTimeoutMillis: Long = 60_000,
     private val maxHeaderBytes: Int = 64 * 1024,
 ) {
-    suspend fun get(url: Url, addresses: List<IpAddress>, maxBodyBytes: Long): PinnedResponse {
+    suspend fun get(
+        url: Url,
+        addresses: List<IpAddress>,
+        maxBodyBytes: Long,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): PinnedResponse = request("GET", url, addresses, maxBodyBytes, body = null, contentType = null, extraHeaders = extraHeaders)
+
+    suspend fun post(
+        url: Url,
+        addresses: List<IpAddress>,
+        maxBodyBytes: Long,
+        body: ByteArray,
+        contentType: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): PinnedResponse = request("POST", url, addresses, maxBodyBytes, body = body, contentType = contentType, extraHeaders = extraHeaders)
+
+    private suspend fun request(
+        method: String,
+        url: Url,
+        addresses: List<IpAddress>,
+        maxBodyBytes: Long,
+        body: ByteArray?,
+        contentType: String?,
+        extraHeaders: Map<String, String>,
+    ): PinnedResponse {
         val https = when (url.protocol.name) {
             "https" -> true
             "http" -> false
@@ -68,7 +92,9 @@ class PinnedHttpFetcher(
                 continue
             }
             try {
-                return withTimeout(requestTimeoutMillis) { exchange(connection, url, maxBodyBytes) }
+                return withTimeout(requestTimeoutMillis) {
+                    exchange(connection, method, url, maxBodyBytes, body, contentType, extraHeaders)
+                }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 throw IOException("request timed out")
             } finally {
@@ -78,8 +104,19 @@ class PinnedHttpFetcher(
         throw lastError ?: IOException("could not connect")
     }
 
-    private suspend fun exchange(connection: PinnedConnection, url: Url, maxBodyBytes: Long): PinnedResponse {
-        connection.write(requestBytes(url))
+    private suspend fun exchange(
+        connection: PinnedConnection,
+        method: String,
+        url: Url,
+        maxBodyBytes: Long,
+        body: ByteArray?,
+        contentType: String?,
+        extraHeaders: Map<String, String>,
+    ): PinnedResponse {
+        connection.write(requestBytes(method, url, body, contentType, extraHeaders))
+        if (body != null && body.isNotEmpty()) {
+            connection.write(body)
+        }
         val reader = Reader(connection)
         val statusLine = reader.line(maxHeaderBytes) ?: throw IOException("no response")
         val status = parseStatus(statusLine)
@@ -142,18 +179,40 @@ class PinnedHttpFetcher(
         return PinnedResponse(status, headers, out.readByteArray(), truncated)
     }
 
-    private fun requestBytes(url: Url): ByteArray {
+    private fun requestBytes(
+        method: String,
+        url: Url,
+        body: ByteArray?,
+        contentType: String?,
+        extraHeaders: Map<String, String>,
+    ): ByteArray {
         val target = url.encodedPath.ifEmpty { "/" } + url.encodedQuery.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
         if (target.any { it == '\r' || it == '\n' || it == ' ' }) throw IOException("malformed request target")
         val defaultPort = if (url.protocol.name == "https") 443 else 80
         val hostHeader = (if (':' in url.host) "[${url.host}]" else url.host) +
             if (url.port != defaultPort) ":${url.port}" else ""
+        val sanitizedExtra = extraHeaders.entries.filter { (k, v) ->
+            k.none { it == '\r' || it == '\n' || it == ':' } && v.none { it == '\r' || it == '\n' }
+        }
+        val extraLowerKeys = sanitizedExtra.mapTo(mutableSetOf()) { it.key.lowercase() }
         return buildString {
-            append("GET ").append(target).append(" HTTP/1.1\r\n")
+            append(method).append(' ').append(target).append(" HTTP/1.1\r\n")
             append("Host: ").append(hostHeader).append("\r\n")
-            append("User-Agent: Kira\r\n")
-            append("Accept: */*\r\n")
+            if ("user-agent" !in extraLowerKeys) append("User-Agent: Kira\r\n")
+            if ("accept" !in extraLowerKeys) append("Accept: */*\r\n")
             append("Accept-Encoding: identity\r\n")
+            if (body != null) {
+                if (!contentType.isNullOrBlank() && "content-type" !in extraLowerKeys) {
+                    append("Content-Type: ").append(contentType).append("\r\n")
+                }
+                append("Content-Length: ").append(body.size).append("\r\n")
+            }
+            sanitizedExtra.forEach { (k, v) ->
+                val low = k.lowercase()
+                if (low !in setOf("host", "connection", "accept-encoding", "content-length")) {
+                    append(k).append(": ").append(v).append("\r\n")
+                }
+            }
             append("Connection: close\r\n\r\n")
         }.encodeToByteArray()
     }

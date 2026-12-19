@@ -109,7 +109,7 @@ class LiveOpenCodeFullAppTest {
                 val discoveredSection = withTimeoutOrNull(45_000) {
                     controller.ui.first { ui ->
                         ui.modelPicker.sections.any { s ->
-                            s.id == "opencode_go" && s.models.any { it.modelId == targetModel } && s.models.size > 1
+                            s.id == "opencode_go" && s.models.any { it.modelId == targetModel } && s.models.size >= 10
                         }
                     }.modelPicker.sections.first { it.id == "opencode_go" }
                 }

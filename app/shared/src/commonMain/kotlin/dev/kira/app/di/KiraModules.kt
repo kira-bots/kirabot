@@ -635,7 +635,15 @@ class KiraRuntime(
             })
 
             val toolRegistry = ToolRegistry()
-            registerNativeTools(toolRegistry, store, memoryService, hybridRetriever, broker, clock)
+            registerNativeTools(
+                toolRegistry,
+                store,
+                memoryService,
+                hybridRetriever,
+                broker,
+                clock,
+                queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
+            )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
             mcpService.registerToolsInto(toolRegistry)

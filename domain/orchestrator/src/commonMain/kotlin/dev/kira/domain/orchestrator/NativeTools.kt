@@ -4,7 +4,9 @@ import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.SpaceId
 import dev.kira.core.net.EgressBroker
+import kotlinx.coroutines.withTimeoutOrNull
 import dev.kira.domain.memory.MemoryRetriever
 import dev.kira.domain.memory.MemorySensitivity
 import dev.kira.domain.memory.MemoryToolWriter
@@ -188,7 +190,10 @@ class HistorySearchTool(private val store: KiraStore) : KiraTool {
 }
 
 /** Hybrid memory search tool (T-R1-TOOL-01, T-R1-MEM-03). */
-class MemorySearchTool(private val retriever: MemoryRetriever) : KiraTool {
+class MemorySearchTool(
+    private val retriever: MemoryRetriever,
+    private val queryEmbedder: (suspend (String, SpaceId) -> Pair<String, FloatArray>?)? = null,
+) : KiraTool {
     override val name = "memory_search"
     override val description = "Search the user's saved memories visible in the current space."
     override val effectClass = EffectClass.READ
@@ -205,7 +210,16 @@ class MemorySearchTool(private val retriever: MemoryRetriever) : KiraTool {
         val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (query.isEmpty()) return ToolOutcome.Error("invalid_args", "query is required")
         val includeSuperseded = args["include_superseded"]?.jsonPrimitive?.booleanOrNull ?: false
-        val hits = retriever.retrieve(ctx.spaceId, query, includeSuperseded = includeSuperseded)
+        val queryEmbedding = queryEmbedder?.let { embedder ->
+            runCatching { withTimeoutOrNull(1_000L) { embedder(query, ctx.spaceId) } }.getOrNull()
+        }
+        val hits = retriever.retrieve(
+            ctx.spaceId,
+            query,
+            queryEmbedding = queryEmbedding,
+            includeSuperseded = includeSuperseded,
+            matchAnyTerm = true,
+        )
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("count", hits.size)
@@ -505,12 +519,13 @@ fun registerNativeTools(
     retriever: MemoryRetriever,
     egressBroker: EgressBroker,
     clock: KiraClock = KiraClock.System,
+    queryEmbedder: (suspend (String, SpaceId) -> Pair<String, FloatArray>?)? = null,
 ) {
     listOf(
         CalculatorTool(),
         DateTimeTool(clock),
         HistorySearchTool(store),
-        MemorySearchTool(retriever),
+        MemorySearchTool(retriever, queryEmbedder),
         MemorySaveTool(memoryService),
         NoteCreateTool(store),
         NoteListTool(store),

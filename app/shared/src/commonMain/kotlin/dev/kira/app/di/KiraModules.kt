@@ -49,8 +49,10 @@ import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
+import dev.kira.domain.mcp.DaemonMcpClient
 import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerService
+import dev.kira.domain.mcp.RoutingMcpClient
 import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.EmbeddingService
 import dev.kira.domain.memory.HybridRetriever
@@ -136,6 +138,7 @@ import dev.kira.domain.t3.T3Summarizer
 import dev.kira.domain.t3.T3TokenRefresher
 import dev.kira.domain.t3.T3TransportPort
 import dev.kira.domain.t3.registerT3Tools
+import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectBroker
 import dev.kira.domain.tools.effects.EffectDispatcher
@@ -152,6 +155,9 @@ import dev.kira.domain.voice.TranscriptionEngine
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.VoiceSessionManager
 import dev.kira.domain.voice.VoiceToolBridge
+import dev.kira.integrations.daemon.KiraDaemonClient
+import dev.kira.integrations.daemon.PlatformSshTransport
+import dev.kira.integrations.daemon.SshBootstrapOrchestrator
 import dev.kira.integrations.mcp.McpOAuthClient
 import dev.kira.integrations.mcp.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
@@ -261,6 +267,10 @@ class KiraRuntime(
     val orchestrator: Orchestrator,
     val conversationEngine: ConversationEngine,
     val mcpService: McpServerService,
+    /** SPKI-pinned + Ed25519 companion daemon client (`EgressPurpose.DAEMON`). */
+    val daemonClient: KiraDaemonClient,
+    val daemonBridge: DaemonBridgePort,
+    val daemonSshBootstrap: SshBootstrapOrchestrator,
     val t3Transport: T3TransportPort,
     val t3Machines: MachineService,
     val t3Projection: T3Projection,
@@ -298,11 +308,12 @@ class KiraRuntime(
     /** Chat rename, pin, archive, trash, restore, permanent delete and export (C-04, C-11). */
     val conversationManagement: ConversationManagementService by lazy { ConversationManagementService(store, clock) }
 
-    /** Recomputes egress allowlist across enabled providers, MCP servers, T3 machines, and BYOK search backends. */
+    /** Recomputes egress allowlist across enabled providers, MCP servers, T3 machines, paired daemons, and BYOK search backends. */
     fun syncAllDestinations() {
         syncProviderDestinations(policy, accounts)
         mcpService.syncDestinations()
         t3Machines.syncDestinations()
+        daemonClient.syncDestinations()
         syncSearchDestinations()
     }
 
@@ -534,7 +545,12 @@ class KiraRuntime(
             )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
 
-            val mcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
+            val daemonClient = KiraDaemonClient(store, secrets, broker, policy, clock)
+            val daemonSshBootstrap = SshBootstrapOrchestrator(PlatformSshTransport.defaultTransport(), daemonClient)
+
+            val directMcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
+            val daemonMcpClient = DaemonMcpClient(daemonClient, store)
+            val mcpClient = RoutingMcpClient(directMcpClient, daemonMcpClient, store)
             val mcpService = McpServerService(store, secrets, mcpClient, policy)
             val mcpSignIn = LoopbackOAuthSignIn(McpOAuthClient(broker, purpose = EgressPurpose.MCP), policy, EgressPurpose.MCP)
             val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)
@@ -1233,6 +1249,9 @@ class KiraRuntime(
                 orchestrator = orchestrator,
                 conversationEngine = conversationEngine,
                 mcpService = mcpService,
+                daemonClient = daemonClient,
+                daemonBridge = daemonClient,
+                daemonSshBootstrap = daemonSshBootstrap,
                 t3Transport = t3Transport,
                 t3Machines = t3Machines,
                 t3Projection = t3Projection,

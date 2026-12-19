@@ -1,0 +1,1669 @@
+use crate::crypto::{now_unix_millis, SealedSecret};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use thiserror::Error;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("database actor channel closed")]
+    Closed,
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("invalid state transition: {0}")]
+    InvalidTransition(String),
+    #[error("encryption key error: {0}")]
+    Encryption(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub label: String,
+    pub pubkey_hex: String,
+    pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultGrantRow {
+    pub grant_id: String,
+    pub scope: String,
+    pub label: String,
+    pub provider_or_server: String,
+    pub nonce_hex: String,
+    pub ciphertext_b64: String,
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+impl VaultGrantRow {
+    pub fn sealed(&self) -> SealedSecret {
+        SealedSecret {
+            nonce_hex: self.nonce_hex.clone(),
+            ciphertext_b64: self.ciphertext_b64.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultGrantSummary {
+    pub grant_id: String,
+    pub scope: String,
+    pub label: String,
+    pub provider_or_server: String,
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineRow {
+    pub routine_id: String,
+    pub space_id: String,
+    pub name: String,
+    pub cron_expr: String,
+    pub timezone: String,
+    pub missed_policy: String, // "coalesce_latest" | "skip_stale"
+    pub steps_json: String,
+    pub enabled: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledOccurrenceRow {
+    pub occurrence_id: String,
+    pub routine_id: String,
+    pub scheduled_for_ms: i64,
+    pub status: String, // "pending" | "running" | "awaiting_approval" | "completed" | "failed" | "skipped_coalesced" | "skipped_stale"
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineCheckpointRow {
+    pub occurrence_id: String,
+    pub step_index: i64,
+    pub output_text: String,
+    pub tainted: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonEventRecord {
+    pub seq: i64,
+    pub kind: String,
+    pub run_id: Option<String>,
+    pub chat_id: Option<String>,
+    pub payload_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonEffectRow {
+    pub effect_id: String,
+    pub occurrence_id: Option<String>,
+    pub kind: String,
+    pub target: String,
+    pub payload_json: String,
+    pub expected_tool_digest: Option<String>,
+    pub status: String, // "pending_approval" | "approved" | "denied" | "dispatching" | "succeeded" | "failed" | "outcome_unknown"
+    pub decision_by: Option<String>,
+    pub decision_sig_hex: Option<String>,
+    pub result_json: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostedMcpServerRow {
+    pub server_id: String,
+    pub label: String,
+    pub transport: String, // "stdio" | "http"
+    pub command: String,
+    pub args_json: String,
+    pub cwd: String,
+    pub env_grant_id: Option<String>,
+    pub remote_url: Option<String>,
+    pub enabled: bool,
+    pub consecutive_failures: i64,
+    pub circuit_open: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+enum DbCommand {
+    UpsertMeta {
+        key: String,
+        value: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetMeta {
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, DbError>>,
+    },
+    UpsertPairedDevice {
+        device: PairedDevice,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetPairedDevice {
+        device_id: String,
+        reply: oneshot::Sender<Result<Option<PairedDevice>, DbError>>,
+    },
+    TouchPairedDevice {
+        device_id: String,
+        at_ms: i64,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ListPairedDevices {
+        reply: oneshot::Sender<Result<Vec<PairedDevice>, DbError>>,
+    },
+    UpsertVaultGrant {
+        grant: VaultGrantRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetVaultGrant {
+        grant_id: String,
+        reply: oneshot::Sender<Result<Option<VaultGrantRow>, DbError>>,
+    },
+    FindActiveVaultGrant {
+        scope: String,
+        provider_or_server: String,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<Option<VaultGrantRow>, DbError>>,
+    },
+    ListVaultGrantSummaries {
+        reply: oneshot::Sender<Result<Vec<VaultGrantSummary>, DbError>>,
+    },
+    RevokeVaultGrant {
+        grant_id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    UpsertRoutine {
+        routine: RoutineRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ListRoutines {
+        only_enabled: bool,
+        reply: oneshot::Sender<Result<Vec<RoutineRow>, DbError>>,
+    },
+    DeleteRoutine {
+        routine_id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    EnsureOccurrence {
+        occ: ScheduledOccurrenceRow,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    UpdateOccurrenceStatus {
+        occurrence_id: String,
+        status: String,
+        started_at: Option<i64>,
+        finished_at: Option<i64>,
+        last_error: Option<String>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ListOccurrencesForRoutine {
+        routine_id: String,
+        limit: i64,
+        reply: oneshot::Sender<Result<Vec<ScheduledOccurrenceRow>, DbError>>,
+    },
+    LastScheduledForRoutine {
+        routine_id: String,
+        reply: oneshot::Sender<Result<Option<i64>, DbError>>,
+    },
+    UpsertCheckpoint {
+        checkpoint: RoutineCheckpointRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ListCheckpoints {
+        occurrence_id: String,
+        reply: oneshot::Sender<Result<Vec<RoutineCheckpointRow>, DbError>>,
+    },
+    AppendEvent {
+        kind: String,
+        run_id: Option<String>,
+        chat_id: Option<String>,
+        payload_json: String,
+        reply: oneshot::Sender<Result<DaemonEventRecord, DbError>>,
+    },
+    PollEvents {
+        after_seq: i64,
+        limit: i64,
+        reply: oneshot::Sender<Result<Vec<DaemonEventRecord>, DbError>>,
+    },
+    CreateEffect {
+        effect: DaemonEffectRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetEffect {
+        effect_id: String,
+        reply: oneshot::Sender<Result<Option<DaemonEffectRow>, DbError>>,
+    },
+    ListEffects {
+        status_filter: Option<String>,
+        reply: oneshot::Sender<Result<Vec<DaemonEffectRow>, DbError>>,
+    },
+    DecideEffect {
+        effect_id: String,
+        approved: bool,
+        decision_by: String,
+        decision_sig_hex: String,
+        reply: oneshot::Sender<Result<DaemonEffectRow, DbError>>,
+    },
+    /// TX5: Atomically transitions `approved -> dispatching` with `PRAGMA synchronous = FULL` commit
+    /// BEFORE any external side effect is dispatched.
+    BeginEffectDispatchTx5 {
+        effect_id: String,
+        reply: oneshot::Sender<Result<DaemonEffectRow, DbError>>,
+    },
+    CompleteEffect {
+        effect_id: String,
+        status: String,
+        result_json: Option<String>,
+        last_error: Option<String>,
+        reply: oneshot::Sender<Result<DaemonEffectRow, DbError>>,
+    },
+    RecoverInFlightEffects {
+        reply: oneshot::Sender<Result<Vec<String>, DbError>>,
+    },
+    UpsertMcpServer {
+        server: HostedMcpServerRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetMcpServer {
+        server_id: String,
+        reply: oneshot::Sender<Result<Option<HostedMcpServerRow>, DbError>>,
+    },
+    ListMcpServers {
+        reply: oneshot::Sender<Result<Vec<HostedMcpServerRow>, DbError>>,
+    },
+    DeleteMcpServer {
+        server_id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    RecordMcpOutcome {
+        server_id: String,
+        success: bool,
+        threshold: i64,
+        reply: oneshot::Sender<Result<HostedMcpServerRow, DbError>>,
+    },
+    ResetMcpCircuit {
+        server_id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+}
+
+/// Async handle to the single-writer SQLite actor.
+#[derive(Clone)]
+pub struct DaemonDb {
+    tx: mpsc::Sender<DbCommand>,
+    event_tx: broadcast::Sender<DaemonEventRecord>,
+}
+
+impl DaemonDb {
+    pub fn open_file(path: &Path, db_encryption_key_hex: Option<&str>) -> Result<Self, DbError> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path)?;
+        Self::from_connection(conn, db_encryption_key_hex)
+    }
+
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        Self::from_connection(conn, None)
+    }
+
+    fn from_connection(
+        conn: Connection,
+        db_encryption_key_hex: Option<&str>,
+    ) -> Result<Self, DbError> {
+        configure_and_migrate(&conn, db_encryption_key_hex)?;
+
+        let (tx, mut rx) = mpsc::channel::<DbCommand>(256);
+        let (event_tx, _) = broadcast::channel::<DaemonEventRecord>(256);
+        let event_tx_actor = event_tx.clone();
+
+        std::thread::Builder::new()
+            .name("kira-daemon-sqlite-writer".to_string())
+            .spawn(move || {
+                while let Some(cmd) = rx.blocking_recv() {
+                    handle_command(&conn, &event_tx_actor, cmd);
+                }
+            })
+            .map_err(|e| DbError::Encryption(format!("spawn db thread: {e}")))?;
+
+        Ok(Self { tx, event_tx })
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<DaemonEventRecord> {
+        self.event_tx.subscribe()
+    }
+
+    async fn call<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<Result<T, DbError>>) -> DbCommand,
+    ) -> Result<T, DbError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx.send(make(reply_tx)).await.map_err(|_| DbError::Closed)?;
+        reply_rx.await.map_err(|_| DbError::Closed)?
+    }
+
+    pub async fn upsert_meta(&self, key: String, value: String) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertMeta { key, value, reply })
+            .await
+    }
+
+    pub async fn get_meta(&self, key: String) -> Result<Option<String>, DbError> {
+        self.call(|reply| DbCommand::GetMeta { key, reply }).await
+    }
+
+    pub async fn upsert_paired_device(&self, device: PairedDevice) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertPairedDevice { device, reply })
+            .await
+    }
+
+    pub async fn get_paired_device(&self, device_id: String) -> Result<Option<PairedDevice>, DbError> {
+        self.call(|reply| DbCommand::GetPairedDevice { device_id, reply })
+            .await
+    }
+
+    pub async fn touch_paired_device(&self, device_id: String, at_ms: i64) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::TouchPairedDevice {
+            device_id,
+            at_ms,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_paired_devices(&self) -> Result<Vec<PairedDevice>, DbError> {
+        self.call(|reply| DbCommand::ListPairedDevices { reply }).await
+    }
+
+    pub async fn upsert_vault_grant(&self, grant: VaultGrantRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertVaultGrant { grant, reply })
+            .await
+    }
+
+    pub async fn get_vault_grant(&self, grant_id: String) -> Result<Option<VaultGrantRow>, DbError> {
+        self.call(|reply| DbCommand::GetVaultGrant { grant_id, reply })
+            .await
+    }
+
+    pub async fn find_active_vault_grant(
+        &self,
+        scope: String,
+        provider_or_server: String,
+        now_ms: i64,
+    ) -> Result<Option<VaultGrantRow>, DbError> {
+        self.call(|reply| DbCommand::FindActiveVaultGrant {
+            scope,
+            provider_or_server,
+            now_ms,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_vault_grant_summaries(&self) -> Result<Vec<VaultGrantSummary>, DbError> {
+        self.call(|reply| DbCommand::ListVaultGrantSummaries { reply })
+            .await
+    }
+
+    pub async fn revoke_vault_grant(&self, grant_id: String) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::RevokeVaultGrant { grant_id, reply })
+            .await
+    }
+
+    pub async fn upsert_routine(&self, routine: RoutineRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertRoutine { routine, reply })
+            .await
+    }
+
+    pub async fn list_routines(&self, only_enabled: bool) -> Result<Vec<RoutineRow>, DbError> {
+        self.call(|reply| DbCommand::ListRoutines {
+            only_enabled,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn delete_routine(&self, routine_id: String) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::DeleteRoutine { routine_id, reply })
+            .await
+    }
+
+    pub async fn ensure_occurrence(&self, occ: ScheduledOccurrenceRow) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::EnsureOccurrence { occ, reply })
+            .await
+    }
+
+    pub async fn update_occurrence_status(
+        &self,
+        occurrence_id: String,
+        status: String,
+        started_at: Option<i64>,
+        finished_at: Option<i64>,
+        last_error: Option<String>,
+    ) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpdateOccurrenceStatus {
+            occurrence_id,
+            status,
+            started_at,
+            finished_at,
+            last_error,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_occurrences_for_routine(
+        &self,
+        routine_id: String,
+        limit: i64,
+    ) -> Result<Vec<ScheduledOccurrenceRow>, DbError> {
+        self.call(|reply| DbCommand::ListOccurrencesForRoutine {
+            routine_id,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn last_scheduled_for_routine(
+        &self,
+        routine_id: String,
+    ) -> Result<Option<i64>, DbError> {
+        self.call(|reply| DbCommand::LastScheduledForRoutine { routine_id, reply })
+            .await
+    }
+
+    pub async fn upsert_checkpoint(&self, checkpoint: RoutineCheckpointRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertCheckpoint { checkpoint, reply })
+            .await
+    }
+
+    pub async fn list_checkpoints(
+        &self,
+        occurrence_id: String,
+    ) -> Result<Vec<RoutineCheckpointRow>, DbError> {
+        self.call(|reply| DbCommand::ListCheckpoints {
+            occurrence_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn append_event(
+        &self,
+        kind: impl Into<String>,
+        run_id: Option<String>,
+        chat_id: Option<String>,
+        payload_json: String,
+    ) -> Result<DaemonEventRecord, DbError> {
+        self.call(|reply| DbCommand::AppendEvent {
+            kind: kind.into(),
+            run_id,
+            chat_id,
+            payload_json,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn poll_events(
+        &self,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<DaemonEventRecord>, DbError> {
+        self.call(|reply| DbCommand::PollEvents {
+            after_seq,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn create_effect(&self, effect: DaemonEffectRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::CreateEffect { effect, reply })
+            .await
+    }
+
+    pub async fn get_effect(&self, effect_id: String) -> Result<Option<DaemonEffectRow>, DbError> {
+        self.call(|reply| DbCommand::GetEffect { effect_id, reply })
+            .await
+    }
+
+    pub async fn list_effects(
+        &self,
+        status_filter: Option<String>,
+    ) -> Result<Vec<DaemonEffectRow>, DbError> {
+        self.call(|reply| DbCommand::ListEffects {
+            status_filter,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn decide_effect(
+        &self,
+        effect_id: String,
+        approved: bool,
+        decision_by: String,
+        decision_sig_hex: String,
+    ) -> Result<DaemonEffectRow, DbError> {
+        self.call(|reply| DbCommand::DecideEffect {
+            effect_id,
+            approved,
+            decision_by,
+            decision_sig_hex,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn begin_effect_dispatch_tx5(
+        &self,
+        effect_id: String,
+    ) -> Result<DaemonEffectRow, DbError> {
+        self.call(|reply| DbCommand::BeginEffectDispatchTx5 { effect_id, reply })
+            .await
+    }
+
+    pub async fn complete_effect(
+        &self,
+        effect_id: String,
+        status: String,
+        result_json: Option<String>,
+        last_error: Option<String>,
+    ) -> Result<DaemonEffectRow, DbError> {
+        self.call(|reply| DbCommand::CompleteEffect {
+            effect_id,
+            status,
+            result_json,
+            last_error,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn recover_in_flight_effects(&self) -> Result<Vec<String>, DbError> {
+        self.call(|reply| DbCommand::RecoverInFlightEffects { reply })
+            .await
+    }
+
+    pub async fn upsert_mcp_server(&self, server: HostedMcpServerRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertMcpServer { server, reply })
+            .await
+    }
+
+    pub async fn get_mcp_server(
+        &self,
+        server_id: String,
+    ) -> Result<Option<HostedMcpServerRow>, DbError> {
+        self.call(|reply| DbCommand::GetMcpServer { server_id, reply })
+            .await
+    }
+
+    pub async fn list_mcp_servers(&self) -> Result<Vec<HostedMcpServerRow>, DbError> {
+        self.call(|reply| DbCommand::ListMcpServers { reply }).await
+    }
+
+    pub async fn delete_mcp_server(&self, server_id: String) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::DeleteMcpServer { server_id, reply })
+            .await
+    }
+
+    pub async fn record_mcp_outcome(
+        &self,
+        server_id: String,
+        success: bool,
+        threshold: i64,
+    ) -> Result<HostedMcpServerRow, DbError> {
+        self.call(|reply| DbCommand::RecordMcpOutcome {
+            server_id,
+            success,
+            threshold,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn reset_mcp_circuit(&self, server_id: String) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::ResetMcpCircuit { server_id, reply })
+            .await
+    }
+}
+
+fn configure_and_migrate(
+    conn: &Connection,
+    db_encryption_key_hex: Option<&str>,
+) -> Result<(), DbError> {
+    if let Some(key_hex) = db_encryption_key_hex {
+        let trimmed = key_hex.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(DbError::Encryption(
+                    "db encryption key must be 64 hex chars (32 bytes)".into(),
+                ));
+            }
+            // Compatible with both SQLite3 Multiple Ciphers (`sqlite3mc`) and SQLCipher (zero OpenSSL).
+            let pragma = format!("PRAGMA key = \"x'{trimmed}'\";");
+            conn.execute_batch(&pragma)?;
+            // Verify readability immediately so a wrong key fails closed.
+            let _: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+                .map_err(|e| DbError::Encryption(format!("database key verification failed: {e}")))?;
+        }
+    }
+
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = FULL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS daemon_meta (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS paired_devices (
+            device_id TEXT PRIMARY KEY NOT NULL,
+            label TEXT NOT NULL,
+            pubkey_hex TEXT NOT NULL UNIQUE,
+            paired_at INTEGER NOT NULL,
+            last_seen_at INTEGER,
+            revoked INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS daemon_vault (
+            grant_id TEXT PRIMARY KEY NOT NULL,
+            scope TEXT NOT NULL,
+            label TEXT NOT NULL,
+            provider_or_server TEXT NOT NULL,
+            nonce_hex TEXT NOT NULL,
+            ciphertext_b64 TEXT NOT NULL,
+            expires_at INTEGER,
+            created_at INTEGER NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_daemon_vault_lookup
+            ON daemon_vault(scope, provider_or_server, revoked);
+
+        CREATE TABLE IF NOT EXISTS routines (
+            routine_id TEXT PRIMARY KEY NOT NULL,
+            space_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            cron_expr TEXT NOT NULL,
+            timezone TEXT NOT NULL DEFAULT 'UTC',
+            missed_policy TEXT NOT NULL DEFAULT 'coalesce_latest',
+            steps_json TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduled_occurrence (
+            occurrence_id TEXT PRIMARY KEY NOT NULL,
+            routine_id TEXT NOT NULL REFERENCES routines(routine_id) ON DELETE CASCADE,
+            scheduled_for_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            started_at INTEGER,
+            finished_at INTEGER,
+            last_error TEXT,
+            UNIQUE(routine_id, scheduled_for_ms)
+        );
+        CREATE INDEX IF NOT EXISTS idx_occ_routine_time
+            ON scheduled_occurrence(routine_id, scheduled_for_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS routine_checkpoint (
+            occurrence_id TEXT NOT NULL REFERENCES scheduled_occurrence(occurrence_id) ON DELETE CASCADE,
+            step_index INTEGER NOT NULL,
+            output_text TEXT NOT NULL,
+            tainted INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(occurrence_id, step_index)
+        );
+
+        CREATE TABLE IF NOT EXISTS daemon_event_log (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            run_id TEXT,
+            chat_id TEXT,
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS daemon_effects (
+            effect_id TEXT PRIMARY KEY NOT NULL,
+            occurrence_id TEXT,
+            kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            expected_tool_digest TEXT,
+            status TEXT NOT NULL,
+            decision_by TEXT,
+            decision_sig_hex TEXT,
+            result_json TEXT,
+            last_error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_effects_status ON daemon_effects(status);
+
+        CREATE TABLE IF NOT EXISTS hosted_mcp_servers (
+            server_id TEXT PRIMARY KEY NOT NULL,
+            label TEXT NOT NULL,
+            transport TEXT NOT NULL,
+            command TEXT NOT NULL,
+            args_json TEXT NOT NULL DEFAULT '[]',
+            cwd TEXT NOT NULL DEFAULT '.',
+            env_grant_id TEXT,
+            remote_url TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            circuit_open INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+fn handle_command(
+    conn: &Connection,
+    event_tx: &broadcast::Sender<DaemonEventRecord>,
+    cmd: DbCommand,
+) {
+    match cmd {
+        DbCommand::UpsertMeta { key, value, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO daemon_meta(key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetMeta { key, reply } => {
+            let res = conn
+                .query_row(
+                    "SELECT value FROM daemon_meta WHERE key = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertPairedDevice { device, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO paired_devices(device_id, label, pubkey_hex, paired_at, last_seen_at, revoked)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(device_id) DO UPDATE SET
+                        label = excluded.label,
+                        pubkey_hex = excluded.pubkey_hex,
+                        last_seen_at = COALESCE(excluded.last_seen_at, paired_devices.last_seen_at),
+                        revoked = excluded.revoked",
+                    params![
+                        device.device_id,
+                        device.label,
+                        device.pubkey_hex.to_lowercase(),
+                        device.paired_at,
+                        device.last_seen_at,
+                        if device.revoked { 1i64 } else { 0i64 }
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetPairedDevice { device_id, reply } => {
+            let res = conn
+                .query_row(
+                    "SELECT device_id, label, pubkey_hex, paired_at, last_seen_at, revoked
+                     FROM paired_devices WHERE device_id = ?1",
+                    params![device_id],
+                    |r| {
+                        Ok(PairedDevice {
+                            device_id: r.get(0)?,
+                            label: r.get(1)?,
+                            pubkey_hex: r.get(2)?,
+                            paired_at: r.get(3)?,
+                            last_seen_at: r.get(4)?,
+                            revoked: r.get::<_, i64>(5)? != 0,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::TouchPairedDevice {
+            device_id,
+            at_ms,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE paired_devices SET last_seen_at = ?1 WHERE device_id = ?2",
+                    params![at_ms, device_id],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListPairedDevices { reply } => {
+            let res = (|| -> Result<Vec<PairedDevice>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT device_id, label, pubkey_hex, paired_at, last_seen_at, revoked
+                     FROM paired_devices ORDER BY paired_at ASC",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok(PairedDevice {
+                        device_id: r.get(0)?,
+                        label: r.get(1)?,
+                        pubkey_hex: r.get(2)?,
+                        paired_at: r.get(3)?,
+                        last_seen_at: r.get(4)?,
+                        revoked: r.get::<_, i64>(5)? != 0,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertVaultGrant { grant, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO daemon_vault(grant_id, scope, label, provider_or_server, nonce_hex, ciphertext_b64, expires_at, created_at, revoked)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(grant_id) DO UPDATE SET
+                        scope = excluded.scope,
+                        label = excluded.label,
+                        provider_or_server = excluded.provider_or_server,
+                        nonce_hex = excluded.nonce_hex,
+                        ciphertext_b64 = excluded.ciphertext_b64,
+                        expires_at = excluded.expires_at,
+                        revoked = excluded.revoked",
+                    params![
+                        grant.grant_id,
+                        grant.scope,
+                        grant.label,
+                        grant.provider_or_server,
+                        grant.nonce_hex,
+                        grant.ciphertext_b64,
+                        grant.expires_at,
+                        grant.created_at,
+                        if grant.revoked { 1i64 } else { 0i64 }
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetVaultGrant { grant_id, reply } => {
+            let res = conn
+                .query_row(
+                    "SELECT grant_id, scope, label, provider_or_server, nonce_hex, ciphertext_b64, expires_at, created_at, revoked
+                     FROM daemon_vault WHERE grant_id = ?1",
+                    params![grant_id],
+                    row_to_vault_grant,
+                )
+                .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::FindActiveVaultGrant {
+            scope,
+            provider_or_server,
+            now_ms,
+            reply,
+        } => {
+            let res = conn
+                .query_row(
+                    "SELECT grant_id, scope, label, provider_or_server, nonce_hex, ciphertext_b64, expires_at, created_at, revoked
+                     FROM daemon_vault
+                     WHERE scope = ?1 AND provider_or_server = ?2 AND revoked = 0
+                       AND (expires_at IS NULL OR expires_at > ?3)
+                     ORDER BY created_at DESC LIMIT 1",
+                    params![scope, provider_or_server, now_ms],
+                    row_to_vault_grant,
+                )
+                .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListVaultGrantSummaries { reply } => {
+            let res = (|| -> Result<Vec<VaultGrantSummary>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT grant_id, scope, label, provider_or_server, expires_at, created_at, revoked
+                     FROM daemon_vault ORDER BY created_at DESC",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok(VaultGrantSummary {
+                        grant_id: r.get(0)?,
+                        scope: r.get(1)?,
+                        label: r.get(2)?,
+                        provider_or_server: r.get(3)?,
+                        expires_at: r.get(4)?,
+                        created_at: r.get(5)?,
+                        revoked: r.get::<_, i64>(6)? != 0,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::RevokeVaultGrant { grant_id, reply } => {
+            let res = conn
+                .execute(
+                    "UPDATE daemon_vault SET revoked = 1 WHERE grant_id = ?1",
+                    params![grant_id],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertRoutine { routine, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO routines(routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(routine_id) DO UPDATE SET
+                        space_id = excluded.space_id,
+                        name = excluded.name,
+                        cron_expr = excluded.cron_expr,
+                        timezone = excluded.timezone,
+                        missed_policy = excluded.missed_policy,
+                        steps_json = excluded.steps_json,
+                        enabled = excluded.enabled,
+                        updated_at = excluded.updated_at",
+                    params![
+                        routine.routine_id,
+                        routine.space_id,
+                        routine.name,
+                        routine.cron_expr,
+                        routine.timezone,
+                        routine.missed_policy,
+                        routine.steps_json,
+                        if routine.enabled { 1i64 } else { 0i64 },
+                        routine.updated_at
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListRoutines {
+            only_enabled,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<RoutineRow>, DbError> {
+                let sql = if only_enabled {
+                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at
+                     FROM routines WHERE enabled = 1 ORDER BY updated_at DESC"
+                } else {
+                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at
+                     FROM routines ORDER BY updated_at DESC"
+                };
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map([], |r| {
+                    Ok(RoutineRow {
+                        routine_id: r.get(0)?,
+                        space_id: r.get(1)?,
+                        name: r.get(2)?,
+                        cron_expr: r.get(3)?,
+                        timezone: r.get(4)?,
+                        missed_policy: r.get(5)?,
+                        steps_json: r.get(6)?,
+                        enabled: r.get::<_, i64>(7)? != 0,
+                        updated_at: r.get(8)?,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::DeleteRoutine { routine_id, reply } => {
+            let res = conn
+                .execute(
+                    "DELETE FROM routines WHERE routine_id = ?1",
+                    params![routine_id],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::EnsureOccurrence { occ, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT OR IGNORE INTO scheduled_occurrence(occurrence_id, routine_id, scheduled_for_ms, status, started_at, finished_at, last_error)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        occ.occurrence_id,
+                        occ.routine_id,
+                        occ.scheduled_for_ms,
+                        occ.status,
+                        occ.started_at,
+                        occ.finished_at,
+                        occ.last_error
+                    ],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::UpdateOccurrenceStatus {
+            occurrence_id,
+            status,
+            started_at,
+            finished_at,
+            last_error,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE scheduled_occurrence
+                     SET status = ?1,
+                         started_at = COALESCE(?2, started_at),
+                         finished_at = COALESCE(?3, finished_at),
+                         last_error = ?4
+                     WHERE occurrence_id = ?5",
+                    params![status, started_at, finished_at, last_error, occurrence_id],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListOccurrencesForRoutine {
+            routine_id,
+            limit,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<ScheduledOccurrenceRow>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT occurrence_id, routine_id, scheduled_for_ms, status, started_at, finished_at, last_error
+                     FROM scheduled_occurrence WHERE routine_id = ?1
+                     ORDER BY scheduled_for_ms DESC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![routine_id, limit], |r| {
+                    Ok(ScheduledOccurrenceRow {
+                        occurrence_id: r.get(0)?,
+                        routine_id: r.get(1)?,
+                        scheduled_for_ms: r.get(2)?,
+                        status: r.get(3)?,
+                        started_at: r.get(4)?,
+                        finished_at: r.get(5)?,
+                        last_error: r.get(6)?,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::LastScheduledForRoutine { routine_id, reply } => {
+            let res = conn
+                .query_row(
+                    "SELECT MAX(scheduled_for_ms) FROM scheduled_occurrence WHERE routine_id = ?1",
+                    params![routine_id],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertCheckpoint { checkpoint, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO routine_checkpoint(occurrence_id, step_index, output_text, tainted, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(occurrence_id, step_index) DO UPDATE SET
+                        output_text = excluded.output_text,
+                        tainted = excluded.tainted,
+                        updated_at = excluded.updated_at",
+                    params![
+                        checkpoint.occurrence_id,
+                        checkpoint.step_index,
+                        checkpoint.output_text,
+                        if checkpoint.tainted { 1i64 } else { 0i64 },
+                        checkpoint.updated_at
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListCheckpoints {
+            occurrence_id,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<RoutineCheckpointRow>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT occurrence_id, step_index, output_text, tainted, updated_at
+                     FROM routine_checkpoint WHERE occurrence_id = ?1 ORDER BY step_index ASC",
+                )?;
+                let rows = stmt.query_map(params![occurrence_id], |r| {
+                    Ok(RoutineCheckpointRow {
+                        occurrence_id: r.get(0)?,
+                        step_index: r.get(1)?,
+                        output_text: r.get(2)?,
+                        tainted: r.get::<_, i64>(3)? != 0,
+                        updated_at: r.get(4)?,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::AppendEvent {
+            kind,
+            run_id,
+            chat_id,
+            payload_json,
+            reply,
+        } => {
+            let res = insert_event_internal(conn, event_tx, kind, run_id, chat_id, payload_json);
+            let _ = reply.send(res);
+        }
+        DbCommand::PollEvents {
+            after_seq,
+            limit,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<DaemonEventRecord>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT seq, kind, run_id, chat_id, payload_json, created_at
+                     FROM daemon_event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![after_seq, limit.clamp(1, 1000)], |r| {
+                    Ok(DaemonEventRecord {
+                        seq: r.get(0)?,
+                        kind: r.get(1)?,
+                        run_id: r.get(2)?,
+                        chat_id: r.get(3)?,
+                        payload_json: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::CreateEffect { effect, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO daemon_effects(effect_id, occurrence_id, kind, target, payload_json, expected_tool_digest, status, decision_by, decision_sig_hex, result_json, last_error, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        effect.effect_id,
+                        effect.occurrence_id,
+                        effect.kind,
+                        effect.target,
+                        effect.payload_json,
+                        effect.expected_tool_digest,
+                        effect.status,
+                        effect.decision_by,
+                        effect.decision_sig_hex,
+                        effect.result_json,
+                        effect.last_error,
+                        effect.created_at,
+                        effect.updated_at
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetEffect { effect_id, reply } => {
+            let res = get_effect_internal(conn, &effect_id);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListEffects {
+            status_filter,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<DaemonEffectRow>, DbError> {
+                let mut out = Vec::new();
+                if let Some(status) = status_filter {
+                    let mut stmt = conn.prepare(
+                        "SELECT effect_id, occurrence_id, kind, target, payload_json, expected_tool_digest, status, decision_by, decision_sig_hex, result_json, last_error, created_at, updated_at
+                         FROM daemon_effects WHERE status = ?1 ORDER BY created_at DESC",
+                    )?;
+                    let rows = stmt.query_map(params![status], row_to_effect)?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                } else {
+                    let mut stmt = conn.prepare(
+                        "SELECT effect_id, occurrence_id, kind, target, payload_json, expected_tool_digest, status, decision_by, decision_sig_hex, result_json, last_error, created_at, updated_at
+                         FROM daemon_effects ORDER BY created_at DESC LIMIT 200",
+                    )?;
+                    let rows = stmt.query_map([], row_to_effect)?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::DecideEffect {
+            effect_id,
+            approved,
+            decision_by,
+            decision_sig_hex,
+            reply,
+        } => {
+            let res = (|| -> Result<DaemonEffectRow, DbError> {
+                let now = now_unix_millis();
+                let next_status = if approved { "approved" } else { "denied" };
+                let changed = conn.execute(
+                    "UPDATE daemon_effects
+                     SET status = ?1, decision_by = ?2, decision_sig_hex = ?3, updated_at = ?4
+                     WHERE effect_id = ?5 AND status = 'pending_approval'",
+                    params![next_status, decision_by, decision_sig_hex, now, effect_id],
+                )?;
+                if changed != 1 {
+                    return Err(DbError::InvalidTransition(format!(
+                        "effect {effect_id} is not pending_approval"
+                    )));
+                }
+                get_effect_internal(conn, &effect_id)?
+                    .ok_or_else(|| DbError::NotFound(effect_id))
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::BeginEffectDispatchTx5 { effect_id, reply } => {
+            // TX5 durability barrier: transition `approved -> dispatching` in an IMMEDIATE transaction
+            // under PRAGMA synchronous=FULL BEFORE making any external call.
+            let res = (|| -> Result<DaemonEffectRow, DbError> {
+                conn.execute_batch("BEGIN IMMEDIATE;")?;
+                let now = now_unix_millis();
+                let changed = conn.execute(
+                    "UPDATE daemon_effects SET status = 'dispatching', updated_at = ?1
+                     WHERE effect_id = ?2 AND status = 'approved'",
+                    params![now, effect_id],
+                );
+                match changed {
+                    Ok(1) => {
+                        conn.execute_batch("COMMIT;")?;
+                        get_effect_internal(conn, &effect_id)?
+                            .ok_or_else(|| DbError::NotFound(effect_id))
+                    }
+                    Ok(_) => {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        Err(DbError::InvalidTransition(format!(
+                            "effect {effect_id} must be approved before TX5 dispatch"
+                        )))
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        Err(DbError::from(e))
+                    }
+                }
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::CompleteEffect {
+            effect_id,
+            status,
+            result_json,
+            last_error,
+            reply,
+        } => {
+            let res = (|| -> Result<DaemonEffectRow, DbError> {
+                let now = now_unix_millis();
+                let changed = conn.execute(
+                    "UPDATE daemon_effects
+                     SET status = ?1, result_json = ?2, last_error = ?3, updated_at = ?4
+                     WHERE effect_id = ?5 AND status = 'dispatching'",
+                    params![status, result_json, last_error, now, effect_id],
+                )?;
+                if changed != 1 {
+                    return Err(DbError::InvalidTransition(format!(
+                        "effect {effect_id} is not in dispatching state"
+                    )));
+                }
+                get_effect_internal(conn, &effect_id)?
+                    .ok_or_else(|| DbError::NotFound(effect_id))
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::RecoverInFlightEffects { reply } => {
+            let res = (|| -> Result<Vec<String>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT effect_id FROM daemon_effects WHERE status = 'dispatching'",
+                )?;
+                let ids: Vec<String> = stmt
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                let now = now_unix_millis();
+                for id in &ids {
+                    conn.execute(
+                        "UPDATE daemon_effects
+                         SET status = 'outcome_unknown',
+                             last_error = 'daemon restarted mid-dispatch (TX5 recovery)',
+                             updated_at = ?1
+                         WHERE effect_id = ?2 AND status = 'dispatching'",
+                        params![now, id],
+                    )?;
+                    let _ = insert_event_internal(
+                        conn,
+                        event_tx,
+                        "effect.outcome_unknown".to_string(),
+                        Some(id.clone()),
+                        None,
+                        serde_json::json!({
+                            "effect_id": id,
+                            "reason": "crash_recovery_in_flight"
+                        })
+                        .to_string(),
+                    );
+                }
+                Ok(ids)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertMcpServer { server, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO hosted_mcp_servers(server_id, label, transport, command, args_json, cwd, env_grant_id, remote_url, enabled, consecutive_failures, circuit_open, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT(server_id) DO UPDATE SET
+                        label = excluded.label,
+                        transport = excluded.transport,
+                        command = excluded.command,
+                        args_json = excluded.args_json,
+                        cwd = excluded.cwd,
+                        env_grant_id = excluded.env_grant_id,
+                        remote_url = excluded.remote_url,
+                        enabled = excluded.enabled,
+                        updated_at = excluded.updated_at",
+                    params![
+                        server.server_id,
+                        server.label,
+                        server.transport,
+                        server.command,
+                        server.args_json,
+                        server.cwd,
+                        server.env_grant_id,
+                        server.remote_url,
+                        if server.enabled { 1i64 } else { 0i64 },
+                        server.consecutive_failures,
+                        if server.circuit_open { 1i64 } else { 0i64 },
+                        server.created_at,
+                        server.updated_at
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetMcpServer { server_id, reply } => {
+            let res = get_mcp_server_internal(conn, &server_id);
+            let _ = reply.send(res);
+        }
+        DbCommand::ListMcpServers { reply } => {
+            let res = (|| -> Result<Vec<HostedMcpServerRow>, DbError> {
+                let mut stmt = conn.prepare(
+                    "SELECT server_id, label, transport, command, args_json, cwd, env_grant_id, remote_url, enabled, consecutive_failures, circuit_open, created_at, updated_at
+                     FROM hosted_mcp_servers ORDER BY created_at ASC",
+                )?;
+                let rows = stmt.query_map([], row_to_mcp_server)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::DeleteMcpServer { server_id, reply } => {
+            let res = conn
+                .execute(
+                    "DELETE FROM hosted_mcp_servers WHERE server_id = ?1",
+                    params![server_id],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::RecordMcpOutcome {
+            server_id,
+            success,
+            threshold,
+            reply,
+        } => {
+            let res = (|| -> Result<HostedMcpServerRow, DbError> {
+                let now = now_unix_millis();
+                if success {
+                    conn.execute(
+                        "UPDATE hosted_mcp_servers SET consecutive_failures = 0, circuit_open = 0, updated_at = ?1 WHERE server_id = ?2",
+                        params![now, server_id],
+                    )?;
+                } else {
+                    conn.execute(
+                        "UPDATE hosted_mcp_servers
+                         SET consecutive_failures = consecutive_failures + 1,
+                             circuit_open = CASE WHEN consecutive_failures + 1 >= ?1 THEN 1 ELSE circuit_open END,
+                             updated_at = ?2
+                         WHERE server_id = ?3",
+                        params![threshold, now, server_id],
+                    )?;
+                }
+                get_mcp_server_internal(conn, &server_id)?
+                    .ok_or_else(|| DbError::NotFound(server_id))
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::ResetMcpCircuit { server_id, reply } => {
+            let res = conn
+                .execute(
+                    "UPDATE hosted_mcp_servers SET consecutive_failures = 0, circuit_open = 0, enabled = 1, updated_at = ?1 WHERE server_id = ?2",
+                    params![now_unix_millis(), server_id],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+    }
+}
+
+fn insert_event_internal(
+    conn: &Connection,
+    event_tx: &broadcast::Sender<DaemonEventRecord>,
+    kind: String,
+    run_id: Option<String>,
+    chat_id: Option<String>,
+    payload_json: String,
+) -> Result<DaemonEventRecord, DbError> {
+    let created_at = now_unix_millis();
+    conn.execute(
+        "INSERT INTO daemon_event_log(kind, run_id, chat_id, payload_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![kind, run_id, chat_id, payload_json, created_at],
+    )?;
+    let seq = conn.last_insert_rowid();
+    let rec = DaemonEventRecord {
+        seq,
+        kind,
+        run_id,
+        chat_id,
+        payload_json,
+        created_at,
+    };
+    let _ = event_tx.send(rec.clone());
+    Ok(rec)
+}
+
+fn row_to_vault_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<VaultGrantRow> {
+    Ok(VaultGrantRow {
+        grant_id: r.get(0)?,
+        scope: r.get(1)?,
+        label: r.get(2)?,
+        provider_or_server: r.get(3)?,
+        nonce_hex: r.get(4)?,
+        ciphertext_b64: r.get(5)?,
+        expires_at: r.get(6)?,
+        created_at: r.get(7)?,
+        revoked: r.get::<_, i64>(8)? != 0,
+    })
+}
+
+fn row_to_effect(r: &rusqlite::Row<'_>) -> rusqlite::Result<DaemonEffectRow> {
+    Ok(DaemonEffectRow {
+        effect_id: r.get(0)?,
+        occurrence_id: r.get(1)?,
+        kind: r.get(2)?,
+        target: r.get(3)?,
+        payload_json: r.get(4)?,
+        expected_tool_digest: r.get(5)?,
+        status: r.get(6)?,
+        decision_by: r.get(7)?,
+        decision_sig_hex: r.get(8)?,
+        result_json: r.get(9)?,
+        last_error: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn get_effect_internal(conn: &Connection, effect_id: &str) -> Result<Option<DaemonEffectRow>, DbError> {
+    conn.query_row(
+        "SELECT effect_id, occurrence_id, kind, target, payload_json, expected_tool_digest, status, decision_by, decision_sig_hex, result_json, last_error, created_at, updated_at
+         FROM daemon_effects WHERE effect_id = ?1",
+        params![effect_id],
+        row_to_effect,
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+fn row_to_mcp_server(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostedMcpServerRow> {
+    Ok(HostedMcpServerRow {
+        server_id: r.get(0)?,
+        label: r.get(1)?,
+        transport: r.get(2)?,
+        command: r.get(3)?,
+        args_json: r.get(4)?,
+        cwd: r.get(5)?,
+        env_grant_id: r.get(6)?,
+        remote_url: r.get(7)?,
+        enabled: r.get::<_, i64>(8)? != 0,
+        consecutive_failures: r.get(9)?,
+        circuit_open: r.get::<_, i64>(10)? != 0,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn get_mcp_server_internal(
+    conn: &Connection,
+    server_id: &str,
+) -> Result<Option<HostedMcpServerRow>, DbError> {
+    conn.query_row(
+        "SELECT server_id, label, transport, command, args_json, cwd, env_grant_id, remote_url, enabled, consecutive_failures, circuit_open, created_at, updated_at
+         FROM hosted_mcp_servers WHERE server_id = ?1",
+        params![server_id],
+        row_to_mcp_server,
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tx5_effect_dispatch_and_crash_recovery_marks_outcome_unknown() {
+        let db = DaemonDb::open_in_memory().expect("open db");
+        let now = now_unix_millis();
+        db.create_effect(DaemonEffectRow {
+            effect_id: "eff_1".into(),
+            occurrence_id: None,
+            kind: "mcp.call".into(),
+            target: "srv1/write_file".into(),
+            payload_json: "{}".into(),
+            expected_tool_digest: Some("abc".into()),
+            status: "pending_approval".into(),
+            decision_by: None,
+            decision_sig_hex: None,
+            result_json: None,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .expect("create effect");
+
+        // Cannot dispatch before approval.
+        assert!(db.begin_effect_dispatch_tx5("eff_1".into()).await.is_err());
+
+        // Approve -> TX5 dispatching.
+        let approved = db
+            .decide_effect("eff_1".into(), true, "dev_1".into(), "sig_hex".into())
+            .await
+            .expect("approve");
+        assert_eq!(approved.status, "approved");
+
+        let dispatching = db
+            .begin_effect_dispatch_tx5("eff_1".into())
+            .await
+            .expect("tx5");
+        assert_eq!(dispatching.status, "dispatching");
+
+        // Simulate daemon restart mid-flight -> crash recovery moves it to outcome_unknown.
+        let recovered = db.recover_in_flight_effects().await.expect("recover");
+        assert_eq!(recovered, vec!["eff_1".to_string()]);
+        let after = db.get_effect("eff_1".into()).await.unwrap().unwrap();
+        assert_eq!(after.status, "outcome_unknown");
+
+        // Event log recorded the crash recovery monotonically.
+        let events = db.poll_events(0, 50).await.expect("poll");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "effect.outcome_unknown");
+        assert_eq!(events[0].seq, 1);
+    }
+}

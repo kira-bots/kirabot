@@ -1,0 +1,58 @@
+[package]
+name = "kira-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Kira Bot 24/7 companion server: persistent routines, universal stdio/SSE MCP host, SPKI-pinned TLS + Ed25519 RPC, and browser hook seam."
+
+[lib]
+name = "kira_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kira-daemon"
+path = "src/main.rs"
+
+[features]
+default = []
+# Optional dynamic SQLCipher/sqlite3mc linkage for environments providing an external pure-C sqlite3mc library.
+external-sqlite3mc = ["rusqlite/sqlcipher"]
+
+[dependencies]
+argon2 = { version = "0.5", features = ["std", "zeroize"] }
+async-trait.workspace = true
+axum = { version = "0.8", features = ["ws", "json", "macros"] }
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+base64.workspace = true
+blake2 = "0.10"
+chacha20poly1305 = { version = "0.10", features = ["std", "getrandom"] }
+chrono.workspace = true
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+croner = "5"
+ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+futures-util.workspace = true
+hex.workspace = true
+libc.workspace = true
+mdns-sd = "0.23"
+rand.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+secrecy = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+x509-parser = "0.18"
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,105 @@
+package dev.kira.integrations.daemon
+
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import kotlinx.serialization.Serializable
+
+/**
+ * Parsed `kira://pair?...` URI used by QR code scanning, manual paste, and SSH bootstrap handoff.
+ *
+ * Canonical query parameters:
+ * - `url`: daemon HTTPS endpoint (`https://<host>:<port>`)
+ * - `node`: host `node_id` (`node_<16 hex>`)
+ * - `spki`: lowercase 64-char hex SHA-256 of the daemon TLS certificate SPKI
+ * - `pubkey`: lowercase 64-char hex Ed25519 host public key
+ * - `nonce`: single-use 5-minute pairing nonce
+ * - `label`: optional human-readable host label
+ */
+@Serializable
+data class DaemonPairingUri(
+    val endpointUrl: String,
+    val nodeId: String,
+    val spkiSha256: String,
+    val hostPubkeyHex: String,
+    val pairingNonce: String,
+    val label: String = "",
+) {
+    fun toUriString(): String = URLBuilder("kira://pair").apply {
+        parameters.append("url", endpointUrl)
+        parameters.append("node", nodeId)
+        if (label.isNotBlank()) parameters.append("label", label)
+        parameters.append("spki", spkiSha256.lowercase())
+        parameters.append("pubkey", hostPubkeyHex.lowercase())
+        parameters.append("nonce", pairingNonce)
+    }.buildString()
+
+    companion object {
+        private val HEX_64 = Regex("^[0-9a-f]{64}$")
+
+        fun parse(raw: String): DaemonPairingUri? {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("kira://pair", ignoreCase = true)) return null
+            val parsed = runCatching { Url(trimmed) }.getOrNull() ?: return null
+            val endpoint = parsed.parameters["url"]?.trim().orEmpty()
+            val node = parsed.parameters["node"]?.trim().orEmpty()
+            val spki = parsed.parameters["spki"]?.trim()?.lowercase().orEmpty()
+            val pubkey = parsed.parameters["pubkey"]?.trim()?.lowercase().orEmpty()
+            val nonce = parsed.parameters["nonce"]?.trim().orEmpty()
+            val label = parsed.parameters["label"]?.trim().orEmpty()
+            if (endpoint.isEmpty() || node.isEmpty() || nonce.isEmpty()) return null
+            if (!HEX_64.matches(spki) || !HEX_64.matches(pubkey)) return null
+            val epUrl = runCatching { Url(endpoint) }.getOrNull() ?: return null
+            if (epUrl.protocol.name.lowercase() !in setOf("https", "http")) return null
+            return DaemonPairingUri(
+                endpointUrl = endpoint.trimEnd('/'),
+                nodeId = node,
+                spkiSha256 = spki,
+                hostPubkeyHex = pubkey,
+                pairingNonce = nonce,
+                label = label.ifBlank { epUrl.host },
+            )
+        }
+    }
+}
+
+/**
+ * LAN host discovered via mDNS `_kirad._tcp.local.` (TXT records contain zero secrets).
+ */
+@Serializable
+data class DiscoveredDaemonHost(
+    val nodeId: String,
+    val label: String,
+    val host: String,
+    val port: Int = 8443,
+    val version: String = "",
+    val spkiPrefix: String = "",
+) {
+    val endpointUrl: String get() = "https://$host:$port"
+}
+
+/**
+ * Copy-ready fallback installation commands when SSH is unavailable or the user prefers self-install.
+ */
+object DaemonInstallSnippets {
+    const val DEFAULT_INSTALL_SCRIPT_URL: String =
+        "https://raw.githubusercontent.com/Apdelrahman1911/kirabot/main/daemon/scripts/install.sh"
+
+    fun oneLineCurlCommand(installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL): String =
+        "curl -fsSL $installScriptUrl | sh"
+
+    fun dockerComposeSnippet(port: Int = 8443): String =
+        """
+        services:
+          kira-daemon:
+            image: ghcr.io/apdelrahman1911/kira-daemon:latest
+            restart: unless-stopped
+            ports:
+              - "$port:8443"
+            volumes:
+              - kira_daemon_data:/data
+            security_opt:
+              - no-new-privileges:true
+        volumes:
+          kira_daemon_data:
+        """.trimIndent()
+}

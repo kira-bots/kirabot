@@ -1,0 +1,88 @@
+# Kira Daemon Rust workspace CI: tests, zero-OpenSSL dependency audit, and musl cross-compilation via cargo-zigbuild.
+# Strictly Linux-only (`ubuntu-24.04`), pinned 40-char action SHAs, read-only permissions (enforced by check_workflows.py).
+name: daemon
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "daemon/**"
+      - ".github/workflows/daemon.yml"
+  pull_request:
+    paths:
+      - "daemon/**"
+      - ".github/workflows/daemon.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daemon-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-audit:
+    name: Rust workspace tests & zero-OpenSSL audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Audit zero openssl-sys in dependency graph
+        working-directory: daemon
+        run: |
+          set -euo pipefail
+          if cargo tree --workspace | grep -iE 'openssl-sys|openssl-src|native-tls'; then
+            echo "ERROR: OpenSSL / native-tls dependency detected in daemon workspace!" >&2
+            exit 1
+          fi
+          echo "Verified: zero openssl-sys/native-tls in cargo tree."
+      - name: Run cargo test --workspace
+        working-directory: daemon
+        run: cargo test --workspace --locked
+      - name: Smoke test kira-daemon --self-check
+        working-directory: daemon
+        run: cargo run --locked --bin kira-daemon -- --self-check
+
+  cross-compile-musl:
+    name: Cross-compile static musl binaries (x86_64 & aarch64)
+    needs: [test-and-audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust musl targets, zig, and cargo-zigbuild
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          python3 -m pip install --user --break-system-packages ziglang
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          cargo install --locked cargo-zigbuild
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build x86_64 & aarch64 static musl binaries and SHA256SUMS
+        working-directory: daemon
+        run: |
+          set -euo pipefail
+          cargo zigbuild --release --locked --bin kira-daemon \
+            --target x86_64-unknown-linux-musl \
+            --target aarch64-unknown-linux-musl
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/kira-daemon dist/kira-daemon-x86_64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/kira-daemon dist/kira-daemon-aarch64-unknown-linux-musl
+          dist/kira-daemon-x86_64-unknown-linux-musl --self-check
+          (cd dist && sha256sum kira-daemon-* > SHA256SUMS && cat SHA256SUMS)
+      - name: Upload daemon release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kira-daemon-musl-binaries
+          path: daemon/dist/
+          if-no-files-found: error

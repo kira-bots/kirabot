@@ -1,0 +1,43 @@
+services:
+  kira-daemon-slim:
+    profiles: ["slim"]
+    build:
+      context: .
+      dockerfile: Dockerfile.slim
+    container_name: kira-daemon-slim
+    restart: unless-stopped
+    ports:
+      - "${KIRA_PORT:-8443}:8443"
+    environment:
+      KIRA_DAEMON_LABEL: "${KIRA_DAEMON_LABEL:-kira-docker-slim}"
+      KIRA_DAEMON_DATA_DIR: "/data"
+      KIRA_DAEMON_BIND: "0.0.0.0:8443"
+      KIRA_OLLAMA_URL: "${KIRA_OLLAMA_URL:-http://127.0.0.1:11434}"
+    volumes:
+      - kira_daemon_data:/data
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+
+  kira-daemon:
+    profiles: ["full", "default"]
+    build:
+      context: .
+      dockerfile: Dockerfile.full
+    container_name: kira-daemon
+    restart: unless-stopped
+    ports:
+      - "${KIRA_PORT:-8443}:8443"
+    environment:
+      KIRA_DAEMON_LABEL: "${KIRA_DAEMON_LABEL:-kira-docker}"
+      KIRA_DAEMON_DATA_DIR: "/data"
+      KIRA_DAEMON_BIND: "0.0.0.0:8443"
+      KIRA_OLLAMA_URL: "${KIRA_OLLAMA_URL:-http://127.0.0.1:11434}"
+    volumes:
+      - kira_daemon_data:/data
+    shm_size: "1gb"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  kira_daemon_data:

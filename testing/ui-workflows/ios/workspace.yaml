@@ -250,7 +250,10 @@
         "params": {
           "selector": {
             "accessibility_id": "settings.backup"
-          }
+          },
+          "direction": "down",
+          "step_distance": 0.32,
+          "max_scrolls": 12
         }
       },
       "expect": {
@@ -1536,7 +1539,10 @@
         "params": {
           "selector": {
             "accessibility_id": "settings.backup"
-          }
+          },
+          "direction": "down",
+          "step_distance": 0.32,
+          "max_scrolls": 12
         }
       },
       "expect": {
@@ -1894,7 +1900,10 @@
         "params": {
           "selector": {
             "accessibility_id": "settings.backup"
-          }
+          },
+          "direction": "down",
+          "step_distance": 0.32,
+          "max_scrolls": 12
         }
       },
       "expect": {

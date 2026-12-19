@@ -275,7 +275,10 @@
         "params": {
           "selector": {
             "accessibility_id": "settings.mcp"
-          }
+          },
+          "direction": "down",
+          "step_distance": 0.32,
+          "max_scrolls": 12
         }
       },
       "expect": {
@@ -303,9 +306,14 @@
     {
       "summary": "Open MCP Tools from Settings.",
       "action": {
-        "selector": {
-          "accessibility_id": "settings.mcp",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "settings.mcp",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {

@@ -139,7 +139,11 @@ class TourDriver:
         return True
 
     def scroll_into_view(self, selector: dict, direction: str = "down") -> bool:
-        res = self.cmd("element.scroll_into_view", {"selector": selector, "direction": direction})
+        params: dict = {"selector": selector, "direction": direction}
+        if self.target == "ios":
+            params["step_distance"] = 0.35
+            params["max_scrolls"] = 12
+        res = self.cmd("element.scroll_into_view", params)
         return bool(res.get("ok", False))
 
     def dismiss_sheet(self, sheet_id: str, close_selectors: list[dict]) -> None:
@@ -172,15 +176,42 @@ class TourDriver:
         if self.wait_for({"accessibility_id": "shell.drawer.close", "visible": True}, timeout_ms=500):
             return True
         self.dismiss_keyboard()
-        ok = self.click_any(
-            [
-                {"accessibility_id": "shell.drawer", "visible": True},
-                {"label": "Open menu", "visible": True},
-                {"label": "فتح القائمة", "visible": True},
-            ],
-            timeout_ms=6000,
-            step="open_drawer",
-        )
+        drawer_selectors = [
+            {"accessibility_id": "shell.drawer", "visible": True},
+            {"label": "Open menu", "visible": True},
+            {"label": "فتح القائمة", "visible": True},
+        ]
+        ok = self.click_any(drawer_selectors, timeout_ms=3000)
+        if not ok:
+            # Top chrome collapses while scrolled down on primary tabs (Memory/Inbox/Machines/Chat);
+            # scroll up to reveal the top bar before retrying.
+            self.scroll_any(
+                [
+                    {"accessibility_id": "memory.list"},
+                    {"accessibility_id": "inbox.root"},
+                    {"accessibility_id": "machines.list"},
+                    {"accessibility_id": "settings.list"},
+                    {"accessibility_id": "chat.messages"},
+                ],
+                direction="up",
+                distance=0.65,
+                repeats=2,
+            )
+            self.settle(350)
+            ok = self.click_any(drawer_selectors, timeout_ms=3500)
+        if not ok:
+            # If currently on a sub-screen (Settings / MCP Hub), step back once to expose the drawer button.
+            if self.click_any(
+                [
+                    {"accessibility_id": "shell.back", "visible": True},
+                    {"label": "Back", "visible": True},
+                ],
+                timeout_ms=2500,
+            ):
+                self.settle(400)
+                ok = self.click_any(drawer_selectors, timeout_ms=4000, step="open_drawer")
+            else:
+                self.warn(f"open_drawer: none of {len(drawer_selectors)} selectors matched ({drawer_selectors[0]})")
         if ok:
             if not self.wait_for({"accessibility_id": "shell.drawer.close"}, timeout_ms=2500):
                 if not self.wait_for({"label": "Close menu"}, timeout_ms=1500):

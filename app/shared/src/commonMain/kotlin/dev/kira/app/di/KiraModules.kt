@@ -29,6 +29,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.map
+import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressLogEntry
@@ -280,11 +281,33 @@ class KiraRuntime(
     /** Chat rename, pin, archive, trash, restore, permanent delete and export (C-04, C-11). */
     val conversationManagement: ConversationManagementService by lazy { ConversationManagementService(store, clock) }
 
-    /** Recomputes egress allowlist across enabled providers, MCP servers, and T3 machines. */
+    /** Recomputes egress allowlist across enabled providers, MCP servers, T3 machines, and BYOK search backends. */
     fun syncAllDestinations() {
         syncProviderDestinations(policy, accounts)
         mcpService.syncDestinations()
         t3Machines.syncDestinations()
+        syncSearchDestinations()
+    }
+
+    /** Registers any user-configured SearXNG origin under [EgressPurpose.SEARCH] without weakening SSRF protection for `url_read`. */
+    fun syncSearchDestinations() {
+        val provider = store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.trim()?.lowercase()
+        val baseUrl = store.settings.get(WebSearchTool.BYOK_BASE_URL_SETTING)?.trim()
+        val entries = if (provider == "searxng" && !baseUrl.isNullOrBlank()) {
+            Origin.parse(baseUrl)?.let { origin ->
+                listOf(
+                    AllowedDestination(
+                        origin = origin,
+                        purposes = setOf(EgressPurpose.SEARCH),
+                        allowCleartext = origin.isCleartext,
+                        label = "SearXNG",
+                    ),
+                )
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+        policy.replaceForPurposes(setOf(EgressPurpose.SEARCH), entries)
     }
 
     /** The enabled route used to embed memories, or null while memory search is keyword-only (T-R1-MEM-04). */
@@ -811,16 +834,30 @@ class KiraRuntime(
             })
             val usageSink = backgroundUsageSink(store, usageService)
             val webSearchByokProvider: suspend () -> WebSearchByokConfig? = {
-                val provider = store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.trim().orEmpty()
+                val provider = store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.trim()?.lowercase().orEmpty()
                 if (provider.isEmpty()) {
                     null
                 } else {
                     val bytes = runCatching { secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF)) }.getOrNull()
-                    if (bytes == null || bytes.isEmpty()) {
-                        null
+                    val key = if (bytes == null || bytes.isEmpty()) {
+                        ""
                     } else {
-                        val key = bytes.decodeToString().trim()
+                        val decoded = bytes.decodeToString().trim()
                         bytes.fill(0)
+                        decoded
+                    }
+                    if (provider == "searxng") {
+                        val baseUrl = store.settings.get(WebSearchTool.BYOK_BASE_URL_SETTING)?.trim()?.takeIf { it.isNotEmpty() }
+                        val exclusive = store.settings.get(WebSearchTool.BYOK_EXCLUSIVE_SETTING) == "1"
+                        baseUrl?.let {
+                            WebSearchByokConfig(
+                                provider = "searxng",
+                                apiKey = key,
+                                baseUrl = it,
+                                exclusiveMode = exclusive,
+                            )
+                        }
+                    } else {
                         key.takeIf { it.isNotEmpty() }?.let { WebSearchByokConfig(provider, it) }
                     }
                 }

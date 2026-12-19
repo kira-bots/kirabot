@@ -60,11 +60,18 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CADisableMinimumFrameDurationOnPhone: true
         # Privacy & platform usage descriptions (Issues #22, #23)
+        NSCameraUsageDescription: "Kira uses the camera when you take a photo to attach to a chat."
+        NSPhotoLibraryUsageDescription: "Kira accesses selected photos when you attach images to a chat."
         NSMicrophoneUsageDescription: "Kira uses the microphone when you record voice messages or start a live voice session."
         NSCalendarsUsageDescription: "Kira reads upcoming events from your device calendars to show your Today schedule."
         NSCalendarsFullAccessUsageDescription: "Kira reads upcoming events from your device calendars to show your Today schedule."
         NSLocalNetworkUsageDescription: "Kira connects to local AI model servers (such as Ollama or LM Studio) and T3 Code machines on your local network."
         NSFaceIDUsageDescription: "Kira uses Face ID to unlock your encrypted local vault."
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: dev.kira.app
+            CFBundleURLSchemes:
+              - kira
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
           NSAllowsLocalNetworking: true

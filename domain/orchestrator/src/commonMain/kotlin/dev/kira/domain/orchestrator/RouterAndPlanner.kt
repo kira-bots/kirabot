@@ -8,6 +8,7 @@ import dev.kira.core.model.MessageId
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
+import dev.kira.domain.conversations.TurnComplexity
 import dev.kira.domain.providers.BackgroundCall
 import dev.kira.domain.providers.BackgroundUsageSink
 import dev.kira.domain.providers.DecisionProfile
@@ -64,6 +65,7 @@ sealed interface T0Decision {
         val heuristicPlan: RetrievalPlan,
         val plannerUseful: Boolean = needsPlanner,
         val memoryFromEntities: Boolean = false,
+        val isSimpleChitChat: Boolean = false,
     ) : T0Decision
 }
 
@@ -80,6 +82,12 @@ data class RetrievalPlan(
     val retrieveSpaceDocs: Boolean = true,
     val retrieveLifeHub: Boolean = true,
     val routingHint: String? = null,
+    @kotlinx.serialization.Transient
+    val spawnThread: Boolean = false,
+    @kotlinx.serialization.Transient
+    val suggestedThreadTitle: String? = null,
+    @kotlinx.serialization.Transient
+    val complexity: TurnComplexity = TurnComplexity.COMPLEX_MAIN,
 )
 
 /**
@@ -333,6 +341,7 @@ object DeterministicRouter {
             wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !namesCalendar
             ) || isSocialTurn
         val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar).count { it }
+        val simpleShortcut = isShortChitChat && signalKinds == 0
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
             retrieveHistory = wantsHistory,
@@ -342,6 +351,7 @@ object DeterministicRouter {
             // Small talk that mentions a day ("ugh, Tuesdays") offers no calendar tool the model might call; one that
             // names the calendar ("good night, any meetings tomorrow") still does.
             enableCalendar = wantsCalendar && (namesCalendar || !isShortChitChat),
+            complexity = if (simpleShortcut) TurnComplexity.SIMPLE_FAST else TurnComplexity.COMPLEX_MAIN,
         )
         // T1 is only worth its latency where T0's plan is likely wrong (AT-ORCH-01/06): a recall question, whose raw
         // words are a poor keyword query for the stored memory ("my diet" vs "vegetarian"); a generic T3 word with
@@ -361,6 +371,7 @@ object DeterministicRouter {
             heuristicPlan = plan,
             plannerUseful = needsPlanner || !isShortChitChat,
             memoryFromEntities = entityHits.isNotEmpty(),
+            isSimpleChitChat = simpleShortcut,
         )
     }
 }
@@ -795,6 +806,22 @@ class ContextPlanner(
             retrieveSpaceDocs = planned.retrieveSpaceDocs,
             retrieveLifeHub = planned.retrieveLifeHub,
             routingHint = planned.routingHint ?: heuristic.routingHint,
+            spawnThread = planned.spawnThread || heuristic.spawnThread,
+            suggestedThreadTitle = planned.suggestedThreadTitle ?: heuristic.suggestedThreadTitle,
+            complexity = if (
+                heuristic.complexity == TurnComplexity.SIMPLE_FAST &&
+                !planned.retrieveMemory &&
+                !planned.retrieveHistory &&
+                !planned.enableWeb &&
+                !planned.enableCalendar &&
+                planned.t3Machines.isEmpty() &&
+                planned.mcpServers.isEmpty() &&
+                !planned.spawnThread
+            ) {
+                TurnComplexity.SIMPLE_FAST
+            } else {
+                planned.complexity
+            },
         )
 
         /** Request option the Gemini adapter reads as `thinkingConfig.thinkingLevel` (GeminiAdapter.THINKING_LEVEL). */

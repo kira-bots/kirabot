@@ -126,6 +126,9 @@ fun KiraMobileScaffold(
     onOpenDrawer: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit = {},
     drawerContent: (@Composable () -> Unit)? = null,
+    threadsLabel: String = "",
+    threadsHasAttention: Boolean = false,
+    onOpenThreads: (() -> Unit)? = null,
     reverseScrollCollapse: Boolean = false,
     content: @Composable (Modifier) -> Unit,
 ) {
@@ -237,6 +240,8 @@ fun KiraMobileScaffold(
                         menu = menu,
                         drawerLabel = drawerLabel,
                         onOpenDrawer = if (onBack == null) onOpenDrawer else null,
+                        threadsLabel = threadsLabel,
+                        onOpenThreads = onOpenThreads,
                     )
                     AdaptiveTopBar(
                         title = {
@@ -275,6 +280,26 @@ fun KiraMobileScaffold(
                             }
                         },
                         actions = {
+                            if (!materialCollapsed && onOpenThreads != null) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    KiraCircleIconButton(
+                                        KiraIconKind.THREADS,
+                                        threadsLabel.ifBlank { moreLabel },
+                                        onOpenThreads,
+                                        modifier = Modifier.testTag("nav.threads"),
+                                    )
+                                    if (threadsHasAttention) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, end = 6.dp)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.primary)
+                                                .testTag("nav.threads.badge"),
+                                        )
+                                    }
+                                }
+                            }
                             if (!materialCollapsed && onSearch != null) {
                                 KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, modifier = Modifier.testTag("nav.search"))
                             }
@@ -499,12 +524,16 @@ internal fun rememberNativeBarItems(
     menu: List<KiraMenuItem>,
     drawerLabel: String = "",
     onOpenDrawer: (() -> Unit)? = null,
+    threadsLabel: String = "",
+    onOpenThreads: (() -> Unit)? = null,
 ): Pair<List<UIKitUIBarButtonItem>, List<UIKitUIBarButtonItem>> {
     val latestBack by rememberUpdatedState(onBack)
     val latestSearch by rememberUpdatedState(onSearch)
     val latestDrawer by rememberUpdatedState(onOpenDrawer)
+    val latestThreads by rememberUpdatedState(onOpenThreads)
     val handleBack: () -> Unit = remember { { latestBack?.invoke() } }
     val handleDrawer: () -> Unit = remember { { latestDrawer?.invoke() } }
+    val handleThreads: () -> Unit = remember { { latestThreads?.invoke() } }
     // Use a physical SF Symbol so its direction follows the app's layout direction.
     val backSymbol = if (onBack != null) {
         when (LocalLayoutDirection.current) {
@@ -514,6 +543,7 @@ internal fun rememberNativeBarItems(
     } else null
     val hasDrawer = onBack == null && onOpenDrawer != null
     val hasSearch = onSearch != null
+    val hasThreads = onOpenThreads != null
     val menuItems = rememberNativeMenuItems(menu)
     val leading = remember(backSymbol, backLabel, hasDrawer, drawerLabel) {
         when {
@@ -534,7 +564,7 @@ internal fun rememberNativeBarItems(
             else -> emptyList()
         }
     }
-    val trailing = remember(menuItems, moreLabel, hasSearch, searchLabel) {
+    val trailing = remember(menuItems, moreLabel, hasSearch, searchLabel, hasThreads, threadsLabel) {
         buildList {
             if (menuItems.isNotEmpty()) {
                 add(
@@ -551,6 +581,15 @@ internal fun rememberNativeBarItems(
                         image = UIKitImage.SystemName("magnifyingglass"),
                         accessibilityLabel = searchLabel,
                         onClick = { latestSearch?.invoke() },
+                    ),
+                )
+            }
+            if (hasThreads) {
+                add(
+                    UIKitUIBarButtonItem(
+                        image = UIKitImage.SystemName("list.bullet.indent"),
+                        accessibilityLabel = threadsLabel.ifBlank { moreLabel },
+                        onClick = handleThreads,
                     ),
                 )
             }

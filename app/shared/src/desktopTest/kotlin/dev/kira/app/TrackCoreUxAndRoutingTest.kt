@@ -1,0 +1,368 @@
+package dev.kira.app
+
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.database.ImageExifStripper
+import dev.kira.core.database.StoreSession
+import dev.kira.core.database.UserMessageInsert
+import dev.kira.core.net.EgressDecision
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.chat.ChatIssue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import java.awt.Color
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import javax.imageio.ImageIO
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class TrackCoreUxAndRoutingTest {
+
+    /** Builds a real JPEG with an EXIF APP1 Orientation tag (1..8) so upright rotation can be verified on pixels. */
+    private fun makeJpegWithExifOrientation(width: Int, height: Int, orientation: Int): ByteArray {
+        val img = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB).apply {
+            val g = createGraphics()
+            g.color = Color.BLUE
+            g.fillRect(0, 0, width, height)
+            // Paint top-left quadrant red so rotation is visually verifiable on pixel coordinates.
+            g.color = Color.RED
+            g.fillRect(0, 0, width / 2, height / 2)
+            g.dispose()
+        }
+        val rawOut = ByteArrayOutputStream()
+        ImageIO.write(img, "jpeg", rawOut)
+        val raw = rawOut.toByteArray()
+        assertTrue(raw.size > 2 && raw[0] == 0xFF.toByte() && raw[1] == 0xD8.toByte())
+
+        // Little-endian TIFF header + 1 IFD entry for tag 0x0112 (Orientation)
+        val tiff = byteArrayOf(
+            'I'.code.toByte(), 'I'.code.toByte(), 0x2A, 0x00,
+            0x08, 0x00, 0x00, 0x00, // IFD0 offset = 8
+            0x01, 0x00, // 1 entry
+            0x12, 0x01, // tag 0x0112 (Orientation)
+            0x03, 0x00, // SHORT
+            0x01, 0x00, 0x00, 0x00, // count = 1
+            orientation.toByte(), 0x00, 0x00, 0x00, // value
+            0x00, 0x00, 0x00, 0x00, // next IFD = 0
+        )
+        val exifPayload = "Exif\u0000\u0000".encodeToByteArray() + tiff
+        val segLen = exifPayload.size + 2
+        val app1 = byteArrayOf(
+            0xFF.toByte(), 0xE1.toByte(),
+            ((segLen ushr 8) and 0xFF).toByte(), (segLen and 0xFF).toByte(),
+        ) + exifPayload
+
+        return byteArrayOf(raw[0], raw[1]) + app1 + raw.copyOfRange(2, raw.size)
+    }
+
+    @Test fun exifUprightNormalizationRotatesAndDownscalesBeforeStripping() {
+        // 40x20 landscape image tagged EXIF Orientation=6 (90° CW) must become 20x40 portrait upright!
+        val rotatedInput = makeJpegWithExifOrientation(width = 40, height = 20, orientation = 6)
+        assertEquals(6, ImageExifStripper.readJpegOrientation(rotatedInput))
+
+        val (uprightBytes, uprightMime) = normalizeImageForAttachment(rotatedInput, "image/jpeg", maxLongEdgePx = 2048)
+        assertEquals("image/jpeg", uprightMime)
+        assertEquals(1, ImageExifStripper.readJpegOrientation(uprightBytes), "normalized JPEG has upright pixels with no rotated EXIF tag")
+        val decoded = ImageIO.read(ByteArrayInputStream(uprightBytes))
+        assertNotNull(decoded)
+        assertEquals(20, decoded.width, "90° CW rotation must swap width and height")
+        assertEquals(40, decoded.height)
+
+        // Downscaling: 40x20 with maxLongEdgePx=16 scales long edge down to 16.
+        val (scaledBytes, _) = normalizeImageForAttachment(rotatedInput, "image/jpeg", maxLongEdgePx = 16)
+        val scaled = ImageIO.read(ByteArrayInputStream(scaledBytes))
+        assertNotNull(scaled)
+        assertTrue(maxOf(scaled.width, scaled.height) <= 16)
+
+        // Animated GIF passes through untouched.
+        val fakeGif = "GIF89a".encodeToByteArray()
+        val (gifOut, gifMime) = normalizeImageForAttachment(fakeGif, "image/gif")
+        assertEquals("image/gif", gifMime)
+        assertTrue(fakeGif.contentEquals(gifOut))
+    }
+
+    @Test fun attachmentBatchDeduplicatesCapsAtEightAndReportsCameraIssues() = runTest {
+        val dir = Files.createTempDirectory("kira-batch-attach").toFile().apply { deleteOnExit() }
+        val kira = isolatedKira(testPlatform(dir, InMemorySecretStore()))
+        val controller = KiraAppController(kira.koin, backgroundScope)
+        assertNotNull(controller.start())
+        controller.refreshAll()
+
+        // 10 files with 1 duplicate (file-0 repeated) + 1 unsupported zip -> capped at 8 valid unique files.
+        val batch = buildList {
+            repeat(10) { idx ->
+                add(PickedFile("note-$idx.txt", "text/plain", "content-$idx".encodeToByteArray()))
+            }
+            add(PickedFile("dup-0.txt", "text/plain", "content-0".encodeToByteArray()))
+            add(PickedFile("bad.zip", "application/zip", ByteArray(4)))
+        }
+        controller.addAttachments(batch).join()
+        assertEquals(MAX_PENDING_ATTACHMENTS, controller.ui.value.chat.pendingAttachments.size, "pending attachments must cap at 8")
+        assertEquals(ChatIssue.ATTACHMENT_TYPE, controller.ui.value.chat.issue, "unsupported file reports ATTACHMENT_TYPE")
+
+        controller.reportCameraPermissionDenied()
+        assertEquals(ChatIssue.CAMERA_PERMISSION_DENIED, controller.ui.value.chat.issue)
+        controller.reportCameraUnavailable()
+        assertEquals(ChatIssue.CAMERA_UNAVAILABLE, controller.ui.value.chat.issue)
+    }
+
+    @Test fun composerPlusOpensAttachmentMenuAndCameraDeniedOffersOpenSettings() = runDesktopComposeUiTest(width = 412, height = 915) {
+        val dir = Files.createTempDirectory("kira-attach-menu-ui").toFile().apply { deleteOnExit() }
+        val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = KiraAppController(koin, scope)
+        var openedSettings = 0
+        try {
+            setContent {
+                KiraApp(
+                    controller = controller,
+                    attachmentPickers = AttachmentPickers(
+                        pickCamera = { FilePickResult.PermissionDenied },
+                        pickPhotos = {
+                            FilePickResult.PickedMany(
+                                listOf(
+                                    PickedFile("p1.txt", "text/plain", "photo-1".encodeToByteArray()),
+                                    PickedFile("p2.txt", "text/plain", "photo-2".encodeToByteArray()),
+                                ),
+                            )
+                        },
+                        pickFiles = { FilePickResult.Cancelled },
+                    ),
+                    openAppSettings = { openedSettings++ },
+                )
+            }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            waitForIdle()
+
+            onNodeWithTag("chat.composer.attach").performClick()
+            waitForIdle()
+            onNodeWithTag("chat.attach.camera").assertExists()
+            onNodeWithTag("chat.attach.photos").assertExists()
+            onNodeWithTag("chat.attach.files").assertExists()
+
+            // Tap Photos -> adds 2 attachments in a batch.
+            onNodeWithTag("chat.attach.photos").performClick()
+            waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.pendingAttachments.size == 2 }
+
+            // Tap Camera (returns PermissionDenied) -> shows error banner with Open Settings CTA.
+            onNodeWithTag("chat.composer.attach").performClick()
+            waitForIdle()
+            onNodeWithTag("chat.attach.camera").performClick()
+            waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.issue == ChatIssue.CAMERA_PERMISSION_DENIED }
+            waitForIdle()
+            onNodeWithTag("chat.error.retry").performClick()
+            assertEquals(1, openedSettings, "Open Settings CTA must invoke platform openAppSettings callback")
+        } finally {
+            runBlocking {
+                scope.coroutineContext.job.cancelAndJoin()
+                koin.get<StoreSession>().close()
+            }
+        }
+    }
+
+    @Test fun mainKiraHomeProtectionThreadCardReturnPillAndDirectoryFilteringWork() = runDesktopComposeUiTest(width = 412, height = 915) {
+        val dir = Files.createTempDirectory("kira-main-kira-ui").toFile().apply { deleteOnExit() }
+        val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = KiraAppController(koin, scope)
+        try {
+            setContent { KiraApp(controller = controller) }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            val rt = assertNotNull(controller.runtimeForTests)
+            val spaceId = rt.store.spaces.list().single().id
+            val home = rt.store.chats.ensureHomeChat(spaceId)
+            assertTrue(controller.ui.value.chat.isHomeChat, "space must start on protected Main Kira home chat")
+
+            // Home chat cannot be archived or trashed at repository level either.
+            rt.store.chats.archive(home.id)
+            rt.store.chats.trash(home.id)
+            assertEquals("active", rt.store.chats.get(home.id)!!.state)
+
+            // Open ChatActionsSheet on Main Kira -> Archive/Trash/Move MUST be hidden.
+            onNodeWithTag("chat.actions").performClick()
+            waitForIdle()
+            onNodeWithTag("chat.actions.sheet").assertExists()
+            onAllNodes(hasTestTag("chat.actions.archive")).assertCountEquals(0)
+            onAllNodes(hasTestTag("chat.actions.trash")).assertCountEquals(0)
+            onAllNodes(hasTestTag("chat.actions.move")).assertCountEquals(0)
+            onNodeWithTag("chat.actions.close").performClick()
+            waitForIdle()
+
+            // Seed a Main Kira user message + 3 focused threads across Running / Waiting Approval / Completed states.
+            val uHome = (rt.store.messages.insertUserMessage(home.id, "u-home-spawn", "Research KMP migration plan") as UserMessageInsert.Inserted).message
+            rt.store.messages.transition(uHome.id, "sending", "complete")
+            val spawned = rt.store.chats.createThread(
+                spaceId = spaceId,
+                parentChatId = home.id,
+                spawnSourceMessageId = uHome.id,
+                title = "KMP Migration Plan",
+                threadStatus = "completed",
+            )
+            rt.store.chats.updateThreadMeta(spawned.id, "completed", "Completed 4-step migration checklist.")
+            val runningThread = rt.store.chats.createThread(
+                spaceId = spaceId,
+                parentChatId = home.id,
+                spawnSourceMessageId = null,
+                title = "Live CI Triage",
+                threadStatus = "running",
+            )
+            val waitingThread = rt.store.chats.createThread(
+                spaceId = spaceId,
+                parentChatId = home.id,
+                spawnSourceMessageId = null,
+                title = "Deploy Staging Approval",
+                threadStatus = "waiting_approval",
+            )
+            runBlocking { controller.refreshAll() }
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodes(hasTestTag("chat.thread-card.${spawned.id}")).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Attention dot must appear on top-bar nav.threads button because running/waiting threads exist.
+            onNodeWithTag("nav.threads").assertExists()
+            onNodeWithTag("nav.threads.badge").assertExists()
+
+            // 1-tap Open thread from inline Thread Card -> switches to spawned thread & shows `← Kira` return pill.
+            onNodeWithTag("chat.thread-card.${spawned.id}.open").performClick()
+            waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.activeChatId == spawned.id }
+            waitForIdle()
+            assertFalse(controller.ui.value.chat.isHomeChat)
+            onNodeWithTag("chat.back-to-home").assertExists()
+
+            // 1-tap `← Kira` return pill -> jumps back to Main Kira.
+            onNodeWithTag("chat.back-to-home").performClick()
+            waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.activeChatId == home.id }
+            waitForIdle()
+            assertTrue(controller.ui.value.chat.isHomeChat)
+
+            // Instant 1-tap Thread Directory: open via top bar, filter by status & search, jump in 1 tap.
+            onNodeWithTag("nav.threads").performClick()
+            waitForIdle()
+            onNodeWithTag("threads.directory.sheet").assertExists()
+            onNodeWithTag("threads.directory.item.${spawned.id}").assertExists()
+            onNodeWithTag("threads.directory.item.${runningThread.id}").assertExists()
+            onNodeWithTag("threads.directory.item.${waitingThread.id}").assertExists()
+
+            // Filter Running -> only runningThread shown.
+            onNodeWithTag("threads.filter.running").performClick()
+            waitForIdle()
+            onNodeWithTag("threads.directory.item.${runningThread.id}").assertExists()
+            onAllNodes(hasTestTag("threads.directory.item.${spawned.id}")).assertCountEquals(0)
+
+            // Filter Needs Approval -> only waitingThread shown.
+            onNodeWithTag("threads.filter.waiting_approval").performClick()
+            waitForIdle()
+            onNodeWithTag("threads.directory.item.${waitingThread.id}").assertExists()
+            onAllNodes(hasTestTag("threads.directory.item.${runningThread.id}")).assertCountEquals(0)
+
+            // Filter All + search "CI Triage" -> jump straight into runningThread!
+            onNodeWithTag("threads.filter.all").performClick()
+            waitForIdle()
+            onNodeWithTag("threads.directory.search").performTextInput("CI Triage")
+            waitForIdle()
+            onNodeWithTag("threads.directory.item.${runningThread.id}").performClick()
+            waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.activeChatId == runningThread.id }
+        } finally {
+            runBlocking {
+                scope.coroutineContext.job.cancelAndJoin()
+                koin.get<StoreSession>().close()
+            }
+        }
+    }
+
+    @Test fun searxngConfigRegistersEgressPurposeSearchAndDeepLinksWork() = runTest {
+        val dir = Files.createTempDirectory("kira-searxng-links").toFile().apply { deleteOnExit() }
+        val kira = isolatedKira(testPlatform(dir, InMemorySecretStore()))
+        val controller = KiraAppController(kira.koin, backgroundScope)
+        val rt = assertNotNull(controller.start())
+
+        // DeepLinkRouter resolves kira://voice/start and kira://chat/new cleanly.
+        val voiceStart = DeepLinkRouter.resolve("kira://voice/start")
+        assertEquals(KiraRoute.Voice, voiceStart.route)
+        assertEquals("start", voiceStart.action)
+
+        val chatNew = DeepLinkRouter.resolve("kira://chat/new")
+        assertIs<KiraRoute.Chat>(chatNew.route)
+        assertEquals("new", chatNew.action)
+
+        // SearXNG settings persist and register EgressPurpose.SEARCH in DestinationPolicy immediately.
+        val origin = Origin("http", "192.168.1.99", 8080)
+        assertIs<EgressDecision.Denied>(rt.policy.decide(EgressPurpose.SEARCH, origin))
+
+        controller.setWebSearchConfig(
+            provider = "searxng",
+            apiKey = "",
+            baseUrl = "http://192.168.1.99:8080",
+            exclusiveMode = true,
+        )
+        // Wait for controller coroutine to persist, sync destinations, and publish updated UI snapshot.
+        val enabledUi = controller.ui.first {
+            it.settings.webSearchProvider == "searxng" &&
+                rt.policy.decide(EgressPurpose.SEARCH, origin) is EgressDecision.Allowed
+        }
+        assertEquals("searxng", enabledUi.settings.webSearchProvider)
+        assertEquals("http://192.168.1.99:8080", enabledUi.settings.webSearchBaseUrl)
+        assertTrue(enabledUi.settings.webSearchExclusiveMode)
+
+        // Clearing web search removes the EgressPurpose.SEARCH destination immediately.
+        controller.setWebSearchConfig(null, "", null, false)
+        val clearedUi = controller.ui.first {
+            it.settings.webSearchProvider == null &&
+                rt.policy.decide(EgressPurpose.SEARCH, origin) is EgressDecision.Denied
+        }
+        assertEquals(null, clearedUi.settings.webSearchProvider)
+    }
+
+    @Test fun kiraDeepLinksStartVoiceAndCreateNewChatInApp() = runDesktopComposeUiTest(width = 412, height = 915) {
+        val dir = Files.createTempDirectory("kira-deeplinks-new").toFile().apply { deleteOnExit() }
+        val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = KiraAppController(koin, scope)
+        val links = MutableStateFlow<String?>(null)
+        try {
+            setContent { KiraApp(controller = controller, deepLinks = links) }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            waitForIdle()
+            val initialChatId = assertNotNull(controller.ui.value.chat.activeChatId)
+
+            links.value = "kira://chat/new"
+            waitUntil(timeoutMillis = 10_000) {
+                val cur = controller.ui.value.chat.activeChatId
+                cur != null && cur != initialChatId
+            }
+
+            links.value = "kira://voice/start"
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodes(hasTestTag("voice.root")).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            runBlocking {
+                scope.coroutineContext.job.cancelAndJoin()
+                koin.get<StoreSession>().close()
+            }
+        }
+    }
+}

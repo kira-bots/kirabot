@@ -3,15 +3,47 @@ package dev.kira.app
 /** A file the user picked to attach. [bytes] holds at most [PICK_READ_LIMIT] bytes, enough to tell an oversized file. */
 class PickedFile(val name: String, val mimeType: String, val bytes: ByteArray)
 
-/** What a host's file picker returned (AT-CHAT-02). */
+/** What a host's file/media picker returned (AT-CHAT-02). */
 sealed interface FilePickResult {
     class Picked(val file: PickedFile) : FilePickResult
+
+    class PickedMany(val files: List<PickedFile>) : FilePickResult
 
     data object Cancelled : FilePickResult
 
     /** The user chose a file, but the system could not open it, e.g. a cloud document that is offline. */
     data object Unreadable : FilePickResult
+
+    /** Camera or media permission was denied by the user or OS policy. */
+    data object PermissionDenied : FilePickResult
+
+    /** Requested capture hardware (such as a camera) is unavailable on this device. */
+    data object Unavailable : FilePickResult
 }
+
+/** Platform-native attachment pickers offered by the composer `+` button. */
+data class AttachmentPickers(
+    val pickCamera: (suspend () -> FilePickResult)? = null,
+    val pickPhotos: (suspend () -> FilePickResult)? = null,
+    val pickFiles: (suspend () -> FilePickResult)? = null,
+) {
+    val availableCount: Int get() = listOfNotNull(pickCamera, pickPhotos, pickFiles).size
+}
+
+/** Maximum number of files queued on a single outgoing message. */
+const val MAX_PENDING_ATTACHMENTS: Int = 8
+
+/**
+ * Normalizes a captured or picked image BEFORE [dev.kira.core.database.AttachmentStore.put] strips EXIF metadata:
+ * bakes EXIF rotation into upright pixels, downscales long edges above [maxLongEdgePx], and converts HEIC/JPEG/PNG
+ * camera captures into compact JPEG at [jpegQuality]%. Animated GIFs and non-images pass through unchanged.
+ */
+expect fun normalizeImageForAttachment(
+    bytes: ByteArray,
+    mimeType: String,
+    maxLongEdgePx: Int = 2048,
+    jpegQuality: Int = 85,
+): Pair<ByteArray, String>
 
 /** What a host's save dialog did with the bytes it was given (chat exports and backups). */
 enum class FileSaveResult { SAVED, CANCELLED, FAILED }

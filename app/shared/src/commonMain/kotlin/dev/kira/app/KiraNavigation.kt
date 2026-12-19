@@ -30,7 +30,11 @@ enum class KiraTopTab(val route: KiraRoute, val tag: String) {
  * Unknown paths safely fall back to [KiraRoute.Chat] with a user-visible notice.
  */
 object DeepLinkRouter {
-    data class ResolvedLink(val route: KiraRoute, val notice: String? = null)
+    data class ResolvedLink(
+        val route: KiraRoute,
+        val notice: String? = null,
+        val action: String? = null,
+    )
 
     fun resolve(uri: String): ResolvedLink {
         val trimmed = uri.trim()
@@ -46,7 +50,13 @@ object DeepLinkRouter {
             ?.takeIf { it.isNotBlank() }
         val segments = path.substringBefore("?").split("/").filter { it.isNotBlank() }
         return when (segments.firstOrNull()?.lowercase()) {
-            null, "", "home", "chat", "chats" -> ResolvedLink(KiraRoute.Chat(segments.getOrNull(1)))
+            null, "", "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
+            "chat", "chats" -> when (val sub = segments.getOrNull(1)) {
+                null -> ResolvedLink(KiraRoute.Chat())
+                "new" -> ResolvedLink(KiraRoute.Chat(), action = "new")
+                "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
+                else -> ResolvedLink(KiraRoute.Chat(sub))
+            }
             "search" -> ResolvedLink(KiraRoute.Search())
             "memory" -> ResolvedLink(KiraRoute.Memory)
             "machines" -> {
@@ -54,7 +64,10 @@ object DeepLinkRouter {
                 val tid = if (segments.getOrNull(2) == "threads") segments.getOrNull(3) else null
                 ResolvedLink(KiraRoute.Machines(mid, tid))
             }
-            "voice" -> ResolvedLink(KiraRoute.Voice)
+            "voice" -> {
+                val sub = segments.getOrNull(1)?.lowercase()
+                ResolvedLink(KiraRoute.Voice, action = if (sub == "start") "start" else queryAction)
+            }
             "mcp" -> ResolvedLink(KiraRoute.Mcp)
             "inbox" -> ResolvedLink(KiraRoute.Inbox())
             "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1), queryAction))

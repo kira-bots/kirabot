@@ -59,9 +59,14 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.ui.chat.ChatActions
+import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ModelPickerActions
+import dev.kira.ui.chat.ThreadDirectorySheet
 import dev.kira.ui.chat.VoiceMessageActions
+import dev.kira.ui.chat.effectiveThreadStatus
+import dev.kira.ui.chat.threadStatusLabel
+import dev.kira.ui.chat.threadStatusTone
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -79,6 +84,7 @@ import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.gallery.ComponentGallery
@@ -115,6 +121,9 @@ import dev.kira.ui.designsystem.resources.needs_setup
 import dev.kira.ui.designsystem.resources.no_conversations_yet
 import dev.kira.ui.designsystem.resources.recent_conversations
 import dev.kira.ui.designsystem.resources.tab_memory
+import dev.kira.ui.designsystem.resources.threads_empty
+import dev.kira.ui.designsystem.resources.threads_focused_section
+import dev.kira.ui.designsystem.resources.threads_search_placeholder
 import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.toggle_context_panel
 import dev.kira.ui.designsystem.resources.workspace_overview
@@ -166,12 +175,32 @@ fun KiraApp(
     voiceForeground: Boolean = true,
     /** The host's file picker for chat attachments (AT-CHAT-02); null hides the attach button. */
     pickFile: (suspend () -> FilePickResult)? = null,
+    /** Full native attachment pickers (`Camera`, `Photos`, `Files`). Takes precedence over [pickFile]. */
+    attachmentPickers: AttachmentPickers? = null,
+    /** Opens the OS app-settings page when a permission (such as Camera) was previously denied. */
+    openAppSettings: (() -> Unit)? = null,
     /** The host's save dialog for chat exports and backups (C-11, AT-BACKUP-01); null keeps them on the device. */
     saveFile: SaveFile? = null,
     /** The host's open dialog for any file type, used to restore a backup file; null hides restore from a file. */
     openBackupFile: (suspend () -> FilePickResult)? = null,
 ) {
     val attachScope = rememberCoroutineScope()
+    val effectivePickers: AttachmentPickers? = remember(attachmentPickers, pickFile) {
+        attachmentPickers ?: pickFile?.let { AttachmentPickers(pickFiles = it) }
+    }
+    fun launchAttachmentPicker(picker: suspend () -> FilePickResult) {
+        val ctrl = controller ?: return
+        attachScope.launch {
+            when (val picked = picker()) {
+                is FilePickResult.Picked -> ctrl.addAttachment(picked.file)
+                is FilePickResult.PickedMany -> ctrl.addAttachments(picked.files)
+                FilePickResult.PermissionDenied -> ctrl.reportCameraPermissionDenied()
+                FilePickResult.Unavailable -> ctrl.reportCameraUnavailable()
+                FilePickResult.Unreadable -> ctrl.reportUnreadableAttachment()
+                FilePickResult.Cancelled -> Unit
+            }
+        }
+    }
     val fileSaver: FileSaver? = remember(saveFile) {
         saveFile?.let { save ->
             FileSaver { name, mime, bytes ->
@@ -258,16 +287,34 @@ fun KiraApp(
                     navigation = KiraShellNavigation(KiraRoute.Chat())
                     return@collect
                 }
-                val target = DeepLinkRouter.resolve(link).route
-                if (target is KiraRoute.Chat && target.chatId != null) {
-                    controller?.selectChat(target.chatId)
-                } else if (target is KiraRoute.Inbox && target.reminderId != null) {
-                    when (target.action) {
-                        "snooze" -> controller?.snoozeReminder(target.reminderId)
-                        "done" -> controller?.markReminderDone(target.reminderId)
+                val resolvedLink = DeepLinkRouter.resolve(link)
+                val target = resolvedLink.route
+                when {
+                    target is KiraRoute.Chat && resolvedLink.action == "new" -> {
+                        controller?.createNewChat()
+                        navigation = KiraShellNavigation(KiraRoute.Chat())
                     }
+                    target is KiraRoute.Chat && resolvedLink.action == "home" -> {
+                        controller?.openHomeChat()
+                        navigation = KiraShellNavigation(KiraRoute.Chat())
+                    }
+                    target is KiraRoute.Chat && target.chatId != null -> {
+                        controller?.selectChat(target.chatId)
+                        navigation = KiraShellNavigation(target)
+                    }
+                    target is KiraRoute.Voice && resolvedLink.action == "start" -> {
+                        navigation = KiraShellNavigation(KiraRoute.Voice)
+                        controller?.startVoiceSession(requestMicrophone)
+                    }
+                    target is KiraRoute.Inbox && target.reminderId != null -> {
+                        when (target.action) {
+                            "snooze" -> controller?.snoozeReminder(target.reminderId)
+                            "done" -> controller?.markReminderDone(target.reminderId)
+                        }
+                        navigation = KiraShellNavigation(target)
+                    }
+                    else -> navigation = KiraShellNavigation(target)
                 }
-                navigation = KiraShellNavigation(target)
             }
         }
     }
@@ -297,6 +344,35 @@ fun KiraApp(
             val strings = LocalKiraStrings.current
             val memoryNeedsAttention = ui.memory.pendingApprovals.isNotEmpty() || ui.memory.pendingConfirmations.isNotEmpty()
             var showAssistantsSheet by remember { mutableStateOf(false) }
+            var showThreadDirectory by remember { mutableStateOf(false) }
+            val homeChat = remember(ui.chat.chats) { ui.chat.chats.firstOrNull { it.isHome } }
+            val focusedThreads = remember(ui.chat.chats) { ui.chat.chats.filter { !it.isHome } }
+            val threadsNeedAttention = remember(focusedThreads) {
+                focusedThreads.any { chat ->
+                    val st = effectiveThreadStatus(chat)
+                    st == "running" || st == "waiting_approval"
+                }
+            }
+
+            if (showThreadDirectory && !ui.locked) {
+                ThreadDirectorySheet(
+                    chats = ui.chat.chats,
+                    activeChatId = ui.chat.activeChatId,
+                    onSelectChat = { chatId ->
+                        controller?.selectChat(chatId)
+                        navigate(KiraRoute.Chat(chatId))
+                    },
+                    onNewThread = {
+                        controller?.createNewChat()
+                        navigate(KiraRoute.Chat())
+                    },
+                    onOpenHome = {
+                        controller?.openHomeChat()
+                        navigate(KiraRoute.Chat())
+                    },
+                    onDismiss = { showThreadDirectory = false },
+                )
+            }
 
             if (showAssistantsSheet && !ui.locked) {
                 AssistantsRoutinesSheet(
@@ -423,19 +499,30 @@ fun KiraApp(
                                         onRecoverStore = controller?.let { c -> { c.openStoreRecovery() } },
                                         onOpenSettings = { navigate(KiraRoute.Settings) },
                                         onOpenSearch = { navigate(KiraRoute.Search()) },
-                                        onAttach = pickFile?.takeIf { controller != null }?.let { pick ->
-                                            val attach: () -> Unit = {
-                                                attachScope.launch {
-                                                    when (val picked = pick()) {
-                                                        is FilePickResult.Picked -> controller?.addAttachment(picked.file)
-                                                        FilePickResult.Unreadable -> controller?.reportUnreadableAttachment()
-                                                        FilePickResult.Cancelled -> Unit
-                                                    }
-                                                }
-                                            }
-                                            attach
+                                        onAttach = effectivePickers?.pickFiles?.takeIf { controller != null }?.let { pick ->
+                                            { launchAttachmentPicker(pick) }
                                         },
+                                        onAttachCamera = effectivePickers?.pickCamera?.takeIf { controller != null }?.let { pick ->
+                                            { launchAttachmentPicker(pick) }
+                                        },
+                                        onAttachPhotos = effectivePickers?.pickPhotos?.takeIf { controller != null }?.let { pick ->
+                                            { launchAttachmentPicker(pick) }
+                                        },
+                                        onOpenAppSettings = openAppSettings,
                                         onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        onOpenThread = { threadId ->
+                                            controller?.selectChat(threadId)
+                                            navigate(KiraRoute.Chat(threadId))
+                                        },
+                                        onKeepThreadInMain = { threadId -> controller?.keepThreadInMain(threadId) },
+                                        onBackToHome = if (controller != null) {
+                                            {
+                                                controller.openHomeChat()
+                                                navigate(KiraRoute.Chat())
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         onSharedTextUsed = { controller?.consumeSharedText() },
                                         voiceActions = voiceActions,
                                         onCreateSpace = controller?.let { c ->
@@ -649,7 +736,9 @@ fun KiraApp(
                                             onSelectDecisionModel = { controller?.setDecisionModel(it) },
                                             onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },
                                             onSelectTranscriptionModel = { controller?.setTranscriptionModel(it) },
-                                            onSaveWebSearchConfig = { provider, apiKey -> controller?.setWebSearchConfig(provider, apiKey) },
+                                            onSaveWebSearchConfig = { provider, apiKey, baseUrl, exclusive ->
+                                                controller?.setWebSearchConfig(provider, apiKey, baseUrl, exclusive)
+                                            },
                                             onSelectThinkingEffort = { controller?.setThinkingEffort(it) },
                                             onToggleAutoDeleteCompleted = { controller?.setAutoDeleteCompleted(it) },
                                             onToggleShowMessageCost = { controller?.setShowMessageCost(it) },
@@ -793,76 +882,152 @@ fun KiraApp(
 
                                                 KiraDivider()
 
-                                                // Scrollable Recent Conversations
+                                                // Pinned Main Kira Home Stream
+                                                homeChat?.let { home ->
+                                                    val homeSelected = route is KiraRoute.Chat && ui.chat.activeChatId == home.id
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("sidebar.main-kira")
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(
+                                                                if (homeSelected) Kira.colors.navPill.copy(alpha = 0.16f)
+                                                                else Kira.colors.surfaceElevated,
+                                                            )
+                                                            .kiraClickable(
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                role = Role.Button,
+                                                                contentDescriptionText = localizedChatTitle(home.title, isHome = true),
+                                                                selectedState = homeSelected,
+                                                                onClick = {
+                                                                    controller?.selectChat(home.id)
+                                                                    navigate(KiraRoute.Chat(home.id))
+                                                                },
+                                                            )
+                                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        KiraVectorIcon(
+                                                            kind = KiraIconKind.SPARKLES,
+                                                            tint = Kira.colors.primary,
+                                                            size = 16.dp,
+                                                        )
+                                                        Column(
+                                                            modifier = Modifier.weight(1f),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = localizedChatTitle(home.title, isHome = true),
+                                                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = Kira.colors.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            if (home.preview.isNotBlank()) {
+                                                                Text(
+                                                                    text = home.preview,
+                                                                    style = Kira.typography.caption,
+                                                                    color = Kira.colors.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Filterable Focused Threads
+                                                var sidebarThreadFilter by remember { mutableStateOf("") }
                                                 Text(
-                                                    text = stringResource(Res.string.recent_conversations),
+                                                    text = stringResource(Res.string.threads_focused_section),
                                                     style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                                     color = Kira.colors.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
-                                            }
-                                        }
-                                        if (ui.chat.chats.isEmpty()) {
-                                            item {
-                                                Text(
-                                                    text = stringResource(Res.string.no_conversations_yet),
-                                                    style = Kira.typography.caption,
-                                                    color = Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                        } else {
-                                            items(ui.chat.chats, key = { it.id }) { chat ->
-                                                val selected = route is KiraRoute.Chat && ui.chat.activeChatId == chat.id
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .kiraClickable(
-                                                            shape = RoundedCornerShape(9.dp),
-                                                            role = Role.Button,
-                                                            contentDescriptionText = chat.title,
-                                                            selectedState = selected,
-                                                            onClick = {
-                                                                controller?.selectChat(chat.id)
-                                                                navigate(KiraRoute.Chat(chat.id))
-                                                            },
-                                                        )
-                                                        .background(if (selected) Kira.colors.surfaceElevated else Color.Transparent)
-                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        if (chat.streaming || chat.hasPendingApproval) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .size(7.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(if (chat.hasPendingApproval) Kira.colors.warning else Kira.colors.primary),
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = localizedChatTitle(chat.title),
-                                                            style = Kira.typography.label.copy(
-                                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                            ),
-                                                            color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f),
-                                                        )
+                                                if (focusedThreads.size >= 4) {
+                                                    KiraTextField(
+                                                        value = sidebarThreadFilter,
+                                                        onValueChange = { sidebarThreadFilter = it },
+                                                        placeholder = stringResource(Res.string.threads_search_placeholder),
+                                                        leadingIcon = KiraIconKind.SEARCH,
+                                                        singleLine = true,
+                                                        inputModifier = Modifier.testTag("sidebar.threads.filter"),
+                                                    )
+                                                }
+                                                val visibleSidebarThreads = remember(focusedThreads, sidebarThreadFilter) {
+                                                    val q = sidebarThreadFilter.trim().lowercase()
+                                                    if (q.isEmpty()) focusedThreads
+                                                    else focusedThreads.filter {
+                                                        it.title.lowercase().contains(q) ||
+                                                            it.preview.lowercase().contains(q) ||
+                                                            it.summaryReceipt.orEmpty().lowercase().contains(q)
                                                     }
-                                                    if (chat.preview.isNotBlank()) {
-                                                        Text(
-                                                            text = chat.preview,
-                                                            style = Kira.typography.caption,
-                                                            color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
+                                                }
+                                                if (visibleSidebarThreads.isEmpty()) {
+                                                    Text(
+                                                        text = stringResource(Res.string.threads_empty),
+                                                        style = Kira.typography.caption,
+                                                        color = Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    )
+                                                } else {
+                                                    visibleSidebarThreads.forEach { chat ->
+                                                        val selected = route is KiraRoute.Chat && ui.chat.activeChatId == chat.id
+                                                        val status = effectiveThreadStatus(chat)
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .testTag("sidebar.chat.${chat.id}")
+                                                                .kiraClickable(
+                                                                    shape = RoundedCornerShape(9.dp),
+                                                                    role = Role.Button,
+                                                                    contentDescriptionText = localizedChatTitle(chat.title),
+                                                                    selectedState = selected,
+                                                                    onClick = {
+                                                                        controller?.selectChat(chat.id)
+                                                                        navigate(KiraRoute.Chat(chat.id))
+                                                                    },
+                                                                )
+                                                                .background(if (selected) Kira.colors.surfaceElevated else Color.Transparent)
+                                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            ) {
+                                                                if (status == "running" || status == "waiting_approval") {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(7.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(if (status == "waiting_approval") Kira.colors.warning else Kira.colors.primary),
+                                                                    )
+                                                                }
+                                                                Text(
+                                                                    text = localizedChatTitle(chat.title),
+                                                                    style = Kira.typography.label.copy(
+                                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                                    ),
+                                                                    color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f),
+                                                                )
+                                                            }
+                                                            val sub = chat.summaryReceipt?.takeIf { it.isNotBlank() } ?: chat.preview
+                                                            if (sub.isNotBlank()) {
+                                                                Text(
+                                                                    text = sub,
+                                                                    style = Kira.typography.caption,
+                                                                    color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -921,7 +1086,10 @@ fun KiraApp(
                                         val activeTitle = when (route) {
                                             is KiraRoute.Chat -> {
                                                 val currentChat = ui.chat.chats.firstOrNull { it.id == ui.chat.activeChatId }
-                                                localizedChatTitle(currentChat?.title ?: strings.tabChat)
+                                                localizedChatTitle(
+                                                    currentChat?.title ?: strings.tabChat,
+                                                    isHome = currentChat?.isHome == true,
+                                                )
                                             }
                                             is KiraRoute.Memory -> strings.memoryTitle
                                             is KiraRoute.Machines -> strings.machinesTitle
@@ -950,15 +1118,39 @@ fun KiraApp(
                                                 )
                                             }
                                         }
-                                        if (canShowInspector) {
-                                            KiraCircleIconButton(
-                                                icon = KiraIconKind.PANEL_RIGHT,
-                                                contentDescriptionText = stringResource(Res.string.toggle_context_panel),
-                                                onClick = { showInspector = !showInspector },
-                                                active = showInspector,
-                                                sizeDp = 30,
-                                                modifier = Modifier.testTag("desktop.inspector.toggle"),
-                                            )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(contentAlignment = Alignment.TopEnd) {
+                                                KiraCircleIconButton(
+                                                    icon = KiraIconKind.THREADS,
+                                                    contentDescriptionText = strings.threadsTitle,
+                                                    onClick = { showThreadDirectory = true },
+                                                    sizeDp = 30,
+                                                    modifier = Modifier.testTag("nav.threads"),
+                                                )
+                                                if (threadsNeedAttention) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .padding(top = 6.dp, end = 6.dp)
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Kira.colors.primary)
+                                                            .testTag("nav.threads.badge"),
+                                                    )
+                                                }
+                                            }
+                                            if (canShowInspector) {
+                                                KiraCircleIconButton(
+                                                    icon = KiraIconKind.PANEL_RIGHT,
+                                                    contentDescriptionText = stringResource(Res.string.toggle_context_panel),
+                                                    onClick = { showInspector = !showInspector },
+                                                    active = showInspector,
+                                                    sizeDp = 30,
+                                                    modifier = Modifier.testTag("desktop.inspector.toggle"),
+                                                )
+                                            }
                                         }
                                     }
                                     KiraDivider()
@@ -1066,7 +1258,7 @@ fun KiraApp(
                                     )
                                 }
                             }
-                            val drawerHasBadge = memoryNeedsAttention || ui.inbox.reminders.isNotEmpty() || ui.inbox.inboxItems.isNotEmpty()
+                            val drawerHasBadge = memoryNeedsAttention || threadsNeedAttention || ui.inbox.reminders.isNotEmpty() || ui.inbox.inboxItems.isNotEmpty()
                             KiraMobileScaffold(
                                 compactTabLabels = fontScale >= 1.5f && maxWidth < 280.dp * fontScale,
                                 title = when (route) {
@@ -1096,6 +1288,17 @@ fun KiraApp(
                                     drawerOpen = true
                                 },
                                 onCloseDrawer = { drawerOpen = false },
+                                threadsLabel = strings.threadsTitle,
+                                threadsHasAttention = threadsNeedAttention,
+                                onOpenThreads = if (route !is KiraRoute.Settings && route !is KiraRoute.Search && route !is KiraRoute.Mcp) {
+                                    {
+                                        focus.clearFocus()
+                                        keyboard?.hide()
+                                        showThreadDirectory = true
+                                    }
+                                } else {
+                                    null
+                                },
                                 reverseScrollCollapse = route is KiraRoute.Chat,
                                 drawerContent = {
                                     Column(
@@ -1140,6 +1343,16 @@ fun KiraApp(
                                             },
                                             modifier = Modifier.fillMaxWidth().testTag("drawer.new-chat"),
                                         )
+                                        var drawerThreadFilter by remember { mutableStateOf("") }
+                                        val visibleDrawerThreads = remember(focusedThreads, drawerThreadFilter) {
+                                            val q = drawerThreadFilter.trim().lowercase()
+                                            if (q.isEmpty()) focusedThreads
+                                            else focusedThreads.filter {
+                                                it.title.lowercase().contains(q) ||
+                                                    it.preview.lowercase().contains(q) ||
+                                                    it.summaryReceipt.orEmpty().lowercase().contains(q)
+                                            }
+                                        }
                                         LazyColumn(
                                             modifier = Modifier.weight(1f).fillMaxWidth().testTag("drawer.destinations"),
                                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1206,26 +1419,90 @@ fun KiraApp(
                                                         modifier = Modifier.testTag("nav.voice"),
                                                     )
                                                     KiraDivider(modifier = Modifier.padding(vertical = 6.dp))
+                                                    homeChat?.let { home ->
+                                                        val homeSelected = route is KiraRoute.Chat && ui.chat.activeChatId == home.id
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .testTag("drawer.main-kira")
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(
+                                                                    if (homeSelected) Kira.colors.navPill.copy(alpha = 0.16f)
+                                                                    else Kira.colors.surfaceElevated,
+                                                                )
+                                                                .kiraClickable(
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    role = Role.Button,
+                                                                    contentDescriptionText = localizedChatTitle(home.title, isHome = true),
+                                                                    selectedState = homeSelected,
+                                                                    onClick = {
+                                                                        controller?.selectChat(home.id)
+                                                                        navigate(KiraRoute.Chat(home.id))
+                                                                    },
+                                                                )
+                                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            KiraVectorIcon(
+                                                                kind = KiraIconKind.SPARKLES,
+                                                                tint = Kira.colors.primary,
+                                                                size = 16.dp,
+                                                            )
+                                                            Column(
+                                                                modifier = Modifier.weight(1f),
+                                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = localizedChatTitle(home.title, isHome = true),
+                                                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                                                    color = Kira.colors.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                                if (home.preview.isNotBlank()) {
+                                                                    Text(
+                                                                        text = home.preview,
+                                                                        style = Kira.typography.caption,
+                                                                        color = Kira.colors.onSurfaceVariant,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     Text(
-                                                        text = stringResource(Res.string.recent_conversations),
+                                                        text = stringResource(Res.string.threads_focused_section),
                                                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                                                         color = Kira.colors.onSurfaceVariant,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                                     )
+                                                    if (focusedThreads.isNotEmpty()) {
+                                                        KiraTextField(
+                                                            value = drawerThreadFilter,
+                                                            onValueChange = { drawerThreadFilter = it },
+                                                            placeholder = stringResource(Res.string.threads_search_placeholder),
+                                                            leadingIcon = KiraIconKind.SEARCH,
+                                                            singleLine = true,
+                                                            inputModifier = Modifier.testTag("drawer.threads.filter"),
+                                                        )
+                                                    }
                                                 }
                                             }
-                                            if (ui.chat.chats.isEmpty()) {
+                                            if (visibleDrawerThreads.isEmpty()) {
                                                 item(key = "drawer-empty-chats") {
                                                     Text(
-                                                        text = stringResource(Res.string.no_conversations_yet),
+                                                        text = stringResource(Res.string.threads_empty),
                                                         style = Kira.typography.caption,
                                                         color = Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                                     )
                                                 }
                                             } else {
-                                                items(ui.chat.chats, key = { it.id }) { chat ->
+                                                items(visibleDrawerThreads, key = { it.id }) { chat ->
                                                     val selected = route is KiraRoute.Chat && ui.chat.activeChatId == chat.id
+                                                    val status = effectiveThreadStatus(chat)
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -1249,12 +1526,12 @@ fun KiraApp(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                         ) {
-                                                            if (chat.streaming || chat.hasPendingApproval) {
+                                                            if (status == "running" || status == "waiting_approval") {
                                                                 Box(
                                                                     modifier = Modifier
                                                                         .size(7.dp)
                                                                         .clip(CircleShape)
-                                                                        .background(if (chat.hasPendingApproval) Kira.colors.warning else Kira.colors.primary),
+                                                                        .background(if (status == "waiting_approval") Kira.colors.warning else Kira.colors.primary),
                                                                 )
                                                             }
                                                             Text(
@@ -1267,16 +1544,17 @@ fun KiraApp(
                                                                 overflow = TextOverflow.Ellipsis,
                                                                 modifier = Modifier.weight(1f),
                                                             )
-                                                            if (chat.streaming) {
+                                                            if (status != "idle") {
                                                                 KiraStatusPill(
-                                                                    text = stringResource(Res.string.drawer_live_running),
-                                                                    tone = KiraPillTone.ACCENT,
+                                                                    text = threadStatusLabel(status),
+                                                                    tone = threadStatusTone(status),
                                                                 )
                                                             }
                                                         }
-                                                        if (chat.preview.isNotBlank()) {
+                                                        val sub = chat.summaryReceipt?.takeIf { it.isNotBlank() } ?: chat.preview
+                                                        if (sub.isNotBlank()) {
                                                             Text(
-                                                                text = chat.preview,
+                                                                text = sub,
                                                                 style = Kira.typography.caption,
                                                                 color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
                                                                 maxLines = 1,

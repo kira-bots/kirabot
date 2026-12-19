@@ -63,8 +63,10 @@ class TurnRouter(
         chatId: ChatId,
         userText: String,
         triggerMessageId: MessageId?,
+        isHomeChat: Boolean,
+        incognito: Boolean,
     ): RetrievalDecision {
-        val planned = route(spaceId, chatId, userText, triggerMessageId)
+        val planned = route(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito)
         // T1 was asked because T0's plan is likely incomplete; when it did not answer (timeout, failure, bad output)
         // the engine tells the model that memory was searched with the user's words only.
         val limited = planned.route.tier == RouteTier.PLANNER_FALLBACK && planned.route.plannerRequired &&
@@ -87,6 +89,9 @@ class TurnRouter(
             lifeHub = planned.plan.retrieveLifeHub,
             enableWeb = planned.plan.enableWeb,
             routingHint = planned.plan.routingHint,
+            spawnThread = planned.plan.spawnThread,
+            suggestedThreadTitle = planned.plan.suggestedThreadTitle,
+            complexity = planned.plan.complexity,
         )
     }
 
@@ -98,10 +103,23 @@ class TurnRouter(
     }
 
     /** Runs T0 and, when needed, dedicated Decision Model or T1 for [userText], and remembers the plan for the chat's turn. */
-    suspend fun planFor(spaceId: SpaceId, chatId: ChatId, userText: String, triggerMessageId: MessageId? = null): RetrievalPlan =
-        route(spaceId, chatId, userText, triggerMessageId).plan
+    suspend fun planFor(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId? = null,
+        isHomeChat: Boolean = false,
+        incognito: Boolean = false,
+    ): RetrievalPlan = route(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito).plan
 
-    private suspend fun route(spaceId: SpaceId, chatId: ChatId, userText: String, triggerMessageId: MessageId?): Planned {
+    private suspend fun route(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId?,
+        isHomeChat: Boolean = false,
+        incognito: Boolean = false,
+    ): Planned {
         val route: TurnRoute
         val plan = when (
             val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
@@ -119,6 +137,8 @@ class TurnRouter(
                         memoryFromEntities = t0.memoryFromEntities,
                         hasSpaceDocs = spaceHasDocs,
                         hasMemories = spaceHasMem,
+                        isHomeChat = isHomeChat,
+                        incognito = incognito,
                     )
                 } else {
                     null

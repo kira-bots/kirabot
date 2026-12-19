@@ -8,7 +8,11 @@ import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -681,11 +685,15 @@ class NoteDeleteTool(private val store: KiraStore) : KiraTool {
     }
 }
 
-/** Optional user-configured BYOK web search API credentials (Brave Search, Tavily, or Exa). */
+/** Optional user-configured BYOK web search backend (Brave Search, Tavily, Exa, or self-hosted SearXNG). */
 data class WebSearchByokConfig(
-    /** `"brave"`, `"tavily"`, or `"exa"`. */
+    /** `"brave"`, `"tavily"`, `"exa"`, or `"searxng"`. */
     val provider: String,
-    val apiKey: String,
+    val apiKey: String = "",
+    /** Self-hosted SearXNG origin/base URL (e.g. `http://192.168.1.10:8080` or `https://searx.tailnet.ts.net`). */
+    val baseUrl: String? = null,
+    /** When true with SearXNG, skips all public search engine fan-out (DDG, Bing, Google News, Wikipedia). */
+    val exclusiveMode: Boolean = false,
 )
 
 /** One structured open-web search result returned by [WebSearchTool] or provider-native grounding. */
@@ -740,11 +748,16 @@ class WebSearchTool(
                 displaySummary = "Search the web for \"$query\"",
             )
         }
-        val items = search(query, limit, ctx.spaceId, ctx.chatId, ctx.userMessageId?.let(::MessageId))
+        val searchOutcome = searchDetailed(query, limit, ctx.spaceId, ctx.chatId, ctx.userMessageId?.let(::MessageId))
+        if (searchOutcome.items.isEmpty() && searchOutcome.errorHint != null) {
+            return ToolOutcome.Error("searxng_error", searchOutcome.errorHint, retryable = false)
+        }
+        val items = searchOutcome.items
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("query", query)
                 put("count", items.size)
+                searchOutcome.errorHint?.let { put("warning", it) }
                 put("results", buildJsonArray {
                     items.forEach { item ->
                         add(buildJsonObject {
@@ -774,7 +787,11 @@ class WebSearchTool(
     }
 
     suspend fun searchFormatted(query: String, limit: Int = 8): String {
-        val items = search(query, limit)
+        val outcome = searchDetailed(query, limit)
+        if (outcome.items.isEmpty() && outcome.errorHint != null) {
+            return outcome.errorHint
+        }
+        val items = outcome.items
         return if (items.isEmpty()) {
             "No public web search results found for \"$query\"."
         } else {
@@ -786,24 +803,63 @@ class WebSearchTool(
         }
     }
 
+    private data class SearchOutcome(
+        val items: List<WebSearchResultItem>,
+        val errorHint: String? = null,
+    )
+
     suspend fun search(
         query: String,
         limit: Int = 8,
         spaceId: SpaceId? = null,
         chatId: ChatId? = null,
         triggerMessageId: MessageId? = null,
-    ): List<WebSearchResultItem> = withContext(Dispatchers.Default) {
+    ): List<WebSearchResultItem> = searchDetailed(query, limit, spaceId, chatId, triggerMessageId).items
+
+    private suspend fun searchDetailed(
+        query: String,
+        limit: Int = 8,
+        spaceId: SpaceId? = null,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): SearchOutcome = withContext(Dispatchers.Default) {
         coroutineScope {
             val encoded = encodeQueryParam(query)
             val hasArabic = query.any { it in '\u0600'..'\u06FF' }
-            val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 768L * 1024L)
             val byok = runCatching { byokConfigProvider?.invoke() }.getOrNull()
+            val isSearxng = byok != null &&
+                byok.provider.trim().equals("searxng", ignoreCase = true) &&
+                !byok.baseUrl.isNullOrBlank()
+
+            if (isSearxng && byok!!.exclusiveMode) {
+                val res = runCatching {
+                    withTimeoutOrNull(10_000L) { searchSearxng(byok, encoded, hasArabic, limit) }
+                        ?: SearchOutcome(emptyList(), "SearXNG request timed out.")
+                }.getOrElse { err ->
+                    SearchOutcome(emptyList(), "SearXNG request failed: ${err.message ?: err::class.simpleName}")
+                }
+                return@coroutineScope res.copy(
+                    items = res.items.distinctBy { canonicalDedupKey(it) }.take(limit),
+                )
+            }
+
+            val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 768L * 1024L)
 
             val byokJob = async {
-                if (byok == null || byok.apiKey.isBlank()) return@async emptyList()
-                runCatching {
-                    withTimeoutOrNull(8_000L) { searchByok(reader, byok, query, encoded, limit) }.orEmpty()
-                }.getOrDefault(emptyList())
+                if (byok == null) return@async SearchOutcome(emptyList())
+                if (isSearxng) {
+                    runCatching {
+                        withTimeoutOrNull(8_000L) { searchSearxng(byok, encoded, hasArabic, limit) }
+                            ?: SearchOutcome(emptyList())
+                    }.getOrDefault(SearchOutcome(emptyList()))
+                } else if (byok.apiKey.isBlank()) {
+                    SearchOutcome(emptyList())
+                } else {
+                    val items = runCatching {
+                        withTimeoutOrNull(8_000L) { searchByok(reader, byok, query, encoded, limit) }.orEmpty()
+                    }.getOrDefault(emptyList())
+                    SearchOutcome(items)
+                }
             }
             val ddgLiteJob = async {
                 runCatching {
@@ -899,7 +955,8 @@ class WebSearchTool(
             }
 
             // Priority order: BYOK open-web API -> DuckDuckGo Lite full-web SERP -> Google Grounding -> Bing Web SERP -> Instant Answers -> News -> Wikipedia.
-            val primaryOpenWeb = byokJob.await() + ddgLiteJob.await() + googleGroundingJob.await() + bingWebJob.await()
+            val byokOutcome = byokJob.await()
+            val primaryOpenWeb = byokOutcome.items + ddgLiteJob.await() + googleGroundingJob.await() + bingWebJob.await()
             val enrichment = ddgInstantJob.await() + newsJob.await() + wikiJob.await()
             val combined = if (primaryOpenWeb.size >= limit) {
                 // Keep top open-web results plus at most 2 enrichment hits (e.g., instant answer or breaking news) when relevant.
@@ -907,8 +964,76 @@ class WebSearchTool(
             } else {
                 primaryOpenWeb + enrichment
             }
-            combined.distinctBy { canonicalDedupKey(it) }.take(limit)
+            SearchOutcome(
+                items = combined.distinctBy { canonicalDedupKey(it) }.take(limit),
+                errorHint = byokOutcome.errorHint,
+            )
         }
+    }
+
+    /**
+     * Queries a user-configured self-hosted SearXNG instance through [EgressBroker.client] under
+     * [EgressPurpose.SEARCH], allowing LAN/localhost/Tailscale endpoints without weakening [SsrfGuard] for `url_read`.
+     */
+    private suspend fun searchSearxng(
+        cfg: WebSearchByokConfig,
+        encodedQuery: String,
+        hasArabic: Boolean,
+        limit: Int,
+    ): SearchOutcome {
+        val base = cfg.baseUrl?.trim()?.trimEnd('/').orEmpty()
+        val origin = Origin.parse(base)
+            ?: return SearchOutcome(emptyList(), "Invalid SearXNG base URL: \"$base\".")
+        val client = broker.client(EgressPurpose.SEARCH, origin)
+        val lang = if (hasArabic) "ar" else "en"
+        val url = "$base/search?q=$encodedQuery&format=json&language=$lang"
+        val response = client.get(url) {
+            header("Accept", "application/json")
+            header("User-Agent", "KiraBot/1.0")
+            if (cfg.apiKey.isNotBlank()) {
+                header("Authorization", "Bearer ${cfg.apiKey.trim()}")
+            }
+        }
+        val status = response.status.value
+        if (status == 403) {
+            return SearchOutcome(
+                items = emptyList(),
+                errorHint = SEARXNG_FORBIDDEN_HINT,
+            )
+        }
+        if (status !in 200..299) {
+            return SearchOutcome(
+                items = emptyList(),
+                errorHint = "SearXNG returned HTTP $status.",
+            )
+        }
+        val bodyText = response.bodyAsText()
+        val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+            ?: return SearchOutcome(emptyList(), "SearXNG returned invalid JSON response.")
+        val items = root["results"]?.jsonArray.orEmpty().take(limit).mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val link = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val content = obj["content"]?.jsonPrimitive?.contentOrNull
+                ?.replace(HTML_TAG_REGEX, "")
+                ?.let(::decodeXmlEntities)
+                ?.trim()
+                .orEmpty()
+            val engine = obj["engine"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val published = obj["publishedDate"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            if (title.isEmpty() || link.isEmpty()) {
+                null
+            } else {
+                WebSearchResultItem(
+                    title = title,
+                    url = link,
+                    snippet = content.ifBlank { title }.take(340),
+                    source = if (engine != null) "SearXNG ($engine)" else "SearXNG",
+                    publishedAt = published,
+                )
+            }
+        }
+        return SearchOutcome(items = items)
     }
 
     private suspend fun searchByok(
@@ -1226,6 +1351,10 @@ class WebSearchTool(
     companion object {
         const val BYOK_PROVIDER_SETTING = "web_search.byok.provider"
         const val BYOK_KEY_SECRET_REF = "web_search.byok.api_key"
+        const val BYOK_BASE_URL_SETTING = "web_search.byok.base_url"
+        const val BYOK_EXCLUSIVE_SETTING = "web_search.byok.exclusive"
+        const val SEARXNG_FORBIDDEN_HINT =
+            "SearXNG returned HTTP 403 Forbidden. Enable JSON output in your SearXNG settings.yml by adding '- json' under search.formats, then restart SearXNG."
         private const val SERP_USER_AGENT =
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         private val HTML_TAG_REGEX = Regex("<[^>]+>")

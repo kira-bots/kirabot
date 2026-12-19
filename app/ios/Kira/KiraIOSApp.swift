@@ -26,7 +26,10 @@ struct KiraIOSApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    _ = MainViewControllerKt.handleOAuthCallbackUrl(url: url.absoluteString)
+                    let raw = url.absoluteString
+                    if !MainViewControllerKt.handleDeepLinkUrl(url: raw) {
+                        _ = MainViewControllerKt.handleOAuthCallbackUrl(url: raw)
+                    }
                 }
         }
     }

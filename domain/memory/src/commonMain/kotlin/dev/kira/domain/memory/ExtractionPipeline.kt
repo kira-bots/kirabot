@@ -870,8 +870,8 @@ class AutomaticMemoryExtractor(
             appendLine(existingSummary)
         }
         val isReasoning = route.capabilities.reasoning
-        val extractionOptions = buildJsonObject {
-            if (route.account.dialect == Dialect.GEMINI) {
+        val extractionOptions = when {
+            route.account.dialect == Dialect.GEMINI -> buildJsonObject {
                 val lower = route.route.modelId.lowercase()
                 when {
                     lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
@@ -880,6 +880,8 @@ class AutomaticMemoryExtractor(
                         put("thinking_budget", 0)
                 }
             }
+            isReasoning -> inference.decisionProfile.reasoningOptionsFor(route.route.modelId)
+            else -> buildJsonObject {}
         }
         val request = InferenceRequest(
             route = route.route,
@@ -891,6 +893,7 @@ class AutomaticMemoryExtractor(
             options = extractionOptions,
             temperature = if (isReasoning) null else 0.0,
             maxOutputTokens = MAX_OUTPUT_TOKENS,
+            promptCacheKey = "kira-extract-${spaceId.value}",
         )
         val raw = StringBuilder()
         var streamError: dev.kira.core.model.KiraError? = null

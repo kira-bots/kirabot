@@ -678,6 +678,26 @@ class KiraRuntime(
                 allowedScopesProvider = turnRouter::scopesFor,
                 preApprovedExecutor = effectDispatcher::executorFor,
                 preconfiguredToolParams = { space, tool -> assistants.preconfiguredParamsFor(space, tool) },
+                toolFilter = { space, chat, defs ->
+                    val hasDocs = knowledgeIndex.hasDocuments(space)
+                    val hasAssistants = assistants.listAssistants().isNotEmpty()
+                    val hasRoutines = assistants.listRoutines().isNotEmpty()
+                    val hasChatAttachments = store.messages.attachmentsForChat(space.value, chat.value).isNotEmpty()
+                    val hasUploadTarget = hasChatAttachments && (
+                        t3Machines.listMachines().any { it.quarantined == 0L } ||
+                            store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
+                        )
+                    defs.filter { def ->
+                        when (def.name) {
+                            "knowledge_search" -> hasDocs
+                            "handoff_assistant" -> hasAssistants
+                            "run_routine" -> hasRoutines
+                            "chat_attachments_list" -> hasChatAttachments
+                            "chat_attachment_upload" -> hasUploadTarget
+                            else -> true
+                        }
+                    }
+                },
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).

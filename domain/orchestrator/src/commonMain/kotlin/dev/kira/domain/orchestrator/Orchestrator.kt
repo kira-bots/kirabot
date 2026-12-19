@@ -97,6 +97,8 @@ class Orchestrator(
     private val attachments: AttachmentSource? = null,
     /** Dust-style hidden default arguments merged into tool calls for a Space/Assistant (Phase 3A). */
     private val preconfiguredToolParams: suspend (SpaceId, String) -> Map<String, kotlinx.serialization.json.JsonElement> = { _, _ -> emptyMap() },
+    /** Optional per-turn filter to omit inactive feature tools (keeps prompt schemas lean and cache-stable). */
+    private val toolFilter: suspend (SpaceId, ChatId, List<dev.kira.domain.providers.ToolDefinition>) -> List<dev.kira.domain.providers.ToolDefinition> = { _, _, defs -> defs },
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -122,7 +124,7 @@ class Orchestrator(
         val startedAt = clock.nowMillis()
 
         val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
-        val toolDefs = registry.definitionsFor(scopes)
+        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
         val activeHistory = ActiveBranchResolver.resolve(
             history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
             userMessage.id,

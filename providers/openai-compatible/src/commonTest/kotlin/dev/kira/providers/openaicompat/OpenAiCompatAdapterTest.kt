@@ -334,4 +334,78 @@ class OpenAiCompatAdapterTest {
         assertTrue(""""id":"call_2","type":"function","function":{"name":"calc","arguments":"{}"}}""" in body, body)
         broker.close()
     }
+
+    @Test fun openCodeGoAlwaysSendsSessionHeaderAndSplitsAllVolatileSystemSections() = runTest {
+        val capturedHeaders = mutableListOf<Map<String, String>>()
+        val sse = """data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""" + "\n\n" + "data: [DONE]\n\n"
+        val mock = MockEngine { req ->
+            capturedHeaders += req.headers.entries().associate { it.key.lowercase() to it.value.joinToString(",") }
+            respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val secrets = InMemorySecretStore().apply { put(SecretRef.provider("acc-oc"), "sk-oc-test".encodeToByteArray()) }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "opencode.ai", 443), setOf(EgressPurpose.PROVIDER), label = "OpenCode Go")),
+        )
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mock })
+        val account = ProviderAccount(
+            id = ProviderAccountId("acc-oc"),
+            label = "OpenCode Go",
+            dialect = Dialect.OPENAI_CHAT_COMPAT,
+            authKind = AuthKind.API_KEY,
+            baseUrl = "https://opencode.ai/inference/go/openai/v1",
+            allowCleartext = false,
+            secretRef = SecretRef.provider("acc-oc"),
+            extraHeaders = emptyMap(),
+            enabled = true,
+            validatedAt = null,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val ocRoute = ProviderRoute(
+            id = RouteId("r-oc"),
+            accountId = account.id,
+            modelId = "deepseek-v4.1-flash",
+            displayName = "DeepSeek V4.1 Flash",
+            role = ModelRole.MAIN,
+            priority = 0,
+            enabled = true,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val adapter = OpenAiCompatAdapter(broker, CredentialResolver(secrets))
+
+        // 1. Auxiliary request with promptCacheKey == null still sends fallback x-opencode-session and User-Agent.
+        adapter.stream(
+            InferenceRequest(ocRoute, account, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi"))))),
+        ).toList()
+        assertEquals("kira-acc-oc", capturedHeaders.last()["x-opencode-session"])
+        assertEquals(OpenAiCompatAdapter.OPENCODE_USER_AGENT, capturedHeaders.last()["user-agent"])
+
+        // 2. Chat request with promptCacheKey sends that exact session ID.
+        adapter.stream(
+            InferenceRequest(
+                ocRoute,
+                account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi")))),
+                promptCacheKey = "chat-42",
+            ),
+        ).toList()
+        assertEquals("chat-42", capturedHeaders.last()["x-opencode-session"])
+
+        // 3. Volatile Memory Note and Current Time suffixes move out of system onto the latest user message.
+        val body = adapter.buildChatCompletionsRequestBody(
+            InferenceRequest(
+                ocRoute,
+                account,
+                systemPrompt = "You are Kira.\n\n## Memory Note\nNo stored memory matched.\n\n## Current Time\nSaturday 2026-12-19, 01:00 (timezone UTC).",
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("What is my favorite coffee?")))),
+            ),
+        )
+        val messages = body["messages"]!!.jsonArray
+        assertEquals("system", messages[0].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("You are Kira.", messages[0].jsonObject["content"]!!.jsonPrimitive.content)
+        val userText = messages[1].jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue("## Memory Note" in userText && "## Current Time" in userText && "favorite coffee" in userText, userText)
+        broker.close()
+    }
 }

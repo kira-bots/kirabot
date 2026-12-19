@@ -307,6 +307,7 @@ class RoutineEngine(
                     account = route.account,
                     systemPrompt = system,
                     messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(expandedPrompt)))),
+                    promptCacheKey = "kira-routine-${routine.id}",
                 ),
             ).collect { ev ->
                 when (ev) {
@@ -456,6 +457,7 @@ fun registerPhase3Tools(
                     account = route.account,
                     systemPrompt = assistant.systemPrompt.ifBlank { "You are @${assistant.handle} (${assistant.name}). ${assistant.description}" },
                     messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(task)))),
+                    promptCacheKey = "kira-handoff-${assistant.id}",
                 ),
             ).collect { ev ->
                 when (ev) {

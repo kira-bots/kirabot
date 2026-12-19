@@ -794,6 +794,7 @@ class ContextPlanner(
                 temperature = if (isReasoning) null else 0.0,
                 responseSchema = responseSchema.takeIf { profile.supportsStructuredOutput },
                 options = plannerOptions,
+                promptCacheKey = "kira-planner-${account.id.value}",
             )
         }
 
@@ -810,7 +811,9 @@ class ContextPlanner(
                 id.startsWith("o3") ||
                 id.startsWith("o4") ||
                 id.startsWith("gpt-5") ||
+                id.startsWith("gpt-6") ||
                 id.contains("deepseek-r1") ||
+                id.contains("deepseek-v4") ||
                 id.contains("qwq") ||
                 id.contains("thinking")
         }

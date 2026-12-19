@@ -39,6 +39,7 @@ import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.fail
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
@@ -218,13 +219,36 @@ class LiveOpenCodeFullAppTest {
                     "ms=$noteMs count=${notes.size} matched=${matchedNote?.title} bodyLen=${matchedNote?.body?.length} reply=\"${noteReply?.text.orEmpty().take(100).replace("\n", " ")}\"",
                 )
 
-                // 7. Memory save (explicit tool) + Automatic Memory Extractor check + Recall in a BRAND-NEW chat!
+                // 7. Memory save (explicit tool creates PENDING_CONFIRMATION cards per Issue #17 -> user confirms Save)
+                //    + Automatic Memory Extractor check + Recall in a BRAND-NEW chat!
                 val (memSaveReply, memSaveMs) = sendTurn(
                     "memory-save",
                     "Please remember that my favorite specialty coffee is Yemeni Mocha Matari and my cat's name is Pixel.",
                 )
                 controller.refreshAll()
+                val pendingMemories = rt.memoryService.listPendingConfirmation(spaceId)
+                val hasPendingCoffee = pendingMemories.any { m ->
+                    val txt = "${m.displayText} ${m.valueText}".lowercase()
+                    "yemeni" in txt || "mocha" in txt
+                }
+                val hasPendingCat = pendingMemories.any { m ->
+                    val txt = "${m.displayText} ${m.valueText}".lowercase()
+                    "pixel" in txt
+                }
+                // Confirm every pending memory card just like tapping "Save" in the chat UI.
+                pendingMemories.forEach { m -> controller.confirmMemory(m.id) }
+                // Wait briefly for confirmMemory coroutine on controller scope to commit.
+                val confirmDeadline = TimeSource.Monotonic.markNow() + 5.seconds
+                while (rt.memoryService.listActive(spaceId).size < pendingMemories.size && confirmDeadline.hasNotPassedNow()) {
+                    delay(50)
+                }
                 var activeMemories = rt.memoryService.listActive(spaceId)
+                record(
+                    "memory-save",
+                    hasPendingCoffee && hasPendingCat && activeMemories.size >= 2,
+                    "ms=$memSaveMs pendingCount=${pendingMemories.size} activeCount=${activeMemories.size} active=${activeMemories.map { it.displayText.take(60) }} reply=\"${memSaveReply?.text.orEmpty().take(100).replace("\n", " ")}\"",
+                )
+
                 // Also test AutomaticMemoryExtractor directly against DeepSeek 4.1 Flash to verify structured JSON extraction!
                 val mainRoute = rt.routeSelector.resolveAll()
                     .firstOrNull { it.account.dialect == Dialect.OPENAI_CHAT_COMPAT && it.route.modelId == targetModel }
@@ -244,37 +268,31 @@ class LiveOpenCodeFullAppTest {
                     )
                     val extMs = tExt.elapsedNow().inWholeMilliseconds
                     activeMemories = rt.memoryService.listActive(spaceId)
+                    val extractedNew = (extRes as? Outcome.Success)?.value.orEmpty().isNotEmpty()
                     record(
                         "memory-auto-extract",
-                        extRes is Outcome.Success<*>,
-                        "ms=$extMs outcome=$extRes totalActiveMemories=${activeMemories.size}",
+                        extRes is Outcome.Success<*> && extractedNew,
+                        "ms=$extMs outcome=$extRes totalActiveMemories=${activeMemories.size} all=${activeMemories.map { it.displayText.take(55) }}",
                     )
-                    extRes is Outcome.Success<*>
+                    extRes is Outcome.Success<*> && extractedNew
                 } else {
                     false
                 }
-                val hasCoffeeOrCat = activeMemories.any { m ->
-                    val txt = "${m.displayText} ${m.valueText}".lowercase()
-                    "yemeni" in txt || "mocha" in txt || "pixel" in txt
-                }
-                record(
-                    "memory-save",
-                    hasCoffeeOrCat,
-                    "ms=$memSaveMs activeCount=${activeMemories.size} memories=${activeMemories.map { it.displayText.take(60) }} reply=\"${memSaveReply?.text.orEmpty().take(100).replace("\n", " ")}\"",
-                )
 
-                // Recall in a brand-new chat (zero conversation history — MUST come from memory!).
+                // Recall in a brand-new chat (zero conversation history — MUST come from active memory!).
                 controller.createNewChat()
                 val (recallReply, recallMs) = sendTurn(
                     "memory-recall-new-chat",
-                    "From what you remember about me, what is my favorite coffee and what is my cat's name?",
+                    "From what you remember about me, what is my favorite coffee, what is my cat's name, and where do I work?",
                 )
                 val recallLower = recallReply?.text.orEmpty().lowercase()
-                val recalledBoth = ("yemeni" in recallLower || "mocha" in recallLower) && "pixel" in recallLower
+                val recalledAll = ("yemeni" in recallLower || "mocha" in recallLower) &&
+                    "pixel" in recallLower &&
+                    ("cairo" in recallLower || "backend" in recallLower || "kotlin" in recallLower)
                 record(
                     "memory-recall-new-chat",
-                    recalledBoth,
-                    "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(160).replace("\n", " ")}\"",
+                    recalledAll,
+                    "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(180).replace("\n", " ")}\"",
                 )
 
                 // Wait briefly for outbox worker to flush usage records, then dump full telemetry!

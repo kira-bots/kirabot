@@ -386,7 +386,7 @@ class OpenAiCompatAdapter(
                     val toolResults = msg.parts.filterIsInstance<InferencePart.ToolResult>()
                     val attachments = msg.parts.filterIsInstance<InferencePart.Attachment>()
                     val textParts = msg.parts.filterIsInstance<InferencePart.Text>()
-                    val prefixNote = if (idx == lastUserIdx && !volatileSuffix.isNullOrBlank()) "$volatileSuffix\n\n" else ""
+                    val suffixNote = if (idx == lastUserIdx && !volatileSuffix.isNullOrBlank()) "\n\n$volatileSuffix" else ""
 
                     if (toolResults.isNotEmpty()) {
                         toolResults.forEach { tr ->
@@ -403,7 +403,6 @@ class OpenAiCompatAdapter(
                         // file part and audio as input_audio (Chat Completions content parts). Dropping them left the
                         // model answering about a file it never received (#110).
                         val contentArray = buildJsonArray {
-                            if (prefixNote.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", prefixNote.trimEnd()) })
                             textParts.forEach { add(buildJsonObject { put("type", "text"); put("text", it.text) }) }
                             attachments.forEach { att ->
                                 val data = att.base64Data
@@ -442,15 +441,18 @@ class OpenAiCompatAdapter(
                                     att.extractedText != null -> add(buildJsonObject { put("type", "text"); put("text", att.extractedText) })
                                 }
                             }
+                            if (suffixNote.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", suffixNote.trimStart()) })
                         }
                         add(buildJsonObject { put("role", msg.role.wire); put("content", contentArray) })
                     } else {
                         val combinedText = buildString {
-                            if (prefixNote.isNotEmpty()) append(prefixNote)
                             textParts.forEach { append(it.text) }
                             attachments.mapNotNull { it.extractedText }.forEach {
                                 if (isNotEmpty()) append("\n\n")
                                 append(it)
+                            }
+                            if (suffixNote.isNotEmpty()) {
+                                if (isNotEmpty()) append(suffixNote) else append(suffixNote.trimStart())
                             }
                         }
                         add(
@@ -550,7 +552,12 @@ class OpenAiCompatAdapter(
 
     private fun splitVolatileSystemSections(systemPrompt: String?): Pair<String?, String?> {
         if (systemPrompt.isNullOrBlank()) return null to null
-        val markers = listOf("\n\n## Retrieved Memories", "\n\n## Current Time")
+        val markers = listOf(
+            "\n\n## Retrieved Memories",
+            "\n\n## Relevant Past Excerpts",
+            "\n\n## Memory Note",
+            "\n\n## Current Time",
+        )
         val splitIdx = markers.mapNotNull { m -> systemPrompt.indexOf(m).takeIf { it >= 0 } }.minOrNull()
             ?: return systemPrompt to null
         val stable = systemPrompt.substring(0, splitIdx).trimEnd()
@@ -583,10 +590,11 @@ class OpenAiCompatAdapter(
             if (!account.extraHeaders.containsKey("X-Title")) header("X-Title", OPENROUTER_TITLE)
         }
         if ("opencode.ai" in lowerBase) {
-            // Required by OpenCode Go: identify client UA and send stable conversation session ID for prompt caching.
+            // Required by OpenCode Go on every inference request (chat, planner, memory extraction, embeddings):
+            // identify client UA and attach a stable session ID for routing and 98%-off prompt caching.
             if (!account.extraHeaders.containsKey(HttpHeaders.UserAgent)) header(HttpHeaders.UserAgent, OPENCODE_USER_AGENT)
-            if (!sessionId.isNullOrBlank() && !account.extraHeaders.containsKey(OPENCODE_SESSION_HEADER)) {
-                header(OPENCODE_SESSION_HEADER, sessionId)
+            if (!account.extraHeaders.containsKey(OPENCODE_SESSION_HEADER)) {
+                header(OPENCODE_SESSION_HEADER, sessionId?.takeIf { it.isNotBlank() } ?: "kira-${account.id.value}")
             }
         }
         account.extraHeaders.forEach { (k, v) -> header(k, v) }

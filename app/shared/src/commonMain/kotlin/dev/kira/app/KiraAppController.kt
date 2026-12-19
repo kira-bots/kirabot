@@ -32,11 +32,13 @@ import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.orchestrator.KiraAssistant
 import dev.kira.domain.orchestrator.KiraRoutine
+import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineStep
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.providers.ModelSelection
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RouteSelector
 import dev.kira.domain.t3.T3ModeLimit
@@ -110,6 +112,7 @@ import dev.kira.ui.settings.EgressRowUi
 import dev.kira.ui.settings.MIN_BACKUP_PASSPHRASE
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import dev.kira.ui.settings.SettingsModelOptionUi
 import dev.kira.ui.settings.SettingsScreenState
 import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.settings.UsageOverviewUi
@@ -216,6 +219,10 @@ private const val VOICE_FILE_NAME = "voice-message.wav"
 private const val VOICE_DRAFT_SETTING = AttachmentStore.HOLD_SETTING_PREFIX + "voice_draft"
 /** When "1", transcribed voice messages send immediately instead of opening the review sheet first. */
 private const val VOICE_DIRECT_SEND_SETTING = "ui.voice_direct_send"
+/** Optional default model (`accountId::modelId`) applied automatically to every newly created chat. */
+private const val DEFAULT_CHAT_MODEL_SETTING = "chat.default_model"
+/** Route ID corresponding to [DEFAULT_CHAT_MODEL_SETTING]. */
+private const val DEFAULT_CHAT_ROUTE_SETTING = "chat.default_route_id"
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -1643,6 +1650,7 @@ class KiraAppController(
         val sid = conversationSelection.value.spaceId ?: return
         // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
         val created = rt.store.chats.create(sid.value)
+        applyDefaultModelToChat(rt, created.id)
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
         }
@@ -1669,6 +1677,7 @@ class KiraAppController(
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         val created = rt.store.chats.create(sid.value, incognito = true)
+        applyDefaultModelToChat(rt, created.id)
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
         }
@@ -1688,6 +1697,15 @@ class KiraAppController(
             )
         }
         scope.launch { refreshAll() }
+    }
+
+    private fun applyDefaultModelToChat(rt: KiraRuntime, chatId: String) {
+        val routeIdValue = rt.store.settings.get(DEFAULT_CHAT_ROUTE_SETTING)?.takeIf { it.isNotBlank() } ?: return
+        val route = rt.routes.getCached(RouteId(routeIdValue)) ?: return
+        val account = rt.accounts.getCached(route.accountId) ?: return
+        if (route.enabled && account.enabled) {
+            modelPicker?.selections?.set(chatId, ModelSelection.Manual(route.id))
+        }
     }
 
     fun addManualMemory(typeWire: String, text: String) {
@@ -2861,6 +2879,82 @@ class KiraAppController(
         }
     }
 
+    /** Sets the default reasoning/thinking effort applied to chat turns (`minimal`, `low`, `medium`, `high`). */
+    fun setThinkingEffort(effort: String) {
+        val rt = runtime ?: return
+        val normalized = effort.trim().lowercase().takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+            ?: Orchestrator.DEFAULT_THINKING_EFFORT
+        rt.store.settings.put(Orchestrator.THINKING_EFFORT_SETTING, normalized)
+        _ui.update { prev -> prev.copy(settings = prev.settings.copy(thinkingEffort = normalized)) }
+    }
+
+    /** Sets (or clears to Auto when null) the default chat model used automatically for all new chats. */
+    fun setDefaultChatModel(optionKey: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            if (optionKey.isNullOrBlank()) {
+                rt.store.settings.put(DEFAULT_CHAT_MODEL_SETTING, "")
+                rt.store.settings.put(DEFAULT_CHAT_ROUTE_SETTING, "")
+                modelPicker?.selections?.set(null, ModelSelection.Auto)
+                modelPicker?.rebuild()
+                refreshAll()
+                return@launch
+            }
+            val parsed = parseSettingsModelKey(optionKey) ?: return@launch
+            val (accountId, modelId) = parsed
+            val account = rt.accounts.getCached(dev.kira.core.model.ProviderAccountId(accountId)) ?: return@launch
+            val existing = rt.routes.listCached().firstOrNull {
+                it.accountId == account.id &&
+                    it.modelId == modelId &&
+                    it.role != ModelRole.VOICE_LIVE &&
+                    it.role != ModelRole.TRANSCRIPTION &&
+                    it.role != ModelRole.EMBEDDINGS
+            }
+            val routeId = if (existing != null) {
+                existing.id
+            } else {
+                val added = rt.routes.addRoute(account.id, modelId, role = ModelRole.MAIN, priority = 10)
+                (added as? Outcome.Success)?.value?.id ?: return@launch
+            }
+            rt.store.settings.put(DEFAULT_CHAT_MODEL_SETTING, optionKey)
+            rt.store.settings.put(DEFAULT_CHAT_ROUTE_SETTING, routeId.value)
+            modelPicker?.selections?.set(null, ModelSelection.Manual(routeId))
+            rt.syncAllDestinations()
+            modelPicker?.rebuild()
+            refreshAll()
+        }
+    }
+
+    /** Sets the active Live Voice model by updating the highest-priority [ModelRole.VOICE_LIVE] route. */
+    fun setLiveVoiceModel(optionKey: String) {
+        val rt = runtime ?: return
+        val (accountId, modelId) = parseSettingsModelKey(optionKey) ?: return
+        scope.launch {
+            val accId = dev.kira.core.model.ProviderAccountId(accountId)
+            rt.routes.listCached()
+                .filter { it.role == ModelRole.VOICE_LIVE }
+                .forEach { rt.routes.removeRoute(it.id) }
+            rt.routes.addRoute(accId, modelId, role = ModelRole.VOICE_LIVE, priority = 0)
+            rt.syncAllDestinations()
+            refreshAll()
+        }
+    }
+
+    /** Sets the active Voice-to-Text model by updating the highest-priority [ModelRole.TRANSCRIPTION] route. */
+    fun setTranscriptionModel(optionKey: String) {
+        val rt = runtime ?: return
+        val (accountId, modelId) = parseSettingsModelKey(optionKey) ?: return
+        scope.launch {
+            val accId = dev.kira.core.model.ProviderAccountId(accountId)
+            rt.routes.listCached()
+                .filter { it.role == ModelRole.TRANSCRIPTION }
+                .forEach { rt.routes.removeRoute(it.id) }
+            rt.routes.addRoute(accId, modelId, role = ModelRole.TRANSCRIPTION, priority = 0)
+            rt.syncAllDestinations()
+            refreshAll()
+        }
+    }
+
     /**
      * Turns memory search by meaning on or off (T-R1-MEM-04). On, memories and memory searches are embedded by the
      * provider Settings names ([memorySearchAccount]); off, its embedding route is removed and search is keyword-only.
@@ -3364,16 +3458,33 @@ class KiraAppController(
             }
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         val voiceDirectSend = rt.store.settings.get(VOICE_DIRECT_SEND_SETTING) == "1"
-        val idleVoiceRouteLabel = rt.routeSelector.resolveAll()
+        val thinkingEffort = rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING)?.trim()?.lowercase()
+            ?.takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+            ?: Orchestrator.DEFAULT_THINKING_EFFORT
+        val enabledAccounts = rt.accounts.listCached().filter { it.enabled }
+        val allRoutes = rt.routes.listCached().filter { it.enabled }
+        val defaultChatModelOptions = buildDefaultChatModelOptions(rt, enabledAccounts, allRoutes)
+        val savedDefaultKey = rt.store.settings.get(DEFAULT_CHAT_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val defaultChatSelected = savedDefaultKey?.let { key ->
+            defaultChatModelOptions.firstOrNull { it.key == key }
+        }
+        val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
+        val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
             .minByOrNull { it.route.priority }
-            ?.let { "${it.account.label} · ${it.route.displayName}" }
-            ?: rt.accounts.listCached()
-                .firstOrNull { it.enabled && (it.dialect == Dialect.GEMINI || it.dialect == Dialect.OPENAI_RESPONSES) }
+        val liveVoiceSelectedKey = activeLiveRoute?.let { "${it.account.id.value}::${it.route.modelId}" }
+            ?: liveVoiceModelOptions.firstOrNull()?.key
+        val idleVoiceRouteLabel = activeLiveRoute?.let { "${it.account.label} · ${it.route.displayName}" }
+            ?: enabledAccounts
+                .firstOrNull { it.dialect == Dialect.GEMINI || it.dialect == Dialect.OPENAI_RESPONSES }
                 ?.let { acc ->
                     val model = if (acc.dialect == Dialect.GEMINI) DEFAULT_GEMINI_LIVE_MODEL else DEFAULT_OPENAI_LIVE_MODEL
                     "${acc.label} · $model"
                 }
+        val transcriptionModelOptions = buildTranscriptionModelOptions(enabledAccounts, allRoutes)
+        val activeTxChoice = TranscriptionRouting.choose(enabledAccounts, allRoutes)
+        val transcriptionSelectedKey = activeTxChoice?.let { "${it.account.id.value}::${it.modelId}" }
+        val transcriptionSelectedLabel = activeTxChoice?.let { "${it.account.label} · ${it.modelId}" }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.
@@ -3440,6 +3551,16 @@ class KiraAppController(
                 settings = prev.settings.copy(
                     appVersion = rt.appVersion,
                     activeModel = activeRouteLabel,
+                    defaultChatModel = defaultChatSelected?.label,
+                    defaultChatModelKey = defaultChatSelected?.key,
+                    defaultChatModelOptions = defaultChatModelOptions,
+                    liveVoiceModel = idleVoiceRouteLabel,
+                    liveVoiceModelKey = liveVoiceSelectedKey,
+                    liveVoiceModelOptions = liveVoiceModelOptions,
+                    transcriptionModel = transcriptionSelectedLabel,
+                    transcriptionModelKey = transcriptionSelectedKey,
+                    transcriptionModelOptions = transcriptionModelOptions,
+                    thinkingEffort = thinkingEffort,
                     usage = usageOverview,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,
@@ -3509,6 +3630,105 @@ internal const val DEFAULT_GEMINI_CHAT_MODEL: String = "gemini-3.8-flash"
 internal const val DEFAULT_GEMINI_FAST_MODEL: String = "gemini-3.5-flash-lite"
 internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-4-live"
 internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
+
+private fun parseSettingsModelKey(key: String): Pair<String, String>? {
+    val idx = key.indexOf("::")
+    if (idx <= 0 || idx + 2 >= key.length) return null
+    return key.substring(0, idx) to key.substring(idx + 2)
+}
+
+private fun buildDefaultChatModelOptions(
+    rt: KiraRuntime,
+    accounts: List<ProviderAccount>,
+    routes: List<dev.kira.domain.providers.ProviderRoute>,
+): List<SettingsModelOptionUi> {
+    val accountById = accounts.associateBy { it.id }
+    val seen = linkedMapOf<String, SettingsModelOptionUi>()
+    routes.filter {
+        it.role != ModelRole.VOICE_LIVE && it.role != ModelRole.TRANSCRIPTION && it.role != ModelRole.EMBEDDINGS
+    }.sortedBy { it.priority }.forEach { r ->
+        val acc = accountById[r.accountId] ?: return@forEach
+        val key = "${acc.id.value}::${r.modelId}"
+        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+    }
+    val catalogModels = rt.catalog.state.value.catalog.models
+    accounts.forEach { acc ->
+        catalogModels.filter { it.dialect == acc.dialect.wire && it.deprecatedAt == null }.forEach { cm ->
+            val lower = cm.id.lowercase()
+            if ("live" in lower || "realtime" in lower || "embed" in lower || "transcribe" in lower) return@forEach
+            val key = "${acc.id.value}::${cm.id}"
+            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${cm.displayName}", cm.id))
+        }
+    }
+    return seen.values.toList()
+}
+
+private fun buildLiveVoiceModelOptions(
+    accounts: List<ProviderAccount>,
+    routes: List<dev.kira.domain.providers.ProviderRoute>,
+): List<SettingsModelOptionUi> {
+    val seen = linkedMapOf<String, SettingsModelOptionUi>()
+    val accountById = accounts.associateBy { it.id }
+    routes.filter { it.role == ModelRole.VOICE_LIVE }.sortedBy { it.priority }.forEach { r ->
+        val acc = accountById[r.accountId] ?: return@forEach
+        val key = "${acc.id.value}::${r.modelId}"
+        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+    }
+    accounts.forEach { acc ->
+        val presets = when (acc.dialect) {
+            Dialect.GEMINI -> listOf(
+                DEFAULT_GEMINI_LIVE_MODEL to "Gemini 4 Live (Recommended)",
+                "gemini-3.8-live" to "Gemini 3.8 Live",
+                "gemini-2.5-flash-native-audio-preview-12-2025" to "Gemini 2.5 Flash Native Audio",
+            )
+            Dialect.OPENAI_RESPONSES -> listOf(
+                DEFAULT_OPENAI_LIVE_MODEL to "GPT Realtime 2.1",
+                "gpt-realtime" to "GPT Realtime",
+                "gpt-realtime-mini" to "GPT Realtime Mini",
+            )
+            else -> emptyList()
+        }
+        presets.forEach { (modelId, label) ->
+            val key = "${acc.id.value}::$modelId"
+            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · $label", modelId))
+        }
+    }
+    return seen.values.toList()
+}
+
+private fun buildTranscriptionModelOptions(
+    accounts: List<ProviderAccount>,
+    routes: List<dev.kira.domain.providers.ProviderRoute>,
+): List<SettingsModelOptionUi> {
+    val seen = linkedMapOf<String, SettingsModelOptionUi>()
+    val accountById = accounts.associateBy { it.id }
+    routes.filter { it.role == ModelRole.TRANSCRIPTION }.sortedBy { it.priority }.forEach { r ->
+        val acc = accountById[r.accountId] ?: return@forEach
+        val key = "${acc.id.value}::${r.modelId}"
+        seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId))
+    }
+    accounts.forEach { acc ->
+        val presets = when (acc.dialect) {
+            Dialect.GEMINI -> listOf(
+                DEFAULT_GEMINI_FAST_MODEL to "Gemini 3.5 Flash-Lite (Fastest)",
+                DEFAULT_GEMINI_CHAT_MODEL to "Gemini 3.8 Flash",
+                "gemini-2.5-flash-lite" to "Gemini 2.5 Flash-Lite",
+                "gemini-2.5-flash" to "Gemini 2.5 Flash",
+            )
+            Dialect.OPENAI_RESPONSES -> listOf(
+                TranscriptionRouting.OPENAI_DEFAULT_MODEL to "GPT-4o Mini Transcribe (Fastest)",
+                "gpt-4o-transcribe" to "GPT-4o Transcribe",
+                "whisper-1" to "Whisper v1",
+            )
+            else -> emptyList()
+        }
+        presets.forEach { (modelId, label) ->
+            val key = "${acc.id.value}::$modelId"
+            seen.putIfAbsent(key, SettingsModelOptionUi(key, "${acc.label} · $label", modelId))
+        }
+    }
+    return seen.values.toList()
+}
 
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L

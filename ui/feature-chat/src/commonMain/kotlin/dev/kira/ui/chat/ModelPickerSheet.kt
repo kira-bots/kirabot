@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,14 +14,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -33,25 +37,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraActionSemantics
@@ -71,6 +80,7 @@ import dev.kira.ui.designsystem.resources.picker_cant_use
 import dev.kira.ui.designsystem.resources.picker_chip_auto
 import dev.kira.ui.designsystem.resources.picker_chip_description
 import dev.kira.ui.designsystem.resources.picker_chip_unavailable
+import dev.kira.ui.designsystem.resources.picker_clear_search
 import dev.kira.ui.designsystem.resources.picker_compatible_section
 import dev.kira.ui.designsystem.resources.picker_configure
 import dev.kira.ui.designsystem.resources.picker_connect_more_providers
@@ -345,15 +355,16 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
 fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
     // Feed new text back to the IME immediately. The filtered results arrive through the controller.
     var searchText by remember { mutableStateOf(picker.query) }
+    val colors = Kira.colors
     KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet")) { close ->
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().imePadding()) {
             // With the keyboard up in landscape, only Search stays pinned. Every other row can scroll.
             val collapseTitle = maxHeight < 270.dp
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!collapseTitle) PickerHeading(picker, actions::chooseAuto, close)
+                if (!collapseTitle) PickerHeading(picker, actions::refresh, close)
                 KiraTextField(
                     value = searchText,
                     onValueChange = {
@@ -362,6 +373,22 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                     },
                     placeholder = stringResource(Res.string.picker_search),
                     leadingIcon = KiraIconKind.SEARCH,
+                    trailingAction = if (searchText.isNotEmpty()) {
+                        {
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.CLOSE,
+                                contentDescriptionText = stringResource(Res.string.picker_clear_search),
+                                onClick = {
+                                    searchText = ""
+                                    actions.search("")
+                                },
+                                sizeDp = 26,
+                                compact = true,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     inputModifier = Modifier.testTag("picker.search"),
                     // Model IDs are typed as they are: no auto-capitalization or auto-correct.
@@ -390,61 +417,61 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).testTag("picker.list"),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(key = "model-options") {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (collapseTitle) PickerHeading(picker, actions::chooseAuto, close)
-                            Text(
-                                text = autoSummary(picker),
-                                style = Kira.typography.caption,
-                                color = Kira.colors.onSurfaceVariant,
-                                modifier = Modifier.testTag("picker.auto.summary"),
-                            )
-                            Text(
-                                text = stringResource(if (picker.auto) Res.string.picker_auto_hint else Res.string.picker_manual_hint),
-                                style = Kira.typography.caption,
-                                color = Kira.colors.onSurfaceVariant,
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (collapseTitle) PickerHeading(picker, actions::refresh, close)
+                            // Hero Auto card — crisp, scannable primary option at the top of the sheet.
+                            AutoSelectionCard(
+                                picker = picker,
+                                onClick = actions::chooseAuto,
                             )
                             picker.problem?.let { problem ->
-                                Text(
-                                    text = stringResource(
-                                        Res.string.picker_manual_problem,
-                                        problem.modelName ?: stringResource(Res.string.picker_removed_model),
-                                        reasonText(problem.reason),
-                                    ),
-                                    style = Kira.typography.caption,
-                                    color = Kira.colors.warning,
-                                    modifier = Modifier.testTag("picker.problem"),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.warning.copy(alpha = 0.12f))
+                                        .border(1.dp, colors.warning.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            Res.string.picker_manual_problem,
+                                            problem.modelName ?: stringResource(Res.string.picker_removed_model),
+                                            reasonText(problem.reason),
+                                        ),
+                                        style = Kira.typography.caption,
+                                        color = colors.warning,
+                                        modifier = Modifier.testTag("picker.problem"),
+                                    )
+                                }
                             }
                             picker.notice?.let { notice ->
                                 Text(
                                     text = stringResource(Res.string.picker_cant_use, notice.modelName.orEmpty(), reasonText(notice.reason)),
                                     style = Kira.typography.caption,
-                                    color = Kira.colors.onSurfaceVariant,
-                                    modifier = Modifier.testTag("picker.notice"),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp).testTag("picker.notice"),
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                picker.filters.forEach { filter ->
-                                    KiraChip(
-                                        label = stringResource(filterLabel(filter.id)),
-                                        selected = filter.selected,
-                                        onClick = { actions.toggleFilter(filter.id) },
-                                        modifier = Modifier.testTag("picker.filter.${filter.id.name.lowercase()}"),
-                                    )
+                            if (picker.filters.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    picker.filters.forEach { filter ->
+                                        KiraChip(
+                                            label = stringResource(filterLabel(filter.id)),
+                                            selected = filter.selected,
+                                            onClick = { actions.toggleFilter(filter.id) },
+                                            modifier = Modifier.testTag("picker.filter.${filter.id.name.lowercase()}"),
+                                        )
+                                    }
                                 }
-                                KiraChip(
-                                    label = stringResource(if (picker.refreshing) Res.string.picker_refreshing else Res.string.picker_refresh),
-                                    selected = false,
-                                    icon = KiraIconKind.REFRESH,
-                                    onClick = actions::refresh,
-                                    modifier = Modifier.testTag("picker.refresh"),
-                                )
                             }
                         }
                     }
@@ -453,12 +480,21 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                     if (configuredSections.isEmpty() && unconfiguredSections.isEmpty()) {
                         // A search or filter matched no provider and no model.
                         item(key = "no-match") {
-                            Text(
-                                text = stringResource(Res.string.picker_empty),
-                                style = Kira.typography.caption,
-                                color = Kira.colors.onSurfaceVariant,
-                                modifier = Modifier.padding(4.dp).testTag("picker.empty"),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceVariant.copy(alpha = 0.6f))
+                                    .padding(horizontal = 14.dp, vertical = 18.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.picker_empty),
+                                    style = Kira.typography.body,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.testTag("picker.empty"),
+                                )
+                            }
                         }
                     }
                     configuredSections.forEach { section ->
@@ -468,8 +504,8 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 Text(
                                     text = stringResource(Res.string.picker_empty),
                                     style = Kira.typography.caption,
-                                    color = Kira.colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
                                 )
                             }
                         }
@@ -482,8 +518,8 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             Text(
                                 text = stringResource(Res.string.picker_connect_more_providers),
                                 style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = Kira.colors.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 10.dp, start = 4.dp, bottom = 2.dp),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 12.dp, start = 4.dp, bottom = 2.dp),
                             )
                         }
                         unconfiguredSections.forEach { section ->
@@ -497,8 +533,8 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             Text(
                                 text = stringResource(if (picker.pricesStale) Res.string.picker_prices_stale else Res.string.picker_prices_from, date),
                                 style = Kira.typography.caption,
-                                color = Kira.colors.onSurfaceVariant,
-                                modifier = Modifier.testTag("picker.price-note"),
+                                color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp, start = 4.dp).testTag("picker.price-note"),
                             )
                         }
                     }
@@ -521,11 +557,74 @@ internal fun selectedModelIndex(sections: List<ModelSectionUi>): Int? {
 }
 
 @Composable
-private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit, onClose: () -> Unit) {
+private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
+    val colors = Kira.colors
+    val shape = RoundedCornerShape(16.dp)
+    val summary = autoSummary(picker)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (picker.auto) colors.accent.copy(alpha = 0.12f) else colors.surfaceVariant.copy(alpha = 0.72f))
+            .border(
+                width = if (picker.auto) 1.5.dp else 1.dp,
+                color = if (picker.auto) colors.accent else colors.borderSubtle,
+                shape = shape,
+            )
+            .kiraClickable(
+                shape = shape,
+                role = Role.RadioButton,
+                selectedState = picker.auto,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("picker.auto"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (picker.auto) colors.accent else colors.surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            KiraVectorIcon(
+                kind = KiraIconKind.SPARKLES,
+                tint = if (picker.auto) colors.onNavPill else colors.accent,
+                size = 16.dp,
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(Res.string.picker_auto),
+                style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onSurface,
+            )
+            Text(
+                text = summary,
+                style = Kira.typography.caption,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.testTag("picker.auto.summary"),
+            )
+        }
+        if (picker.auto) {
+            Box(
+                modifier = Modifier.size(22.dp).background(colors.accent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickerHeading(picker: ModelPickerUi, onRefresh: () -> Unit, onClose: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = stringResource(Res.string.picker_title),
@@ -533,17 +632,19 @@ private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit, onClose: (
             color = Kira.colors.onSurface,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
-        KiraChip(
-            label = stringResource(Res.string.picker_auto),
-            selected = picker.auto,
-            icon = if (picker.auto) KiraIconKind.CHECK else KiraIconKind.SPARKLES,
-            onClick = onClick,
-            modifier = Modifier.testTag("picker.auto"),
+        KiraCircleIconButton(
+            icon = KiraIconKind.REFRESH,
+            contentDescriptionText = stringResource(if (picker.refreshing) Res.string.picker_refreshing else Res.string.picker_refresh),
+            onClick = onRefresh,
+            active = picker.refreshing,
+            sizeDp = 34,
+            modifier = Modifier.testTag("picker.refresh"),
         )
         KiraCircleIconButton(
             icon = KiraIconKind.CLOSE,
             contentDescriptionText = stringResource(Res.string.chat_close_picker),
             onClick = onClose,
+            sizeDp = 34,
             modifier = Modifier.testTag("picker.close"),
         )
     }
@@ -551,27 +652,74 @@ private fun PickerHeading(picker: ModelPickerUi, onClick: () -> Unit, onClose: (
 
 @Composable
 internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp).testTag("picker.section.${section.id}"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
-            style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
-            color = Kira.colors.onSurface,
-            modifier = Modifier.semantics { heading() },
-        )
-        if (!section.configured) {
-            Text(stringResource(Res.string.picker_not_set_up), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+    val colors = Kira.colors
+    if (!section.configured) {
+        val shape = RoundedCornerShape(14.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surfaceVariant.copy(alpha = 0.55f))
+                .border(1.dp, colors.borderSubtle, shape)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("picker.section.${section.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
+                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = stringResource(Res.string.picker_not_set_up),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            KiraButton(
+                text = stringResource(Res.string.picker_configure),
+                onClick = onConfigure,
+                style = KiraButtonStyle.Secondary,
+                modifier = Modifier.testTag("picker.configure.${section.id}"),
+            )
         }
-        section.accountsLabel?.let { Text(it, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant) }
+        return
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = 4.dp, end = 4.dp, bottom = 2.dp).testTag("picker.section.${section.id}"),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
+                style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
+                color = colors.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            section.accountsLabel?.let {
+                Text(
+                    text = it,
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (section.accountErrors.isNotEmpty()) {
             Column(modifier = Modifier.testTag("picker.section.${section.id}.error")) {
                 section.accountErrors.forEachIndexed { index, failure ->
                     Text(
                         text = stringResource(Res.string.chat_picker_account_error, failure.accountLabel, stringResource(discoveryLabel(failure.error))),
                         style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
-                        color = Kira.colors.warning,
+                        color = colors.warning,
                         modifier = Modifier.testTag("picker.section.${section.id}.error.$index"),
                     )
                 }
@@ -581,18 +729,10 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
                 Text(
                     text = stringResource(discoveryLabel(it)),
                     style = Kira.typography.caption,
-                    color = Kira.colors.warning,
+                    color = colors.warning,
                     modifier = Modifier.testTag("picker.section.${section.id}.error"),
                 )
             }
-        }
-        if (!section.configured) {
-            KiraButton(
-                text = stringResource(Res.string.picker_configure),
-                onClick = onConfigure,
-                style = KiraButtonStyle.Secondary,
-                modifier = Modifier.testTag("picker.configure.${section.id}"),
-            )
         }
     }
 }
@@ -607,24 +747,26 @@ internal fun modelRowTag(model: ModelOptionUi): String =
 
 @Composable
 internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val colors = Kira.colors
+    val shape = RoundedCornerShape(14.dp)
     val role = model.role?.let { stringResource(if (it == ModelRoleUi.MAIN) Res.string.picker_role_main else Res.string.picker_role_fast) }
-    val subtitle = listOfNotNull(model.modelId.takeUnless { it == model.title }, model.accountLabel, role).joinToString(" · ")
     val status = model.status?.let(::statusLabel)
     val statusText = status?.let { stringResource(it.first) }
-    val badges = model.badges.map { stringResource(badgeLabel(it)) } + listOfNotNull(
-        model.contextTokens?.let { tokens ->
-            when {
-                tokens >= 1_000_000 -> stringResource(Res.string.picker_context_m, tokens / 1_000_000)
-                else -> stringResource(Res.string.picker_context_k, tokens / 1_000)
-            }
-        },
-    )
+    val contextLabel = model.contextTokens?.let { tokens ->
+        when {
+            tokens >= 1_000_000 -> stringResource(Res.string.picker_context_m, tokens / 1_000_000)
+            else -> stringResource(Res.string.picker_context_k, tokens / 1_000)
+        }
+    }
+    val badges = model.badges.map { stringResource(badgeLabel(it)) } + listOfNotNull(contextLabel)
     val price = model.price?.let { stringResource(Res.string.picker_price, "$".repeat(it.tier), usd(it.inputMicrosPerMillion), usd(it.outputMicrosPerMillion)) }
-    val description = listOfNotNull(model.title, subtitle.ifBlank { null }, statusText, badges.joinToString(", ").ifEmpty { null }, price).joinToString(". ")
+    val compactPrice = model.price?.let { "${usd(it.inputMicrosPerMillion)} / ${usd(it.outputMicrosPerMillion)}" }
+    val subtitle = listOfNotNull(model.modelId.takeUnless { it == model.title }, model.accountLabel).joinToString(" · ")
+    val description = listOfNotNull(model.title, subtitle.ifBlank { null }, role, statusText, badges.joinToString(", ").ifEmpty { null }, price).joinToString(". ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(shape)
             .kiraClickable(
                 shape = shape,
                 role = Role.RadioButton,
@@ -633,47 +775,77 @@ internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
                 enabled = model.selectable,
                 onClick = onClick,
             )
-            .background(if (model.selected) Kira.colors.accent.copy(alpha = 0.12f) else Kira.colors.surface)
-            .border(1.dp, if (model.selected) Kira.colors.accent else Kira.colors.borderSubtle, shape)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .background(
+                if (model.selected) colors.accent.copy(alpha = 0.12f)
+                else colors.surfaceVariant.copy(alpha = 0.62f),
+            )
+            .border(
+                width = if (model.selected) 1.5.dp else 1.dp,
+                color = if (model.selected) colors.accent else colors.borderSubtle.copy(alpha = 0.7f),
+                shape = shape,
+            )
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .semantics { contentDescription = description }
             .testTag(modelRowTag(model)),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = model.title,
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                style = Kira.typography.label.copy(
-                    fontWeight = if (model.selected) FontWeight.SemiBold else FontWeight.Medium,
-                    textDirection = TextDirection.Content,
-                    lineHeight = TextUnit.Unspecified,
-                ),
-                color = if (model.selectable) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = model.title,
+                    style = Kira.typography.body.copy(
+                        fontWeight = if (model.selected) FontWeight.SemiBold else FontWeight.Medium,
+                        textDirection = TextDirection.Content,
+                        lineHeight = TextUnit.Unspecified,
+                    ),
+                    color = if (model.selectable) colors.onSurface else colors.onSurfaceVariant,
+                )
+                if (role != null) {
+                    KiraStatusPill(
+                        text = role,
+                        tone = if (model.role == ModelRoleUi.MAIN) KiraPillTone.ACCENT else KiraPillTone.SUCCESS,
+                    )
+                }
+                if (status != null && statusText != null) {
+                    KiraStatusPill(text = statusText, tone = status.second)
+                }
+            }
             if (subtitle.isNotEmpty()) {
                 Text(
                     text = subtitle,
                     modifier = Modifier.fillMaxWidth(),
-                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content, lineHeight = TextUnit.Unspecified),
-                    color = Kira.colors.onSurfaceVariant,
+                    style = Kira.typography.caption.copy(
+                        fontFamily = FontFamily.Monospace,
+                        textDirection = TextDirection.Content,
+                        lineHeight = TextUnit.Unspecified,
+                    ),
+                    color = colors.onSurfaceVariant.copy(alpha = 0.85f),
                 )
             }
-            if (badges.isNotEmpty() || price != null || statusText != null) {
-                // Wraps onto more lines at large text sizes. A single Row squeezed the last badge (the price) into a
-                // one-character column at iOS accessibility sizes (ios/adaptive.yaml, 2026-12-01).
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (statusText != null) Text(statusText, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+            if (badges.isNotEmpty() || compactPrice != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     badges.take(5).forEach { Badge(it) }
-                    price?.let { Badge(it) }
+                    compactPrice?.let { PriceBadge(it) }
                 }
             }
         }
         if (model.selected) {
-            Spacer(Modifier.width(2.dp))
-            KiraVectorIcon(kind = KiraIconKind.CHECK, tint = Kira.colors.accent, size = 16.dp)
+            Box(
+                modifier = Modifier.size(22.dp).background(colors.accent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+            }
         }
     }
 }
@@ -685,7 +857,19 @@ private fun Badge(label: String) {
         style = Kira.typography.caption,
         color = Kira.colors.onSurfaceVariant,
         modifier = Modifier
-            .background(Kira.colors.surfaceVariant, RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 1.dp),
+            .background(Kira.colors.surface.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun PriceBadge(label: String) {
+    Text(
+        text = label,
+        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+        color = Kira.colors.accent,
+        modifier = Modifier
+            .background(Kira.colors.accent.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }

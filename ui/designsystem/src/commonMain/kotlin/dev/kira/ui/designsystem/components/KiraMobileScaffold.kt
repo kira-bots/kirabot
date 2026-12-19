@@ -3,6 +3,8 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -17,7 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,11 +30,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -95,6 +103,9 @@ val LocalKiraChromeHidden = compositionLocalOf { false }
 @Composable
 internal expect fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>)
 
+@Composable
+internal expect fun SyncNativeBarHidden(hidden: Boolean)
+
 /** AdaptiveScaffold owns system and native-bar insets. Content runs full-bleed behind floating top chrome. */
 @Composable
 fun KiraMobileScaffold(
@@ -128,23 +139,26 @@ fun KiraMobileScaffold(
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }
     var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse) { mutableStateOf(false) }
-    val threshold = with(LocalDensity.current) { 36.dp.toPx() }
-    // Observe scroll deltas without consuming the list's gesture so top chrome collapses smoothly when reading
-    // content and reappears immediately when scrolling back. Supports both normal lists and reverseLayout chat.
-    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, threshold) {
+    val hideThreshold = with(LocalDensity.current) { 96.dp.toPx() }
+    val revealThreshold = with(LocalDensity.current) { 52.dp.toPx() }
+    // Observe actual list scroll (consumed delta only, ignoring overscroll bounce) with generous travel
+    // thresholds so top chrome hides/reveals deliberately and smoothly instead of popping on small nudges.
+    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, hideThreshold, revealThreshold) {
         object : NestedScrollConnection {
             var travel = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) {
-                    val rawDy = if (consumed.y != 0f) consumed.y else available.y
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
                     // Normalize so negative `dir` always means "scrolling deeper into content" (collapse chrome)
                     // and positive `dir` means "scrolling back toward anchor" (reveal chrome).
-                    val dir = if (reverseScrollCollapse) -rawDy else rawDy
-                    if (dir != 0f) {
-                        if (dir * travel < 0f) travel = 0f
-                        travel = (travel + dir).coerceIn(-threshold, threshold)
-                        if (travel <= -threshold) hiddenOnScroll = true
-                        if (travel >= threshold / 3f) hiddenOnScroll = false
+                    val dir = if (reverseScrollCollapse) -consumed.y else consumed.y
+                    if (dir * travel < 0f) travel = 0f
+                    travel = (travel + dir).coerceIn(-hideThreshold, revealThreshold)
+                    if (!hiddenOnScroll && travel <= -hideThreshold) {
+                        hiddenOnScroll = true
+                        travel = 0f
+                    } else if (hiddenOnScroll && travel >= revealThreshold) {
+                        hiddenOnScroll = false
+                        travel = 0f
                     }
                 }
                 return Offset.Zero
@@ -213,7 +227,7 @@ fun KiraMobileScaffold(
             contentColor = colors.onSurface,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                if (showTopBar && !(nativeBarsAreUIKit && drawerOpen) && !(nativeBarsAreUIKit && collapse && hiddenOnScroll)) {
+                if (showTopBar && !(nativeBarsAreUIKit && drawerOpen)) {
                     val (leadingItems, trailingItems) = rememberNativeBarItems(
                         backLabel = backLabel,
                         onBack = onBack,
@@ -284,21 +298,39 @@ fun KiraMobileScaffold(
                         iosTrailingItems = trailingItems,
                         iosConfiguration = UIKitNavigationBarConfiguration(titleColor = colors.onSurface, tintColor = colors.primary),
                     )
-                    if (nativeBarsAreUIKit) SizeNativeBarActions(leadingItems, trailingItems)
+                    if (nativeBarsAreUIKit) {
+                        SizeNativeBarActions(leadingItems, trailingItems)
+                        SyncNativeBarHidden(collapse && hiddenOnScroll)
+                    }
                 }
             },
             bottomBar = {
                 if (destinations.isNotEmpty()) MobileTabs(destinations, compactTabLabels)
             },
         ) { inner: PaddingValues ->
-            val topInset = inner.calculateTopPadding()
+            val layoutDirection = LocalLayoutDirection.current
+            val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+            val guaranteedOverlay = PaddingValues(
+                start = maxOf(inner.calculateStartPadding(layoutDirection), safePadding.calculateStartPadding(layoutDirection)),
+                end = maxOf(inner.calculateEndPadding(layoutDirection), safePadding.calculateEndPadding(layoutDirection)),
+                top = maxOf(inner.calculateTopPadding(), statusTop),
+                bottom = maxOf(inner.calculateBottomPadding(), navBottom),
+            )
+            val topInset = guaranteedOverlay.calculateTopPadding()
+            val scrimAlpha by animateFloatAsState(
+                targetValue = if (showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed) 1f else 0f,
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                label = "top-bar-scrim",
+            )
             CompositionLocalProvider(
-                LocalKiraOverlayInsets provides inner,
+                LocalKiraOverlayInsets provides guaranteedOverlay,
                 LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    content(Modifier.fillMaxSize())
-                    if (showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed) {
+                    content(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
+                    if (scrimAlpha > 0.01f && topInset > 0.dp) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -306,8 +338,8 @@ fun KiraMobileScaffold(
                                 .height(topInset + 10.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = 0.90f),
-                                        0.68f to colors.surface.copy(alpha = 0.52f),
+                                        0.0f to colors.surface.copy(alpha = 0.90f * scrimAlpha),
+                                        0.68f to colors.surface.copy(alpha = 0.52f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),

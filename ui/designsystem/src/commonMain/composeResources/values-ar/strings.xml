@@ -551,4 +551,21 @@
     <string name="chat_read_aloud">قراءة بصوت عالٍ</string>
     <string name="chat_stop_reading">إيقاف القراءة</string>
     <string name="voice_play_draft">معاينة التسجيل</string>
+    <string name="settings_models_voice_section">النماذج والصوت</string>
+    <string name="settings_default_chat_model">النموذج الافتراضي للمحادثات</string>
+    <string name="settings_default_chat_model_auto">تلقائي (مُوصى به)</string>
+    <string name="settings_default_chat_model_subtitle">يُستخدم تلقائياً لكل محادثة جديدة</string>
+    <string name="settings_live_voice_model">نموذج الصوت المباشر</string>
+    <string name="settings_live_voice_model_subtitle">النموذج المستخدم في مكالمات الصوت المباشر</string>
+    <string name="settings_transcription_model">نموذج تحويل الصوت إلى نص</string>
+    <string name="settings_transcription_model_subtitle">النموذج المستخدم لتفريغ الرسائل الصوتية</string>
+    <string name="settings_thinking_effort">مستوى التفكير</string>
+    <string name="settings_thinking_effort_subtitle">يتحكم في عمق التفكير والسرعة وتكلفة التوكنات</string>
+    <string name="thinking_minimal">أدنى</string>
+    <string name="thinking_low">منخفض</string>
+    <string name="thinking_medium">متوسط</string>
+    <string name="thinking_high">عالٍ</string>
+    <string name="settings_no_models_available">اربط مزود نماذج من إعداد النماذج أولاً</string>
+    <string name="picker_default_badge">افتراضي</string>
+    <string name="picker_clear_search">مسح البحث</string>
 </resources>

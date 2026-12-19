@@ -268,23 +268,28 @@ internal class KiraLiveVoice(
                 val shouldContinue = manager.onTransportEvent(event, config, runId, transport, meter, pricing = route.pricing)
                 when (event) {
                     is VoiceEvent.Connected -> {
+                        KiraLog.i("KiraLiveVoice", "connected dialect=${event.dialect}")
                         connected.value = true
                         update { it.copy(sessionState = "Listening") }
                     }
                     is VoiceEvent.Reconnecting -> {
+                        KiraLog.w("KiraLiveVoice", "reconnecting attempt=${event.attempt}")
                         connected.value = false
                         update { it.copy(sessionState = "Reconnecting") }
                     }
                     is VoiceEvent.UserSpeechStarted -> {
+                        KiraLog.d("KiraLiveVoice", "barge-in user speech started")
                         transcript.onBargeIn()
                         update { it.copy(sessionState = "Listening") }
                     }
                     is VoiceEvent.TurnComplete -> {
+                        KiraLog.d("KiraLiveVoice", "turn complete")
                         transcript.onTurnComplete()
                         onTranscriptSaved()
+                        update { if (it.active) it.copy(sessionState = "Listening") else it }
                     }
                     is VoiceEvent.AssistantAudioChunk -> update { it.copy(sessionState = "Speaking") }
-                    is VoiceEvent.ProviderUsage -> update { it.copy(sessionState = "Listening") }
+                    is VoiceEvent.ProviderUsage -> Unit
                     is VoiceEvent.UserTranscriptDelta -> if (event.isFinal) {
                         appendCaption("You", event.text, newItem = true)
                         transcript.onUserFinal(event.text)
@@ -294,7 +299,11 @@ internal class KiraLiveVoice(
                         appendCaption("Kira", event.text, newItem = event.itemId != null && event.itemId != assistantItem)
                         assistantItem = event.itemId
                     }
-                    is VoiceEvent.Failed -> issue = VoiceIssue.CONNECTION
+                    is VoiceEvent.Ended -> KiraLog.i("KiraLiveVoice", "ended reason=${event.reason}")
+                    is VoiceEvent.Failed -> {
+                        KiraLog.e("KiraLiveVoice", "failed error=${event.error.messageKey} detail=${event.error.detail}")
+                        issue = VoiceIssue.CONNECTION
+                    }
                     else -> Unit
                 }
                 shouldContinue

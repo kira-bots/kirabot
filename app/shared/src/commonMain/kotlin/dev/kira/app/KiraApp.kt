@@ -634,6 +634,10 @@ fun KiraApp(
                                             },
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                             onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
+                                            onSelectDefaultChatModel = { controller?.setDefaultChatModel(it) },
+                                            onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },
+                                            onSelectTranscriptionModel = { controller?.setTranscriptionModel(it) },
+                                            onSelectThinkingEffort = { controller?.setThinkingEffort(it) },
                                         )
                                     }
                                     KiraRoute.Onboarding, KiraRoute.Gallery -> Unit

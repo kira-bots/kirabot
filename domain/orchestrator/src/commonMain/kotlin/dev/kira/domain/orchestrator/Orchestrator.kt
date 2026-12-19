@@ -221,9 +221,8 @@ class Orchestrator(
                     }
                 }
 
-                // Cap unbounded reasoning/thinking tokens on Gemini chat & tool-loop steps (thoughts are billed at
-                // full output token price and otherwise burn thousands of tokens per intermediate tool dispatch).
-                val stepOptions = buildGeminiChatOptions(route)
+                // Apply the user's thinking/reasoning effort preference (defaults to "low" for fast, cost-efficient replies).
+                val stepOptions = buildChatOptions(route)
 
                 val request = InferenceRequest(
                     route = route.route,
@@ -646,16 +645,42 @@ class Orchestrator(
         put("message", message)
     }.toString()
 
-    private fun buildGeminiChatOptions(route: ResolvedRoute): JsonObject {
-        if (route.account.dialect != Dialect.GEMINI) return JsonObject(emptyMap())
+    private fun buildChatOptions(route: ResolvedRoute): JsonObject {
+        val effort = store.settings.get(THINKING_EFFORT_SETTING)?.trim()?.lowercase()
+            ?.takeIf { it in VALID_THINKING_EFFORTS }
+            ?: DEFAULT_THINKING_EFFORT
         val lower = route.route.modelId.lowercase()
-        return buildJsonObject {
-            when {
-                lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
-                    put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, "low")
-                lower.startsWith("gemini-2.5") ->
-                    put("thinking_budget", 1024)
+        return when (route.account.dialect) {
+            Dialect.GEMINI -> buildJsonObject {
+                when {
+                    lower.startsWith("gemini-3") || lower.startsWith("gemini-4") -> {
+                        val isPro = "pro" in lower || "hydrogen" in lower
+                        val level = if (isPro && effort == "minimal") "low" else effort
+                        put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, level)
+                    }
+                    lower.startsWith("gemini-2.5") -> {
+                        val isPro = "pro" in lower
+                        val budget = when (effort) {
+                            "minimal" -> if (isPro) 128 else 0
+                            "low" -> 1024
+                            "medium" -> 4096
+                            else -> 8192
+                        }
+                        put("thinking_budget", budget)
+                    }
+                }
             }
+            Dialect.OPENAI_RESPONSES -> {
+                val isOSeries = lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4")
+                val isGpt5 = lower.startsWith("gpt-5")
+                if (!isOSeries && !isGpt5) {
+                    JsonObject(emptyMap())
+                } else {
+                    val mapped = if (isOSeries && effort == "minimal") "low" else effort
+                    buildJsonObject { put("reasoning_effort", mapped) }
+                }
+            }
+            else -> JsonObject(emptyMap())
         }
     }
 
@@ -672,6 +697,9 @@ class Orchestrator(
     )
 
     companion object {
+        const val THINKING_EFFORT_SETTING: String = "chat.thinking_effort"
+        const val DEFAULT_THINKING_EFFORT: String = "low"
+        val VALID_THINKING_EFFORTS: Set<String> = setOf("minimal", "low", "medium", "high")
         private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read")
     }
 

@@ -51,14 +51,28 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 @OptIn(ExperimentalEncodingApi::class)
 class OpenAiRealtimeTransport(
     private val broker: EgressBroker,
-    private val maxReconnectAttempts: Int = 2,
+    private val maxReconnectAttempts: Int = 3,
     private val reconnectBaseDelayMs: Long = 500L,
 ) : VoiceTransport {
     override val dialectName: String = "openai_realtime"
     private val json = Json { ignoreUnknownKeys = true }
     private val sessionMutex = Mutex()
+    private val sendMutex = Mutex()
     private var session: DefaultClientWebSocketSession? = null
     private var closedByCaller = false
+
+    private suspend fun safeSend(frame: Frame) {
+        val ws = sessionMutex.withLock { session } ?: return
+        sendMutex.withLock {
+            try {
+                ws.send(frame)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                KiraLog.w("OpenAiRealtime", "send failed on closing socket: ${t::class.simpleName}")
+            }
+        }
+    }
 
     internal fun buildRealtimeUrl(baseUrl: String, modelId: String): String? {
         val origin = Origin.parse(baseUrl) ?: return null
@@ -176,8 +190,16 @@ class OpenAiRealtimeTransport(
                 for (frame in ws.incoming) {
                     if (frame !is Frame.Text) continue
                     val text = frame.readText()
-                    parseServerEvent(text)?.let { emit(it) }
-                    if (isResponseDone(text)) emit(VoiceEvent.TurnComplete)
+                    parseServerEvent(text)?.let { ev ->
+                        if (ev is VoiceEvent.AssistantAudioChunk || ev is VoiceEvent.UserTranscriptDelta) {
+                            attempt = 0
+                        }
+                        emit(ev)
+                    }
+                    if (isResponseDone(text)) {
+                        attempt = 0
+                        emit(VoiceEvent.TurnComplete)
+                    }
                 }
                 val wasClosed = sessionMutex.withLock {
                     session = null
@@ -194,7 +216,7 @@ class OpenAiRealtimeTransport(
                 sessionMutex.withLock { session = null }
                 throw e
             } catch (t: Throwable) {
-                KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
+                KiraLog.e("OpenAiRealtime", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller
@@ -211,8 +233,7 @@ class OpenAiRealtimeTransport(
     }
 
     override suspend fun sendAudio(frame: PcmFrame) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("type", "input_audio_buffer.append")
@@ -223,8 +244,7 @@ class OpenAiRealtimeTransport(
     }
 
     override suspend fun sendToolResult(callId: String, outputJson: String) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("type", "conversation.item.create")
@@ -236,17 +256,15 @@ class OpenAiRealtimeTransport(
                 }.toString(),
             ),
         )
-        ws.send(Frame.Text("""{"type":"response.create"}"""))
+        safeSend(Frame.Text("""{"type":"response.create"}"""))
     }
 
     override suspend fun cancelResponse() {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(Frame.Text("""{"type":"response.cancel"}"""))
+        safeSend(Frame.Text("""{"type":"response.cancel"}"""))
     }
 
     override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("type", "conversation.item.truncate")
@@ -259,8 +277,7 @@ class OpenAiRealtimeTransport(
     }
 
     override suspend fun updateInstructions(instructions: String) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("type", "session.update")
@@ -285,14 +302,28 @@ class OpenAiRealtimeTransport(
 @OptIn(ExperimentalEncodingApi::class)
 class GeminiLiveTransport(
     private val broker: EgressBroker,
-    private val maxReconnectAttempts: Int = 2,
+    private val maxReconnectAttempts: Int = 3,
     private val reconnectBaseDelayMs: Long = 500L,
 ) : VoiceTransport {
     override val dialectName: String = "gemini_live"
     private val json = Json { ignoreUnknownKeys = true }
     private val sessionMutex = Mutex()
+    private val sendMutex = Mutex()
     private var session: DefaultClientWebSocketSession? = null
     private var closedByCaller = false
+
+    private suspend fun safeSend(frame: Frame) {
+        val ws = sessionMutex.withLock { session } ?: return
+        sendMutex.withLock {
+            try {
+                ws.send(frame)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                KiraLog.w("GeminiLive", "send failed on closing socket: ${t::class.simpleName}")
+            }
+        }
+    }
 
     private class SetupRefused(message: String) : Exception(message)
 
@@ -367,30 +398,6 @@ class GeminiLiveTransport(
         return events
     }
 
-    /** Builds the GA Realtime `session.update` payload including input transcription and semantic VAD. */
-    internal fun buildSessionUpdateJson(config: VoiceSessionConfig): String = buildJsonObject {
-        put("type", "session.update")
-        put("session", buildJsonObject {
-            put("type", "realtime")
-            put("instructions", config.instructions)
-            if (config.tools.isNotEmpty()) {
-                put("tools", VoiceToolDeclarations.openAiRealtime(config.tools))
-                put("tool_choice", "auto")
-            }
-            put("audio", buildJsonObject {
-                put("input", buildJsonObject {
-                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
-                    put("transcription", buildJsonObject { put("model", "gpt-4o-mini-transcribe") })
-                    put("turn_detection", buildJsonObject { put("type", "semantic_vad") })
-                })
-                put("output", buildJsonObject {
-                    put("voice", config.voiceName)
-                    put("format", buildJsonObject { put("type", "audio/pcm"); put("rate", 24_000) })
-                })
-            })
-        })
-    }.toString()
-
     override fun connect(config: VoiceSessionConfig): Flow<VoiceEvent> = flow {
         val origin = Origin.parse(config.account.baseUrl) ?: run {
             emit(VoiceEvent.Failed(KiraError.InvalidRequest("invalid Gemini base URL")))
@@ -448,7 +455,12 @@ class GeminiLiveTransport(
                 emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
                 for (frame in ws.incoming) {
                     val text = serverText(frame) ?: continue
-                    parseServerMessage(text).forEach { emit(it) }
+                    parseServerMessage(text).forEach { ev ->
+                        if (ev is VoiceEvent.TurnComplete || ev is VoiceEvent.AssistantAudioChunk) {
+                            attempt = 0
+                        }
+                        emit(ev)
+                    }
                 }
                 val closeReason = runCatching { ws.closeReason.await() }.getOrNull()
                 if (closeReason != null) {
@@ -469,7 +481,7 @@ class GeminiLiveTransport(
                 sessionMutex.withLock { session = null }
                 throw e
             } catch (t: Throwable) {
-                KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
+                KiraLog.e("OpenAiRealtime", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller
@@ -486,8 +498,7 @@ class GeminiLiveTransport(
     }
 
     override suspend fun sendAudio(frame: PcmFrame) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     // `audio` replaces the deprecated `mediaChunks` (Live API reference, 2026-12-01).
@@ -503,8 +514,7 @@ class GeminiLiveTransport(
     }
 
     override suspend fun sendToolResult(callId: String, outputJson: String) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("toolResponse", buildJsonObject {
@@ -520,8 +530,9 @@ class GeminiLiveTransport(
     }
 
     override suspend fun cancelResponse() {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(Frame.Text("""{"type":"response.cancel"}"""))
+        // Gemini Live cancels its response server-side on barge-in (emitting `serverContent.interrupted = true`).
+        // Sending an unknown top-level field (such as OpenAI's `{"type":"response.cancel"}`) causes Gemini Live
+        // to close the WebSocket with 1007 Invalid JSON payload.
     }
 
     override suspend fun truncateAssistantItem(itemId: String, playedMillis: Long) {
@@ -529,8 +540,7 @@ class GeminiLiveTransport(
     }
 
     override suspend fun updateInstructions(instructions: String) {
-        val ws = sessionMutex.withLock { session } ?: return
-        ws.send(
+        safeSend(
             Frame.Text(
                 buildJsonObject {
                     put("clientContent", buildJsonObject {

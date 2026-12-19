@@ -7,3 +7,6 @@ internal actual val nativeBarsAreUIKit: Boolean = false
 
 @Composable
 internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>) = Unit
+
+@Composable
+internal actual fun SyncNativeBarHidden(hidden: Boolean) = Unit

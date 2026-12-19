@@ -551,4 +551,21 @@
     <string name="chat_read_aloud">Read aloud</string>
     <string name="chat_stop_reading">Stop reading</string>
     <string name="voice_play_draft">Preview audio</string>
+    <string name="settings_models_voice_section">Models &amp; Voice</string>
+    <string name="settings_default_chat_model">Default chat model</string>
+    <string name="settings_default_chat_model_auto">Auto (recommended)</string>
+    <string name="settings_default_chat_model_subtitle">Used automatically for every new chat</string>
+    <string name="settings_live_voice_model">Live voice model</string>
+    <string name="settings_live_voice_model_subtitle">Realtime model used in Live Voice calls</string>
+    <string name="settings_transcription_model">Voice-to-text model</string>
+    <string name="settings_transcription_model_subtitle">Model used to transcribe recorded voice notes</string>
+    <string name="settings_thinking_effort">Thinking effort</string>
+    <string name="settings_thinking_effort_subtitle">Controls reasoning depth, speed, and token cost</string>
+    <string name="thinking_minimal">Minimal</string>
+    <string name="thinking_low">Low</string>
+    <string name="thinking_medium">Medium</string>
+    <string name="thinking_high">High</string>
+    <string name="settings_no_models_available">Connect a provider in Model setup first</string>
+    <string name="picker_default_badge">Default</string>
+    <string name="picker_clear_search">Clear search</string>
 </resources>

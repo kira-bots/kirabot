@@ -8,7 +8,10 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.uikit.LocalUIViewController
 import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
 import kotlin.native.ref.WeakReference
+import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import platform.CoreGraphics.CGAffineTransformIdentity
+import platform.CoreGraphics.CGAffineTransformMakeTranslation
 import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectMake
 import platform.UIKit.NSLayoutConstraint
@@ -21,10 +24,10 @@ import platform.UIKit.UIControlEventTouchDown
 import platform.UIKit.UIControlEventTouchUpInside
 import platform.UIKit.UIControlEventTouchUpOutside
 import platform.UIKit.UIControlStateNormal
-import platform.UIKit.UIImageSymbolConfiguration
-import platform.UIKit.UIImageSymbolWeightMedium
 import platform.UIKit.UINavigationBar
 import platform.UIKit.UIView
+import platform.UIKit.UIViewAnimationOptionBeginFromCurrentState
+import platform.UIKit.UIViewAnimationOptionCurveEaseInOut
 import platform.UIKit.setAccessibilityLabel
 import platform.UIKit.setIsAccessibilityElement
 
@@ -57,20 +60,15 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                         // container ignores touches outside that, so a transparent 44 × 44 pt target on the bar itself,
                         // centred on it, takes the touches, the menu and the accessibility label (#137).
                         val visible = KiraBarButton()
-                        val symbolCfg = UIImageSymbolConfiguration.configurationWithPointSize(
-                            pointSize = 18.0,
-                            weight = UIImageSymbolWeightMedium,
-                        )
-                        val sizedImage = item.image?.imageByApplyingSymbolConfiguration(symbolCfg) ?: item.image
-                        visible.setImage(sizedImage, forState = UIControlStateNormal)
+                        visible.setImage(item.image, forState = UIControlStateNormal)
                         visible.enabled = item.enabled
                         visible.tintColor = bar.tintColor
                         visible.userInteractionEnabled = false
                         visible.setIsAccessibilityElement(false)
                         visible.translatesAutoresizingMaskIntoConstraints = false
                         NSLayoutConstraint.activateConstraints(listOf(
-                            visible.widthAnchor.constraintEqualToConstant(VISUAL_BUTTON_PT),
-                            visible.heightAnchor.constraintEqualToConstant(VISUAL_BUTTON_PT),
+                            visible.widthAnchor.constraintEqualToConstant(MIN_TARGET_PT),
+                            visible.heightAnchor.constraintEqualToConstant(MIN_TARGET_PT),
                         ))
                         val target = UIButton.buttonWithType(UIButtonTypeCustom)
                         target.tag = OVERLAY_TAG
@@ -124,11 +122,39 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
 }
 
 /**
+ * Smoothly slides and fades the host UIKit [UINavigationBar] instead of abruptly unmounting it on scroll,
+ * preventing layout jumps and giving a fluid iOS feel.
+ */
+@Composable
+internal actual fun SyncNativeBarHidden(hidden: Boolean) {
+    val host = LocalUIViewController.current
+    LaunchedEffect(host, hidden) {
+        val bar = host.view.subviews.filterIsInstance<UINavigationBar>().lastOrNull() ?: return@LaunchedEffect
+        bar.userInteractionEnabled = !hidden
+        val slideOffset = bar.bounds.useContents { size.height }.coerceAtLeast(44.0) * 0.65
+        UIView.animateWithDuration(
+            duration = 0.30,
+            delay = 0.0,
+            options = UIViewAnimationOptionCurveEaseInOut or UIViewAnimationOptionBeginFromCurrentState,
+            animations = {
+                bar.alpha = if (hidden) 0.0 else 1.0
+                bar.transform = if (hidden) {
+                    CGAffineTransformMakeTranslation(0.0, -slideOffset)
+                } else {
+                    CGAffineTransformIdentity.readValue()
+                }
+            },
+            completion = null,
+        )
+    }
+}
+
+/**
  * The glass button the navigation bar shows for an item. It keeps [overlay], a transparent 44 × 44 pt button on the
  * bar, centred on itself whenever it is laid out or moves, because the bar's item container may lay it out smaller
  * than the minimum and does not pass touches outside its own bounds (#137).
  */
-private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, VISUAL_BUTTON_PT, VISUAL_BUTTON_PT)) {
+private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_PT, MIN_TARGET_PT)) {
     var hostBar: WeakReference<UINavigationBar>? = null
     var overlay: UIView? = null
         set(value) {
@@ -169,6 +195,5 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, VISUAL_BUTTO
     }
 }
 
-private const val VISUAL_BUTTON_PT = 36.0
 private const val MIN_TARGET_PT = 44.0
 private const val OVERLAY_TAG = 0x4B495241L // "KIRA"

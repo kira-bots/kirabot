@@ -2,6 +2,8 @@
 
 package dev.kira.ui.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -13,12 +15,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -29,24 +36,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
+import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -73,7 +87,19 @@ import dev.kira.ui.designsystem.resources.outbound_connections_made_by_kira_host
 import dev.kira.ui.designsystem.resources.preferences
 import dev.kira.ui.designsystem.resources.quiet_hours
 import dev.kira.ui.designsystem.resources.require_biometric_or_device_unlock_when
+import dev.kira.ui.designsystem.resources.chat_close_picker
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
+import dev.kira.ui.designsystem.resources.settings_default_chat_model
+import dev.kira.ui.designsystem.resources.settings_default_chat_model_auto
+import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
+import dev.kira.ui.designsystem.resources.settings_live_voice_model
+import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
+import dev.kira.ui.designsystem.resources.settings_models_voice_section
+import dev.kira.ui.designsystem.resources.settings_no_models_available
+import dev.kira.ui.designsystem.resources.settings_thinking_effort
+import dev.kira.ui.designsystem.resources.settings_thinking_effort_subtitle
+import dev.kira.ui.designsystem.resources.settings_transcription_model
+import dev.kira.ui.designsystem.resources.settings_transcription_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_usage_budget_label
 import dev.kira.ui.designsystem.resources.settings_usage_budget_off
 import dev.kira.ui.designsystem.resources.settings_usage_cached
@@ -84,6 +110,10 @@ import dev.kira.ui.designsystem.resources.settings_usage_title
 import dev.kira.ui.designsystem.resources.settings_usage_window_30d
 import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
+import dev.kira.ui.designsystem.resources.thinking_high
+import dev.kira.ui.designsystem.resources.thinking_low
+import dev.kira.ui.designsystem.resources.thinking_medium
+import dev.kira.ui.designsystem.resources.thinking_minimal
 import dev.kira.ui.designsystem.resources.tools_data
 import dev.kira.ui.designsystem.resources.voice_direct_send_subtitle
 import dev.kira.ui.designsystem.resources.voice_direct_send_title
@@ -151,6 +181,13 @@ data class UsageOverviewUi(
 )
 
 @Immutable
+data class SettingsModelOptionUi(
+    val key: String,
+    val label: String,
+    val detail: String,
+)
+
+@Immutable
 data class SettingsScreenState(
     val appVersion: String = "1.0.0-rc.2",
     val darkTheme: Boolean = true,
@@ -166,6 +203,16 @@ data class SettingsScreenState(
     val egressLog: List<EgressRowUi> = emptyList(),
     val status: SettingsStatus? = null,
     val activeModel: String? = null,
+    val defaultChatModel: String? = null,
+    val defaultChatModelKey: String? = null,
+    val defaultChatModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val liveVoiceModel: String? = null,
+    val liveVoiceModelKey: String? = null,
+    val liveVoiceModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val transcriptionModel: String? = null,
+    val transcriptionModelKey: String? = null,
+    val transcriptionModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val thinkingEffort: String = "low",
     val usage: UsageOverviewUi = UsageOverviewUi(),
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
@@ -196,6 +243,10 @@ fun SettingsScreen(
     onRestoreBackupFromFile: ((passphrase: String) -> Unit)? = null,
     onToggleMemorySearch: (Boolean) -> Unit = {},
     onSetMonthlyBudgetDollars: ((Int?) -> Unit)? = null,
+    onSelectDefaultChatModel: (String?) -> Unit = {},
+    onSelectLiveVoiceModel: (String) -> Unit = {},
+    onSelectTranscriptionModel: (String) -> Unit = {},
+    onSelectThinkingEffort: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -205,6 +256,7 @@ fun SettingsScreen(
     val colors = Kira.colors
     var showModelSetup by remember(openModelSetup) { mutableStateOf(openModelSetup) }
     var showBackup by remember { mutableStateOf(false) }
+    var activeModelSheet by remember { mutableStateOf<String?>(null) }
     val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
     val diagnosticsResultPosition = remember { BringIntoViewRequester() }
     var revealDiagnosticsResult by remember { mutableStateOf(false) }
@@ -257,6 +309,68 @@ fun SettingsScreen(
                             showChevron = true,
                             onClick = open,
                             modifier = Modifier.testTag("settings.onboarding"),
+                        )
+                    }
+                    Text(
+                        text = stringResource(Res.string.settings_models_voice_section),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    KiraCard(containerColor = colors.surfaceVariant) {
+                        val effortValues = listOf("minimal", "low", "medium", "high")
+                        val effortLabels = listOf(
+                            stringResource(Res.string.thinking_minimal),
+                            stringResource(Res.string.thinking_low),
+                            stringResource(Res.string.thinking_medium),
+                            stringResource(Res.string.thinking_high),
+                        )
+                        val selectedEffortIdx = effortValues.indexOf(state.thinkingEffort.lowercase()).coerceAtLeast(0)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(Res.string.settings_thinking_effort),
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = stringResource(Res.string.settings_thinking_effort_subtitle),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                            )
+                            KiraSegmentedControl(
+                                options = effortLabels,
+                                selectedIndex = selectedEffortIdx,
+                                onSelect = { idx -> onSelectThinkingEffort(effortValues[idx]) },
+                                modifier = Modifier.fillMaxWidth(),
+                                optionTagPrefix = "settings.thinking",
+                            )
+                        }
+                        KiraDivider()
+                        KiraListRow(
+                            title = stringResource(Res.string.settings_default_chat_model),
+                            subtitle = state.defaultChatModel ?: stringResource(Res.string.settings_default_chat_model_auto),
+                            leadingIcon = KiraIconKind.SPARKLES,
+                            showChevron = true,
+                            onClick = { activeModelSheet = "default_chat" },
+                            modifier = Modifier.testTag("settings.default-chat-model"),
+                        )
+                        KiraDivider()
+                        KiraListRow(
+                            title = stringResource(Res.string.settings_live_voice_model),
+                            subtitle = state.liveVoiceModel ?: stringResource(Res.string.settings_no_models_available),
+                            leadingIcon = KiraIconKind.VOICE,
+                            showChevron = true,
+                            onClick = { activeModelSheet = "live_voice" },
+                            modifier = Modifier.testTag("settings.live-voice-model"),
+                        )
+                        KiraDivider()
+                        KiraListRow(
+                            title = stringResource(Res.string.settings_transcription_model),
+                            subtitle = state.transcriptionModel ?: stringResource(Res.string.settings_no_models_available),
+                            leadingIcon = KiraIconKind.MIC,
+                            showChevron = true,
+                            onClick = { activeModelSheet = "transcription" },
+                            modifier = Modifier.testTag("settings.transcription-model"),
                         )
                     }
                     Text(
@@ -535,6 +649,164 @@ fun SettingsScreen(
             onRestoreFromFile = onRestoreBackupFromFile,
             onDismiss = { showBackup = false },
         )
+    }
+    when (activeModelSheet) {
+        "default_chat" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_default_chat_model),
+            subtitle = stringResource(Res.string.settings_default_chat_model_subtitle),
+            options = state.defaultChatModelOptions,
+            selectedKey = state.defaultChatModelKey,
+            includeAuto = true,
+            onSelect = { key ->
+                onSelectDefaultChatModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+        "live_voice" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_live_voice_model),
+            subtitle = stringResource(Res.string.settings_live_voice_model_subtitle),
+            options = state.liveVoiceModelOptions,
+            selectedKey = state.liveVoiceModelKey,
+            includeAuto = false,
+            onSelect = { key ->
+                if (key != null) onSelectLiveVoiceModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+        "transcription" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_transcription_model),
+            subtitle = stringResource(Res.string.settings_transcription_model_subtitle),
+            options = state.transcriptionModelOptions,
+            selectedKey = state.transcriptionModelKey,
+            includeAuto = false,
+            onSelect = { key ->
+                if (key != null) onSelectTranscriptionModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+    }
+}
+
+@Composable
+private fun SettingsModelPickerSheet(
+    title: String,
+    subtitle: String,
+    options: List<SettingsModelOptionUi>,
+    selectedKey: String?,
+    includeAuto: Boolean,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.model-picker.sheet")) { close ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = Kira.typography.title, color = colors.onSurface)
+                    Text(subtitle, style = Kira.typography.caption, color = colors.onSurfaceVariant)
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 34,
+                )
+            }
+            if (!includeAuto && options.isEmpty()) {
+                Text(
+                    text = stringResource(Res.string.settings_no_models_available),
+                    style = Kira.typography.body,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (includeAuto) {
+                        item(key = "auto") {
+                            val selected = selectedKey == null
+                            SettingsModelPickerRow(
+                                label = stringResource(Res.string.settings_default_chat_model_auto),
+                                detail = stringResource(Res.string.settings_default_chat_model_subtitle),
+                                selected = selected,
+                                onClick = { onSelect(null) },
+                                modifier = Modifier.testTag("settings.model-picker.auto"),
+                            )
+                        }
+                    }
+                    items(options, key = { it.key }) { opt ->
+                        SettingsModelPickerRow(
+                            label = opt.label,
+                            detail = opt.detail,
+                            selected = selectedKey == opt.key,
+                            onClick = { onSelect(opt.key) },
+                            modifier = Modifier.testTag("settings.model-picker.${opt.key}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsModelPickerRow(
+    label: String,
+    detail: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.accent.copy(alpha = 0.12f) else colors.surfaceVariant)
+            .border(1.dp, if (selected) colors.accent else colors.borderSubtle, shape)
+            .kiraClickable(shape = shape, role = Role.RadioButton, selectedState = selected, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = label,
+                style = Kira.typography.body.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    textDirection = TextDirection.Content,
+                ),
+                color = colors.onSurface,
+            )
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        if (selected) {
+            Box(
+                modifier = Modifier.size(22.dp).background(colors.accent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+            }
+        }
     }
 }
 

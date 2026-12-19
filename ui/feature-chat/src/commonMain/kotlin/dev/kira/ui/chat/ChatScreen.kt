@@ -2,6 +2,7 @@
 
 package dev.kira.ui.chat
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import dev.kira.ui.designsystem.files.FileSaver
@@ -436,7 +437,7 @@ fun ChatScreen(
         val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
         val controlsVisibility by animateFloatAsState(
             targetValue = if (collapseControls) 0f else 1f,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
             label = "chat-controls-collapse",
         )
         Box(

@@ -224,21 +224,29 @@ class LiveGeminiFullAppTest {
                     val chunk16k = 16_000 * 2 / 10 // 100 ms @ 16 kHz = 3200 bytes (matches IosAudioIO)
                     if (connected) {
                         if (spoken16k.isNotEmpty()) {
-                            var off = 0
-                            while (off < spoken16k.size) {
-                                val end = minOf(off + chunk16k, spoken16k.size)
-                                transport.sendAudio(PcmFrame(16_000, 1, spoken16k.copyOfRange(off, end)))
-                                delay(100)
-                                off = end
+                            suspend fun sendSpokenTurn(targetTurns: Int) {
+                                var off = 0
+                                while (off < spoken16k.size && !liveJob.isCompleted) {
+                                    val end = minOf(off + chunk16k, spoken16k.size)
+                                    transport.sendAudio(PcmFrame(16_000, 1, spoken16k.copyOfRange(off, end)))
+                                    delay(100)
+                                    off = end
+                                }
+                                // Follow speech with 16 kHz silence so server VAD closes the user turn and responds.
+                                var silenceFrames = 0
+                                while (!liveJob.isCompleted && silenceFrames < 120) {
+                                    if (liveEvents.count { it is VoiceEvent.TurnComplete } >= targetTurns) break
+                                    transport.sendAudio(PcmFrame(16_000, 1, ByteArray(chunk16k)))
+                                    delay(100)
+                                    silenceFrames++
+                                }
                             }
-                            // Follow speech with 16 kHz silence so server VAD closes the user turn and responds.
-                            var silenceFrames = 0
-                            while (!liveJob.isCompleted && silenceFrames < 120) {
-                                if (liveEvents.any { it is VoiceEvent.TurnComplete }) break
-                                transport.sendAudio(PcmFrame(16_000, 1, ByteArray(chunk16k)))
-                                delay(100)
-                                silenceFrames++
-                            }
+                            sendSpokenTurn(targetTurns = 1)
+                            // Simulate a barge-in cancelResponse() mid-session (previously sent OpenAI JSON and killed the socket with 1007)
+                            // followed by a second spoken turn on the SAME WebSocket with zero reconnects.
+                            transport.cancelResponse()
+                            delay(250)
+                            sendSpokenTurn(targetTurns = 2)
                         } else {
                             transport.sendAudio(PcmFrame(16_000, 1, ByteArray(chunk16k)))
                             delay(250)
@@ -247,18 +255,20 @@ class LiveGeminiFullAppTest {
                     transport.close()
                     liveJob.await()
                     val liveFail = liveEvents.filterIsInstance<VoiceEvent.Failed>().firstOrNull()
+                    val reconnects = liveEvents.count { it is VoiceEvent.Reconnecting }
+                    val turnsCompleted = liveEvents.count { it is VoiceEvent.TurnComplete }
                     val userHeard = liveEvents.filterIsInstance<VoiceEvent.UserTranscriptDelta>().joinToString("") { it.text }.trim()
                     val assistantText = liveEvents.filterIsInstance<VoiceEvent.AssistantTextDelta>().joinToString("") { it.text }.trim()
                     val assistantAudioBytes = liveEvents.filterIsInstance<VoiceEvent.AssistantAudioChunk>().sumOf { it.frame.pcm16Le.size }
                     val speechOk = if (spoken16k.isNotEmpty()) {
-                        assistantAudioBytes > 0 && (userHeard.isNotBlank() || assistantText.isNotBlank())
+                        assistantAudioBytes > 0 && turnsCompleted >= 2 && reconnects == 0 && (userHeard.isNotBlank() || assistantText.isNotBlank())
                     } else {
                         true
                     }
                     record(
                         "gemini-live-voice-full-tools-16khz",
                         connected && liveFail == null && speechOk,
-                        "model=$DEFAULT_GEMINI_LIVE_MODEL tools=${voiceTools.size} connected=$connected synth16kBytes=${spoken16k.size} userHeard=\"${userHeard.take(80)}\" reply=\"${assistantText.take(80)}\" outAudioBytes=$assistantAudioBytes fail=${liveFail?.error}",
+                        "model=$DEFAULT_GEMINI_LIVE_MODEL tools=${voiceTools.size} connected=$connected turns=$turnsCompleted reconnects=$reconnects synth16kBytes=${spoken16k.size} userHeard=\"${userHeard.take(80)}\" reply=\"${assistantText.take(80)}\" outAudioBytes=$assistantAudioBytes fail=${liveFail?.error}",
                     )
                 }
 

@@ -64,6 +64,7 @@ class IosAudioIO : AudioIOPort {
     private val engine = AVAudioEngine()
     private val playerNode = AVAudioPlayerNode()
     private var attached = false
+    private var voiceProcessingActive = false
     private var playerFormat: AVAudioFormat? = null
     private var tapInstalled = false
     private var sessionActive = false
@@ -196,10 +197,28 @@ class IosAudioIO : AudioIOPort {
         return format
     }
 
+    private fun ensureVoiceProcessingLocked() {
+        if (voiceProcessingActive || engine.running) return
+        val enabled = runCatching {
+            engine.inputNode.setVoiceProcessingEnabled(true, error = null)
+        }.getOrDefault(false)
+        if (enabled) {
+            voiceProcessingActive = true
+            KiraLog.i("IosAudioIO", "hardware voice processing (AEC) enabled")
+        }
+    }
+
     private fun startEngineIfNeededLocked(reason: String): Boolean {
         if (engine.running) return true
         engine.prepare()
-        val ok = engine.startAndReturnError(null)
+        var ok = engine.startAndReturnError(null)
+        if (!ok && voiceProcessingActive) {
+            KiraLog.w("IosAudioIO", "engine.start failed with voice processing; retrying without VP-IO reason=$reason")
+            runCatching { engine.inputNode.setVoiceProcessingEnabled(false, error = null) }
+            voiceProcessingActive = false
+            engine.prepare()
+            ok = engine.startAndReturnError(null)
+        }
         if (!ok) {
             KiraLog.e("IosAudioIO", "engine.start failed reason=$reason")
         }
@@ -211,9 +230,11 @@ class IosAudioIO : AudioIOPort {
             close()
             return@callbackFlow
         }
-        // Attach the output graph BEFORE reading inputNode's hardware format so touching mainMixerNode
-        // cannot mutate the audio graph after the input tap is installed.
-        lock.withLock { ensurePlayerAttachedLocked() }
+        // Enable hardware AEC before attaching nodes/taps so speaker playback doesn't falsely trigger VAD barge-in.
+        lock.withLock {
+            ensureVoiceProcessingLocked()
+            ensurePlayerAttachedLocked()
+        }
         var inputNode = engine.inputNode
         var hwFormat = inputNode.outputFormatForBus(0u)
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
@@ -221,6 +242,7 @@ class IosAudioIO : AudioIOPort {
                 if (engine.running) engine.stop()
                 engine.reset()
                 attached = false
+                voiceProcessingActive = false
                 playerFormat = null
                 tapInstalled = false
                 sessionActive = false

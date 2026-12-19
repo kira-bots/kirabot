@@ -380,7 +380,8 @@ fun KiraCircleIconButton(
     filledPrimary: Boolean = false,
     filledDanger: Boolean = false,
     enabled: Boolean = true,
-    sizeDp: Int = 34,
+    sizeDp: Int = 36,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
@@ -398,19 +399,20 @@ fun KiraCircleIconButton(
         active -> colors.primary
         else -> colors.onSurfaceVariant
     }
-    val visualSize = sizeDp.dp
+    val outerSize = if (compact) sizeDp.dp else maxOf(48, sizeDp).dp
+    val iconScale = if (compact) 0.62f else 0.50f
     KiraIconButton(
         contentDescription = contentDescriptionText,
         onClick = onClick,
         enabled = enabled,
         contentColor = tint,
-        modifier = modifier.size(visualSize),
+        modifier = modifier.size(outerSize),
     ) {
         Box(
-            modifier = Modifier.size(visualSize).background(bg, CircleShape),
+            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * 0.62f).dp)
+            KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * iconScale).dp)
         }
     }
 }
@@ -530,7 +532,7 @@ fun KiraComposerBox(
     onRecord: (() -> Unit)? = null,
 ) {
     val colors = Kira.colors
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(24.dp)
     val borderColor by animateColorAsState(
         targetValue = if (value.text.isNotBlank()) colors.navPill.copy(alpha = 0.55f) else colors.borderSubtle,
         animationSpec = tween(KiraMotion.SHORT_MS),
@@ -542,19 +544,25 @@ fun KiraComposerBox(
             .clip(shape)
             .background(colors.surfaceElevated)
             .border(1.dp, borderColor, shape)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         // Keep a usable text column when three independently tappable controls would squeeze it.
         val stacked = LocalDensity.current.fontScale >= 1.5f && maxWidth < 380.dp
         val attach: @Composable () -> Unit = {
             if (onAttach != null) {
-                KiraCircleIconButton(
-                    icon = KiraIconKind.PLUS,
-                    contentDescriptionText = attachLabel,
-                    onClick = onAttach,
-                    sizeDp = 34,
-                    modifier = Modifier.testTag("chat.composer.attach"),
-                )
+                Box(
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.PLUS,
+                        contentDescriptionText = attachLabel,
+                        onClick = onAttach,
+                        sizeDp = 36,
+                        compact = true,
+                        modifier = Modifier.testTag("chat.composer.attach"),
+                    )
+                }
             }
         }
         val field: @Composable (Modifier) -> Unit = { placement ->
@@ -571,13 +579,13 @@ fun KiraComposerBox(
                 maxLines = if (stacked) 2 else 5,
                 modifier = placement.then(inputModifier)
                     .fillMaxWidth()
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 44.dp)
                     .testTag("chat.composer.input")
                     .semantics { contentDescription = placeholder },
                 // The padding sits inside the field, so the whole composer row height takes focus (WCAG 2.5.8).
                 decorationBox = { input ->
                     Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 6.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -600,56 +608,66 @@ fun KiraComposerBox(
             )
         }
         val actions: @Composable () -> Unit = {
-            when {
-                streaming -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (value.text.isNotBlank()) {
+            Box(
+                modifier = Modifier.heightIn(min = 44.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    streaming -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (value.text.isNotBlank()) {
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.ARROW_UP,
+                                contentDescriptionText = sendLabel,
+                                onClick = onSend,
+                                filledPrimary = true,
+                                enabled = true,
+                                sizeDp = 36,
+                                compact = true,
+                                modifier = Modifier.testTag("chat.composer.send"),
+                            )
+                        }
                         KiraCircleIconButton(
-                            icon = KiraIconKind.ARROW_UP,
-                            contentDescriptionText = sendLabel,
-                            onClick = onSend,
-                            filledPrimary = true,
-                            enabled = true,
-                            sizeDp = 34,
-                            modifier = Modifier.testTag("chat.composer.send"),
+                            icon = KiraIconKind.STOP,
+                            contentDescriptionText = stopLabel,
+                            onClick = onStop,
+                            filledDanger = true,
+                            sizeDp = 36,
+                            compact = true,
+                            modifier = Modifier.testTag("chat.composer.stop"),
                         )
                     }
-                    KiraCircleIconButton(
-                        icon = KiraIconKind.STOP,
-                        contentDescriptionText = stopLabel,
-                        onClick = onStop,
-                        filledDanger = true,
-                        sizeDp = 34,
-                        modifier = Modifier.testTag("chat.composer.stop"),
-                    )
-                }
-                value.text.isNotBlank() || canSend -> KiraCircleIconButton(
-                    icon = KiraIconKind.ARROW_UP,
-                    contentDescriptionText = sendLabel,
-                    onClick = onSend,
-                    filledPrimary = true,
-                    enabled = true,
-                    sizeDp = 34,
-                    modifier = Modifier.testTag("chat.composer.send"),
-                )
-                else -> Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                    if (onRecord != null) {
-                        KiraCircleIconButton(
-                            icon = KiraIconKind.MIC,
-                            contentDescriptionText = recordLabel,
-                            onClick = onRecord,
-                            sizeDp = 34,
-                            modifier = Modifier.testTag("chat.composer.record"),
-                        )
-                    }
-                    KiraCircleIconButton(
-                        icon = KiraIconKind.VOICE,
-                        contentDescriptionText = voiceLabel,
-                        onClick = onOpenVoice,
+                    value.text.isNotBlank() || canSend -> KiraCircleIconButton(
+                        icon = KiraIconKind.ARROW_UP,
+                        contentDescriptionText = sendLabel,
+                        onClick = onSend,
                         filledPrimary = true,
                         enabled = true,
-                        sizeDp = 34,
-                        modifier = Modifier.testTag("chat.composer.voice"),
+                        sizeDp = 36,
+                        compact = true,
+                        modifier = Modifier.testTag("chat.composer.send"),
                     )
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onRecord != null) {
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.MIC,
+                                contentDescriptionText = recordLabel,
+                                onClick = onRecord,
+                                sizeDp = 36,
+                                compact = true,
+                                modifier = Modifier.testTag("chat.composer.record"),
+                            )
+                        }
+                        KiraCircleIconButton(
+                            icon = KiraIconKind.VOICE,
+                            contentDescriptionText = voiceLabel,
+                            onClick = onOpenVoice,
+                            filledPrimary = true,
+                            enabled = true,
+                            sizeDp = 36,
+                            compact = true,
+                            modifier = Modifier.testTag("chat.composer.voice"),
+                        )
+                    }
                 }
             }
         }
@@ -666,7 +684,7 @@ fun KiraComposerBox(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 attach()
                 field(Modifier.weight(1f))

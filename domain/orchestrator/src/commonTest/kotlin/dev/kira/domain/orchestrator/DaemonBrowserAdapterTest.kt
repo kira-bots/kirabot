@@ -1,0 +1,265 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.domain.tools.daemon.DaemonBridgePort
+import dev.kira.domain.tools.daemon.DaemonEventRecord
+import dev.kira.domain.tools.daemon.DaemonHostInfo
+import dev.kira.domain.tools.daemon.DaemonOtaRequest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.io.encoding.Base64
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class DaemonBrowserAdapterTest {
+    private class FakeDaemonBridge(
+        override val supported: Boolean = true,
+        private val handler: (String, String, JsonObject) -> Outcome<JsonObject>,
+    ) : DaemonBridgePort {
+        val calls = mutableListOf<Triple<String, String, JsonObject>>()
+
+        override suspend fun health(daemonId: String): Outcome<DaemonHostInfo> =
+            Outcome.Failure(KiraError.Unknown("unused"))
+
+        override suspend fun callRpc(daemonId: String, method: String, params: JsonObject): Outcome<JsonObject> {
+            calls += Triple(daemonId, method, params)
+            return handler(daemonId, method, params)
+        }
+
+        override suspend fun pollEvents(daemonId: String, afterSeq: Long, limit: Int): Outcome<List<DaemonEventRecord>> =
+            Outcome.Success(emptyList())
+
+        override suspend fun requestOtaUpdate(daemonId: String, request: DaemonOtaRequest): Outcome<String> =
+            Outcome.Success("ok")
+    }
+
+    private class FakePhoneBrowser(override val supported: Boolean = true) : BrowserSessionPort {
+        private val _session = MutableStateFlow<BrowserSessionState?>(null)
+        override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
+        val openedUrls = mutableListOf<String>()
+        var interactiveTakenControl: Boolean? = null
+
+        override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget): Outcome<BrowserPageSnapshot> {
+            openedUrls += url
+            _session.value = BrowserSessionState(
+                url = url,
+                domain = "phone.example.com",
+                title = "Phone",
+                target = BrowserTarget.PHONE,
+                incognito = incognito,
+            )
+            return Outcome.Success(sampleSnapshot(url))
+        }
+
+        override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+            Outcome.Success(sampleSnapshot(_session.value?.url ?: "https://phone.example.com"))
+
+        override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> = snapshot()
+
+        override suspend fun screenshot(highlightRef: String?): Outcome<BrowserScreenshot> =
+            Outcome.Success(BrowserScreenshot("image/jpeg", byteArrayOf(1, 2, 3), 390, 844))
+
+        override suspend fun navigateBack(): Outcome<BrowserPageSnapshot> = snapshot()
+
+        override suspend fun close() {
+            _session.value = null
+        }
+
+        override fun presentInteractive(userTakeControl: Boolean) {
+            interactiveTakenControl = userTakeControl
+            _session.value = _session.value?.copy(sheetOpen = true, userHasControl = userTakeControl)
+        }
+
+        override fun dismissInteractive() {
+            _session.value = _session.value?.copy(sheetOpen = false)
+        }
+
+        override fun setUserControl(active: Boolean) {
+            _session.value = _session.value?.copy(userHasControl = active)
+        }
+
+        override suspend fun clearPersistentSessionData(): Outcome<Unit> = Outcome.Success(Unit)
+    }
+
+    private fun sampleSnapshotJson(url: String = "https://shop.example.com/checkout"): JsonObject = buildJsonObject {
+        put("status", "ok")
+        put(
+            "snapshot",
+            buildJsonObject {
+                put("snapshotId", "snap_1")
+                put("url", url)
+                put("title", "Checkout")
+                put("domain", "shop.example.com")
+                put(
+                    "elements",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("ref", "@e1")
+                                put("role", "button")
+                                put("tag", "button")
+                                put("label", "Place Order")
+                                put("irreversibleHint", true)
+                            },
+                        )
+                    },
+                )
+                put("visibleTextExcerpt", "Total $49.00")
+                put("truncated", false)
+                put("hasPasswordField", false)
+                put("hasPaymentField", false)
+                put("scrollPercent", 0)
+            },
+        )
+    }
+
+    @Test fun delegatesBrowserRpcHandlesHitlEscalationAndEnforcesLlmBlindness() = runTest {
+        val annotated = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
+        val bridge = FakeDaemonBridge { _, method, params ->
+            when (method) {
+                "browser.open" -> Outcome.Success(sampleSnapshotJson())
+                "browser.act" -> {
+                    val approved = params["approved"]?.toString() == "true"
+                    if (!approved) {
+                        Outcome.Success(
+                            buildJsonObject {
+                                put("status", "require_hitl")
+                                put("summary", "Confirm Place Order")
+                                put("matchedRule", "irreversible_verb:place order")
+                                put("annotatedScreenshotBase64", Base64.encode(annotated))
+                            },
+                        )
+                    } else {
+                        Outcome.Success(sampleSnapshotJson("https://shop.example.com/receipt"))
+                    }
+                }
+                "browser.takeover.start" -> Outcome.Success(
+                    buildJsonObject {
+                        put("active", true)
+                        put("viewportWidth", 390)
+                        put("viewportHeight", 844)
+                    },
+                )
+                "browser.takeover.input" -> Outcome.Success(buildJsonObject { put("ok", true); put("passwordFocused", true) })
+                "browser.takeover.stop" -> Outcome.Success(buildJsonObject { put("active", false) })
+                "browser.clear_profile" -> Outcome.Success(buildJsonObject { put("shredded", true) })
+                else -> Outcome.Success(sampleSnapshotJson())
+            }
+        }
+
+        val adapter = DaemonBrowserAdapter(
+            daemonBridge = bridge,
+            daemonIdProvider = { "daemon-vps-1" },
+            spaceIdProvider = { "space-work" },
+            profileIdProvider = { "prof-main" },
+        )
+
+        // 1. Open delegates to browser.open with spaceId/profileId
+        val opened = adapter.open("https://shop.example.com/checkout")
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(opened)
+        assertEquals("snap_1", opened.value.snapshotId)
+        assertEquals(BrowserTarget.DAEMON, adapter.session.value?.target)
+        assertEquals("daemon-vps-1", adapter.session.value?.daemonId)
+
+        // 2. Irreversible click escalates to pendingHitl with red-box JPEG
+        val click = BrowserAction.Click("snap_1", "@e1")
+        val hitlResult = adapter.act(click)
+        assertIs<Outcome.Failure>(hitlResult)
+        assertEquals(BrowserAgentStatus.WAITING_APPROVAL, adapter.session.value?.status)
+        val pending = adapter.pendingHitl.value
+        assertNotNull(pending)
+        assertEquals("Confirm Place Order", pending.summary)
+        assertContentEquals(annotated, pending.annotatedJpegBytes)
+
+        // 3. Approved click succeeds and clears pendingHitl
+        val approvedResult = adapter.actWithHitlApproval(click)
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(approvedResult)
+        assertNull(adapter.pendingHitl.value)
+        assertEquals("https://shop.example.com/receipt", approvedResult.value.url)
+
+        // 4. Start takeover -> enforces TOTAL LLM blindness locally (zero daemon calls for snapshot/act/screenshot)
+        val started = adapter.startTakeover()
+        assertIs<Outcome.Success<RemoteTakeoverFrame>>(started)
+        assertTrue(adapter.session.value?.userHasControl == true)
+        val callsBeforeBlind = bridge.calls.size
+        assertIs<Outcome.Failure>(adapter.snapshot())
+        assertIs<Outcome.Failure>(adapter.act(BrowserAction.Scroll("down")))
+        assertIs<Outcome.Failure>(adapter.screenshot())
+        assertEquals(callsBeforeBlind, bridge.calls.size, "LLM must be blinded before calling daemon")
+
+        // Human input still flows directly during takeover (including Arabic text)
+        val tapRes = adapter.sendTap(120.0, 240.0)
+        assertEquals(Outcome.Success(true), tapRes)
+        assertIs<Outcome.Success<Unit>>(adapter.sendInsertText("مرحبا بالعالم"))
+
+        // Stop takeover -> restores LLM access
+        assertIs<Outcome.Success<Unit>>(adapter.stopTakeover())
+        assertFalse(adapter.session.value?.userHasControl ?: true)
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(adapter.snapshot())
+
+        // Crypto-shred clears profile
+        assertIs<Outcome.Success<Unit>>(adapter.clearPersistentSessionData())
+        assertNull(adapter.session.value)
+    }
+
+    @Test fun compositePortRoutesTargetsFallsBackOnAutoAndHandsOffPasskeyToPhone() = runTest {
+        val phone = FakePhoneBrowser(supported = true)
+        var daemonOnline = true
+        val bridge = FakeDaemonBridge(supported = true) { _, _, _ ->
+            if (daemonOnline) {
+                Outcome.Success(sampleSnapshotJson("https://accounts.example.com/webauthn"))
+            } else {
+                Outcome.Failure(KiraError.Network("daemon offline"))
+            }
+        }
+        val daemon = DaemonBrowserAdapter(bridge, daemonIdProvider = { "daemon-1" })
+        val composite = CompositeBrowserSessionPort(phoneBrowser = phone, daemonBrowser = daemon)
+
+        // AUTO prefers daemon for persistent session
+        val r1 = composite.open("https://accounts.example.com/webauthn", incognito = false, target = BrowserTarget.AUTO)
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(r1)
+        assertEquals(BrowserTarget.DAEMON, composite.activeTarget)
+
+        // 1-tap "Continue on Phone (Tier 1)" hands off directly to phone browser in interactive mode
+        val handoff = composite.continueOnPhone("https://accounts.example.com/webauthn")
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(handoff)
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+        assertEquals(true, phone.interactiveTakenControl)
+
+        // AUTO with incognito uses phone directly
+        val rIncognito = composite.open("https://example.org", incognito = true, target = BrowserTarget.AUTO)
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(rIncognito)
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+
+        // AUTO falls back seamlessly to phone when daemon is offline
+        daemonOnline = false
+        val rFallback = composite.open("https://news.example.com", incognito = false, target = BrowserTarget.AUTO)
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(rFallback)
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+        assertTrue("https://news.example.com" in phone.openedUrls)
+    }
+
+    companion object {
+        private fun sampleSnapshot(url: String) = BrowserPageSnapshot(
+            snapshotId = "phone_1",
+            url = url,
+            title = "Phone Page",
+            domain = "phone.example.com",
+            elements = emptyList(),
+            visibleTextExcerpt = "",
+        )
+    }
+}

@@ -629,6 +629,11 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.testTag("picker.auto.summary"),
             )
+            Text(
+                text = stringResource(if (picker.auto) Res.string.picker_auto_hint else Res.string.picker_manual_hint),
+                style = Kira.typography.caption,
+                color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+            )
         }
         if (picker.auto) {
             Box(

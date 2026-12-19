@@ -360,17 +360,17 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to return to Chat.",
+      "summary": "Return from Tools subscreen to Settings.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.chat"
+            "resource_id": "settings.root"
           },
           "state": "present"
         },
@@ -378,10 +378,10 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Return from Settings to Chats.",
       "action": {
         "selector": {
-          "resource_id": "nav.chat",
+          "resource_id": "shell.back",
           "visible": true
         }
       },

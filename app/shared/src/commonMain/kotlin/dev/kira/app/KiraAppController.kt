@@ -578,7 +578,11 @@ class KiraAppController(
         if (initialSpace != null) {
             val homeChat = rt.store.chats.ensureHomeChat(initialSpace.value)
             val existingChats = rt.store.chats.list(initialSpace.value, state = "active", limit = 50)
-            val initialChat = existingChats.firstOrNull()?.let { ChatId(it.id) } ?: ChatId(homeChat.id)
+            val savedChatId = rt.store.settings.get(lastActiveChatSettingKey(initialSpace.value))
+            val initialChat = savedChatId
+                ?.let { id -> existingChats.firstOrNull { it.id == id }?.let { ChatId(it.id) } }
+                ?: existingChats.firstOrNull { it.id != homeChat.id && it.updated_at > homeChat.updated_at }?.let { ChatId(it.id) }
+                ?: ChatId(homeChat.id)
             conversationSelection.value = ConversationSelection(initialSpace, initialChat)
         }
 
@@ -792,6 +796,7 @@ class KiraAppController(
                         conversationSelection.update { current ->
                             if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
                         }
+                        persistActiveChat(rt, sid, ChatId(sample.id))
                     }
             }
 
@@ -1165,6 +1170,7 @@ class KiraAppController(
 
             val nextChat = rt.store.chats.ensureHomeChat(sid.value)
             conversationSelection.value = ConversationSelection(sid, ChatId(nextChat.id))
+            persistActiveChat(rt, sid, ChatId(nextChat.id))
 
             _ui.update { prev ->
                 val clearCaptions = prev.voice.captionsText.startsWith("You: Summarize what changed in the Kira mobile shell.")
@@ -1202,7 +1208,11 @@ class KiraAppController(
         val rt = runtime ?: return
         val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
         val homeChat = rt.store.chats.ensureHomeChat(match.id)
-        val cid = ChatId(homeChat.id)
+        val savedId = rt.store.settings.get(lastActiveChatSettingKey(match.id))
+        val activeInSpace = rt.store.chats.list(match.id, state = "active", limit = 50)
+        val cid = savedId
+            ?.let { id -> activeInSpace.firstOrNull { it.id == id }?.let { ChatId(it.id) } }
+            ?: ChatId(homeChat.id)
         if (conversationSelection.value.spaceId?.value != match.id) clearPendingAttachments()
         conversationSelection.value = ConversationSelection(SpaceId(match.id), cid)
         scope.launch { refreshAll() }
@@ -1763,9 +1773,22 @@ class KiraAppController(
         updateVoice { if (it.readingMessageId != null) it.copy(readingMessageId = null) else it }
     }
 
+    private fun lastActiveChatSettingKey(spaceId: String): String = "ui.last_active_chat.$spaceId"
+
+    private fun persistActiveChat(rt: KiraRuntime, spaceId: SpaceId, chatId: ChatId) {
+        val row = rt.store.chats.get(chatId.value) ?: return
+        if (row.incognito != 0L) return
+        rt.store.settings.put(lastActiveChatSettingKey(spaceId.value), chatId.value)
+    }
+
     fun selectChat(chatId: String, focusMessageId: String? = null) {
         val cid = ChatId(chatId)
         conversationSelection.update { it.copy(chatId = cid, branch = focusMessageId?.let(::MessageId)) }
+        val rt = runtime
+        val sid = conversationSelection.value.spaceId
+        if (rt != null && sid != null) {
+            persistActiveChat(rt, sid, cid)
+        }
         scope.launch { refreshAll() }
     }
 
@@ -1777,6 +1800,7 @@ class KiraAppController(
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(home.id)) else current
         }
+        persistActiveChat(rt, sid, ChatId(home.id))
         scope.launch { refreshAll() }
     }
 
@@ -1804,6 +1828,7 @@ class KiraAppController(
         conversationSelection.update { current ->
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(created.id)) else current
         }
+        persistActiveChat(rt, sid, ChatId(created.id))
         _ui.update { prev ->
             prev.copy(
                 chat = prev.chat.copy(

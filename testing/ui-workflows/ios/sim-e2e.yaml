@@ -269,16 +269,24 @@
       }
     },
     {
-      "summary": "Scroll gently so Tools and Usage are both cleanly centered.",
+      "summary": "Scroll Settings to MCP Tools.",
       "action": {
-        "command": "pointer.swipe",
+        "command": "element.scroll_into_view",
         "params": {
-          "x": 200,
-          "y": 600,
-          "end_x": 200,
-          "end_y": 360,
-          "duration_ms": 520
+          "selector": {
+            "accessibility_id": "settings.mcp"
+          }
         }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.mcp",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -286,7 +294,7 @@
       "action": {
         "command": "screenshot.capture",
         "params": {
-          "wait_stable_ms": 600,
+          "wait_stable_ms": 400,
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
@@ -419,7 +427,68 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to return to Chat.",
+      "summary": "Return from Tools subscreen to Settings.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let Settings settle before returning to Chat.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Return from Settings to Chat.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label": "Open menu",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let Chat settle before opening the drawer.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open the navigation drawer to start a new chat.",
       "action": {
         "selector": {
           "label": "Open menu",

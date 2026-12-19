@@ -138,6 +138,35 @@
       }
     },
     {
+      "summary": "Scroll Settings down to Tools (MCP Hub).",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Manage connected tool servers"
+          },
+          "container_selector": {
+            "role": "scroll pane",
+            "has_child": {
+              "label_contains": "Model setup"
+            }
+          },
+          "direction": "down",
+          "max_scrolls": 12
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "label_contains": "Manage connected tool servers",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
       "summary": "Open Tools (MCP Hub) from Settings.",
       "action": {
         "selector": {

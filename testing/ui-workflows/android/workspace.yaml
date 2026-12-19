@@ -238,13 +238,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring the backup action into view in Settings.",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -255,7 +254,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 5000
+        "timeout_ms": 8000
       }
     },
     {
@@ -1007,13 +1006,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring the backup action into view in Settings.",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -1024,7 +1022,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 5000
+        "timeout_ms": 8000
       }
     },
     {
@@ -1289,13 +1287,12 @@
       }
     },
     {
-      "summary": "Bring the backup action into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring the backup action into view in Settings.",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.backup"
           }
         }
       },
@@ -1306,7 +1303,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 5000
+        "timeout_ms": 8000
       }
     },
     {
@@ -1533,13 +1530,12 @@
       }
     },
     {
-      "summary": "Bring diagnostics into view: scroll the settings list a page down (an edge row still counts as on screen).",
+      "summary": "Bring diagnostics into view in Settings.",
       "action": {
-        "command": "element.perform_action",
+        "command": "element.scroll_into_view",
         "params": {
-          "action": "scroll_forward",
           "selector": {
-            "resource_id": "settings.list"
+            "resource_id": "settings.diagnostics"
           }
         }
       },
@@ -1550,7 +1546,7 @@
           },
           "state": "present"
         },
-        "timeout_ms": 5000
+        "timeout_ms": 8000
       }
     },
     {

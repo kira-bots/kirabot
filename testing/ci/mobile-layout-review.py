@@ -257,7 +257,8 @@ class LayoutReview:
         if self.target == "ios":
             cancel = {"label": "Cancel"}
             if self.sidebar:
-                self.tap("Open the system attachment picker", tag("chat.composer.attach"), cancel)
+                self.tap("Open the attachment menu", tag("chat.composer.attach"), tag("chat.attach.files"))
+                self.tap("Open the system attachment picker", tag("chat.attach.files"), cancel)
                 # On iPad the AX Cancel group spans the Files popover. Its center opens View Options.
                 self.add("Dismiss the iPad Files popover with Escape",
                          {"command": "keyboard.press", "params": {"keys": ["escape"]}}, cancel, "absent")
@@ -266,7 +267,8 @@ class LayoutReview:
             else:
                 # UIKit can open Files before its Cancel node is published. The continuation's
                 # prepare hook waits for that node and measures its frame before any tap.
-                self.tap("Open the system attachment picker", tag("chat.composer.attach"), None)
+                self.tap("Open the attachment menu", tag("chat.composer.attach"), tag("chat.attach.files"))
+                self.tap("Open the system attachment picker", tag("chat.attach.files"), None)
                 self.files_resume_at = len(self.steps)
                 self.tap("Cancel file selection", cancel, cancel, "absent")
                 self.steps[-1]["before"] = {
@@ -274,7 +276,8 @@ class LayoutReview:
                 }
                 self.add("Return to the visible composer", None, on_screen(tag("chat.composer.input")))
         else:
-            self.tap("Open the system attachment picker", tag("chat.composer.attach"), {"text": "kira-notes.md"})
+            self.tap("Open the attachment menu", tag("chat.composer.attach"), tag("chat.attach.files"))
+            self.tap("Open the system attachment picker", tag("chat.attach.files"), {"text": "kira-notes.md"})
             self.command("Cancel file selection", "keyboard.press", {"keys": ["back"]}, tag("chat.composer.input"))
 
         self.tap("Open Live Voice", tag("chat.composer.voice"), tag("voice.root"))

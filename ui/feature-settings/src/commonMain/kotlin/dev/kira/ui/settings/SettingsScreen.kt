@@ -363,7 +363,7 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "version") {
                 Text(
                     text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
                     style = Kira.typography.caption,
@@ -371,13 +371,7 @@ fun SettingsScreen(
                 )
             }
 
-            state.status?.takeUnless { it == diagnosticsStatus }?.let { status ->
-                item {
-                    SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
-                }
-            }
-
-            item {
+            item(key = "models-entry") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     KiraListRow(
                         title = stringResource(Res.string.model_setup),
@@ -395,6 +389,11 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings.onboarding"),
                         )
                     }
+                }
+            }
+
+            item(key = "models-voice") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.settings_models_voice_section),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -531,6 +530,11 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            item(key = "preferences") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.preferences),
                         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -619,7 +623,7 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            item(key = "tools-data") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.tools_data),
@@ -862,7 +866,19 @@ fun SettingsScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(8.dp)) }
+            item(key = "bottom-spacer") { Spacer(Modifier.height(8.dp)) }
+        }
+        state.status?.takeUnless { it == diagnosticsStatus }?.let { status ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        horizontal = KiraSpacing.l,
+                        vertical = overlay.calculateBottomPadding() + KiraSpacing.m,
+                    ),
+            ) {
+                SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
+            }
         }
     }
     if (confirmClearBrowserData && onClearBrowserSessionData != null) {

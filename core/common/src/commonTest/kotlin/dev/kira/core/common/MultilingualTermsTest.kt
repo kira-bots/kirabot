@@ -55,4 +55,18 @@ class MultilingualTermsTest {
         assertEquals(1, MultilingualTerms.queryGroups("Is there anything I don't eat?").size)
         assertEquals(1, MultilingualTerms.queryGroups("أنا بشتغل ايه؟").size)
     }
+
+    @Test fun compoundQuestionsMatchEachSubQuestionWithoutWideningSinglePhrases() {
+        val compound = "Also from my memories, what is my profession and which programming language do I prefer?"
+        val clauses = MultilingualTerms.queryClauses(compound)
+        assertEquals(2, clauses.size, "compound question splits into two independent clauses")
+        val jobMem = indexed("Works as a backend systems engineer in Cairo.")
+        val langMem = indexed("Prefers Kotlin over Java for programming.")
+        assertEquals(1.0, MultilingualTerms.maxClauseCoverage(clauses, jobMem))
+        assertTrue(MultilingualTerms.maxClauseCoverage(clauses, langMem) >= 0.5)
+
+        val singlePhrase = "how do I make pasta and cheese?"
+        assertEquals(1, MultilingualTerms.queryClauses(singlePhrase).size, "ordinary 'and' noun phrase stays single clause")
+        assertTrue(MultilingualTerms.maxClauseCoverage(MultilingualTerms.queryClauses(singlePhrase), indexed("I make coffee every morning.")) < 0.5)
+    }
 }

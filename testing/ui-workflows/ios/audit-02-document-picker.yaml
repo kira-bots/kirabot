@@ -24,10 +24,29 @@
       }
     },
     {
-      "summary": "Open the native Files picker from the composer.",
+      "summary": "Open the composer attachment menu.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.attach",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.attach.files",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose Files from the attachment menu to open the native Files picker.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.attach.files",
           "visible": true
         }
       },

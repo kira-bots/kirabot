@@ -345,6 +345,27 @@
       }
     },
     {
+      "summary": "Scroll Settings to the Language switcher.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.1"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.lang.1",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Switch language to Arabic (RTL).",
       "action": {
         "selector": {
@@ -467,6 +488,27 @@
         "element": {
           "selector": {
             "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll Settings to the Language switcher.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.lang.0"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.lang.0",
+            "visible": true
           },
           "state": "present"
         },

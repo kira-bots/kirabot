@@ -316,7 +316,8 @@ internal fun SkillEditorSheet(
                     value = slug,
                     onValueChange = { slug = it },
                     placeholder = stringResource(Res.string.skills_slug_placeholder),
-                    modifier = Modifier.fillMaxWidth().testTag("skills.editor.slug"),
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("skills.editor.slug"),
                 )
             }
             Text(
@@ -328,7 +329,8 @@ internal fun SkillEditorSheet(
                 value = name,
                 onValueChange = { name = it },
                 placeholder = stringResource(Res.string.skills_name_placeholder),
-                modifier = Modifier.fillMaxWidth().testTag("skills.editor.name"),
+                modifier = Modifier.fillMaxWidth(),
+                inputModifier = Modifier.testTag("skills.editor.name"),
             )
             Text(
                 text = stringResource(Res.string.skills_description_label),
@@ -339,7 +341,8 @@ internal fun SkillEditorSheet(
                 value = description,
                 onValueChange = { description = it },
                 placeholder = stringResource(Res.string.skills_description_placeholder),
-                modifier = Modifier.fillMaxWidth().testTag("skills.editor.description"),
+                modifier = Modifier.fillMaxWidth(),
+                inputModifier = Modifier.testTag("skills.editor.description"),
             )
             KiraSegmentedControl(
                 options = listOf(
@@ -360,7 +363,8 @@ internal fun SkillEditorSheet(
                 onValueChange = { bodyMd = it },
                 placeholder = stringResource(Res.string.skills_body_placeholder),
                 singleLine = false,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).testTag("skills.editor.body"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                inputModifier = Modifier.testTag("skills.editor.body"),
             )
             KiraButton(
                 text = stringResource(Res.string.skills_save_action),
@@ -414,7 +418,8 @@ internal fun SkillImportSheet(
                 onValueChange = { markdown = it },
                 placeholder = stringResource(Res.string.skills_import_placeholder),
                 singleLine = false,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp).testTag("skills.import.body"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+                inputModifier = Modifier.testTag("skills.import.body"),
             )
             KiraButton(
                 text = stringResource(Res.string.skills_import_action),

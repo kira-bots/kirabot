@@ -23,7 +23,7 @@
       }
     },
     {
-      "summary": "Tap the editor to show the device's software keyboard.",
+      "summary": "Tap the editor to focus the composer and show the device's software keyboard.",
       "action": {
         "selector": {
           "resource_id": "chat.composer.input",
@@ -33,9 +33,12 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "chat.composer.input",
+            "properties": {
+              "focused": true
+            }
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -84,7 +87,7 @@
       }
     },
     {
-      "summary": "Capture the multiline composer and keyboard.",
+      "summary": "Capture the multiline composer and keyboard with the top bar remaining accessible.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -95,9 +98,10 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "chat.composer.input",
+            "visible": true
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 8000
       }

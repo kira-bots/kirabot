@@ -454,7 +454,15 @@
       }
     },
     {
-      "summary": "The unconfigured OpenAI section offers provider setup.",
+      "summary": "Scroll the picker list to the unconfigured OpenAI section.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "accessibility_id": "picker.configure.openai"
+          }
+        }
+      },
       "expect": {
         "element": {
           "selector": {

@@ -302,11 +302,13 @@ object MultilingualTerms {
         "kind", "type", "ever", "told", "say", "said", "mentioned", "anything", "something", "don", "dont", "t", "s",
         "up", "there", "not", "no", "exactly", "usually", "every", "best", "way", "follow", "particular", "specific",
         "special", "really", "actually", "certain", "much", "many", "should", "will", "going",
+        "also", "memory", "memories", "saved", "stored", "recall", "remembered",
         "ما", "ماذا", "ماهو", "ماهي", "هو", "هي", "ايه", "ايش", "وش", "شو", "شنو", "شنهو", "اش", "واش", "فين", "وين", "اين",
         "منين", "امتى", "متى", "كم", "كام", "قديش", "هل", "انا", "انت", "انتي", "لي", "ليا", "عن", "في", "من", "على", "علي",
         "اللي", "الذي", "التي", "دي", "ده", "هذا", "هذه", "يا", "تعرف", "تعرفي", "فاكر", "فاكره", "تفتكر", "عارف", "تتذكر",
         "تذكر", "قلتلك", "قولتلك", "قولي", "قلي", "قل", "اخبرني", "بتاعي", "بتاعتي", "تبعي", "ديالي", "متاعي", "حالي",
         "حاليا", "دلوقتي", "الان", "هلق", "هلا", "توا", "كان", "كانت", "عندي", "عندك", "بقى", "طيب", "بس",
+        "كمان", "ايضا", "ذاكره", "ذاكرتي", "الذاكره", "ذكرياتي", "محفوظه",
         "ازاي", "كيف", "كيفاش", "شلون", "ولا", "لا", "مش", "ما", "بالظبط", "بالضبط", "بالزبط", "امتي", "ايمتى", "فوقاش",
         "وقتاش", "انهي", "اي", "اية", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص", "فشمن", "باي", "بأي",
         "نوع", "نوعو", "نوعه", "نوعها", "مما", "اعاني", "بعاني", "يعاني", "ايام", "يوم", "وقت", "الساعه", "ساعه", "كام",
@@ -466,6 +468,66 @@ object MultilingualTerms {
             conceptsByForm["$a $b"]?.forEach { c -> groups[i] += conceptTerms[c]; groups[i + 1] += conceptTerms[c] }
         }
         return groups
+    }
+
+    /**
+     * Splits compound multi-question queries ("what is my profession and which programming language do I prefer?",
+     * "Where do I live? What is my job?") into independent clause groups so each sub-question's memory is scored
+     * against its own clause rather than diluted by the other sub-question's words. Only splits on `?`/`؟` or on
+     * coordinating conjunctions followed by a new question cue ("and what/which/who/where/when/how/my", "وما/وايه/..."),
+     * leaving single-topic phrases like "pasta and cheese" unsplit.
+     */
+    fun queryClauses(query: String): List<List<Set<String>>> {
+        val rawSegments = query.split('?', '\u061F').map { it.trim() }.filter { it.isNotEmpty() }
+        val clauses = mutableListOf<String>()
+        for (segment in rawSegments) {
+            clauses += splitCompoundQuestion(segment)
+        }
+        val grouped = clauses.map(::queryGroups).filter { it.isNotEmpty() }
+        return grouped.ifEmpty { listOfNotNull(queryGroups(query).takeIf { it.isNotEmpty() }) }
+    }
+
+    private fun splitCompoundQuestion(segment: String): List<String> {
+        val all = tokens(segment)
+        if (all.size < 4) return listOf(segment)
+        val out = mutableListOf<List<String>>()
+        var start = 0
+        var i = 1
+        while (i < all.size) {
+            val tok = all[i]
+            val next = all.getOrNull(i + 1)
+            val isSplitAnd = (tok == "and" || tok == "و") && next != null && next in CLAUSE_QUESTION_CUES
+            val isArabicAttachedCue = tok.startsWith("و") && tok.length >= 3 && tok.removePrefix("و") in CLAUSE_QUESTION_CUES
+            if (isSplitAnd && i > start && i + 1 < all.size) {
+                val left = all.subList(start, i)
+                val right = all.subList(i + 1, all.size)
+                if (left.any { it !in QUERY_STOPWORDS } && right.any { it !in QUERY_STOPWORDS }) {
+                    out += left
+                    start = i + 1
+                }
+            } else if (isArabicAttachedCue && i > start) {
+                val left = all.subList(start, i)
+                val right = listOf(tok.removePrefix("و")) + all.subList(i + 1, all.size)
+                if (left.any { it !in QUERY_STOPWORDS } && right.any { it !in QUERY_STOPWORDS }) {
+                    out += left
+                    start = i
+                }
+            }
+            i++
+        }
+        out += all.subList(start, all.size)
+        return out.map { it.joinToString(" ") }
+    }
+
+    private val CLAUSE_QUESTION_CUES: Set<String> = setOf(
+        "what", "whats", "which", "who", "whom", "whose", "where", "when", "how", "why", "my",
+        "ما", "ماذا", "ماهو", "ماهي", "ايه", "ايش", "وش", "شو", "شنو", "فين", "وين", "اين", "متى", "امتى", "كيف", "ازاي", "من", "هل",
+    )
+
+    /** Best coverage across [clauses] (equivalent to [coverage] when there is a single clause). */
+    fun maxClauseCoverage(clauses: List<List<Set<String>>>, indexedText: String): Double {
+        if (clauses.isEmpty()) return 0.0
+        return clauses.maxOf { coverage(it, indexedText) }
     }
 
     /**

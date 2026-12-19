@@ -782,15 +782,17 @@ fun ChatScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
-                // A search hit opens its chat at the matching message, once that chat's messages have loaded.
+                // A search hit opens its chat at the matching message once both its messages and the floating top/bottom
+                // overlay heights have been measured (so contentPadding growth on reverseLayout doesn't push it offscreen).
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
                 var seenIds by remember(state.activeChatId) { mutableStateOf(emptySet<String>()) }
-                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId) {
+                val overlaysMeasured = (scrollControls || topControlsHeightPx > 0) && bottomDockHeightPx > 0
+                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId, overlaysMeasured) {
                     val added = state.messages.filter { it.id !in seenIds }
                     seenIds = state.messages.mapTo(HashSet()) { it.id }
                     if (focusMessageId != null && !focused) {
                         val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
-                        if (index >= 0) {
+                        if (index >= 0 && overlaysMeasured) {
                             listState.scrollToItem(index + if (scrollControls) 1 else 0)
                             focused = true
                         }
@@ -957,12 +959,12 @@ fun ChatScreen(
                         }
                         .background(
                             Brush.verticalGradient(
-                                0.0f to colors.surface.copy(alpha = 0.90f),
-                                0.72f to colors.surface.copy(alpha = 0.68f),
+                                0.0f to colors.surface,
+                                0.86f to colors.surface.copy(alpha = 0.96f),
                                 1.0f to Color.Transparent,
                             ),
                         )
-                        .padding(top = topInset, bottom = 6.dp),
+                        .padding(top = topInset, bottom = 10.dp),
                 ) {
                     controls()
                 }

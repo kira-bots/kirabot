@@ -426,7 +426,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
             if (tokens.isEmpty()) return emptyList()
             tokens.mapIndexed { i, t -> "\"$t\"" + if (i == tokens.lastIndex) "*" else "" }.joinToString(" ")
         }
-        val groups = if (matchAnyTerm) MultilingualTerms.queryGroups(query) else null
+        val clauses = if (matchAnyTerm) MultilingualTerms.queryClauses(query) else null
         val sql = if (isolatedSpace) SEARCH_ISOLATED_SQL else SEARCH_SHARED_SQL
         return store.read {
             store.rawDriver().executeQuery(
@@ -436,11 +436,11 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
                     val out = mutableListOf<MemoryFtsHit>()
                     while (cursor.next().value) {
                         val body = cursor.getString(2).orEmpty()
-                        val coverage = groups?.let { MultilingualTerms.coverage(it, body) } ?: 1.0
+                        val coverage = clauses?.let { MultilingualTerms.maxClauseCoverage(it, body) } ?: 1.0
                         out += MemoryFtsHit(cursor.getString(0)!!, cursor.getDouble(1)!!, coverage)
                     }
                     // A memory that answers more of the question ranks first; bm25 orders memories that answer as much.
-                    QueryResult.Value(if (groups == null) out else out.sortedWith(compareByDescending<MemoryFtsHit> { it.coverage }.thenBy { it.rank }))
+                    QueryResult.Value(if (clauses == null) out else out.sortedWith(compareByDescending<MemoryFtsHit> { it.coverage }.thenBy { it.rank }))
                 },
                 parameters = 4,
             ) {

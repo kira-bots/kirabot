@@ -820,7 +820,7 @@ class WebSearchTool(
                             headers = headers,
                         )
                     } as? Outcome.Success
-                    val liteItems = if (liteRes != null && liteRes.value.status in 200..299) {
+                    val liteItems = if (liteRes != null && liteRes.value.status == 200) {
                         parseDuckDuckGoLiteHtml(liteRes.value.body.decodeToString(), maxItems = limit)
                     } else {
                         emptyList()
@@ -835,7 +835,7 @@ class WebSearchTool(
                             headers = headers,
                         )
                     } as? Outcome.Success ?: return@runCatching emptyList()
-                    if (htmlRes.value.status !in 200..299) return@runCatching emptyList()
+                    if (htmlRes.value.status != 200) return@runCatching emptyList()
                     parseDuckDuckGoHtml(htmlRes.value.body.decodeToString(), maxItems = limit)
                 }.getOrDefault(emptyList())
             }
@@ -863,7 +863,9 @@ class WebSearchTool(
             val ddgInstantJob = async {
                 runCatching {
                     val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
-                    val res = withTimeoutOrNull(6_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    val res = withTimeoutOrNull(6_000L) {
+                        reader.read(url, headers = mapOf("User-Agent" to SERP_USER_AGENT))
+                    } as? Outcome.Success ?: return@runCatching emptyList()
                     parseDuckDuckGo(res.value.body.decodeToString())
                 }.getOrDefault(emptyList())
             }
@@ -871,7 +873,16 @@ class WebSearchTool(
                 runCatching {
                     val locale = if (hasArabic) "hl=ar&gl=EG&ceid=EG:ar" else "hl=en-US&gl=US&ceid=US:en"
                     val url = "https://news.google.com/rss/search?q=$encoded&$locale"
-                    val res = withTimeoutOrNull(7_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    val res = withTimeoutOrNull(8_000L) {
+                        reader.read(
+                            url,
+                            headers = mapOf(
+                                "User-Agent" to SERP_USER_AGENT,
+                                "Accept" to "application/rss+xml, application/xml, text/xml",
+                                "Accept-Language" to if (hasArabic) "ar-EG,ar;q=0.9,en;q=0.6" else "en-US,en;q=0.9",
+                            ),
+                        )
+                    } as? Outcome.Success ?: return@runCatching emptyList()
                     parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(4))
                 }.getOrDefault(emptyList())
             }
@@ -879,7 +890,9 @@ class WebSearchTool(
                 runCatching {
                     val lang = if (hasArabic) "ar" else "en"
                     val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=3"
-                    val res = withTimeoutOrNull(6_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    val res = withTimeoutOrNull(6_000L) {
+                        reader.read(url, headers = mapOf("User-Agent" to "KiraBot/1.0 (https://github.com/kira-bots/kirabot)"))
+                    } as? Outcome.Success ?: return@runCatching emptyList()
                     parseWikipedia(res.value.body.decodeToString(), lang)
                 }.getOrDefault(emptyList())
             }

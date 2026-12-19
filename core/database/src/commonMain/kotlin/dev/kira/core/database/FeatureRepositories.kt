@@ -66,6 +66,7 @@ class McpRepository internal constructor(private val store: KiraStore) {
         db.mcpQueries.deletePoliciesForServer(id)
         db.mcpQueries.deleteToolsForServer(id)
         db.mcpQueries.deleteServer(id)
+        recordDeletionTombstone("mcp_server", id)
         event("global", "mcp_server", id, "delete")
     }
 
@@ -170,6 +171,7 @@ class T3Repository internal constructor(private val store: KiraStore) {
         db.t3Queries.deleteThreadsForMachine(id)
         db.t3Queries.deleteProjectsForMachine(id)
         db.t3Queries.deleteMachine(id)
+        recordDeletionTombstone("t3_machine", id)
         event("global", "t3_machine", id, "delete")
     }
 
@@ -305,6 +307,7 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         val existing = db.notificationsQueries.getReminderIncludingTrashed(id).executeAsOneOrNull() ?: return@write false
         if (existing.space_id != spaceId) return@write false
         db.notificationsQueries.deleteReminder(id)
+        recordDeletionTombstone("reminder", id)
         event(spaceId, "reminder", id, "delete")
         true
     }
@@ -313,6 +316,7 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         val expired = db.notificationsQueries.listExpiredTrashedReminders(cutoffMillis).executeAsList()
         expired.count {
             db.notificationsQueries.deleteReminder(it.id)
+            recordDeletionTombstone("reminder", it.id)
             event(it.space_id, "reminder", it.id, "delete")
             true
         }
@@ -345,7 +349,13 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
 
 class SettingsRepository internal constructor(private val store: KiraStore) {
     fun get(key: String): String? = store.db.settingsQueries.getSetting(key).executeAsOneOrNull()
-    fun put(key: String, value: String) = store.write { db.settingsQueries.putSetting(key, value, now) }
+    fun put(key: String, value: String) = store.write {
+        db.settingsQueries.putSetting(key, value, now)
+        event("global", "setting", key, "put")
+    }
     fun listAll(): List<App_setting> = store.db.settingsQueries.listSettings().executeAsList()
-    fun delete(key: String) = store.write { db.settingsQueries.deleteSetting(key) }
+    fun delete(key: String) = store.write {
+        db.settingsQueries.deleteSetting(key)
+        event("global", "setting", key, "delete")
+    }
 }

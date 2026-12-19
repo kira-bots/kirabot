@@ -308,6 +308,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         db.memoryQueries.trashMemoryItem(now, id)
         db.memoryQueries.deleteMemorySearch(id)
         db.memoryQueries.deleteEmbeddingsForOwner("memory", id)
+        markEmbeddingsMutated()
         db.memoryQueries.insertMemoryHistory(
             id = newId(),
             memory_id = id,
@@ -366,6 +367,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         val existing = db.memoryQueries.getMemoryItem(id).executeAsOneOrNull() ?: return@write false
         db.memoryQueries.deleteMemorySearch(id)
         db.memoryQueries.deleteEmbeddingsForOwner("memory", id)
+        markEmbeddingsMutated()
         db.memoryQueries.deleteSourcesForMemory(id)
         db.memoryQueries.deleteHistoryForMemory(id)
         db.memoryQueries.deleteMemoryItem(id)
@@ -384,6 +386,16 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
     fun history(memoryId: String): List<Memory_history> = store.db.memoryQueries.historyForMemory(memoryId).executeAsList()
 
     fun deletionRecords(memoryId: String): List<Deletion_log> = store.db.memoryQueries.listDeletionsForOwner("memory", memoryId).executeAsList()
+
+    fun hasDeletion(ownerKind: String, ownerId: String): Boolean =
+        store.db.memoryQueries.hasDeletionForOwner(ownerKind, ownerId).executeAsOne() > 0L
+
+    fun listAllDeletions(): List<Deletion_log> =
+        store.db.memoryQueries.listAllDeletions().executeAsList()
+
+    fun recordDeletion(ownerKind: String, ownerId: String, deletedAt: Long? = null): Boolean = store.write {
+        recordDeletionTombstone(ownerKind, ownerId, deletedAt ?: now)
+    }
 
     fun searchIndexedCount(): Long = store.db.memoryQueries.countMemorySearch().executeAsOne()
 
@@ -450,6 +462,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         contentHash: String = "",
     ) = store.write {
         db.memoryQueries.upsertEmbedding(ownerKind, ownerId, modelId, dims.toLong(), scale, vec, contentHash, now)
+        markEmbeddingsMutated()
     }
 
     /**
@@ -470,6 +483,7 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
         val memory = db.memoryQueries.getMemoryItem(memoryId).executeAsOneOrNull() ?: return@write false
         if (currentHash(memory) != contentHash) return@write false
         db.memoryQueries.upsertEmbedding("memory", memoryId, modelId, dims.toLong(), scale, vec, contentHash, now)
+        markEmbeddingsMutated()
         true
     }
 
@@ -478,10 +492,12 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
 
     fun deleteEmbeddingsForOwner(ownerKind: String, ownerId: String) = store.write {
         db.memoryQueries.deleteEmbeddingsForOwner(ownerKind, ownerId)
+        markEmbeddingsMutated()
     }
 
     fun deleteEmbeddingsForModel(modelId: String) = store.write {
         db.memoryQueries.deleteEmbeddingsForModel(modelId)
+        markEmbeddingsMutated()
     }
 
     private fun indexSearch(

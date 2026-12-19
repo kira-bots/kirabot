@@ -333,6 +333,7 @@ class LifeHubRepository internal constructor(private val store: KiraStore) {
         if (existing.space_id != spaceId) return@write false
         db.lifeHubQueries.deleteLifeItemSearch(id)
         db.lifeHubQueries.deleteLifeItem(id)
+        recordDeletionTombstone("life_item", id)
         event(spaceId, "life_item", id, "delete")
         true
     }
@@ -342,6 +343,7 @@ class LifeHubRepository internal constructor(private val store: KiraStore) {
         expired.count {
             db.lifeHubQueries.deleteLifeItemSearch(it.id)
             db.lifeHubQueries.deleteLifeItem(it.id)
+            recordDeletionTombstone("life_item", it.id)
             event(it.space_id, "life_item", it.id, "delete")
             true
         }

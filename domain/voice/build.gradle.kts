@@ -14,6 +14,7 @@ kotlin {
             api(projects.domain.orchestrator)
             api(projects.domain.usage)
             implementation(projects.core.database)
+            implementation(projects.core.crypto)
             implementation(projects.core.logging)
             implementation(libs.ktor.client.core)
             api(libs.kotlinx.coroutines.core)
@@ -21,6 +22,7 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
             implementation(projects.core.testing)
         }
     }

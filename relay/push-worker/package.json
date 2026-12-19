@@ -1,0 +1,12 @@
+{
+  "name": "kira-push-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless zero-knowledge APNs/FCM push relay for Kira Bot E2EE push envelopes",
+  "scripts": {
+    "test": "node --test test/worker.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

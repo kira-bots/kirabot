@@ -654,4 +654,19 @@
     <string name="picker_clear_search">Clear search</string>
     <string name="diagnostics_save_file">Save or share report</string>
     <string name="diagnostics_copied">Copied</string>
+    <string name="offline_packs_section_title">On-device offline packs</string>
+    <string name="offline_packs_section_subtitle">Optional local voice and embedding models, SHA-256 verified before activation.</string>
+    <string name="offline_packs_download">Download</string>
+    <string name="offline_packs_remove">Remove</string>
+    <string name="offline_packs_retry">Retry</string>
+    <string name="offline_packs_status_active">Active</string>
+    <string name="offline_packs_status_installed">Installed</string>
+    <string name="offline_packs_status_downloading">Downloading…</string>
+    <string name="offline_packs_status_verifying">Verifying SHA-256…</string>
+    <string name="offline_packs_status_failed">Verification failed</string>
+    <string name="offline_packs_status_not_installed">Optional</string>
+    <string name="offline_packs_size_mb">~%1$d MB</string>
+    <string name="offline_packs_cap_vad">Voice detection</string>
+    <string name="offline_packs_cap_stt">Speech-to-text</string>
+    <string name="offline_packs_cap_embeddings">Local embeddings</string>
 </resources>

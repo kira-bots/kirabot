@@ -7,16 +7,20 @@ import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import app.cash.sqldelight.driver.native.wrapConnection
 import co.touchlab.sqliter.DatabaseConfiguration
 import co.touchlab.sqliter.stringForQuery
+import dev.kira.core.database.sqlite3mc.kira_register_sqlite_vec
+import kotlinx.cinterop.ExperimentalForeignApi
 
 /**
  * SQLDelight's native driver over SQLiter, linked against SQLite3MultipleCiphers (embedded by the
  * `sqlite3mc` cinterop) in SQLCipher 4 mode, the same configuration as the JVM driver. If the cipher were
  * ever missing from the link, `sqlite3mc_version()` would fail and the store would refuse to open.
  */
+@OptIn(ExperimentalForeignApi::class)
 class NativeEncryptedDriverFactory(private val basePath: String? = null) : EncryptedDriverFactory {
     override val engine: String = "SQLiter + SQLite3MultipleCiphers (sqlcipher legacy=4)"
 
     override fun open(name: String, key: StoreKey, schema: SqlSchema<QueryResult.Value<Unit>>): SqlDriver {
+        registerSqliteVecOnce
         val configuration = DatabaseConfiguration(
             name = name,
             version = schema.version.toInt(),
@@ -75,5 +79,6 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
     private companion object {
         const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
         val NEWER = Regex("""Database version (\d+) newer than config version (\d+)""")
+        val registerSqliteVecOnce: Int by lazy { kira_register_sqlite_vec() }
     }
 }

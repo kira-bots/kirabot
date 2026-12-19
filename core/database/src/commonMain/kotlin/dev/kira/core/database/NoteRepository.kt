@@ -51,6 +51,7 @@ class NoteRepository internal constructor(private val store: KiraStore) {
         val old = db.noteQueries.getNoteIncludingTrashed(id).executeAsOneOrNull() ?: return@write false
         db.noteQueries.deleteChecklistForNote(id)
         db.noteQueries.deleteNote(id)
+        recordDeletionTombstone("note", id)
         event(old.space_id, "note", id, "delete")
         true
     }

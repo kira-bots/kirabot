@@ -23,6 +23,7 @@ import dev.kira.core.common.SecureRandomSource
 object SymmetricCrypto {
     const val KEY_BYTES: Int = 32
     const val NONCE_BYTES: Int = 24
+    const val IETF_NONCE_BYTES: Int = 12
     const val SALT_BYTES: Int = crypto_pwhash_SALTBYTES
 
     /** Derives a 32-byte domain-separated subkey from [masterKey] and [context] using keyed BLAKE2b. */
@@ -68,6 +69,53 @@ object SymmetricCrypto {
         val ct = sealed.copyOfRange(NONCE_BYTES, sealed.size)
         return try {
             AuthenticatedEncryptionWithAssociatedData.xChaCha20Poly1305IetfDecrypt(
+                ciphertextAndTag = ct.toUByteArray(),
+                associatedData = associatedData.toUByteArray(),
+                nonce = nonce.toUByteArray(),
+                key = key.toUByteArray(),
+            ).toByteArray()
+        } catch (_: AeadCorrupedOrTamperedDataException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Encrypts [plaintext] with RFC 8439 IETF ChaCha20-Poly1305 (12-byte nonce, wire-compatible with
+     * Apple `CryptoKit.ChaChaPoly.SealedBox(combined:)`). Output format: `[12-byte nonce || ciphertext+16-byte tag]`.
+     */
+    suspend fun encryptIetf(
+        plaintext: ByteArray,
+        key: ByteArray,
+        associatedData: ByteArray = ByteArray(0),
+        nonce: ByteArray = SecureRandomSource.random.nextBytes(IETF_NONCE_BYTES),
+    ): ByteArray {
+        require(key.size == KEY_BYTES) { "key must be $KEY_BYTES bytes" }
+        require(nonce.size == IETF_NONCE_BYTES) { "nonce must be $IETF_NONCE_BYTES bytes" }
+        Ed25519.ready()
+        val ct = AuthenticatedEncryptionWithAssociatedData.chaCha20Poly1305IetfEncrypt(
+            message = plaintext.toUByteArray(),
+            associatedData = associatedData.toUByteArray(),
+            nonce = nonce.toUByteArray(),
+            key = key.toUByteArray(),
+        ).toByteArray()
+        return nonce + ct
+    }
+
+    /** Decrypts `[12-byte nonce || ciphertext+tag]` produced by [encryptIetf]. Returns `null` on tamper or wrong key/AAD. */
+    suspend fun decryptIetf(
+        sealed: ByteArray,
+        key: ByteArray,
+        associatedData: ByteArray = ByteArray(0),
+    ): ByteArray? {
+        require(key.size == KEY_BYTES) { "key must be $KEY_BYTES bytes" }
+        if (sealed.size < IETF_NONCE_BYTES + 16) return null
+        Ed25519.ready()
+        val nonce = sealed.copyOfRange(0, IETF_NONCE_BYTES)
+        val ct = sealed.copyOfRange(IETF_NONCE_BYTES, sealed.size)
+        return try {
+            AuthenticatedEncryptionWithAssociatedData.chaCha20Poly1305IetfDecrypt(
                 ciphertextAndTag = ct.toUByteArray(),
                 associatedData = associatedData.toUByteArray(),
                 nonce = nonce.toUByteArray(),

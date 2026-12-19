@@ -39,7 +39,7 @@ interface MemoryRetriever {
 class HybridRetriever(
     private val store: KiraStore,
     private val memoryService: MemoryService,
-    private val vectorIndex: VectorIndex,
+    private val vectorIndex: VectorSearchBackend,
     private val clock: KiraClock = KiraClock.System,
 ) : MemoryRetriever {
     override fun retrieve(

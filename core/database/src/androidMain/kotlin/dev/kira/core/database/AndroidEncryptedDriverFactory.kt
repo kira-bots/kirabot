@@ -56,6 +56,10 @@ class AndroidEncryptedDriverFactory(private val context: Context) : EncryptedDri
 
     private companion object {
         const val CIPHER_VERSION_QUERY = "PRAGMA cipher_version"
-        val loadNativeLibrary: Unit by lazy { System.loadLibrary("sqlcipher") }
+        val loadNativeLibrary: Unit by lazy {
+            System.loadLibrary("sqlcipher")
+            AndroidSqliteVecLoader.tryRegister()
+            Unit
+        }
     }
 }

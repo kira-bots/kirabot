@@ -266,6 +266,8 @@ data class SettingsScreenState(
     val backupBusy: Boolean = false,
     /** Latest exported redacted diagnostics bundle text, ready for Copy or Save/Share. */
     val diagnosticsBundleText: String? = null,
+    /** Optional on-device offline voice & embedding packs shown in Settings when supplied. */
+    val offlinePacks: List<OfflinePackRowUi> = emptyList(),
 )
 
 /**
@@ -303,6 +305,9 @@ fun SettingsScreen(
     onToggleAutoDeleteCompleted: (Boolean) -> Unit = {},
     onToggleShowMessageCost: (Boolean) -> Unit = {},
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
+    onDownloadOfflinePack: (String) -> Unit = {},
+    onToggleOfflinePack: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveOfflinePack: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
     openModelSetup: Boolean = false,
@@ -698,6 +703,17 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            if (state.offlinePacks.isNotEmpty()) {
+                item {
+                    OfflinePacksSection(
+                        packs = state.offlinePacks,
+                        onDownload = onDownloadOfflinePack,
+                        onToggleEnabled = onToggleOfflinePack,
+                        onRemove = onRemoveOfflinePack,
+                    )
                 }
             }
 

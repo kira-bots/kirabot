@@ -255,6 +255,9 @@ class ChatRepository internal constructor(private val store: KiraStore) {
             db.messageQueries.deletePartsForChat(chat.id)
             db.messageQueries.deleteMessagesForChat(chat.id)
             db.chatQueries.deleteChat(chat.id)
+            if (chat.incognito == 0L) {
+                recordDeletionTombstone("chat", chat.id)
+            }
             event(chat.space_id, "chat", chat.id, "purge")
         }
         if (doomed.isNotEmpty()) {

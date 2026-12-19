@@ -903,6 +903,7 @@ fun isolatedKira(platform: PlatformServices, extra: List<Module> = emptyList()):
 
 /** Queues a usage record for each [BackgroundCall], in the space of its chat when it names no space. */
 internal fun backgroundUsageSink(store: KiraStore, usageService: UsageService) = BackgroundUsageSink { call ->
+    val usage = call.usage ?: return@BackgroundUsageSink
     val space = call.spaceId ?: call.chatId?.let { store.chats.get(it.value)?.space_id }?.let(::SpaceId)
     if (space != null) {
         usageService.enqueueRecord(
@@ -914,7 +915,7 @@ internal fun backgroundUsageSink(store: KiraStore, usageService: UsageService) =
             routeId = call.route.route.id,
             dialect = call.route.account.dialect,
             modelId = call.route.route.modelId,
-            usage = call.usage,
+            usage = usage,
         )
     }
 }

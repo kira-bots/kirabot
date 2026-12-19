@@ -613,6 +613,15 @@ internal object VoiceToolDeclarations {
             val filtered = buildMap<String, JsonElement> {
                 element.forEach { (k, v) ->
                     if (k in UNSUPPORTED_KEYS) return@forEach
+                    if (k == "type" && v is JsonArray) {
+                        val types = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        val nonNull = types.firstOrNull { !it.equals("null", ignoreCase = true) } ?: "string"
+                        put("type", JsonPrimitive(nonNull))
+                        if (types.any { it.equals("null", ignoreCase = true) }) {
+                            put("nullable", JsonPrimitive(true))
+                        }
+                        return@forEach
+                    }
                     if (k == "properties" && v is JsonObject) {
                         if (v.isEmpty()) return@forEach
                         // Keys inside "properties" are parameter names (e.g. "title", "default"), not schema keywords.

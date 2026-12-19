@@ -498,6 +498,16 @@ class GeminiAdapter(
                     val filtered = buildMap<String, kotlinx.serialization.json.JsonElement> {
                         element.forEach { (k, v) ->
                             if (k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) return@forEach
+                            if (k == "type" && v is kotlinx.serialization.json.JsonArray) {
+                                // JSON Schema 2020-12 union `["string", "null"]` -> OpenAPI 3.0 `type: "string", nullable: true`.
+                                val types = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                                val nonNull = types.firstOrNull { !it.equals("null", ignoreCase = true) } ?: "string"
+                                put("type", JsonPrimitive(nonNull))
+                                if (types.any { it.equals("null", ignoreCase = true) }) {
+                                    put("nullable", JsonPrimitive(true))
+                                }
+                                return@forEach
+                            }
                             if (k == "properties" && v is JsonObject) {
                                 if (v.isEmpty()) return@forEach
                                 // Keys inside "properties" are parameter names (e.g. "title", "default"), not schema keywords.

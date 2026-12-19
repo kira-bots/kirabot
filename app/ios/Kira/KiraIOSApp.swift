@@ -69,7 +69,7 @@ private final class SwiftPinnedHttpBridge: @unchecked Sendable {
                     requestBase64: requestBase64,
                     maxResponseBytes: Int(maxResponseBytes) ?? 2_300_000,
                     timeoutMillis: Int(timeoutMillis) ?? 30_000,
-                    onComplete: onComplete
+                    onComplete: { b64, err in _ = onComplete(b64, err) }
                 )
             },
             cancel: { requestId in

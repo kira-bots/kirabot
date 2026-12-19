@@ -1642,6 +1642,35 @@
       }
     },
     {
+      "summary": "Scroll the filtered preference row into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "visible": true
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Details and read the preference's original value.",
       "action": {
         "selector": {

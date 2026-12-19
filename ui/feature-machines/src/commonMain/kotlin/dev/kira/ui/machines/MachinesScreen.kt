@@ -398,7 +398,7 @@ private fun RawThreadSheet(
             failed = true
         }
     }
-    KiraSheet(onDismiss, modifier = Modifier.testTag("machines.raw.sheet")) { close ->
+    KiraSheet(onDismiss, modifier = Modifier.testTag("machines.raw.sheet"), preferHalfHeight = false) { close ->
         val loaded = rawItems
         val index = loaded?.indexOfFirst { it.position == selection.position } ?: -1
         LazyColumn(

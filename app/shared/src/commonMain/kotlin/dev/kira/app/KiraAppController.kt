@@ -4279,6 +4279,7 @@ class KiraAppController(
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
         val activeChat = requested.chatId?.let { rt.store.chats.get(it.value) }
             ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
+            ?: chats.firstOrNull { it.is_home == 0L }
             ?: chats.firstOrNull()
         val cid = activeChat?.let { ChatId(it.id) }
         val resolved = if (requested.spaceId == sid && requested.chatId == cid) requested else ConversationSelection(sid, cid)

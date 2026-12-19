@@ -42,6 +42,17 @@
       }
     },
     {
+      "summary": "Let the model setup sheet finish opening before opening the provider list.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the provider list.",
       "action": {
         "selector": {

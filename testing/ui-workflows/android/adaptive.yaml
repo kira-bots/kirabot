@@ -136,7 +136,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "اللغة"
+            "text": "الإعدادات"
           },
           "state": "present"
         },
@@ -432,7 +432,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Language"
+            "text": "Settings"
           },
           "state": "present"
         },

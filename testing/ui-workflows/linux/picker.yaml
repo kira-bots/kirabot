@@ -87,7 +87,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Claude"
+            "label_contains": "Anthropic"
           },
           "state": "present"
         },

@@ -872,11 +872,27 @@
       }
     },
     {
+      "summary": "Let the workspace list stop scrolling before opening raw activity.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open the cached source for this thread.",
       "action": {
-        "selector": {
-          "accessibility_id": "machines.thread.raw.thr-ui-polish",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "machines.thread.raw.thr-ui-polish",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -987,11 +1003,27 @@
       }
     },
     {
+      "summary": "Let the workspace list stop scrolling before opening the cited item.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Follow citation 18 to the original text.",
       "action": {
-        "selector": {
-          "accessibility_id": "machines.citation.thr-ui-polish.18",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "machines.citation.thr-ui-polish.18",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -2337,6 +2369,43 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll the filtered preference row into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "visible": true
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the memory list settle before opening Details.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

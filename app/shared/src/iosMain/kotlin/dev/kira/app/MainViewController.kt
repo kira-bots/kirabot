@@ -13,6 +13,7 @@ import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.NativeEncryptedDriverFactory
+import dev.kira.core.net.installNativePinnedHttpTransport
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.audio.IosSpeechPort
 import dev.kira.platform.background.IosBackgroundScheduler
@@ -123,6 +124,26 @@ private val iosOAuthBrowser = IosOAuthBrowser(
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
 @Suppress("unused")
 fun handleOAuthCallbackUrl(url: String): Boolean = iosOAuthBrowser.handleHttpsCallback(url)
+
+/**
+ * Registers the Swift-side `NWConnection` SSRF-pinned HTTP bridge before Koin initializes [dev.kira.core.net.EgressBroker].
+ * Keeps all Apple `Network.framework` completion blocks inside Swift so `OS_nw_*` pointers never cross
+ * Kotlin/Native's `Kotlin_Interop_refFromObjC` bridge on iOS 27+.
+ */
+@Suppress("unused")
+fun installNativePinnedHttp(
+    start: (
+        requestId: String,
+        address: String,
+        port: String,
+        tlsServerName: String?,
+        requestBase64: String,
+        maxResponseBytes: String,
+        timeoutMillis: String,
+        onComplete: (String?, String?) -> Unit,
+    ) -> Unit,
+    cancel: (requestId: String) -> Unit,
+) = installNativePinnedHttpTransport(start, cancel)
 
 @OptIn(ExperimentalForeignApi::class)
 @Suppress("DEPRECATION")

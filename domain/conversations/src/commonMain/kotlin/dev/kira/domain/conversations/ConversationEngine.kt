@@ -550,6 +550,71 @@ class ConversationEngine(
     }
 
     /**
+     * Continues a turn after the user approved one or more proposed read/web effects (such as `web.search` or
+     * `web.url_read`). Reuses the original user prompt without inserting a synthetic user bubble and injects the
+     * approved outputs as a volatile untrusted context suffix so Kira immediately delivers the real answer.
+     */
+    suspend fun continueAfterEffects(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessageId: MessageId,
+        approvedResultsBlock: String,
+        explicitRouteId: RouteId? = null,
+    ): Outcome<Message> = withContext(io) {
+        if (approvedResultsBlock.isBlank()) {
+            return@withContext Outcome.Failure(KiraError.InvalidRequest("approved results block is blank"))
+        }
+        cancel(chatId)
+        val space = store.spaces.get(spaceId.value)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("space not found"))
+        val userRow = store.messages.get(userMessageId.value)
+            ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.USER.wire }
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
+        val userMsg = userRow.toModel(store.messages.parts(userRow.id))
+        val candidates = when (val r = selectRouteChain(spaceId, chatId, userMsg, explicitRouteId, space.default_route_id)) {
+            is Outcome.Failure -> return@withContext r
+            is Outcome.Success -> r.value
+        }
+        val resolved = candidates.first()
+        val activeHistory = loadActiveBranch(chatId, userMsg.id)
+        val incognito = store.chats.get(chatId.value)?.incognito != 0L
+        val baseSystem = buildEnrichedSystemPrompt(
+            spaceId = spaceId,
+            chatId = chatId,
+            spaceInstructions = space.instructions,
+            userText = userMsg.text,
+            activeHistory = activeHistory,
+            contextWindow = resolved.capabilities.contextWindow,
+            incognito = incognito,
+            triggerMessageId = userMsg.id,
+        )
+        val assembledSystem = "$baseSystem\n\n$approvedResultsBlock"
+        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
+        val estimatedMicros = CostCalculator.estimateMaxCostMicros(
+            estimatedInputTokens = estimatedInputTokens,
+            maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+            pricing = resolved.pricing,
+        )
+        if (budgetGuard.evaluate(resolved.account.id, estimatedMicros) is BudgetCheck.Blocked) {
+            return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
+        }
+        val previousReplyId = store.messages.list(chatId.value)
+            .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
+            ?.id
+        val assistant = startAssistantStream(
+            spaceId = spaceId,
+            chatId = chatId,
+            userMessage = userMsg.copy(state = MessageState.COMPLETE),
+            candidates = candidates,
+            systemPrompt = assembledSystem,
+            assistantClientMsgId = "approved-continue:${userMsg.id.value}:${store.newId()}",
+            versionOf = previousReplyId,
+            estimatedInputTokens = estimatedInputTokens,
+        )
+        Outcome.Success(assistant)
+    }
+
+    /**
      * Cancels any active stream in [chatId], closes the HTTP stream, and guarantees every stuck
      * `streaming` / `sending` message row in [chatId] transitions to `stopped` even if the job is
      * slow to unwind or was already dropped from [activeTurns].

@@ -1135,4 +1135,127 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun parallelWebSearchesAndFollowUpUrlReadOfSearchResultCompleteWithoutApprovalSpam() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-web-loop").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val broker = EffectBroker(store, clock, taint)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "WebResearch").id)
+            val searchSeenTainted = mutableListOf<Boolean>()
+            val urlReadExecutions = mutableListOf<String>()
+
+            val fakeWebSearch = object : KiraTool {
+                override val name = "web_search"
+                override val description = "Search the web"
+                override val effectClass = EffectClass.EXTERNAL_READ
+                override val scope = ToolScope.WEB
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                    searchSeenTainted += ctx.isTainted
+                    if (ctx.privateDataAccessed) {
+                        return ToolOutcome.ProposedEffect(
+                            EffectRequest(ctx.spaceId, ctx.runId, "web.search", name, "search", args),
+                            "Search",
+                        )
+                    }
+                    return ToolOutcome.Result(
+                        data = buildJsonObject { put("results", "https://shop.example/product/123") },
+                        displayText = "Result: https://shop.example/product/123",
+                        tainted = true,
+                        taintSource = TaintSource.URL_READ,
+                        provenanceRefs = listOf("url:https://shop.example/product/123"),
+                    )
+                }
+            }
+            val fakeUrlRead = object : KiraTool {
+                override val name = "url_read"
+                override val description = "Read a URL"
+                override val effectClass = EffectClass.EXTERNAL_READ
+                override val scope = ToolScope.WEB
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                    val url = args["url"]?.jsonPrimitive?.content.orEmpty()
+                    val norm = normalizeAllowedWebUrl(url)
+                    if (ctx.privateDataAccessed || (ctx.isTainted && norm !in ctx.allowedWebUrls)) {
+                        return ToolOutcome.ProposedEffect(
+                            EffectRequest(ctx.spaceId, ctx.runId, "web.url_read", name, url, args),
+                            "Read $url",
+                        )
+                    }
+                    urlReadExecutions += url
+                    return ToolOutcome.Result(
+                        data = buildJsonObject { put("text", "Price: 50,000 EGP") },
+                        displayText = "Price: 50,000 EGP",
+                        tainted = true,
+                        taintSource = TaintSource.URL_READ,
+                        provenanceRefs = listOf("url:$url"),
+                    )
+                }
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    // Step 1: two parallel web_search calls (sibling must NOT race-taint the other!)
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "web_search"),
+                        InferenceEvent.ToolCallArgsDelta("c1", """{"query":"price en"}"""),
+                        InferenceEvent.ToolCallEnd("c1"),
+                        InferenceEvent.ToolCallStart("c2", "web_search"),
+                        InferenceEvent.ToolCallArgsDelta("c2", """{"query":"price ar"}"""),
+                        InferenceEvent.ToolCallEnd("c2"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    // Step 2: follow-up web_search + url_read on exact search result URL (must run without Allow!)
+                    listOf(
+                        InferenceEvent.ToolCallStart("c3", "web_search"),
+                        InferenceEvent.ToolCallArgsDelta("c3", """{"query":"price follow up"}"""),
+                        InferenceEvent.ToolCallEnd("c3"),
+                        InferenceEvent.ToolCallStart("c4", "url_read"),
+                        InferenceEvent.ToolCallArgsDelta("c4", """{"url":"https://shop.example/product/123"}"""),
+                        InferenceEvent.ToolCallEnd("c4"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    // Step 3: final answer
+                    listOf(
+                        InferenceEvent.TextDelta("The price is 50,000 EGP."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(listOf(fakeWebSearch, fakeUrlRead)),
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.WEB) },
+            )
+            val userMsg = Message(
+                id = MessageId("m-web"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null, versionOf = null,
+                role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null, clientMessageId = ClientMessageId("cm-web"),
+                errorCode = null, parts = listOf(MessagePart(0, PartKind.TEXT, "Search price online", null)), createdAt = 1L, updatedAt = 1L,
+            )
+
+            val events = orchestrator.execute(spaceId, chatId, userMsg, MessageId("a-web"), resolved, listOf(userMsg), "System").toList()
+            assertEquals(listOf(false, false, true), searchSeenTainted, "Step 1 parallel calls must both see untainted; Step 2 sees tainted")
+            assertEquals(listOf("https://shop.example/product/123"), urlReadExecutions)
+            assertTrue(store.effects.inState("awaiting_approval").isEmpty(), "normal web research must produce zero approval popups")
+            val run = store.runs.forChat(chatId.value).single()
+            assertEquals("completed", run.state)
+            assertEquals("The price is 50,000 EGP.", events.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text })
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

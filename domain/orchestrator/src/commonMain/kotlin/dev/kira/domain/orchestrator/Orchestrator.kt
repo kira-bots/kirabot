@@ -169,6 +169,7 @@ class Orchestrator(
         val callCache = mutableMapOf<String, String>()
         val toolErrors = mutableMapOf<String, Int>()
         val unknownWriteTools = mutableSetOf<String>()
+        val allowedWebUrls = extractUserWebUrls(userMessage.text).toMutableSet()
         val privateDataState = PrivateDataFlag()
         val untrustedWrapper = UntrustedDataWrapper()
         var totalUsage = TokenUsage()
@@ -335,7 +336,13 @@ class Orchestrator(
                 }
                 conversation += InferenceMessage(MessageRole.ASSISTANT, assistantParts)
 
-                // Execute tool calls in parallel for independent non-external-write tools
+                // Execute tool calls in parallel for independent non-external-write tools.
+                // Snapshot run taint, private-data access, and search-approved URLs ONCE before launching the
+                // parallel batch so sibling calls in the same step (e.g. 2 parallel web_search calls) never
+                // prematurely taint one another via startToolCall() before any sibling has even returned.
+                val stepTainted = taintTracker.isTainted(runId)
+                val stepPrivateDataAccessed = stateLock.withLock { privateDataState.accessed }
+                val stepAllowedWebUrls = stateLock.withLock { allowedWebUrls.toSet() }
                 val callsList = pendingCalls.values.toList()
                 val results = coroutineScope {
                     callsList.map { tc ->
@@ -346,10 +353,14 @@ class Orchestrator(
                                 runId = runId,
                                 userMessage = userMessage,
                                 call = tc,
+                                stepTainted = stepTainted,
+                                stepPrivateDataAccessed = stepPrivateDataAccessed,
+                                stepAllowedWebUrls = stepAllowedWebUrls,
                                 stateLock = stateLock,
                                 callCache = callCache,
                                 toolErrors = toolErrors,
                                 unknownWriteTools = unknownWriteTools,
+                                allowedWebUrls = allowedWebUrls,
                                 privateDataState = privateDataState,
                                 untrustedWrapper = untrustedWrapper,
                             )
@@ -410,10 +421,14 @@ class Orchestrator(
         runId: RunId,
         userMessage: Message,
         call: MutableToolCall,
+        stepTainted: Boolean,
+        stepPrivateDataAccessed: Boolean,
+        stepAllowedWebUrls: Set<String>,
         stateLock: SimpleLock,
         callCache: MutableMap<String, String>,
         toolErrors: MutableMap<String, Int>,
         unknownWriteTools: MutableSet<String>,
+        allowedWebUrls: MutableSet<String>,
         privateDataState: PrivateDataFlag,
         untrustedWrapper: UntrustedDataWrapper,
     ): ToolExecResult {
@@ -443,7 +458,7 @@ class Orchestrator(
             )
         val defaults = preconfiguredToolParams(spaceId, call.name)
         val parsedArgs = if (defaults.isEmpty()) rawParsedArgs else JsonObject(defaults + rawParsedArgs)
-        val guardrailReason = ToolGuardrail.checkArgs(call.name, tool.scope, parsedArgs, taintTracker.isTainted(runId))
+        val guardrailReason = ToolGuardrail.checkArgs(call.name, tool.scope, parsedArgs, stepTainted)
         if (guardrailReason != null) {
             return ToolExecResult(
                 callId = call.callId,
@@ -480,29 +495,22 @@ class Orchestrator(
             }
         }
 
-        // Snapshot run taint BEFORE recording this tool call row, because TaintTracker.isTainted(runId) reads
-        // tool_call rows in the store and an EXTERNAL_READ tool (e.g. web_search / url_read) must not taint itself
-        // before it has even run.
-        val taintedBeforeCall = taintTracker.isTainted(runId)
         val inherentlyTainted = tool.untrustedByDefault && (
             tool.effectClass == EffectClass.EXTERNAL_READ ||
                 (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
             )
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
-        val privateDataAccessedNow = stateLock.withLock {
-            val current = privateDataState.accessed
-            if (call.name in PRIVATE_DATA_READ_TOOLS) {
-                privateDataState.accessed = true
-            }
-            current
+        if (call.name in PRIVATE_DATA_READ_TOOLS) {
+            stateLock.withLock { privateDataState.accessed = true }
         }
         val ctx = ToolContext(
             spaceId = spaceId,
             chatId = chatId,
             runId = runId,
-            isTainted = taintedBeforeCall,
-            privateDataAccessed = privateDataAccessedNow,
+            isTainted = stepTainted,
+            privateDataAccessed = stepPrivateDataAccessed,
+            allowedWebUrls = stepAllowedWebUrls,
             userMessageId = userMessage.id.value,
             userMessageText = userMessage.text,
         )
@@ -526,6 +534,15 @@ class Orchestrator(
                             ),
                             isError = true,
                         )
+                    }
+                    if (tool.name == "web_search") {
+                        val searchUrls = outcome.provenanceRefs.mapNotNull { ref ->
+                            if (ref.startsWith("url:")) normalizeAllowedWebUrl(ref.removePrefix("url:")).takeIf(String::isNotEmpty)
+                            else null
+                        }
+                        if (searchUrls.isNotEmpty()) {
+                            stateLock.withLock { allowedWebUrls += searchUrls }
+                        }
                     }
                     val isTainted = outcome.tainted || inherentlyTainted
                     if (isTainted) {

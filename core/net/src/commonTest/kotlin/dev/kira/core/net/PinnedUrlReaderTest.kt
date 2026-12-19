@@ -141,4 +141,39 @@ class PinnedUrlReaderTest {
         assertIs<Outcome.Failure>(r)
         assertEquals("93.184.215.31", transport.opened.single().address)
     }
+
+    @Test fun postSendsHeadersAndBodyInSingleWriteLogsPostAndRetriesOnConnectException() = runTest {
+        val resolver = HostResolver { listOf(IpAddress.parse("93.184.215.40")!!, IpAddress.parse("93.184.215.41")!!) }
+        val writeCounts = mutableMapOf<String, Int>()
+        val requests = mutableMapOf<String, String>()
+        val transport = PinnedTransport { address, _, _ ->
+            val addr = address.toString()
+            var responseBytes = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".encodeToByteArray()
+            object : PinnedConnection {
+                override suspend fun write(bytes: ByteArray) {
+                    writeCounts[addr] = (writeCounts[addr] ?: 0) + 1
+                    if (addr == "93.184.215.40") throw PinnedConnectException("ipv6 unreachable")
+                    requests[addr] = (requests[addr] ?: "") + bytes.decodeToString()
+                }
+
+                override suspend fun read(max: Int): ByteArray? {
+                    if (responseBytes.isEmpty()) return null
+                    val out = responseBytes
+                    responseBytes = ByteArray(0)
+                    return out
+                }
+
+                override fun close() = Unit
+            }
+        }
+        val res = reader(transport, resolver).post("https://example.com/search", "q=iphone", "application/x-www-form-urlencoded")
+        assertIs<Outcome.Success<UrlReadResult>>(res)
+        assertEquals("ok", res.value.body.decodeToString())
+        assertEquals(1, writeCounts["93.184.215.41"], "POST headers and body must be sent in a single write call")
+        val rawReq = requests["93.184.215.41"]!!
+        assertTrue(rawReq.startsWith("POST /search HTTP/1.1\r\n"), rawReq)
+        assertTrue(rawReq.endsWith("\r\n\r\nq=iphone"), rawReq)
+        assertEquals("POST", log.entries.value.single().method)
+        assertEquals(EgressResult.COMPLETED, log.entries.value.single().result)
+    }
 }

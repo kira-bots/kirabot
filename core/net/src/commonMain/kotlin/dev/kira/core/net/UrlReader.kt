@@ -45,7 +45,7 @@ class UrlReader internal constructor(
     internal class PinnedHops(
         val guard: SsrfGuard,
         val fetcher: PinnedHttpFetcher,
-        val record: (origin: String, result: EgressResult, status: Int?, reason: DenialReason?) -> Unit,
+        val record: (origin: String, method: String, result: EgressResult, status: Int?, reason: DenialReason?) -> Unit,
     )
 
     suspend fun read(url: String, headers: Map<String, String> = emptyMap()): Outcome<UrlReadResult> {
@@ -202,7 +202,7 @@ class UrlReader internal constructor(
         val addresses = when (val r = pinned.guard.check(origin)) {
             is GuardResult.Allowed -> r.addresses
             is GuardResult.Blocked -> {
-                pinned.record(origin.toString(), EgressResult.BLOCKED, null, r.reason)
+                pinned.record(origin.toString(), method, EgressResult.BLOCKED, null, r.reason)
                 throw EgressDeniedException(r.reason, r.detail)
             }
         }
@@ -215,10 +215,10 @@ class UrlReader internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            pinned.record(origin.toString(), EgressResult.FAILED, null, null)
+            pinned.record(origin.toString(), method, EgressResult.FAILED, null, null)
             throw t
         }
-        pinned.record(origin.toString(), EgressResult.COMPLETED, response.status, null)
+        pinned.record(origin.toString(), method, EgressResult.COMPLETED, response.status, null)
         val location = response.headers["location"]
         return if (response.status in 300..399 && location != null) {
             Hop.Redirect(URLBuilder(current).takeFrom(location).build())

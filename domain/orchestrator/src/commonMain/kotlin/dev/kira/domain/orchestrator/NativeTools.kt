@@ -732,8 +732,9 @@ class WebSearchTool(
         val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (query.isEmpty()) return ToolOutcome.Error("invalid_args", "query is required")
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
-        // Guard against covert private-data exfiltration via query parameters after reading private data or untrusted input.
-        if (ctx.isTainted || ctx.privateDataAccessed) {
+        // Guard against covert private-data exfiltration via query parameters after reading private data.
+        // Follow-up public searches during a web research turn with no private data accessed run directly.
+        if (ctx.privateDataAccessed) {
             return ToolOutcome.ProposedEffect(
                 request = EffectRequest(ctx.spaceId, ctx.runId, "web.search", name, query.take(160), args),
                 displaySummary = "Search the web for \"$query\"",
@@ -1278,8 +1279,11 @@ class UrlReadTool(private val broker: EgressBroker) : KiraTool {
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (url.isEmpty()) return ToolOutcome.Error("invalid_args", "url is required")
-        // Block covert exfiltration through url_read after untrusted content or private data access (Issue #17).
-        if (ctx.isTainted || ctx.privateDataAccessed) {
+        // Block covert exfiltration through url_read after private data access, or to unapproved URLs when tainted (Issue #17).
+        // Exact URLs returned by web_search in this run (or written directly by the user) may be opened without approval spam.
+        val normalizedUrl = normalizeAllowedWebUrl(url)
+        val allowedFromSearchOrUser = normalizedUrl.isNotEmpty() && normalizedUrl in ctx.allowedWebUrls
+        if (ctx.privateDataAccessed || (ctx.isTainted && !allowedFromSearchOrUser)) {
             return ToolOutcome.ProposedEffect(
                 request = EffectRequest(ctx.spaceId, ctx.runId, "web.url_read", name, url.take(200), args),
                 displaySummary = "Fetch external URL after private/untrusted context: $url",

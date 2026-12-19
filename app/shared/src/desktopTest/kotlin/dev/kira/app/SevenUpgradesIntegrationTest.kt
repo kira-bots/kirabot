@@ -13,6 +13,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
+import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.JvmEncryptedDriverFactory
@@ -25,6 +26,7 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.database.UserMessageInsert
 import dev.kira.core.database.storeKeySource
 import dev.kira.core.model.Outcome
+import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.notifications.LocalNotifierPort
@@ -32,6 +34,15 @@ import dev.kira.domain.notifications.NotificationPermissionState
 import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.providers.ModelRole
+import dev.kira.domain.tools.effects.DispatchResult
+import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.Proposal
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.net.InetSocketAddress
+import java.util.Collections
+import java.util.concurrent.Executors
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ChatScreenState
@@ -47,8 +58,14 @@ import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsModelOptionUi
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.settings.SettingsScreenState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
 import kotlin.random.Random
@@ -677,5 +694,81 @@ class SevenUpgradesIntegrationTest {
         onNodeWithTag("settings.fast-model").performClick()
         onNodeWithTag("settings.model-picker.sheet").assertIsDisplayed()
         assertNull(toggledDecision)
+    }
+
+    @Test fun approvingWebEffectContinuesChatAndDeliversAnswer() = runBlocking {
+        withTimeout(30_000) {
+            val seenBodies = Collections.synchronizedList(mutableListOf<String>())
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/v1/models") { ex ->
+                val bytes = """{"object":"list","data":[{"id":"fixture-chat","object":"model"}]}""".encodeToByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            server.createContext("/v1/chat/completions") { ex ->
+                val body = ex.requestBody.readBytes().decodeToString()
+                seenBodies += body
+                ex.responseHeaders.add("Content-Type", "text/event-stream")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    fun ev(j: String) = out.write("data: $j\n\n".encodeToByteArray())
+                    val reply = if ("Approved External Web Results" in body && "KiraPrice999" in body) {
+                        "Approved web answer: KiraPrice999."
+                    } else {
+                        "Waiting for approval."
+                    }
+                    ev("""{"choices":[{"index":0,"delta":{"content":"$reply"}}]}""")
+                    ev("""{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""")
+                    ev("""{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":12}}""")
+                    ev("[DONE]")
+                }
+            }
+            server.executor = Executors.newCachedThreadPool()
+            server.start()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val controller = KiraAppController(isolatedKira(testPlatform(tempDir, InMemorySecretStore())).koin, scope)
+            try {
+                val rt = assertNotNull(controller.start())
+                val endpoint = "http://127.0.0.1:${server.address.port}/v1"
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, endpoint, "", "fixture-chat", "")))
+                rt.effectDispatcher.registerExecutor("web.search", EffectExecutor {
+                    DispatchResult.Succeeded("- [DuckDuckGo] Test item — KiraPrice999 (https://example.com/item)")
+                })
+
+                controller.sendMessage("Check the web price for me")
+                val chatId = assertNotNull(controller.ui.value.chat.activeChatId)
+                val spaceId = SpaceId(rt.store.spaces.list().first().id)
+                val run = rt.store.runs.forChat(chatId).last()
+                val proposed = assertIs<Outcome.Success<Proposal>>(
+                    rt.effectBroker.propose(
+                        EffectRequest(
+                            spaceId = spaceId,
+                            runId = RunId(run.id),
+                            kind = "web.search",
+                            tool = "web_search",
+                            target = "KiraPrice999",
+                            args = buildJsonObject { put("query", "KiraPrice999") },
+                        ),
+                    ),
+                ).value
+                val effectId = assertIs<Proposal.NeedsApproval>(proposed).effect.id.value
+                controller.refreshAll()
+                controller.ui.first { ui -> ui.chat.pendingApprovals.any { it.effectId == effectId } }
+
+                // User taps Allow -> must dispatch web.search AND resume the chat with the fetched result!
+                controller.approveEffect(effectId, createStandingRule = false)
+                val afterApprove = controller.ui.first { ui ->
+                    ui.chat.pendingApprovals.none { it.effectId == effectId } &&
+                        ui.chat.messages.any { !it.isUser && "Approved web answer: KiraPrice999." in it.text }
+                }
+                assertTrue(afterApprove.chat.messages.any { !it.isUser && "KiraPrice999" in it.text })
+                assertEquals(1, afterApprove.chat.messages.count { it.isUser }, "continuing after Allow must not insert a fake user bubble")
+            } finally {
+                controller.shutdown()
+                scope.cancel()
+                server.stop(0)
+            }
+        }
     }
 }

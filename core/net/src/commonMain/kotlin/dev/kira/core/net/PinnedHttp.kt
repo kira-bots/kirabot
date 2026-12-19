@@ -20,6 +20,9 @@ interface PinnedConnection {
     fun close()
 }
 
+/** Connect-phase failure on a [PinnedConnection], signalling [PinnedHttpFetcher] to try the next approved IP. */
+class PinnedConnectException(message: String) : IOException(message)
+
 fun interface PinnedTransport {
     /** Connects to [address] and [port] only: no name resolution happens here. */
     suspend fun open(address: IpAddress, port: Int, tlsServerName: String?): PinnedConnection
@@ -95,6 +98,9 @@ class PinnedHttpFetcher(
                 return withTimeout(requestTimeoutMillis) {
                     exchange(connection, method, url, maxBodyBytes, body, contentType, extraHeaders)
                 }
+            } catch (e: PinnedConnectException) {
+                lastError = e
+                continue
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 throw IOException("request timed out")
             } finally {
@@ -113,10 +119,9 @@ class PinnedHttpFetcher(
         contentType: String?,
         extraHeaders: Map<String, String>,
     ): PinnedResponse {
-        connection.write(requestBytes(method, url, body, contentType, extraHeaders))
-        if (body != null && body.isNotEmpty()) {
-            connection.write(body)
-        }
+        val headerBytesOut = requestBytes(method, url, body, contentType, extraHeaders)
+        val payload = if (body != null && body.isNotEmpty()) headerBytesOut + body else headerBytesOut
+        connection.write(payload)
         val reader = Reader(connection)
         val statusLine = reader.line(maxHeaderBytes) ?: throw IOException("no response")
         val status = parseStatus(statusLine)

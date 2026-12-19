@@ -36,6 +36,12 @@ data class ToolContext(
     val isTainted: Boolean,
     val privateDataAccessed: Boolean = false,
     /**
+     * Exact normalized `http(s)` URLs returned by `web_search` in this run or written directly by the user.
+     * Lets `url_read` follow search results during a web research turn without approval spam while keeping
+     * arbitrary or injected URLs blocked when tainted (Issue #17).
+     */
+    val allowedWebUrls: Set<String> = emptySet(),
+    /**
      * The user message that started this run, and its text. Tools that record something the user said (memory_save)
      * cite it as the source, so nothing is stored without provenance (ADR-015, AT-AMEM-02). Null when the run has
      * no stored user message, such as a live voice session.
@@ -43,6 +49,28 @@ data class ToolContext(
     val userMessageId: String? = null,
     val userMessageText: String = "",
 )
+
+/**
+ * Normalizes a URL for exact-match allowlist comparison without collapsing query strings or fragments
+ * (so an injected `?leak=...` parameter can never match a clean allowlisted URL).
+ */
+internal fun normalizeAllowedWebUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+        return ""
+    }
+    if ('?' in trimmed || '#' in trimmed) return trimmed
+    return trimmed.trimEnd('/')
+}
+
+private val USER_URL_REGEX = Regex("""https?://[^\s<>"'`]+""")
+
+/** Extracts explicit `http(s)` URLs written directly by the user, stripping common trailing punctuation. */
+internal fun extractUserWebUrls(text: String): Set<String> =
+    USER_URL_REGEX.findAll(text)
+        .map { match -> match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') }
+        .map(::normalizeAllowedWebUrl)
+        .filterTo(mutableSetOf()) { it.isNotEmpty() }
 
 sealed interface ToolOutcome {
     data class Result(

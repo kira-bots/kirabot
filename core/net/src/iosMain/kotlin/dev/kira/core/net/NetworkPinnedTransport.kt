@@ -68,24 +68,31 @@ internal object NetworkPinnedTransport : PinnedTransport {
             suspendCancellableCoroutine<Unit> { cont ->
                 var settled = false
                 nw_connection_set_state_changed_handler(connection) { state, error ->
-                    if (settled) return@nw_connection_set_state_changed_handler
+                    if (settled || !cont.isActive) return@nw_connection_set_state_changed_handler
                     when (state) {
                         nw_connection_state_ready -> {
                             settled = true
+                            nw_connection_set_state_changed_handler(connection, null)
                             cont.resume(Unit)
                         }
                         // Waiting means the path to the address is unusable now; fail rather than wait for it.
                         nw_connection_state_failed, nw_connection_state_waiting, nw_connection_state_cancelled -> {
                             settled = true
+                            nw_connection_set_state_changed_handler(connection, null)
                             cont.resumeWithException(ioError(error, "connection failed"))
                         }
                         else -> Unit
                     }
                 }
-                cont.invokeOnCancellation { nw_connection_cancel(connection) }
+                cont.invokeOnCancellation {
+                    settled = true
+                    nw_connection_set_state_changed_handler(connection, null)
+                    nw_connection_cancel(connection)
+                }
                 nw_connection_start(connection)
             }
         } catch (t: Throwable) {
+            nw_connection_set_state_changed_handler(connection, null)
             nw_connection_cancel(connection)
             throw t
         }
@@ -96,9 +103,17 @@ internal object NetworkPinnedTransport : PinnedTransport {
         private var ended = false
 
         override suspend fun write(bytes: ByteArray) {
+            if (bytes.isEmpty()) return
             val data = bytes.usePinned { dispatch_data_create(it.addressOf(0), bytes.size.convert(), null, null) }
             suspendCancellableCoroutine<Unit> { cont ->
+                var settled = false
+                cont.invokeOnCancellation {
+                    settled = true
+                    nw_connection_cancel(connection)
+                }
                 nw_connection_send(connection, data, nw_content_context_create("request"), true) { error ->
+                    if (settled || !cont.isActive) return@nw_connection_send
+                    settled = true
                     if (error == null) cont.resume(Unit) else cont.resumeWithException(ioError(error, "send failed"))
                 }
             }
@@ -107,7 +122,14 @@ internal object NetworkPinnedTransport : PinnedTransport {
         override suspend fun read(max: Int): ByteArray? {
             if (ended) return null
             return suspendCancellableCoroutine<ByteArray?> { cont ->
+                var settled = false
+                cont.invokeOnCancellation {
+                    settled = true
+                    nw_connection_cancel(connection)
+                }
                 nw_connection_receive(connection, 1u, max.convert()) { content, _, isComplete, error ->
+                    if (settled || !cont.isActive) return@nw_connection_receive
+                    settled = true
                     val bytes = mutableListOf<ByteArray>()
                     if (content != null) {
                         dispatch_data_apply(content) { _, _, buffer, size ->
@@ -128,6 +150,7 @@ internal object NetworkPinnedTransport : PinnedTransport {
         }
 
         override fun close() {
+            nw_connection_set_state_changed_handler(connection, null)
             nw_connection_cancel(connection)
         }
     }

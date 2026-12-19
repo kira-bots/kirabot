@@ -176,6 +176,19 @@ class NativeToolsTest {
             assertIs<ToolOutcome.ProposedEffect>(
                 registry.get("url_read")!!.invoke(ctx.copy(privateDataAccessed = true), buildJsonObject { put("url", "https://example.com/?d=secret") }),
             )
+            // Exact search-result URL in a tainted run (without private data access) runs directly without approval spam;
+            // adding an exfiltration query string or accessing private data still proposes approval.
+            val searchAllowedCtx = taintedCtx.copy(allowedWebUrls = setOf("https://example.com/page"))
+            val allowedRead = assertIs<ToolOutcome.Result>(
+                registry.get("url_read")!!.invoke(searchAllowedCtx, buildJsonObject { put("url", "https://example.com/page") }),
+            )
+            assertTrue("Hello world" in allowedRead.displayText)
+            assertIs<ToolOutcome.ProposedEffect>(
+                registry.get("url_read")!!.invoke(searchAllowedCtx, buildJsonObject { put("url", "https://example.com/page?d=leak") }),
+            )
+            assertIs<ToolOutcome.ProposedEffect>(
+                registry.get("url_read")!!.invoke(searchAllowedCtx.copy(privateDataAccessed = true), buildJsonObject { put("url", "https://example.com/page") }),
+            )
 
             // note + checklist
             val note = assertIs<ToolOutcome.Result>(

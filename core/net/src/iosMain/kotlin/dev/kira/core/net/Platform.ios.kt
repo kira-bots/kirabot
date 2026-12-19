@@ -1,7 +1,12 @@
 package dev.kira.core.net
 
+import dev.kira.core.common.SimpleLock
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.darwin.Darwin
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -12,6 +17,8 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.io.IOException
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
@@ -34,7 +41,142 @@ actual object PlatformEngines : EngineFactory {
     }
 }
 
-actual fun platformPinnedTransport(): PinnedTransport? = NetworkPinnedTransport
+/**
+ * Optional native Swift `NWConnection` transport registered by the iOS host at launch so Network.framework
+ * callbacks never cross Kotlin/Native's `Kotlin_Interop_refFromObjC` bridge on iOS 27+.
+ */
+@kotlin.concurrent.Volatile
+var iosPinnedTransportOverride: PinnedTransport? = null
+
+actual fun platformPinnedTransport(): PinnedTransport? = iosPinnedTransportOverride ?: NetworkPinnedTransport
+
+private val pinnedReqLock = SimpleLock()
+private var pinnedReqSeq = 0L
+
+/**
+ * Installs a Swift-backed `NWConnection` pinned HTTP transport using only String/nullable-String parameters
+ * across the ObjC/Swift boundary so `OS_nw_*` pointers never cross Kotlin/Native's ObjC ref bridge.
+ */
+@OptIn(ExperimentalEncodingApi::class)
+fun installNativePinnedHttpTransport(
+    start: (
+        requestId: String,
+        address: String,
+        port: String,
+        tlsServerName: String?,
+        requestBase64: String,
+        maxResponseBytes: String,
+        timeoutMillis: String,
+        onComplete: (String?, String?) -> Unit,
+    ) -> Unit,
+    cancel: (requestId: String) -> Unit,
+) {
+    iosPinnedTransportOverride = PinnedTransport { address, port, tlsServerName ->
+        SwiftPinnedConnection(
+            address = address.toString(),
+            port = port,
+            tlsServerName = tlsServerName,
+            start = start,
+            cancel = cancel,
+        )
+    }
+}
+
+@OptIn(ExperimentalEncodingApi::class)
+private class SwiftPinnedConnection(
+    private val address: String,
+    private val port: Int,
+    private val tlsServerName: String?,
+    private val start: (
+        requestId: String,
+        address: String,
+        port: String,
+        tlsServerName: String?,
+        requestBase64: String,
+        maxResponseBytes: String,
+        timeoutMillis: String,
+        onComplete: (String?, String?) -> Unit,
+    ) -> Unit,
+    private val cancel: (requestId: String) -> Unit,
+) : PinnedConnection {
+    private var requestId: String? = null
+    private var responseBytes: ByteArray = ByteArray(0)
+    private var readOffset: Int = 0
+    private var received: Boolean = false
+
+    override suspend fun write(bytes: ByteArray) {
+        val id = pinnedReqLock.withLock {
+            pinnedReqSeq += 1L
+            "pinned-$pinnedReqSeq"
+        }
+        requestId = id
+        val requestB64 = Base64.encode(bytes)
+        val rawResponseB64 = suspendCancellableCoroutine<String> { cont ->
+            val doneLock = SimpleLock()
+            var settled = false
+            cont.invokeOnCancellation {
+                val shouldCancel = doneLock.withLock {
+                    if (settled) false else {
+                        settled = true
+                        true
+                    }
+                }
+                if (shouldCancel) {
+                    runCatching { cancel(id) }
+                }
+            }
+            start(
+                id,
+                address,
+                port.toString(),
+                tlsServerName,
+                requestB64,
+                SWIFT_PINNED_MAX_RESPONSE_BYTES.toString(),
+                SWIFT_PINNED_TIMEOUT_MILLIS.toString(),
+            ) { respB64, err ->
+                val shouldResume = doneLock.withLock {
+                    if (settled) false else {
+                        settled = true
+                        true
+                    }
+                }
+                if (!shouldResume || !cont.isActive) return@start
+                if (err != null) {
+                    val ex = if (err.startsWith("CONNECT:")) {
+                        PinnedConnectException(err.removePrefix("CONNECT:").ifBlank { "connect failed" })
+                    } else {
+                        IOException(err.ifBlank { "pinned request failed" })
+                    }
+                    cont.resumeWithException(ex)
+                } else {
+                    cont.resume(respB64.orEmpty())
+                }
+            }
+        }
+        responseBytes = if (rawResponseB64.isEmpty()) ByteArray(0) else Base64.decode(rawResponseB64)
+        readOffset = 0
+        received = true
+    }
+
+    override suspend fun read(max: Int): ByteArray? {
+        if (!received || readOffset >= responseBytes.size) return null
+        val count = minOf(max.coerceAtLeast(1), responseBytes.size - readOffset)
+        val chunk = responseBytes.copyOfRange(readOffset, readOffset + count)
+        readOffset += count
+        return chunk
+    }
+
+    override fun close() {
+        val id = requestId ?: return
+        requestId = null
+        runCatching { cancel(id) }
+    }
+
+    private companion object {
+        const val SWIFT_PINNED_MAX_RESPONSE_BYTES = 2_300_000
+        const val SWIFT_PINNED_TIMEOUT_MILLIS = 30_000L
+    }
+}
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun systemHostResolver(): HostResolver = HostResolver { host ->

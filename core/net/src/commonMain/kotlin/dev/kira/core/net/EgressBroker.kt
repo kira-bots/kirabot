@@ -112,10 +112,10 @@ class EgressBroker(
     /** The SSRF-guarded reader for the `url_read` tool, reusing one shared guarded [HttpClient]. */
     fun urlReader(maxRedirects: Int = 5, maxBodyBytes: Long = 2L * 1024 * 1024): UrlReader {
         if (pinnedTransport != null) {
-            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { origin, result, status, reason ->
+            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { origin, method, result, status, reason ->
                 log.record(
                     EgressLogEntry(
-                        nowMillis(), EgressPurpose.URL_READ, origin, "GET", result,
+                        nowMillis(), EgressPurpose.URL_READ, origin, method, result,
                         status = status, denialReason = reason,
                     ),
                 )

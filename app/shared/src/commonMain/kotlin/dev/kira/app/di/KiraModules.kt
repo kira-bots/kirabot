@@ -71,12 +71,17 @@ import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.notifications.TodayBuilder
 import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.AssistantAndRoutineService
+import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.ContextPlanner
+import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
+import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineEngine
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.TurnRouter
+import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.domain.orchestrator.registerLifeHubTools
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.orchestrator.registerPhase3Tools
 import dev.kira.domain.orchestrator.webhookEffectExecutor
@@ -143,11 +148,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
 import org.koin.core.context.startKoin
@@ -570,9 +578,42 @@ class KiraRuntime(
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val itemId = args?.get("item_id")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val done = args?.get("done")?.jsonPrimitive?.booleanOrNull
-                if (itemId.isBlank() || done == null) DispatchResult.Failed("missing item_id or done")
-                else if (!store.notes.setChecklistDone(eff.spaceId.value, itemId, done)) DispatchResult.Failed("no checklist item $itemId in this Space")
-                else DispatchResult.Succeeded(itemId)
+                if (itemId.isBlank() || done == null) {
+                    DispatchResult.Failed("missing item_id or done")
+                } else if (!store.notes.setChecklistDone(eff.spaceId.value, itemId, done)) {
+                    DispatchResult.Failed("no checklist item $itemId in this Space")
+                } else {
+                    if (done && store.settings.get(ReminderService.AUTO_DELETE_COMPLETED_SETTING) == "1") {
+                        store.notes.listNotes(eff.spaceId.value).forEach { note ->
+                            val items = store.notes.listChecklist(note.id)
+                            if (items.isNotEmpty() && items.any { it.id == itemId } && items.all { it.done != 0L }) {
+                                store.notes.deleteNote(note.id)
+                            }
+                        }
+                    }
+                    DispatchResult.Succeeded(itemId)
+                }
+            })
+            effectDispatcher.registerExecutor("local.note_update", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val noteId = (args?.get("id") ?: args?.get("note_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                val existing = store.notes.getNote(noteId)?.takeIf { it.space_id == eff.spaceId.value }
+                if (existing == null) {
+                    DispatchResult.Failed("note $noteId not found")
+                } else {
+                    val title = args?.get("title")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: existing.title
+                    val body = args?.get("body")?.jsonPrimitive?.contentOrNull ?: existing.body
+                    store.notes.updateNote(noteId, title, body)
+                    DispatchResult.Succeeded(noteId)
+                }
+            })
+            effectDispatcher.registerExecutor("local.note_delete", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val noteId = (args?.get("id") ?: args?.get("note_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                val existing = store.notes.getNote(noteId)?.takeIf { it.space_id == eff.spaceId.value }
+                if (noteId.isBlank()) DispatchResult.Failed("missing id")
+                else if (existing != null && store.notes.deleteNote(noteId)) DispatchResult.Succeeded(noteId)
+                else DispatchResult.Failed("note $noteId not found")
             })
             effectDispatcher.registerExecutor("local.reminder_create", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
@@ -583,6 +624,44 @@ class KiraRuntime(
                 when (val r = reminderService.create(eff.spaceId, title, localIso, tz, notes)) {
                     is Outcome.Success -> DispatchResult.Succeeded(r.value.id)
                     is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "reminder failed")
+                }
+            })
+            effectDispatcher.registerExecutor("local.reminder_update", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val reminderId = (args?.get("id") ?: args?.get("reminder_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                val state = args?.get("state")?.jsonPrimitive?.contentOrNull
+                val markDone = args?.get("mark_done")?.jsonPrimitive?.booleanOrNull == true || state.equals("done", ignoreCase = true)
+                if (reminderId.isBlank()) {
+                    DispatchResult.Failed("missing id")
+                } else if (markDone) {
+                    when (val r = reminderService.markDone(reminderId)) {
+                        is Outcome.Success -> DispatchResult.Succeeded(reminderId)
+                        is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "reminder mark_done failed")
+                    }
+                } else {
+                    when (
+                        val r = reminderService.update(
+                            spaceId = eff.spaceId,
+                            reminderId = reminderId,
+                            title = args?.get("title")?.jsonPrimitive?.contentOrNull,
+                            localIso = args?.get("local_iso")?.jsonPrimitive?.contentOrNull,
+                            timezoneId = args?.get("timezone")?.jsonPrimitive?.contentOrNull,
+                            notes = args?.get("notes")?.jsonPrimitive?.contentOrNull,
+                            state = state,
+                        )
+                    ) {
+                        is Outcome.Success -> DispatchResult.Succeeded(r.value?.id ?: reminderId)
+                        is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "reminder update failed")
+                    }
+                }
+            })
+            effectDispatcher.registerExecutor("local.reminder_delete", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val reminderId = (args?.get("id") ?: args?.get("reminder_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (reminderId.isBlank()) DispatchResult.Failed("missing id")
+                else when (val r = reminderService.delete(eff.spaceId, reminderId)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(reminderId)
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "reminder delete failed")
                 }
             })
             effectDispatcher.registerExecutor("local.memory_save", EffectExecutor { eff ->
@@ -614,6 +693,100 @@ class KiraRuntime(
                     is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "memory save failed")
                 }
             })
+            effectDispatcher.registerExecutor("local.memory_update", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val memoryId = (args?.get("id") ?: args?.get("memory_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                val value = args?.get("value")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val display = args?.get("display")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: value
+                if (memoryId.isBlank() || value.isBlank()) DispatchResult.Failed("missing id or value")
+                else when (val r = memoryService.updateFromTool(eff.spaceId, memoryId, value, display)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(r.value.id)
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "memory update failed")
+                }
+            })
+            effectDispatcher.registerExecutor("local.memory_delete", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val memoryId = (args?.get("id") ?: args?.get("memory_id"))?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (memoryId.isBlank()) DispatchResult.Failed("missing id")
+                else when (val r = memoryService.forgetFromTool(eff.spaceId, memoryId)) {
+                    is Outcome.Success -> DispatchResult.Succeeded(memoryId)
+                    is Outcome.Failure -> DispatchResult.Failed(r.error.detail ?: "memory delete failed")
+                }
+            })
+            effectDispatcher.registerExecutor("local.life_item_save", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val archetype = args?.get("archetype")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val title = args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (archetype.isBlank() || title.isBlank()) {
+                    DispatchResult.Failed("missing archetype or title")
+                } else {
+                    val attrsJson = (args?.get("attributes") as? JsonObject)?.toString()
+                        ?: args?.get("attributes_json")?.jsonPrimitive?.contentOrNull
+                        ?: "{}"
+                    runCatching {
+                        store.lifeHub.saveItem(
+                            spaceId = eff.spaceId.value,
+                            archetype = archetype,
+                            title = title,
+                            category = args?.get("category")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            entityName = args?.get("entity_name")?.jsonPrimitive?.contentOrNull,
+                            entityKind = args?.get("entity_kind")?.jsonPrimitive?.contentOrNull ?: "person",
+                            contextTag = args?.get("context_tag")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            attributesJson = attrsJson,
+                            staleAfterDays = args?.get("stale_after_days")?.jsonPrimitive?.longOrNull,
+                            sourceTurnId = eff.runId?.value,
+                            force = args?.get("force")?.jsonPrimitive?.booleanOrNull == true,
+                        )
+                    }.fold(
+                        onSuccess = { res -> DispatchResult.Succeeded(res::class.simpleName ?: "saved") },
+                        onFailure = { DispatchResult.Failed(it.message ?: "life_item_save failed") },
+                    )
+                }
+            })
+            effectDispatcher.registerExecutor("local.life_item_update", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val id = args?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (id.isBlank()) {
+                    DispatchResult.Failed("missing id")
+                } else {
+                    val attrsJson = (args?.get("attributes") as? JsonObject)?.toString()
+                        ?: args?.get("attributes_json")?.jsonPrimitive?.contentOrNull
+                    runCatching {
+                        store.lifeHub.updateItem(
+                            spaceId = eff.spaceId.value,
+                            id = id,
+                            status = args?.get("status")?.jsonPrimitive?.contentOrNull,
+                            title = args?.get("title")?.jsonPrimitive?.contentOrNull,
+                            category = args?.get("category")?.jsonPrimitive?.contentOrNull,
+                            entityName = args?.get("entity_name")?.jsonPrimitive?.contentOrNull,
+                            contextTag = args?.get("context_tag")?.jsonPrimitive?.contentOrNull,
+                            attributesJson = attrsJson,
+                            staleAfterDays = args?.get("stale_after_days")?.jsonPrimitive?.longOrNull,
+                        )
+                    }.fold(
+                        onSuccess = { updated ->
+                            if (updated != null) DispatchResult.Succeeded(updated.item.id)
+                            else DispatchResult.Failed("life item $id not found")
+                        },
+                        onFailure = { DispatchResult.Failed(it.message ?: "life_item_update failed") },
+                    )
+                }
+            })
+            effectDispatcher.registerExecutor("local.life_item_delete", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val id = args?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (id.isBlank()) DispatchResult.Failed("missing id")
+                else if (store.lifeHub.deleteItem(eff.spaceId.value, id)) DispatchResult.Succeeded(id)
+                else DispatchResult.Failed("life item $id not found")
+            })
+            val webSearchHelper = WebSearchTool(broker)
+            effectDispatcher.registerExecutor("web.search", EffectExecutor { eff ->
+                val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
+                val query = args?.get("query")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val limit = (args?.get("limit")?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 10)
+                if (query.isBlank()) DispatchResult.Failed("missing query")
+                else DispatchResult.Succeeded(webSearchHelper.searchFormatted(query, limit))
+            })
             effectDispatcher.registerExecutor("web.url_read", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val url = args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -634,6 +807,19 @@ class KiraRuntime(
                 runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
             })
 
+            val decisionModelResolver = DecisionModelConfigResolver(
+                store = store,
+                accounts = accounts,
+                routes = routes,
+                catalog = catalog,
+                hasCredential = { account ->
+                    val ref = account.secretRef ?: return@DecisionModelConfigResolver false
+                    val bytes = runCatching { secrets.get(ref) }.getOrNull() ?: return@DecisionModelConfigResolver false
+                    val ok = bytes.isNotEmpty()
+                    bytes.fill(0)
+                    ok
+                },
+            )
             val toolRegistry = ToolRegistry()
             registerNativeTools(
                 toolRegistry,
@@ -643,6 +829,14 @@ class KiraRuntime(
                 broker,
                 clock,
                 queryEmbedder = { query, spaceId -> memoryEmbeddings.query(query, spaceId) },
+            )
+            registerLifeHubTools(toolRegistry, store, clock)
+            toolRegistry.register(
+                ConsultDecisionModelTool(
+                    resolveRoute = decisionModelResolver::resolve,
+                    dialects = dialects,
+                    usageSink = backgroundUsageSink(store, usageService),
+                ),
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
@@ -690,11 +884,14 @@ class KiraRuntime(
                     val hasDocs = knowledgeIndex.hasDocuments(space)
                     val hasAssistants = assistants.listAssistants().isNotEmpty()
                     val hasRoutines = assistants.listRoutines().isNotEmpty()
-                    val hasChatAttachments = store.messages.attachmentsForChat(space.value, chat.value).isNotEmpty()
+                    // Exclude audio/* voice-message recordings so sending a voice note never mutates toolDefs mid-chat and busts prompt cache.
+                    val hasChatAttachments = store.messages.attachmentsForChat(space.value, chat.value)
+                        .any { !it.mime.startsWith("audio/", ignoreCase = true) }
                     val hasUploadTarget = hasChatAttachments && (
                         t3Machines.listMachines().any { it.quarantined == 0L } ||
                             store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
                         )
+                    val hasDecisionModel = decisionModelResolver.resolve() != null
                     defs.filter { def ->
                         when (def.name) {
                             "knowledge_search" -> hasDocs
@@ -702,6 +899,7 @@ class KiraRuntime(
                             "run_routine" -> hasRoutines
                             "chat_attachments_list" -> hasChatAttachments
                             "chat_attachment_upload" -> hasUploadTarget
+                            ConsultDecisionModelTool.TOOL_NAME -> hasDecisionModel
                             else -> true
                         }
                     }
@@ -734,6 +932,9 @@ class KiraRuntime(
                 knowledgeSearch = { space, query ->
                     if (!knowledgeIndex.hasDocuments(space)) emptyList()
                     else knowledgeIndex.search(space, query, maxResults = 4).map { "${it.citationTag} ${it.chunk.text}" }
+                },
+                lifeHubContextProvider = { space, text, now ->
+                    LifeHubContextBuilder.build(store, space, text, now)
                 },
             )
 

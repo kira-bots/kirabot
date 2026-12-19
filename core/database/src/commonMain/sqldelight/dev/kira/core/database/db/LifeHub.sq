@@ -1,0 +1,122 @@
+-- Local-first Life Hub: structured personal tracking alongside Notes, Reminders & Memory (schema v3).
+
+CREATE TABLE entities (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'person' CHECK (kind IN ('person', 'place', 'object', 'organization', 'other')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX entities_by_space_norm ON entities(space_id, normalized_name);
+
+CREATE TABLE life_items (
+    id TEXT NOT NULL PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    archetype TEXT NOT NULL CHECK (archetype IN ('action', 'exchange', 'record')),
+    status TEXT NOT NULL CHECK (status IN ('open', 'done', 'settled', 'returned', 'pinned')),
+    title TEXT NOT NULL,
+    normalized_title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    entity_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+    context_tag TEXT NOT NULL DEFAULT '',
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    stale_after_days INTEGER,
+    source_turn_id TEXT,
+    lineage_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL
+);
+CREATE INDEX life_items_by_space_status ON life_items(space_id, status, updated_at DESC);
+CREATE INDEX life_items_by_entity_archetype ON life_items(space_id, entity_id, archetype, status);
+CREATE INDEX life_items_by_context ON life_items(space_id, context_tag, status);
+CREATE INDEX life_items_by_turn_dedupe ON life_items(space_id, source_turn_id, archetype, normalized_title);
+
+CREATE TABLE life_items_search (
+    doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id TEXT NOT NULL UNIQUE,
+    space_id TEXT NOT NULL,
+    archetype TEXT NOT NULL,
+    status TEXT NOT NULL,
+    body_norm TEXT NOT NULL
+);
+CREATE INDEX life_items_search_by_space ON life_items_search(space_id);
+
+-- Entity queries
+insertEntity:
+INSERT INTO entities(id, space_id, name, normalized_name, kind, notes, created_at, updated_at, lineage_id, epoch)
+VALUES (:id, :space_id, :name, :normalized_name, :kind, :notes, :now, :now, :lineage_id, :epoch);
+
+getEntity:
+SELECT * FROM entities WHERE id = :id;
+
+findEntityByNormalizedName:
+SELECT * FROM entities WHERE space_id = :space_id AND normalized_name = :normalized_name LIMIT 1;
+
+listEntitiesInSpace:
+SELECT * FROM entities WHERE space_id = :space_id ORDER BY name ASC;
+
+-- Life item queries
+insertLifeItem:
+INSERT INTO life_items(
+    id, space_id, archetype, status, title, normalized_title, category, entity_id,
+    context_tag, attributes_json, created_at, updated_at, stale_after_days, source_turn_id,
+    lineage_id, epoch
+)
+VALUES (
+    :id, :space_id, :archetype, :status, :title, :normalized_title, :category, :entity_id,
+    :context_tag, :attributes_json, :now, :now, :stale_after_days, :source_turn_id,
+    :lineage_id, :epoch
+);
+
+getLifeItem:
+SELECT * FROM life_items WHERE id = :id;
+
+listLifeItemsInSpace:
+SELECT * FROM life_items WHERE space_id = :space_id ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pinned' THEN 1 ELSE 2 END, updated_at DESC LIMIT :limit;
+
+listOpenLifeItemsByEntityAndArchetype:
+SELECT * FROM life_items
+WHERE space_id = :space_id AND entity_id = :entity_id AND archetype = :archetype AND status IN ('open', 'pinned')
+ORDER BY updated_at DESC;
+
+findByTurnIdempotency:
+SELECT * FROM life_items
+WHERE space_id = :space_id AND source_turn_id = :source_turn_id AND archetype = :archetype AND normalized_title = :normalized_title
+LIMIT 1;
+
+findOpenByExactNormalizedTitle:
+SELECT * FROM life_items
+WHERE space_id = :space_id AND archetype = :archetype AND normalized_title = :normalized_title AND status IN ('open', 'pinned')
+ORDER BY updated_at DESC;
+
+listDistinctCategories:
+SELECT DISTINCT category FROM life_items WHERE space_id = :space_id AND category != '' ORDER BY category ASC;
+
+updateLifeItem:
+UPDATE life_items
+SET status = :status, title = :title, normalized_title = :normalized_title, category = :category,
+    entity_id = :entity_id, context_tag = :context_tag, attributes_json = :attributes_json,
+    stale_after_days = :stale_after_days, updated_at = :now
+WHERE id = :id;
+
+deleteLifeItem:
+DELETE FROM life_items WHERE id = :id;
+
+-- FTS shadow table maintenance
+upsertLifeItemSearch:
+INSERT INTO life_items_search(item_id, space_id, archetype, status, body_norm)
+VALUES (:item_id, :space_id, :archetype, :status, :body_norm)
+ON CONFLICT(item_id) DO UPDATE SET
+    space_id = excluded.space_id,
+    archetype = excluded.archetype,
+    status = excluded.status,
+    body_norm = excluded.body_norm;
+
+deleteLifeItemSearch:
+DELETE FROM life_items_search WHERE item_id = :item_id;

@@ -124,7 +124,12 @@ class LiveOpenCodeFullAppTest {
                 val effortSynced = withTimeoutOrNull(10_000) {
                     controller.ui.first { it.modelPicker.thinkingEffort == "low" && it.settings.thinkingEffort == "low" }
                 } != null
-                record("picker-thinking-effort", effortSynced, "pickerEffort=${controller.ui.value.modelPicker.thinkingEffort} settingsEffort=${controller.ui.value.settings.thinkingEffort}")
+                val supportedEfforts = controller.ui.value.modelPicker.supportedThinkingEfforts
+                record(
+                    "picker-thinking-effort",
+                    effortSynced && supportedEfforts.isNotEmpty() && "low" in supportedEfforts,
+                    "pickerEffort=${controller.ui.value.modelPicker.thinkingEffort} settingsEffort=${controller.ui.value.settings.thinkingEffort} supported=$supportedEfforts",
+                )
                 picker.dismiss()
 
                 suspend fun sendTurn(label: String, prompt: String): Pair<ChatMessageUi?, Long> {
@@ -300,6 +305,48 @@ class LiveOpenCodeFullAppTest {
                     recalledAll,
                     "ms=$recallMs reply=\"${recallReply?.text.orEmpty().take(400).replace("\n", " ")}\"",
                 )
+
+                // 7. Live Web Search tool across OpenCode Go (deepseek-v4.1-flash)
+                controller.createNewChat()
+                val (webReply, webMs) = sendTurn(
+                    "web-search",
+                    "Use the web_search tool to search for \"Kotlin programming language\" and summarize one result in a single sentence.",
+                )
+                val usedWebSearch = webReply?.toolCalls?.any { it.tool == "web_search" && it.status == "succeeded" } == true
+                record(
+                    "web-search",
+                    usedWebSearch && !webReply.text.isBlank(),
+                    "ms=$webMs tools=${webReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${webReply?.text.orEmpty().take(160).replace("\n", " ")}\"",
+                )
+
+                // 8. Live Life Hub tool: save Arabic exchange + verify stored in LifeHubRepository
+                val (lifeReply, lifeMs) = sendTurn(
+                    "life-hub-arabic",
+                    "استخدم أداة save_life_item لتسجيل أنني سلفت أحمد 300 جنيه (archetype=exchange, entity_name=أحمد, category=مالية).",
+                )
+                val lifeSaved = rt.store.lifeHub.listItems(spaceId.value).any { it.item.archetype == "exchange" }
+                record(
+                    "life-hub-arabic",
+                    lifeSaved,
+                    "ms=$lifeMs items=${rt.store.lifeHub.listItems(spaceId.value).map { "${it.item.archetype}:${it.item.title}" }} reply=\"${lifeReply?.text.orEmpty().take(120).replace("\n", " ")}\"",
+                )
+
+                // 9. Live Decision Model smart auto-activation + pure-reasoning consultation
+                val accountId = rt.accounts.listCached().first { it.enabled }.id.value
+                controller.setDecisionModel("$accountId::$targetModel")
+                withTimeoutOrNull(10_000) { controller.ui.first { it.settings.decisionModelKey == "$accountId::$targetModel" } }
+                controller.createNewChat()
+                val (decReply, decMs) = sendTurn(
+                    "decision-model",
+                    "This is a high-stakes architectural trade-off: please call consult_decision_model once with question='SQLite FTS5 vs external vector DB for offline-first mobile app?' and a brief context_summary, then share the recommendation in 2 sentences.",
+                )
+                val usedDecisionTool = decReply?.toolCalls?.any { it.tool == "consult_decision_model" && it.status == "succeeded" } == true
+                record(
+                    "decision-model",
+                    usedDecisionTool && !decReply.text.isBlank(),
+                    "ms=$decMs tools=${decReply?.toolCalls?.map { "${it.tool}:${it.status}" }} reply=\"${decReply?.text.orEmpty().take(180).replace("\n", " ")}\"",
+                )
+                controller.setDecisionModel(null)
 
                 // Wait briefly for outbox worker to flush usage records, then dump full telemetry!
                 delay(1_500)

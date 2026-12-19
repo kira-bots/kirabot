@@ -219,8 +219,16 @@ class ModelPickerService(
             val seen = mutableSetOf<String>()
             for (account in familyAccounts) {
                 val displayAccountLabel = labels.getValue(account.id)
+                val discoveredById = found[account.id].orEmpty().associateBy { it.id }
                 for (route in allRoutes.filter { it.accountId == account.id && it.role.isChatRole() }) {
                     val entry = catalog.lookup(account.dialect, route.modelId)
+                    val remoteCaps = discoveredById[route.modelId]?.capabilities
+                    val baseCaps = entry?.capabilities ?: remoteCaps ?: CapabilitySet()
+                    val mergedCaps = if (baseCaps.reasoningEfforts.isEmpty() && !remoteCaps?.reasoningEfforts.isNullOrEmpty()) {
+                        baseCaps.copy(reasoningEfforts = remoteCaps!!.reasoningEfforts)
+                    } else {
+                        baseCaps
+                    }
                     seen += "${account.id.value}/${route.modelId}"
                     models += PickerModel(
                         key = "route:${route.id.value}",
@@ -233,7 +241,7 @@ class ModelPickerService(
                         role = route.role,
                         source = ModelSource.ROUTE,
                         availability = availability(account, route),
-                        capabilities = (entry?.capabilities ?: CapabilitySet()).withOverrides(route.capabilityOverrides),
+                        capabilities = mergedCaps.withOverrides(route.capabilityOverrides),
                         pricing = entry?.pricing,
                         priceTier = tierOf(entry?.pricing),
                         deprecatedAt = entry?.deprecatedAt,
@@ -314,6 +322,31 @@ class ModelPickerService(
     fun effective(selection: ModelSelection, spaceDefaultRouteId: RouteId?): EffectiveModel = when (selection) {
         ModelSelection.Auto -> EffectiveModel.Auto(autoPick(spaceDefaultRouteId))
         is ModelSelection.Manual -> EffectiveModel.Manual(modelForRoute(selection.routeId), selection.routeId)
+    }
+
+    /**
+     * Returns the exact thinking effort levels supported by the currently active model (manual or auto pick),
+     * incorporating live discovered capabilities when available. Empty when the model does not support thinking effort.
+     */
+    fun supportedThinkingEfforts(selection: ModelSelection, spaceDefaultRouteId: RouteId?): List<String> {
+        val (account, modelId, caps) = when (val eff = effective(selection, spaceDefaultRouteId)) {
+            is EffectiveModel.Auto -> {
+                val resolved = eff.pick?.route ?: return emptyList()
+                val remoteCaps = lock.withLock { discovered[resolved.account.id]?.firstOrNull { it.id == resolved.route.modelId }?.capabilities }
+                val merged = if (resolved.capabilities.reasoningEfforts.isEmpty() && !remoteCaps?.reasoningEfforts.isNullOrEmpty()) {
+                    resolved.capabilities.copy(reasoningEfforts = remoteCaps!!.reasoningEfforts)
+                } else {
+                    resolved.capabilities
+                }
+                Triple(resolved.account, resolved.route.modelId, merged)
+            }
+            is EffectiveModel.Manual -> {
+                val model = eff.model ?: return emptyList()
+                val account = model.accountId?.let { accounts.getCached(it) } ?: return emptyList()
+                Triple(account, model.modelId, model.capabilities)
+            }
+        }
+        return ThinkingEffortSupport.supportedEffortsFor(account.dialect, account.baseUrl, modelId, caps)
     }
 
     fun modelForRoute(routeId: RouteId): PickerModel? =

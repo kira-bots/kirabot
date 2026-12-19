@@ -152,6 +152,16 @@ interface MemoryToolWriter {
         quoteText: String = "",
         searchTerms: List<String> = emptyList(),
     ): Outcome<MemoryItem>
+
+    suspend fun forgetFromTool(spaceId: SpaceId, id: String): Outcome<Boolean> =
+        Outcome.Failure(KiraError.InvalidRequest("memory_delete not implemented"))
+
+    suspend fun updateFromTool(
+        spaceId: SpaceId,
+        id: String,
+        valueText: String,
+        displayText: String? = null,
+    ): Outcome<MemoryItem> = Outcome.Failure(KiraError.InvalidRequest("memory_update not implemented"))
 }
 
 /** Narrow read-only SPI for listing active memories visible in a space. */
@@ -367,6 +377,33 @@ class MemoryService(
         runCatching { store.memories.updateValue(id, value, value, confidence = 1.0, byActor = "user", reason = "edited by the user") }.fold(
             onSuccess = { MemoryEdit.Saved(it.toDomain()) },
             onFailure = { MemoryEdit.Failed(it::class.simpleName ?: "error") },
+        )
+    }
+
+    override suspend fun forgetFromTool(spaceId: SpaceId, id: String): Outcome<Boolean> = forget(spaceId, id)
+
+    override suspend fun updateFromTool(
+        spaceId: SpaceId,
+        id: String,
+        valueText: String,
+        displayText: String?,
+    ): Outcome<MemoryItem> = withContext(io) {
+        val cleanVal = valueText.trim()
+        val cleanDisplay = displayText?.trim()?.takeIf { it.isNotEmpty() } ?: cleanVal
+        if (cleanVal.isEmpty()) return@withContext Outcome.Failure(KiraError.InvalidRequest("value cannot be blank"))
+        if (CredentialFilter.containsCredential(cleanVal) || CredentialFilter.containsCredential(cleanDisplay)) {
+            return@withContext Outcome.Failure(KiraError.Policy("credentials cannot be stored in memory"))
+        }
+        val existing = store.memories.get(id)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("memory $id not found"))
+        if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
+            return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
+        }
+        runCatching {
+            store.memories.updateValue(id, cleanVal, cleanDisplay, confidence = existing.confidence, byActor = "auto", reason = "updated via tool").toDomain()
+        }.fold(
+            onSuccess = { Outcome.Success(it) },
+            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
         )
     }
 

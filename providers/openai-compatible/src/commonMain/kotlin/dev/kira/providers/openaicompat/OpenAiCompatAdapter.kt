@@ -122,8 +122,13 @@ class OpenAiCompatAdapter(
                 val hasPdf = inputModalities.any { it == "application/pdf" || it == "pdf" }
                 val capTools = (capObj?.get("tools") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
                     ?: capObj?.get("tools")?.jsonPrimitive?.booleanOrNull
-                val capReasoning = (capObj?.get("reasoning") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
+                val reasoningObj = capObj?.get("reasoning") as? JsonObject
+                val capReasoning = reasoningObj?.get("supported")?.jsonPrimitive?.booleanOrNull
                     ?: capObj?.get("reasoning")?.jsonPrimitive?.booleanOrNull
+                val capEfforts = reasoningObj?.get("effort")?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.lowercase() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
                 val capStructured = capObj?.get("structured_output")?.jsonPrimitive?.booleanOrNull
                 val caps = if (ctx != null || supported != null || capObj != null || inputModalities.isNotEmpty()) {
                     CapabilitySet(
@@ -135,6 +140,7 @@ class OpenAiCompatAdapter(
                         jsonSchema = capStructured ?: supported?.contains("response_format") ?: false,
                         contextWindow = ctx ?: 32_768,
                         maxOutputTokens = maxOut ?: 4_096,
+                        reasoningEfforts = capEfforts,
                     )
                 } else {
                     null
@@ -557,6 +563,7 @@ class OpenAiCompatAdapter(
             "\n\n## Retrieved Memories",
             "\n\n## Relevant Past Excerpts",
             "\n\n## Memory Note",
+            "\n\n## Life Hub Context",
             "\n\n## Current Time",
         )
         val splitIdx = markers.mapNotNull { m -> systemPrompt.indexOf(m).takeIf { it >= 0 } }.minOrNull()

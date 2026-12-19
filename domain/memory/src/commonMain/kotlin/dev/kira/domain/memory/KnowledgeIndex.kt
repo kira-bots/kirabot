@@ -124,9 +124,15 @@ class KnowledgeIndex(
                 )
             }
 
-    fun removeDocument(spaceId: SpaceId, docId: String) {
-        val kept = loadChunks(spaceId).filterNot { it.docId == docId }
+    fun removeDocument(spaceId: SpaceId, docId: String): Boolean {
+        val existing = loadChunks(spaceId)
+        val (removed, kept) = existing.partition { it.docId == docId }
+        if (removed.isEmpty()) return false
         saveChunks(spaceId, kept)
+        removed.forEach { chunk ->
+            runCatching { store.memories.deleteEmbeddingsForOwner(OWNER_KIND, chunk.id) }
+        }
+        return true
     }
 
     /** Returns an excerpt from the matching document (and optional 1-based [page]) for citation previews. */

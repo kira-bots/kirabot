@@ -304,9 +304,69 @@ class ReminderService(
     }
 
     suspend fun markDone(reminderId: String): Outcome<Unit> {
-        store.notifications.setReminderState(reminderId, "done")
+        val existing = store.notifications.getReminder(reminderId)
+        if (existing != null && store.settings.get(AUTO_DELETE_COMPLETED_SETTING) == "1") {
+            store.notifications.deleteReminder(existing.space_id, reminderId)
+        } else {
+            store.notifications.setReminderState(reminderId, "done")
+        }
         reconciler?.reconcile()
         return Outcome.Success(Unit)
+    }
+
+    fun listInSpace(spaceId: SpaceId): List<Reminder> = store.notifications.listReminders(spaceId.value)
+
+    suspend fun update(
+        spaceId: SpaceId,
+        reminderId: String,
+        title: String? = null,
+        localIso: String? = null,
+        timezoneId: String? = null,
+        notes: String? = null,
+        state: String? = null,
+    ): Outcome<Reminder?> {
+        val existing = store.notifications.getReminder(reminderId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("reminder $reminderId not found"))
+        if (existing.space_id != spaceId.value) {
+            return Outcome.Failure(KiraError.Policy("reminder $reminderId does not belong to this space"))
+        }
+        val cleanState = state?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (cleanState == "done") {
+            markDone(reminderId)
+            return Outcome.Success(store.notifications.getReminder(reminderId))
+        }
+        val nextTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: existing.title
+        val nextNotes = notes ?: existing.notes
+        val nextTzId = timezoneId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.timezone
+        val nextLocalIso = localIso?.trim()?.takeIf { it.isNotEmpty() } ?: existing.local_iso
+        val nextDueAt = if (localIso != null || timezoneId != null) {
+            val tz = runCatching { TimeZone.of(nextTzId) }.getOrElse {
+                return Outcome.Failure(KiraError.InvalidRequest("invalid timezone: $nextTzId"))
+            }
+            val ldt = runCatching { LocalDateTime.parse(nextLocalIso) }.getOrElse {
+                return Outcome.Failure(KiraError.InvalidRequest("invalid local ISO datetime: $nextLocalIso"))
+            }
+            ldt.toInstant(tz).toEpochMilliseconds()
+        } else {
+            existing.due_at
+        }
+        val updated = store.notifications.updateReminder(spaceId.value, reminderId, nextTitle, nextNotes, nextDueAt, nextTzId, nextLocalIso)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("reminder $reminderId not found"))
+        if (cleanState != null && cleanState in setOf("scheduled", "snoozed", "cancelled")) {
+            store.notifications.setReminderState(reminderId, cleanState)
+        }
+        reconciler?.reconcile()
+        return Outcome.Success(store.notifications.getReminder(reminderId) ?: updated)
+    }
+
+    suspend fun delete(spaceId: SpaceId, reminderId: String): Outcome<Boolean> {
+        val existing = store.notifications.getReminder(reminderId) ?: return Outcome.Success(false)
+        if (existing.space_id != spaceId.value) {
+            return Outcome.Failure(KiraError.Policy("reminder $reminderId does not belong to this space"))
+        }
+        val deleted = store.notifications.deleteReminder(spaceId.value, reminderId)
+        if (deleted) reconciler?.reconcile()
+        return Outcome.Success(deleted)
     }
 
     /**
@@ -339,6 +399,7 @@ class ReminderService(
 
     companion object {
         const val MISSED_GRACE_MILLIS: Long = 5L * 60L * 1000L
+        const val AUTO_DELETE_COMPLETED_SETTING: String = "app.auto_delete_completed"
     }
 }
 
@@ -502,6 +563,171 @@ class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
     }
 }
 
+/** Lists reminders in the current Space so the model can inspect IDs before updating or deleting. */
+class ReminderListTool(private val reminders: ReminderService) : KiraTool {
+    override val name = "reminder_list"
+    override val description = "List reminders in the current space with their IDs, due times, and states."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.BASE
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("include_completed", buildJsonObject { put("type", "boolean"); put("description", "Include done/cancelled reminders (default false)") })
+        })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val includeCompleted = args["include_completed"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+        val rows = reminders.listInSpace(ctx.spaceId).filter {
+            includeCompleted || it.state !in setOf("done", "cancelled")
+        }
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("count", rows.size)
+                put("reminders", buildJsonArray {
+                    rows.forEach { r ->
+                        add(buildJsonObject {
+                            put("id", r.id)
+                            put("title", r.title)
+                            put("local_iso", r.local_iso)
+                            put("timezone", r.timezone)
+                            put("state", r.state)
+                            if (r.notes.isNotBlank()) put("notes", r.notes)
+                        })
+                    }
+                })
+            },
+            displayText = if (rows.isEmpty()) "No reminders in this space."
+            else rows.joinToString("\n") { "- [${it.id}] ${it.title} (${it.local_iso} ${it.timezone}, ${it.state})" },
+        )
+    }
+}
+
+/** Updates a reminder's title, schedule, notes, or state (`done`/`cancelled`/`scheduled`). */
+class ReminderUpdateTool(private val reminders: ReminderService) : KiraTool {
+    override val name = "reminder_update"
+    override val description = "Update an existing reminder in the current space (title, time, notes, or mark state='done')."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("id", buildJsonObject { put("type", "string"); put("description", "Reminder ID from reminder_list or reminder_create") })
+            put("title", buildJsonObject { put("type", "string") })
+            put("local_iso", buildJsonObject { put("type", "string"); put("description", "New ISO local datetime e.g. 2026-12-20T10:00:00") })
+            put("timezone", buildJsonObject { put("type", "string") })
+            put("notes", buildJsonObject { put("type", "string") })
+            put("state", buildJsonObject { put("type", "string"); put("description", "scheduled | done | cancelled") })
+        })
+        put("required", JsonArray(listOf(JsonPrimitive("id"))))
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (id.isEmpty()) return ToolOutcome.Error("invalid_args", "id is required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.reminder_update", name, "${ctx.spaceId.value}/$id", args),
+                displaySummary = "Update reminder $id",
+            )
+        }
+        return when (
+            val res = reminders.update(
+                spaceId = ctx.spaceId,
+                reminderId = id,
+                title = args["title"]?.jsonPrimitive?.contentOrNull,
+                localIso = args["local_iso"]?.jsonPrimitive?.contentOrNull,
+                timezoneId = args["timezone"]?.jsonPrimitive?.contentOrNull,
+                notes = args["notes"]?.jsonPrimitive?.contentOrNull,
+                state = args["state"]?.jsonPrimitive?.contentOrNull,
+            )
+        ) {
+            is Outcome.Failure -> ToolOutcome.Error("reminder_error", res.error.detail ?: "failed to update reminder")
+            is Outcome.Success -> {
+                val updated = res.value
+                if (updated == null) {
+                    ToolOutcome.Result(
+                        data = buildJsonObject { put("id", id); put("status", "auto_deleted") },
+                        displayText = "Reminder $id marked done and auto-deleted.",
+                    )
+                } else {
+                    ToolOutcome.Result(
+                        data = buildJsonObject {
+                            put("id", updated.id)
+                            put("title", updated.title)
+                            put("local_iso", updated.local_iso)
+                            put("state", updated.state)
+                        },
+                        displayText = "Updated reminder \"${updated.title}\" (${updated.local_iso}, ${updated.state})",
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Deletes a local reminder by ID (or unique title match in the current space). */
+class ReminderDeleteTool(private val reminders: ReminderService) : KiraTool {
+    override val name = "reminder_delete"
+    override val description = "Delete a local reminder in the current space by ID or exact title."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("id", buildJsonObject { put("type", "string"); put("description", "Reminder ID") })
+            put("title", buildJsonObject { put("type", "string"); put("description", "Reminder title (used if id is omitted)") })
+        })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val rawId = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val titleQuery = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val targetId = if (rawId.isNotEmpty()) {
+            rawId
+        } else if (titleQuery.isNotEmpty()) {
+            val all = reminders.listInSpace(ctx.spaceId)
+            val exact = all.filter { it.title.equals(titleQuery, ignoreCase = true) }
+            val matches = exact.ifEmpty { all.filter { it.title.contains(titleQuery, ignoreCase = true) } }
+            when {
+                matches.isEmpty() -> return ToolOutcome.Error("not_found", "No reminder matching \"$titleQuery\" in this space.")
+                matches.size == 1 -> matches.single().id
+                else -> return ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("status", "ambiguous")
+                        put("candidates", buildJsonArray {
+                            matches.forEach { r ->
+                                add(buildJsonObject { put("id", r.id); put("title", r.title); put("local_iso", r.local_iso) })
+                            }
+                        })
+                    },
+                    displayText = "Multiple reminders match \"$titleQuery\". Call reminder_delete with a specific id:\n" +
+                        matches.joinToString("\n") { "- [${it.id}] ${it.title} (${it.local_iso})" },
+                )
+            }
+        } else {
+            return ToolOutcome.Error("invalid_args", "Either id or title is required")
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.reminder_delete", name, "${ctx.spaceId.value}/$targetId", buildJsonObject { put("id", targetId) }),
+                displaySummary = "Delete reminder $targetId",
+            )
+        }
+        return when (val res = reminders.delete(ctx.spaceId, targetId)) {
+            is Outcome.Failure -> ToolOutcome.Error("reminder_error", res.error.detail ?: "failed to delete reminder")
+            is Outcome.Success -> if (res.value) {
+                ToolOutcome.Result(
+                    data = buildJsonObject { put("id", targetId); put("deleted", true) },
+                    displayText = "Deleted reminder $targetId.",
+                )
+            } else {
+                ToolOutcome.Error("not_found", "Reminder $targetId not found in this space.")
+            }
+        }
+    }
+}
+
 fun registerNotificationTools(
     registry: ToolRegistrar,
     reminders: ReminderService,
@@ -509,5 +735,8 @@ fun registerNotificationTools(
     clock: KiraClock = KiraClock.System,
 ) {
     registry.register(ReminderCreateTool(reminders))
+    registry.register(ReminderListTool(reminders))
+    registry.register(ReminderUpdateTool(reminders))
+    registry.register(ReminderDeleteTool(reminders))
     registry.register(CalendarReadTool(calendar, clock))
 }

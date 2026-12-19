@@ -27,12 +27,29 @@ object KiraSchema : SqlSchema<QueryResult.Value<Unit>> {
         return QueryResult.Unit
     }
 
-    override fun migrate(driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion): QueryResult.Value<Unit> =
-        KiraDatabase.Schema.migrate(driver, oldVersion, newVersion, *callbacks)
+    override fun migrate(driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion): QueryResult.Value<Unit> {
+        val allCallbacks = callbacks.toMutableList()
+        if (oldVersion < 3L && newVersion >= 3L) {
+            allCallbacks += AfterVersion(2L) { d -> SearchSchema.createLifeHubFts(d) }
+        }
+        return KiraDatabase.Schema.migrate(driver, oldVersion, newVersion, *allCallbacks.toTypedArray())
+    }
 }
 
-/** The FTS5 indexes over `message_search.body_norm` and `memory_search.body_norm` plus sync triggers (architecture §5.6). */
+/** The FTS5 indexes over `message_search`, `memory_search`, and `life_items_search` plus sync triggers (architecture §5.6). */
 internal object SearchSchema {
+    val lifeHubStatements = listOf(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS life_items_fts USING fts5(body_norm, content='life_items_search', content_rowid='doc_id', " +
+            "tokenize='unicode61 remove_diacritics 2')",
+        "CREATE TRIGGER IF NOT EXISTS life_items_search_ai AFTER INSERT ON life_items_search BEGIN " +
+            "INSERT INTO life_items_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
+        "CREATE TRIGGER IF NOT EXISTS life_items_search_ad AFTER DELETE ON life_items_search BEGIN " +
+            "INSERT INTO life_items_fts(life_items_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); END",
+        "CREATE TRIGGER IF NOT EXISTS life_items_search_au AFTER UPDATE ON life_items_search BEGIN " +
+            "INSERT INTO life_items_fts(life_items_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); " +
+            "INSERT INTO life_items_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
+    )
+
     val statements = listOf(
         "CREATE VIRTUAL TABLE message_fts USING fts5(body_norm, content='message_search', content_rowid='doc_id', " +
             "tokenize='unicode61 remove_diacritics 2')",
@@ -52,10 +69,14 @@ internal object SearchSchema {
         "CREATE TRIGGER memory_search_au AFTER UPDATE ON memory_search BEGIN " +
             "INSERT INTO memory_fts(memory_fts, rowid, body_norm) VALUES ('delete', old.doc_id, old.body_norm); " +
             "INSERT INTO memory_fts(rowid, body_norm) VALUES (new.doc_id, new.body_norm); END",
-    )
+    ) + lifeHubStatements
 
     fun create(driver: SqlDriver) {
         statements.forEach { driver.execute(null, it, 0) }
+    }
+
+    fun createLifeHubFts(driver: SqlDriver) {
+        lifeHubStatements.forEach { driver.execute(null, it, 0) }
     }
 }
 

@@ -95,7 +95,12 @@ import dev.kira.ui.designsystem.resources.chat_close_picker
 import dev.kira.ui.designsystem.resources.code_copy
 import dev.kira.ui.designsystem.resources.diagnostics_copied
 import dev.kira.ui.designsystem.resources.diagnostics_save_file
+import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitle
+import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_title
 import dev.kira.ui.designsystem.resources.settings_connect_a_model_provider
+import dev.kira.ui.designsystem.resources.settings_decision_model
+import dev.kira.ui.designsystem.resources.settings_decision_model_off
+import dev.kira.ui.designsystem.resources.settings_decision_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_default_chat_model
 import dev.kira.ui.designsystem.resources.settings_default_chat_model_auto
 import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
@@ -103,8 +108,11 @@ import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_models_voice_section
 import dev.kira.ui.designsystem.resources.settings_no_models_available
+import dev.kira.ui.designsystem.resources.settings_show_message_cost_subtitle
+import dev.kira.ui.designsystem.resources.settings_show_message_cost_title
 import dev.kira.ui.designsystem.resources.settings_thinking_effort
 import dev.kira.ui.designsystem.resources.settings_thinking_effort_subtitle
+import dev.kira.ui.designsystem.resources.settings_thinking_not_supported
 import dev.kira.ui.designsystem.resources.settings_transcription_model
 import dev.kira.ui.designsystem.resources.settings_transcription_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_usage_budget_label
@@ -119,8 +127,11 @@ import dev.kira.ui.designsystem.resources.settings_usage_window_7d
 import dev.kira.ui.designsystem.resources.settings_version_subtitle
 import dev.kira.ui.designsystem.resources.thinking_high
 import dev.kira.ui.designsystem.resources.thinking_low
+import dev.kira.ui.designsystem.resources.thinking_max
 import dev.kira.ui.designsystem.resources.thinking_medium
 import dev.kira.ui.designsystem.resources.thinking_minimal
+import dev.kira.ui.designsystem.resources.thinking_none
+import dev.kira.ui.designsystem.resources.thinking_xhigh
 import dev.kira.ui.designsystem.resources.tools_data
 import dev.kira.ui.designsystem.resources.voice_direct_send_subtitle
 import dev.kira.ui.designsystem.resources.voice_direct_send_title
@@ -219,7 +230,16 @@ data class SettingsScreenState(
     val transcriptionModel: String? = null,
     val transcriptionModelKey: String? = null,
     val transcriptionModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val decisionModel: String? = null,
+    val decisionModelKey: String? = null,
+    val decisionModelOptions: List<SettingsModelOptionUi> = emptyList(),
     val thinkingEffort: String = "low",
+    /** Exact thinking effort levels supported by the active chat model; empty when unsupported. */
+    val supportedThinkingEfforts: List<String> = emptyList(),
+    /** When true, completed reminders and fully-checked checklist notes are deleted automatically. */
+    val autoDeleteCompleted: Boolean = false,
+    /** When true, display minimal estimated API cost beneath each assistant reply in chat. */
+    val showMessageCost: Boolean = false,
     val usage: UsageOverviewUi = UsageOverviewUi(),
     /** True once this device holds an encrypted backup that can be restored. */
     val backupAvailable: Boolean = false,
@@ -253,9 +273,12 @@ fun SettingsScreen(
     onToggleMemorySearch: (Boolean) -> Unit = {},
     onSetMonthlyBudgetDollars: ((Int?) -> Unit)? = null,
     onSelectDefaultChatModel: (String?) -> Unit = {},
+    onSelectDecisionModel: (String?) -> Unit = {},
     onSelectLiveVoiceModel: (String) -> Unit = {},
     onSelectTranscriptionModel: (String) -> Unit = {},
     onSelectThinkingEffort: (String) -> Unit = {},
+    onToggleAutoDeleteCompleted: (Boolean) -> Unit = {},
+    onToggleShowMessageCost: (Boolean) -> Unit = {},
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenOnboarding: (() -> Unit)? = null,
@@ -328,14 +351,7 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     KiraCard(containerColor = colors.surfaceVariant) {
-                        val effortValues = listOf("minimal", "low", "medium", "high")
-                        val effortLabels = listOf(
-                            stringResource(Res.string.thinking_minimal),
-                            stringResource(Res.string.thinking_low),
-                            stringResource(Res.string.thinking_medium),
-                            stringResource(Res.string.thinking_high),
-                        )
-                        val selectedEffortIdx = effortValues.indexOf(state.thinkingEffort.lowercase()).coerceAtLeast(0)
+                        val effortValues = state.supportedThinkingEfforts
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = stringResource(Res.string.settings_thinking_effort),
@@ -343,17 +359,50 @@ fun SettingsScreen(
                                 color = colors.onSurface,
                             )
                             Text(
-                                text = stringResource(Res.string.settings_thinking_effort_subtitle),
+                                text = if (effortValues.isEmpty()) {
+                                    stringResource(Res.string.settings_thinking_not_supported)
+                                } else {
+                                    stringResource(Res.string.settings_thinking_effort_subtitle)
+                                },
                                 style = Kira.typography.caption,
                                 color = colors.onSurfaceVariant,
+                                modifier = if (effortValues.isEmpty()) Modifier.testTag("settings.thinking.unsupported") else Modifier,
                             )
-                            KiraSegmentedControl(
-                                options = effortLabels,
-                                selectedIndex = selectedEffortIdx,
-                                onSelect = { idx -> onSelectThinkingEffort(effortValues[idx]) },
-                                modifier = Modifier.fillMaxWidth(),
-                                optionTagPrefix = "settings.thinking",
-                            )
+                            when {
+                                effortValues.size == 1 -> {
+                                    KiraStatusPill(
+                                        text = settingsThinkingEffortLabel(effortValues.first()),
+                                        tone = KiraPillTone.ACCENT,
+                                        modifier = Modifier.testTag("settings.thinking.${effortValues.first()}"),
+                                    )
+                                }
+                                effortValues.size in 2..4 -> {
+                                    val effortLabels = effortValues.map { settingsThinkingEffortLabel(it) }
+                                    val selectedEffortIdx = effortValues.indexOf(state.thinkingEffort.lowercase()).coerceAtLeast(0)
+                                    KiraSegmentedControl(
+                                        options = effortLabels,
+                                        selectedIndex = selectedEffortIdx,
+                                        onSelect = { idx -> onSelectThinkingEffort(effortValues[idx]) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        optionTagPrefix = "settings.thinking",
+                                    )
+                                }
+                                effortValues.size >= 5 -> {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        effortValues.forEach { effort ->
+                                            KiraChip(
+                                                label = settingsThinkingEffortLabel(effort),
+                                                selected = state.thinkingEffort.equals(effort, ignoreCase = true),
+                                                onClick = { onSelectThinkingEffort(effort) },
+                                                modifier = Modifier.testTag("settings.thinking.$effort"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         KiraDivider()
                         KiraListRow(
@@ -363,6 +412,15 @@ fun SettingsScreen(
                             showChevron = true,
                             onClick = { activeModelSheet = "default_chat" },
                             modifier = Modifier.testTag("settings.default-chat-model"),
+                        )
+                        KiraDivider()
+                        KiraListRow(
+                            title = stringResource(Res.string.settings_decision_model),
+                            subtitle = state.decisionModel ?: stringResource(Res.string.settings_decision_model_off),
+                            leadingIcon = KiraIconKind.SPARKLES,
+                            showChevron = true,
+                            onClick = { activeModelSheet = "decision_model" },
+                            modifier = Modifier.testTag("settings.decision-model"),
                         )
                         KiraDivider()
                         KiraListRow(
@@ -450,6 +508,22 @@ fun SettingsScreen(
                             checked = state.voiceDirectSend,
                             onCheckedChange = onToggleVoiceDirectSend,
                             testTag = "settings.voice-direct-send",
+                        )
+                        KiraDivider()
+                        SettingsToggleRow(
+                            title = stringResource(Res.string.settings_auto_delete_completed_title),
+                            subtitle = stringResource(Res.string.settings_auto_delete_completed_subtitle),
+                            checked = state.autoDeleteCompleted,
+                            onCheckedChange = onToggleAutoDeleteCompleted,
+                            testTag = "settings.auto-delete-completed",
+                        )
+                        KiraDivider()
+                        SettingsToggleRow(
+                            title = stringResource(Res.string.settings_show_message_cost_title),
+                            subtitle = stringResource(Res.string.settings_show_message_cost_subtitle),
+                            checked = state.showMessageCost,
+                            onCheckedChange = onToggleShowMessageCost,
+                            testTag = "settings.show-message-cost",
                         )
                     }
                 }
@@ -700,9 +774,23 @@ fun SettingsScreen(
             subtitle = stringResource(Res.string.settings_default_chat_model_subtitle),
             options = state.defaultChatModelOptions,
             selectedKey = state.defaultChatModelKey,
-            includeAuto = true,
+            nullOptionLabel = stringResource(Res.string.settings_default_chat_model_auto),
+            nullOptionDetail = stringResource(Res.string.settings_default_chat_model_subtitle),
             onSelect = { key ->
                 onSelectDefaultChatModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+        "decision_model" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_decision_model),
+            subtitle = stringResource(Res.string.settings_decision_model_subtitle),
+            options = state.decisionModelOptions,
+            selectedKey = state.decisionModelKey,
+            nullOptionLabel = stringResource(Res.string.settings_decision_model_off),
+            nullOptionDetail = stringResource(Res.string.settings_decision_model_subtitle),
+            onSelect = { key ->
+                onSelectDecisionModel(key)
                 activeModelSheet = null
             },
             onDismiss = { activeModelSheet = null },
@@ -712,7 +800,8 @@ fun SettingsScreen(
             subtitle = stringResource(Res.string.settings_live_voice_model_subtitle),
             options = state.liveVoiceModelOptions,
             selectedKey = state.liveVoiceModelKey,
-            includeAuto = false,
+            nullOptionLabel = null,
+            nullOptionDetail = null,
             onSelect = { key ->
                 if (key != null) onSelectLiveVoiceModel(key)
                 activeModelSheet = null
@@ -724,7 +813,8 @@ fun SettingsScreen(
             subtitle = stringResource(Res.string.settings_transcription_model_subtitle),
             options = state.transcriptionModelOptions,
             selectedKey = state.transcriptionModelKey,
-            includeAuto = false,
+            nullOptionLabel = null,
+            nullOptionDetail = null,
             onSelect = { key ->
                 if (key != null) onSelectTranscriptionModel(key)
                 activeModelSheet = null
@@ -735,12 +825,25 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun settingsThinkingEffortLabel(effort: String): String = when (effort.lowercase()) {
+    "none" -> stringResource(Res.string.thinking_none)
+    "minimal" -> stringResource(Res.string.thinking_minimal)
+    "low" -> stringResource(Res.string.thinking_low)
+    "medium" -> stringResource(Res.string.thinking_medium)
+    "high" -> stringResource(Res.string.thinking_high)
+    "xhigh" -> stringResource(Res.string.thinking_xhigh)
+    "max" -> stringResource(Res.string.thinking_max)
+    else -> effort.replaceFirstChar { it.uppercase() }
+}
+
+@Composable
 private fun SettingsModelPickerSheet(
     title: String,
     subtitle: String,
     options: List<SettingsModelOptionUi>,
     selectedKey: String?,
-    includeAuto: Boolean,
+    nullOptionLabel: String?,
+    nullOptionDetail: String?,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -766,7 +869,7 @@ private fun SettingsModelPickerSheet(
                     sizeDp = 34,
                 )
             }
-            if (!includeAuto && options.isEmpty()) {
+            if (nullOptionLabel == null && options.isEmpty()) {
                 Text(
                     text = stringResource(Res.string.settings_no_models_available),
                     style = Kira.typography.body,
@@ -778,12 +881,12 @@ private fun SettingsModelPickerSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (includeAuto) {
+                    if (nullOptionLabel != null) {
                         item(key = "auto") {
                             val selected = selectedKey == null
                             SettingsModelPickerRow(
-                                label = stringResource(Res.string.settings_default_chat_model_auto),
-                                detail = stringResource(Res.string.settings_default_chat_model_subtitle),
+                                label = nullOptionLabel,
+                                detail = nullOptionDetail.orEmpty(),
                                 selected = selected,
                                 onClick = { onSelect(null) },
                                 modifier = Modifier.testTag("settings.model-picker.auto"),

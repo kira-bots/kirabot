@@ -69,6 +69,12 @@ UPDATE reminder SET due_at = :due_at, updated_at = :now WHERE id = :id;
 snoozeReminder:
 UPDATE reminder SET due_at = :due_at, local_iso = :local_iso, state = 'snoozed', snooze_count = snooze_count + 1, updated_at = :now WHERE id = :id;
 
+updateReminderDetails:
+UPDATE reminder SET title = :title, notes = :notes, due_at = :due_at, timezone = :timezone, local_iso = :local_iso, updated_at = :now WHERE id = :id;
+
+deleteReminder:
+DELETE FROM reminder WHERE id = :id;
+
 insertInboxItem:
 INSERT INTO inbox_item(id, space_id, kind, title, body, deep_link, dedupe_key, priority, read_at, dismissed_at, created_at)
 VALUES (:id, :space_id, :kind, :title, :body, :deep_link, :dedupe_key, :priority, NULL, NULL, :now)

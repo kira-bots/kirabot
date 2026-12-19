@@ -553,6 +553,7 @@ class GeminiAdapter(
             "\n\n## Retrieved Memories",
             "\n\n## Relevant Past Excerpts",
             "\n\n## Memory Note",
+            "\n\n## Life Hub Context",
             "\n\n## Current Time",
         )
         val splitAt = volatileMarkers.mapNotNull { marker ->

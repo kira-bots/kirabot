@@ -8,6 +8,7 @@ import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
 import dev.kira.core.database.storeDispatcher
 import dev.kira.core.database.toModel
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
@@ -30,6 +31,8 @@ import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
+import dev.kira.domain.notifications.ReminderService
+import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.KiraAssistant
 import dev.kira.domain.orchestrator.KiraRoutine
 import dev.kira.domain.orchestrator.Orchestrator
@@ -41,6 +44,7 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ModelSelection
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.RouteSelector
+import dev.kira.domain.providers.ThinkingEffortSupport
 import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.RouteTranscriber
@@ -95,10 +99,12 @@ import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
 import dev.kira.ui.memory.ChecklistItemUi
 import dev.kira.ui.memory.KnowledgeDocUi
+import dev.kira.ui.memory.LifeItemUi
 import dev.kira.ui.memory.MemoryDetailUi
 import dev.kira.ui.memory.MemoryEditResult
 import dev.kira.ui.memory.MemoryHistoryUi
 import dev.kira.ui.memory.MemoryItemUi
+import dev.kira.ui.memory.MemoryReminderUi
 import dev.kira.ui.memory.MemoryScreenState
 import dev.kira.ui.memory.MemorySourceUi
 import dev.kira.ui.memory.NoteItemUi
@@ -223,6 +229,12 @@ private const val VOICE_DIRECT_SEND_SETTING = "ui.voice_direct_send"
 private const val DEFAULT_CHAT_MODEL_SETTING = "chat.default_model"
 /** Route ID corresponding to [DEFAULT_CHAT_MODEL_SETTING]. */
 private const val DEFAULT_CHAT_ROUTE_SETTING = "chat.default_route_id"
+/** When "1", completed reminders and fully-checked checklist notes are deleted automatically. */
+private const val AUTO_DELETE_COMPLETED_SETTING = ReminderService.AUTO_DELETE_COMPLETED_SETTING
+/** When "1", minimal estimated API cost is displayed beneath each assistant reply in chat. */
+private const val SHOW_MESSAGE_COST_SETTING = "ui.show_message_cost"
+/** Optional Decision Model (`accountId::modelId`) that auto-activates `consult_decision_model`. */
+private const val DECISION_MODEL_SETTING = ConsultDecisionModelTool.DECISION_MODEL_SETTING
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -1767,9 +1779,76 @@ class KiraAppController(
         val sid = conversationSelection.value.spaceId ?: return
         scope.launch {
             rt.store.notes.setChecklistDone(sid.value, itemId, done)
+            if (done && isAutoDeleteCompletedEnabled(rt)) {
+                rt.store.notes.listNotes(sid.value).forEach { note ->
+                    val items = rt.store.notes.listChecklist(note.id)
+                    if (items.isNotEmpty() && items.any { it.id == itemId } && items.all { it.done != 0L }) {
+                        rt.store.notes.deleteNote(note.id)
+                    }
+                }
+            }
             refreshAll()
         }
     }
+
+    fun deleteNote(noteId: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                val note = rt.store.notes.getNote(noteId)
+                if (note != null && note.space_id == sid.value) {
+                    rt.store.notes.deleteNote(noteId)
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    fun deleteKnowledgeDocument(docId: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.knowledgeIndex.removeDocument(sid, docId)
+            }
+            refreshAll()
+        }
+    }
+
+    fun updateLifeItemStatus(id: String, status: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                runCatching { rt.store.lifeHub.updateItem(sid.value, id, status = status) }
+            }
+            refreshAll()
+        }
+    }
+
+    fun deleteLifeItem(id: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.store.lifeHub.deleteItem(sid.value, id)
+            }
+            refreshAll()
+        }
+    }
+
+    fun deleteReminder(id: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        scope.launch {
+            rt.reminderService.delete(sid, id)
+            refreshAll()
+        }
+    }
+
+    private fun isAutoDeleteCompletedEnabled(rt: KiraRuntime): Boolean =
+        rt.store.settings.get(AUTO_DELETE_COMPLETED_SETTING) == "1"
 
     fun saveAssistant(handle: String, name: String, systemPrompt: String) {
         val rt = runtime ?: return
@@ -2886,14 +2965,43 @@ class KiraAppController(
         }
     }
 
-    /** Sets the default reasoning/thinking effort applied to chat turns (`minimal`, `low`, `medium`, `high`). */
+    /** Controls whether completed reminders and fully-checked checklist notes are deleted automatically. */
+    fun setAutoDeleteCompleted(enabled: Boolean) {
+        val rt = runtime ?: return
+        rt.store.settings.put(AUTO_DELETE_COMPLETED_SETTING, if (enabled) "1" else "0")
+        _ui.update { prev -> prev.copy(settings = prev.settings.copy(autoDeleteCompleted = enabled)) }
+    }
+
+    /** Controls whether minimal estimated API cost is displayed beneath each assistant reply in chat. */
+    fun setShowMessageCost(enabled: Boolean) {
+        val rt = runtime ?: return
+        rt.store.settings.put(SHOW_MESSAGE_COST_SETTING, if (enabled) "1" else "0")
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(showMessageCost = enabled),
+                settings = prev.settings.copy(showMessageCost = enabled),
+            )
+        }
+    }
+
+    /** Configures (or clears when null) the Decision Model (`consult_decision_model` auto-activation). */
+    fun setDecisionModel(optionKey: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.store.settings.put(DECISION_MODEL_SETTING, optionKey?.trim().orEmpty())
+            refreshAll()
+        }
+    }
+
+    /** Sets the default reasoning/thinking effort applied to chat turns (coerced per active model). */
     fun setThinkingEffort(effort: String) {
         val rt = runtime ?: return
-        val normalized = effort.trim().lowercase().takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+        val normalized = ThinkingEffortSupport.normalize(effort)
             ?: Orchestrator.DEFAULT_THINKING_EFFORT
         rt.store.settings.put(Orchestrator.THINKING_EFFORT_SETTING, normalized)
-        _ui.update { prev -> prev.copy(settings = prev.settings.copy(thinkingEffort = normalized)) }
         modelPicker?.rebuild()
+        val coerced = modelPicker?.ui?.value?.thinkingEffort ?: normalized
+        _ui.update { prev -> prev.copy(settings = prev.settings.copy(thinkingEffort = coerced)) }
     }
 
     /** Sets (or clears to Auto when null) the default chat model used automatically for all new chats. */
@@ -3028,7 +3136,10 @@ class KiraAppController(
             } else if (input.provider == ModelProvider.OPENCODE_GO) {
                 val hasFast = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.FAST && it.enabled }
                 if (!hasFast) {
-                    rt.routes.addRoute(account.id, DEFAULT_OPENCODE_FAST_MODEL, role = ModelRole.FAST, priority = nextPriority(ModelRole.FAST))
+                    // Do not demote a faster existing FAST route (e.g. Gemini Flash-Lite) on the T1 600ms planner budget.
+                    val existingFastMax = rt.routes.listCached().filter { it.role == ModelRole.FAST && it.enabled }.maxOfOrNull { it.priority }
+                    val fastPriority = existingFastMax?.let { it + 10 } ?: nextPriority(ModelRole.FAST)
+                    rt.routes.addRoute(account.id, DEFAULT_OPENCODE_FAST_MODEL, role = ModelRole.FAST, priority = fastPriority)
                 }
                 val hasEmbeddings = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.EMBEDDINGS && it.enabled }
                 if (!hasEmbeddings) {
@@ -3170,10 +3281,20 @@ class KiraAppController(
         runBackupOperation(rt) {
             when (val archive = rt.backupVault.archive()) {
                 is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(archive.error, ""))
-                is Outcome.Success -> when (saver.save(BACKUP_FILE_NAME, BACKUP_MIME_TYPE, archive.value)) {
-                    FileSaveOutcome.SAVED -> SettingsStatus.BackupSavedToFile
-                    FileSaveOutcome.FAILED -> SettingsStatus.BackupFileSaveFailed
-                    FileSaveOutcome.CANCELLED -> null
+                is Outcome.Success -> {
+                    val outcome = try {
+                        saver.save(BACKUP_FILE_NAME, BACKUP_MIME_TYPE, archive.value)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        KiraLog.e("Backup", "saveBackupToFile failed: ${t::class.simpleName}: ${t.message}")
+                        FileSaveOutcome.FAILED
+                    }
+                    when (outcome) {
+                        FileSaveOutcome.SAVED -> SettingsStatus.BackupSavedToFile
+                        FileSaveOutcome.FAILED -> SettingsStatus.BackupFileSaveFailed
+                        FileSaveOutcome.CANCELLED -> null
+                    }
                 }
             }
         }
@@ -3227,6 +3348,20 @@ class KiraAppController(
                     cachedBackupAvailable = hasBackup
                     it.copy(settings = it.settings.copy(status = status, backupAvailable = hasBackup))
                 }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                KiraLog.e("Backup", "Backup operation failed: ${t::class.simpleName}: ${t.message}")
+                _ui.update {
+                    val hasBackup = runCatching { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
+                    cachedBackupAvailable = hasBackup
+                    it.copy(
+                        settings = it.settings.copy(
+                            status = SettingsStatus.BackupFailed(BackupFailure.FAILED),
+                            backupAvailable = hasBackup,
+                        ),
+                    )
+                }
             } finally {
                 _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
             }
@@ -3265,7 +3400,7 @@ class KiraAppController(
         val msgUis = if (cid != null) {
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
-            val (attachmentBytes, messages, toolCallsByTrigger) = rt.store.read {
+            val (msgSnapshot, runSnapshot) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
@@ -3285,8 +3420,15 @@ class KiraAppController(
                         if (items.isNotEmpty()) put(run.trigger_message_id, items)
                     }
                 }
-                Triple(a, m, toolsByTrigger)
+                val costByTrigger = buildMap<String, Long> {
+                    runs.forEach { run ->
+                        if (run.cost_micros > 0L) put(run.trigger_message_id, run.cost_micros)
+                    }
+                }
+                (a to m) to (toolsByTrigger to costByTrigger)
             }
+            val (attachmentBytes, messages) = msgSnapshot
+            val (toolCallsByTrigger, costByTrigger) = runSnapshot
             val versions = ActiveBranchResolver.versions(messages)
             ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
@@ -3296,6 +3438,7 @@ class KiraAppController(
                     .joinToString("\n\n") { it.body.trim() }
                     .takeIf { it.isNotBlank() }
                 val toolCalls = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(toolCallsByTrigger::get).orEmpty()
+                val costMicros = if (m.role.wire == "user") null else m.parentId?.value?.let(costByTrigger::get)
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
                 val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
@@ -3312,6 +3455,7 @@ class KiraAppController(
                     voiceDurationMillis = voiceMillis,
                     reasoningSummary = reasoning,
                     toolCalls = toolCalls,
+                    costMicros = costMicros,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
@@ -3512,9 +3656,41 @@ class KiraAppController(
             }
         val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
         val voiceDirectSend = rt.store.settings.get(VOICE_DIRECT_SEND_SETTING) == "1"
-        val thinkingEffort = rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING)?.trim()?.lowercase()
-            ?.takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+        val autoDeleteCompleted = rt.store.settings.get(AUTO_DELETE_COMPLETED_SETTING) == "1"
+        val showMessageCost = rt.store.settings.get(SHOW_MESSAGE_COST_SETTING) == "1"
+        val lifeItems = rt.store.lifeHub.listItems(sid.value, limit = 100L).map { entry ->
+            val item = entry.item
+            val staleDays = item.stale_after_days?.takeIf { item.status == "open" && it > 0L }?.let { threshold ->
+                val age = ((nowMillis - item.updated_at).coerceAtLeast(0L) / 86_400_000L).toInt()
+                age.takeIf { it >= threshold }
+            }
+            val attrsPreview = item.attributes_json
+                .takeIf { it.isNotBlank() && it != "{}" }
+                ?.trim()
+                ?.removePrefix("{")
+                ?.removeSuffix("}")
+                ?.replace("\"", "")
+                ?.replace(",", " · ")
+                ?.take(140)
+                .orEmpty()
+            LifeItemUi(
+                id = item.id,
+                archetype = item.archetype,
+                status = item.status,
+                title = item.title,
+                category = item.category,
+                entityName = entry.entityName,
+                contextTag = item.context_tag,
+                attributesPreview = attrsPreview,
+                staleDays = staleDays,
+            )
+        }
+        val memoryReminders = reminderRows.map { MemoryReminderUi(it.id, it.title, it.local_iso, it.state) }
+        val supportedThinkingEfforts = modelPicker?.ui?.value?.supportedThinkingEfforts.orEmpty()
+        val storedThinkingEffort = ThinkingEffortSupport.normalize(rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING))
             ?: Orchestrator.DEFAULT_THINKING_EFFORT
+        val thinkingEffort = ThinkingEffortSupport.coerceEffort(storedThinkingEffort, supportedThinkingEfforts)
+            ?: storedThinkingEffort
         val enabledAccounts = rt.accounts.listCached().filter { it.enabled }
         val allRoutes = rt.routes.listCached().filter { it.enabled }
         val defaultChatModelOptions = buildDefaultChatModelOptions(rt, enabledAccounts, allRoutes)
@@ -3522,6 +3698,11 @@ class KiraAppController(
         val defaultChatSelected = savedDefaultKey?.let { key ->
             defaultChatModelOptions.firstOrNull { it.key == key }
         }
+        val savedDecisionKey = rt.store.settings.get(DECISION_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val decisionSelected = savedDecisionKey?.let { key ->
+            defaultChatModelOptions.firstOrNull { it.key == key }
+        }
+        val decisionLabel = decisionSelected?.label ?: savedDecisionKey?.let { parseSettingsModelKey(it)?.second }
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
@@ -3562,6 +3743,7 @@ class KiraAppController(
                     isIncognito = activeChat?.incognito != 0L && activeChat != null,
                     assistantMentions = assistantUis.map { it.handle to it.name },
                     voice = prev.chat.voice.copy(directSend = voiceDirectSend),
+                    showMessageCost = showMessageCost,
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
@@ -3578,6 +3760,8 @@ class KiraAppController(
                     exportedChars = prev.memory.exportedChars,
                     notes = spaceNotes,
                     knowledgeDocs = knowledgeDocs,
+                    lifeItems = lifeItems,
+                    reminders = memoryReminders,
                 ),
                 assistants = prev.assistants.copy(
                     assistants = assistantUis,
@@ -3614,7 +3798,13 @@ class KiraAppController(
                     transcriptionModel = transcriptionSelectedLabel,
                     transcriptionModelKey = transcriptionSelectedKey,
                     transcriptionModelOptions = transcriptionModelOptions,
+                    decisionModel = decisionLabel,
+                    decisionModelKey = savedDecisionKey,
+                    decisionModelOptions = defaultChatModelOptions,
                     thinkingEffort = thinkingEffort,
+                    supportedThinkingEfforts = supportedThinkingEfforts,
+                    autoDeleteCompleted = autoDeleteCompleted,
+                    showMessageCost = showMessageCost,
                     usage = usageOverview,
                     darkTheme = prev.darkTheme,
                     appLockEnabled = appLockEnabled,

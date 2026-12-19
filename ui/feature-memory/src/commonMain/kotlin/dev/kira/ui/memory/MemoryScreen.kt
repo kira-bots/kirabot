@@ -2,11 +2,11 @@
 
 package dev.kira.ui.memory
 
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -34,17 +34,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
-import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
-import dev.kira.ui.designsystem.components.kiraActionSemantics
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
-import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
@@ -53,49 +52,77 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
+import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
-import dev.kira.ui.designsystem.resources.memory_add_action
-import dev.kira.ui.designsystem.resources.memory_add_placeholder
-import dev.kira.ui.designsystem.resources.memory_add_title
-import dev.kira.ui.designsystem.resources.memory_export_json
-import dev.kira.ui.designsystem.resources.memory_exported_notice
-import dev.kira.ui.designsystem.resources.memory_knowledge_chunks
-import dev.kira.ui.designsystem.resources.memory_knowledge_subtitle
-import dev.kira.ui.designsystem.resources.memory_knowledge_title
-import dev.kira.ui.designsystem.resources.memory_learning_paused
-import dev.kira.ui.designsystem.resources.memory_notes_add
-import dev.kira.ui.designsystem.resources.memory_notes_body_placeholder
-import dev.kira.ui.designsystem.resources.memory_notes_subtitle
-import dev.kira.ui.designsystem.resources.memory_notes_title
-import dev.kira.ui.designsystem.resources.memory_notes_title_placeholder
-import dev.kira.ui.designsystem.resources.memory_pause_learning
-import dev.kira.ui.designsystem.resources.memory_pin
-import dev.kira.ui.designsystem.resources.memory_pinned
-import dev.kira.ui.designsystem.resources.memory_search_placeholder
-import dev.kira.ui.designsystem.resources.memory_type_preference
-import dev.kira.ui.designsystem.resources.memory_type_fact
-import dev.kira.ui.designsystem.resources.memory_type_person
-import dev.kira.ui.designsystem.resources.memory_type_project
-import dev.kira.ui.designsystem.resources.memory_type_decision
-import dev.kira.ui.designsystem.resources.memory_type_commitment
-import dev.kira.ui.designsystem.resources.memory_type_date
-import dev.kira.ui.designsystem.resources.memory_type_instruction
-import dev.kira.ui.designsystem.resources.memory_type_context
-import dev.kira.ui.designsystem.resources.memory_type_other
-import dev.kira.ui.designsystem.resources.memory_scope_space
-import dev.kira.ui.designsystem.resources.memory_scope_personal
 import dev.kira.ui.designsystem.resources.commitments
 import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_saving
 import dev.kira.ui.designsystem.resources.external_actions_waiting_for_your_explicit
 import dev.kira.ui.designsystem.resources.facts
+import dev.kira.ui.designsystem.resources.life_hub_archetype_action
+import dev.kira.ui.designsystem.resources.life_hub_archetype_all
+import dev.kira.ui.designsystem.resources.life_hub_archetype_exchange
+import dev.kira.ui.designsystem.resources.life_hub_archetype_record
+import dev.kira.ui.designsystem.resources.life_hub_delete
+import dev.kira.ui.designsystem.resources.life_hub_empty_subtitle
+import dev.kira.ui.designsystem.resources.life_hub_empty_title
+import dev.kira.ui.designsystem.resources.life_hub_mark_done
+import dev.kira.ui.designsystem.resources.life_hub_mark_settled
+import dev.kira.ui.designsystem.resources.life_hub_stale_badge
+import dev.kira.ui.designsystem.resources.life_hub_status_done
+import dev.kira.ui.designsystem.resources.life_hub_status_open
+import dev.kira.ui.designsystem.resources.life_hub_status_pinned
+import dev.kira.ui.designsystem.resources.life_hub_status_returned
+import dev.kira.ui.designsystem.resources.life_hub_status_settled
+import dev.kira.ui.designsystem.resources.life_hub_subtitle
+import dev.kira.ui.designsystem.resources.memory_add_action
+import dev.kira.ui.designsystem.resources.memory_add_placeholder
+import dev.kira.ui.designsystem.resources.memory_add_title
 import dev.kira.ui.designsystem.resources.memory_confirm_named
-import dev.kira.ui.designsystem.resources.memory_details_named
-import dev.kira.ui.designsystem.resources.memory_review_named
-import dev.kira.ui.designsystem.resources.memory_review_action
 import dev.kira.ui.designsystem.resources.memory_details_action
+import dev.kira.ui.designsystem.resources.memory_details_named
+import dev.kira.ui.designsystem.resources.memory_docs_empty_subtitle
+import dev.kira.ui.designsystem.resources.memory_docs_empty_title
+import dev.kira.ui.designsystem.resources.memory_export_json
+import dev.kira.ui.designsystem.resources.memory_exported_notice
 import dev.kira.ui.designsystem.resources.memory_filter_all
 import dev.kira.ui.designsystem.resources.memory_forget_named
+import dev.kira.ui.designsystem.resources.memory_knowledge_chunks
+import dev.kira.ui.designsystem.resources.memory_knowledge_delete
+import dev.kira.ui.designsystem.resources.memory_knowledge_delete_message
+import dev.kira.ui.designsystem.resources.memory_knowledge_delete_title
+import dev.kira.ui.designsystem.resources.memory_learning_paused
+import dev.kira.ui.designsystem.resources.memory_note_delete
+import dev.kira.ui.designsystem.resources.memory_notes_add
+import dev.kira.ui.designsystem.resources.memory_notes_body_placeholder
+import dev.kira.ui.designsystem.resources.memory_notes_empty_subtitle
+import dev.kira.ui.designsystem.resources.memory_notes_empty_title
+import dev.kira.ui.designsystem.resources.memory_notes_title_placeholder
+import dev.kira.ui.designsystem.resources.memory_pause_learning
+import dev.kira.ui.designsystem.resources.memory_pin
+import dev.kira.ui.designsystem.resources.memory_pinned
+import dev.kira.ui.designsystem.resources.memory_reminders_empty_subtitle
+import dev.kira.ui.designsystem.resources.memory_reminders_empty_title
+import dev.kira.ui.designsystem.resources.memory_review_action
+import dev.kira.ui.designsystem.resources.memory_review_named
+import dev.kira.ui.designsystem.resources.memory_scope_personal
+import dev.kira.ui.designsystem.resources.memory_scope_space
+import dev.kira.ui.designsystem.resources.memory_search_placeholder
+import dev.kira.ui.designsystem.resources.memory_tab_docs
+import dev.kira.ui.designsystem.resources.memory_tab_life_hub
+import dev.kira.ui.designsystem.resources.memory_tab_memories
+import dev.kira.ui.designsystem.resources.memory_tab_notes
+import dev.kira.ui.designsystem.resources.memory_tab_reminders
+import dev.kira.ui.designsystem.resources.memory_type_commitment
+import dev.kira.ui.designsystem.resources.memory_type_context
+import dev.kira.ui.designsystem.resources.memory_type_date
+import dev.kira.ui.designsystem.resources.memory_type_decision
+import dev.kira.ui.designsystem.resources.memory_type_fact
+import dev.kira.ui.designsystem.resources.memory_type_instruction
+import dev.kira.ui.designsystem.resources.memory_type_other
+import dev.kira.ui.designsystem.resources.memory_type_person
+import dev.kira.ui.designsystem.resources.memory_type_preference
+import dev.kira.ui.designsystem.resources.memory_type_project
 import dev.kira.ui.designsystem.resources.no_matches_in_this_category
 import dev.kira.ui.designsystem.resources.nothing_saved_yet
 import dev.kira.ui.designsystem.resources.pending_approvals
@@ -143,6 +170,27 @@ data class KnowledgeDocUi(
 )
 
 @Immutable
+data class LifeItemUi(
+    val id: String,
+    val archetype: String,
+    val status: String,
+    val title: String,
+    val category: String = "",
+    val entityName: String? = null,
+    val contextTag: String = "",
+    val attributesPreview: String = "",
+    val staleDays: Int? = null,
+)
+
+@Immutable
+data class MemoryReminderUi(
+    val id: String,
+    val title: String,
+    val localIso: String,
+    val state: String,
+)
+
+@Immutable
 data class PendingApprovalUi(
     val effectId: String,
     val kind: String,
@@ -161,14 +209,29 @@ data class MemoryScreenState(
     val exportedChars: Int? = null,
     val notes: List<NoteItemUi> = emptyList(),
     val knowledgeDocs: List<KnowledgeDocUi> = emptyList(),
+    val lifeItems: List<LifeItemUi> = emptyList(),
+    val reminders: List<MemoryReminderUi> = emptyList(),
 ) {
     fun containsMemory(id: String): Boolean =
         activeMemories.any { it.id == id } || pendingConfirmations.any { it.id == id }
 }
 
+private enum class MemoryHubTab(val key: String) {
+    MEMORIES("memories"),
+    LIFE_HUB("life_hub"),
+    NOTES("notes"),
+    REMINDERS("reminders"),
+    DOCS("docs"),
+}
+
 private class MemoryInspection(val memoryId: String)
 
-/** Clean personal Memory & Approvals hub with full English/Arabic localization (T-R1-UI-06). */
+/**
+ * Clean, scannable personal Knowledge & Life Hub (T-R1-UI-06):
+ * - Pending approvals & memory confirmations surface immediately at the top.
+ * - Tabbed navigation cleanly separates Memories, Life Hub, Notes, Reminders, and Space Docs
+ *   without cluttering a single endless column.
+ */
 @Composable
 fun MemoryScreen(
     state: MemoryScreenState,
@@ -187,11 +250,23 @@ fun MemoryScreen(
     onExportMemories: (() -> Unit)? = null,
     onCreateNote: ((title: String, body: String) -> Unit)? = null,
     onToggleChecklistItem: ((itemId: String, done: Boolean) -> Unit)? = null,
+    onDeleteNote: ((noteId: String) -> Unit)? = null,
+    onDeleteKnowledgeDoc: ((docId: String) -> Unit)? = null,
+    onUpdateLifeItemStatus: ((id: String, status: String) -> Unit)? = null,
+    onDeleteLifeItem: ((id: String) -> Unit)? = null,
+    onMarkReminderDone: ((id: String) -> Unit)? = null,
+    onDeleteReminder: ((id: String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
+    var activeTabKey by rememberSaveable { mutableStateOf(MemoryHubTab.MEMORIES.key) }
+    val activeTab = MemoryHubTab.entries.firstOrNull { it.key == activeTabKey } ?: MemoryHubTab.MEMORIES
+
     var categoryFilter by rememberSaveable { mutableStateOf("all") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var lifeArchetypeFilter by rememberSaveable { mutableStateOf("all") }
+
     var memoryToForget by remember { mutableStateOf<String?>(null) }
+    var docToDelete by remember { mutableStateOf<KnowledgeDocUi?>(null) }
     var memoryToInspect by remember { mutableStateOf<MemoryInspection?>(null) }
     var showAddMemory by remember { mutableStateOf(false) }
     var showAddNote by remember { mutableStateOf(false) }
@@ -206,6 +281,10 @@ fun MemoryScreen(
         }
         val q = searchQuery.trim()
         matchesCategory && (q.isEmpty() || mem.displayText.contains(q, ignoreCase = true) || mem.type.contains(q, ignoreCase = true))
+    }
+
+    val filteredLifeItems = state.lifeItems.filter { item ->
+        lifeArchetypeFilter == "all" || item.archetype.equals(lifeArchetypeFilter, ignoreCase = true)
     }
 
     val overlay = LocalKiraOverlayInsets.current
@@ -224,71 +303,42 @@ fun MemoryScreen(
                 top = overlay.calculateTopPadding() + KiraSpacing.m,
                 bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            // Compact Hub header + scannable tab bar
+            item(key = "hub.header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     KiraSectionHeader(
                         title = strings.memoryTitle,
                         subtitle = stringResource(Res.string.what_kira_remembers_for_you_stored),
                     )
-                    FlowRow(
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("memory.tabs"),
                     ) {
-                        KiraChip(
-                            label = stringResource(Res.string.memory_filter_all, state.activeMemories.size),
-                            selected = categoryFilter == "all",
-                            onClick = { categoryFilter = "all" },
+                        val tabs = listOf(
+                            Triple(MemoryHubTab.MEMORIES, Res.string.memory_tab_memories, state.activeMemories.size),
+                            Triple(MemoryHubTab.LIFE_HUB, Res.string.memory_tab_life_hub, state.lifeItems.size),
+                            Triple(MemoryHubTab.NOTES, Res.string.memory_tab_notes, state.notes.size),
+                            Triple(MemoryHubTab.REMINDERS, Res.string.memory_tab_reminders, state.reminders.size),
+                            Triple(MemoryHubTab.DOCS, Res.string.memory_tab_docs, state.knowledgeDocs.size),
                         )
-                        KiraChip(
-                            label = stringResource(Res.string.preferences),
-                            selected = categoryFilter == "preference",
-                            onClick = { categoryFilter = "preference" },
-                            modifier = Modifier.testTag("memory.filter.preferences"),
-                        )
-                        KiraChip(
-                            label = stringResource(Res.string.facts),
-                            selected = categoryFilter == "fact",
-                            onClick = { categoryFilter = "fact" },
-                            modifier = Modifier.testTag("memory.filter.facts"),
-                        )
-                        KiraChip(
-                            label = stringResource(Res.string.commitments),
-                            selected = categoryFilter == "commitment",
-                            onClick = { categoryFilter = "commitment" },
-                        )
-                        listOf(
-                            "person" to Res.string.memory_type_person,
-                            "project" to Res.string.memory_type_project,
-                            "decision" to Res.string.memory_type_decision,
-                            "date" to Res.string.memory_type_date,
-                            "instruction" to Res.string.memory_type_instruction,
-                        ).forEach { (key, res) ->
-                            if (state.activeMemories.any { it.type.equals(key, ignoreCase = true) } || categoryFilter == key) {
-                                KiraChip(
-                                    label = stringResource(res),
-                                    selected = categoryFilter == key,
-                                    onClick = { categoryFilter = key },
-                                    modifier = Modifier.testTag("memory.filter.$key"),
-                                )
-                            }
+                        items(tabs, key = { it.first.key }) { (tab, labelRes, count) ->
+                            val title = stringResource(labelRes)
+                            KiraChip(
+                                label = if (count > 0) "$title ($count)" else title,
+                                selected = activeTab == tab,
+                                onClick = { activeTabKey = tab.key },
+                                modifier = Modifier.testTag("memory.tab.${tab.key}"),
+                            )
                         }
-                    }
-                    if (state.activeMemories.isNotEmpty() || searchQuery.isNotEmpty()) {
-                        KiraTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = stringResource(Res.string.memory_search_placeholder),
-                            singleLine = true,
-                            inputModifier = Modifier.testTag("memory.search"),
-                        )
                     }
                 }
             }
 
+            // Always surface pending approvals & confirmations at the top so nothing requires tab-hunting.
             if (state.pendingApprovals.isNotEmpty()) {
-                item {
+                item(key = "hub.approvals.header") {
                     KiraSectionHeader(
                         title = stringResource(Res.string.pending_approvals),
                         subtitle = stringResource(Res.string.external_actions_waiting_for_your_explicit),
@@ -310,7 +360,7 @@ fun MemoryScreen(
             }
 
             if (state.pendingConfirmations.isNotEmpty()) {
-                item {
+                item(key = "hub.pending.header") {
                     KiraSectionHeader(
                         title = strings.memoryPendingTitle,
                         subtitle = stringResource(Res.string.confirm_details_kira_noticed_before_saving),
@@ -325,9 +375,12 @@ fun MemoryScreen(
                             KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.WARNING, showDot = true)
                             if (mem.sensitive) KiraStatusPill(stringResource(Res.string.sensitive), tone = KiraPillTone.DANGER)
                         }
-                        Text(mem.displayText, style = Kira.typography.body.copy(textDirection = TextDirection.Content), color = Kira.colors.onSurface)
+                        Text(
+                            text = mem.displayText,
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                            color = Kira.colors.onSurface,
+                        )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            // Each button names its memory, so a screen reader doesn't hear several identical buttons.
                             val confirmLabel = stringResource(Res.string.memory_confirm_named, mem.displayText)
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             KiraButton(
@@ -350,152 +403,364 @@ fun MemoryScreen(
                 }
             }
 
-            if (filteredMemories.isEmpty()) {
-                item {
-                    KiraEmptyState(
-                        title = if (state.activeMemories.isEmpty()) {
-                            stringResource(Res.string.nothing_saved_yet)
-                        } else {
-                            stringResource(Res.string.no_matches_in_this_category)
-                        },
-                        subtitle = if (state.activeMemories.isEmpty()) {
-                            stringResource(Res.string.preferences_facts_and_commitments_from_your)
-                        } else {
-                            stringResource(Res.string.switch_back_to_all_to_see)
-                        },
-                        icon = KiraIconKind.MEMORY,
-                    )
-                }
-            } else {
-                itemsIndexed(filteredMemories, key = { _, mem -> mem.id }) { idx, mem ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("memory.item.${mem.id}")
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = mem.displayText,
-                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                            color = Kira.colors.onSurface,
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.ACCENT)
-                            KiraStatusPill(
-                                stringResource(if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal),
-                                tone = KiraPillTone.NEUTRAL,
-                            )
-                        }
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (onTogglePinMemory != null) {
-                                KiraChip(
-                                    label = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
-                                    selected = mem.pinned,
-                                    onClick = { onTogglePinMemory(mem.id, !mem.pinned) },
-                                    modifier = Modifier.testTag("memory.pin.${mem.id}"),
+            when (activeTab) {
+                MemoryHubTab.MEMORIES -> {
+                    item(key = "memories.controls") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (state.activeMemories.isNotEmpty() || searchQuery.isNotEmpty()) {
+                                KiraTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = stringResource(Res.string.memory_search_placeholder),
+                                    singleLine = true,
+                                    inputModifier = Modifier.testTag("memory.search"),
                                 )
                             }
-                            MemoryDetailsButton(mem) { memoryToInspect = MemoryInspection(mem.id) }
-                            val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
-                            KiraCircleIconButton(
-                                icon = KiraIconKind.DELETE,
-                                contentDescriptionText = forgetLabel,
-                                onClick = { memoryToForget = mem.id },
-                                modifier = Modifier.testTag("memory.forget.${mem.id}"),
-                            )
-                        }
-                        if (idx < filteredMemories.lastIndex) {
-                            Spacer(Modifier.height(4.dp))
-                            KiraDivider()
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KiraChip(
+                                    label = stringResource(Res.string.memory_filter_all, state.activeMemories.size),
+                                    selected = categoryFilter == "all",
+                                    onClick = { categoryFilter = "all" },
+                                )
+                                KiraChip(
+                                    label = stringResource(Res.string.preferences),
+                                    selected = categoryFilter == "preference",
+                                    onClick = { categoryFilter = "preference" },
+                                    modifier = Modifier.testTag("memory.filter.preferences"),
+                                )
+                                KiraChip(
+                                    label = stringResource(Res.string.facts),
+                                    selected = categoryFilter == "fact",
+                                    onClick = { categoryFilter = "fact" },
+                                    modifier = Modifier.testTag("memory.filter.facts"),
+                                )
+                                KiraChip(
+                                    label = stringResource(Res.string.commitments),
+                                    selected = categoryFilter == "commitment",
+                                    onClick = { categoryFilter = "commitment" },
+                                )
+                                listOf(
+                                    "person" to Res.string.memory_type_person,
+                                    "project" to Res.string.memory_type_project,
+                                    "decision" to Res.string.memory_type_decision,
+                                    "date" to Res.string.memory_type_date,
+                                    "instruction" to Res.string.memory_type_instruction,
+                                ).forEach { (key, res) ->
+                                    if (state.activeMemories.any { it.type.equals(key, ignoreCase = true) } || categoryFilter == key) {
+                                        KiraChip(
+                                            label = stringResource(res),
+                                            selected = categoryFilter == key,
+                                            onClick = { categoryFilter = key },
+                                            modifier = Modifier.testTag("memory.filter.$key"),
+                                        )
+                                    }
+                                }
+                            }
+                            if (onAddMemory != null || onToggleLearningPaused != null || onExportMemories != null) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (onAddMemory != null) {
+                                        KiraButton(
+                                            text = stringResource(Res.string.memory_add_action),
+                                            icon = KiraIconKind.PLUS,
+                                            onClick = { showAddMemory = true },
+                                            style = KiraButtonStyle.Secondary,
+                                            modifier = Modifier.testTag("memory.add"),
+                                        )
+                                    }
+                                    if (onToggleLearningPaused != null) {
+                                        KiraChip(
+                                            label = stringResource(
+                                                if (state.learningPaused) Res.string.memory_learning_paused else Res.string.memory_pause_learning,
+                                            ),
+                                            selected = state.learningPaused,
+                                            onClick = { onToggleLearningPaused(!state.learningPaused) },
+                                            modifier = Modifier.testTag("memory.pause-learning"),
+                                        )
+                                    }
+                                    if (onExportMemories != null && state.activeMemories.isNotEmpty()) {
+                                        KiraButton(
+                                            text = stringResource(Res.string.memory_export_json),
+                                            onClick = onExportMemories,
+                                            style = KiraButtonStyle.Secondary,
+                                            modifier = Modifier.testTag("memory.export"),
+                                        )
+                                    }
+                                }
+                                state.exportedChars?.let { chars ->
+                                    KiraStatusPill(
+                                        text = stringResource(Res.string.memory_exported_notice, chars),
+                                        tone = KiraPillTone.SUCCESS,
+                                        modifier = Modifier.testTag("memory.export.status"),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            if (onAddMemory != null || onToggleLearningPaused != null || onExportMemories != null) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (onAddMemory != null) {
-                                KiraButton(
-                                    text = stringResource(Res.string.memory_add_action),
-                                    icon = KiraIconKind.PLUS,
-                                    onClick = { showAddMemory = true },
-                                    style = KiraButtonStyle.Secondary,
-                                    modifier = Modifier.testTag("memory.add"),
-                                )
-                            }
-                            if (onToggleLearningPaused != null) {
-                                KiraChip(
-                                    label = stringResource(
-                                        if (state.learningPaused) Res.string.memory_learning_paused else Res.string.memory_pause_learning,
-                                    ),
-                                    selected = state.learningPaused,
-                                    onClick = { onToggleLearningPaused(!state.learningPaused) },
-                                    modifier = Modifier.testTag("memory.pause-learning"),
-                                )
-                            }
-                            if (onExportMemories != null && state.activeMemories.isNotEmpty()) {
-                                KiraButton(
-                                    text = stringResource(Res.string.memory_export_json),
-                                    onClick = onExportMemories,
-                                    style = KiraButtonStyle.Secondary,
-                                    modifier = Modifier.testTag("memory.export"),
-                                )
-                            }
-                        }
-                        state.exportedChars?.let { chars ->
-                            KiraStatusPill(
-                                text = stringResource(Res.string.memory_exported_notice, chars),
-                                tone = KiraPillTone.SUCCESS,
-                                modifier = Modifier.testTag("memory.export.status"),
+                    if (filteredMemories.isEmpty()) {
+                        item(key = "memories.empty") {
+                            KiraEmptyState(
+                                title = if (state.activeMemories.isEmpty()) {
+                                    stringResource(Res.string.nothing_saved_yet)
+                                } else {
+                                    stringResource(Res.string.no_matches_in_this_category)
+                                },
+                                subtitle = if (state.activeMemories.isEmpty()) {
+                                    stringResource(Res.string.preferences_facts_and_commitments_from_your)
+                                } else {
+                                    stringResource(Res.string.switch_back_to_all_to_see)
+                                },
+                                icon = KiraIconKind.MEMORY,
                             )
                         }
-                    }
-                }
-            }
-
-            if (state.notes.isNotEmpty() || onCreateNote != null) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().testTag("memory.notes.section"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KiraSectionHeader(
-                            title = stringResource(Res.string.memory_notes_title),
-                            subtitle = stringResource(Res.string.memory_notes_subtitle),
-                        )
-                        if (onCreateNote != null) {
-                            KiraButton(
-                                text = stringResource(Res.string.memory_notes_add),
-                                icon = KiraIconKind.PLUS,
-                                onClick = { showAddNote = true },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier.testTag("memory.notes.add"),
-                            )
-                        }
-                        state.notes.forEach { note ->
+                    } else {
+                        items(filteredMemories, key = { mem -> "mem:${mem.id}" }) { mem ->
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.testTag("memory.note.${note.id}"),
+                                modifier = Modifier.fillMaxWidth().testTag("memory.item.${mem.id}"),
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.ACCENT)
+                                        KiraStatusPill(
+                                            stringResource(
+                                                if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal,
+                                            ),
+                                            tone = KiraPillTone.NEUTRAL,
+                                        )
+                                        if (mem.pinned) {
+                                            KiraStatusPill(stringResource(Res.string.memory_pinned), tone = KiraPillTone.SUCCESS)
+                                        }
+                                    }
+                                    val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
+                                    KiraCircleIconButton(
+                                        icon = KiraIconKind.DELETE,
+                                        contentDescriptionText = forgetLabel,
+                                        onClick = { memoryToForget = mem.id },
+                                        sizeDp = 34,
+                                        modifier = Modifier.testTag("memory.forget.${mem.id}"),
+                                    )
+                                }
                                 Text(
-                                    text = note.title,
-                                    style = Kira.typography.label,
+                                    text = mem.displayText,
+                                    style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                                     color = Kira.colors.onSurface,
                                 )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (onTogglePinMemory != null) {
+                                        KiraChip(
+                                            label = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
+                                            selected = mem.pinned,
+                                            onClick = { onTogglePinMemory(mem.id, !mem.pinned) },
+                                            modifier = Modifier.testTag("memory.pin.${mem.id}"),
+                                        )
+                                    }
+                                    MemoryDetailsButton(mem) { memoryToInspect = MemoryInspection(mem.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MemoryHubTab.LIFE_HUB -> {
+                    item(key = "lifehub.controls") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().testTag("life_hub.section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.life_hub_subtitle),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    "all" to Res.string.life_hub_archetype_all,
+                                    "action" to Res.string.life_hub_archetype_action,
+                                    "exchange" to Res.string.life_hub_archetype_exchange,
+                                    "record" to Res.string.life_hub_archetype_record,
+                                ).forEach { (key, res) ->
+                                    KiraChip(
+                                        label = stringResource(res),
+                                        selected = lifeArchetypeFilter == key,
+                                        onClick = { lifeArchetypeFilter = key },
+                                        modifier = Modifier.testTag("life_hub.filter.$key"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredLifeItems.isEmpty()) {
+                        item(key = "lifehub.empty") {
+                            KiraEmptyState(
+                                title = stringResource(Res.string.life_hub_empty_title),
+                                subtitle = stringResource(Res.string.life_hub_empty_subtitle),
+                                icon = KiraIconKind.LAYERS,
+                            )
+                        }
+                    } else {
+                        items(filteredLifeItems, key = { "life:${it.id}" }) { entry ->
+                            val statusTone = when (entry.status) {
+                                "done", "settled", "returned" -> KiraPillTone.SUCCESS
+                                "pinned" -> KiraPillTone.NEUTRAL
+                                else -> if (entry.staleDays != null) KiraPillTone.WARNING else KiraPillTone.ACCENT
+                            }
+                            KiraCard(
+                                containerColor = Kira.colors.surfaceVariant,
+                                borderColor = if (entry.staleDays != null) Kira.colors.warning.copy(alpha = 0.4f) else Kira.colors.borderSubtle,
+                                modifier = Modifier.fillMaxWidth().testTag("life_hub.item.${entry.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        KiraStatusPill(
+                                            text = "${lifeArchetypeLabel(entry.archetype)} · ${lifeStatusLabel(entry.status)}",
+                                            tone = statusTone,
+                                            showDot = entry.status == "open",
+                                        )
+                                        if (entry.category.isNotBlank()) {
+                                            KiraStatusPill(entry.category, tone = KiraPillTone.NEUTRAL)
+                                        }
+                                        if (entry.contextTag.isNotBlank()) {
+                                            KiraStatusPill("#${entry.contextTag}", tone = KiraPillTone.NEUTRAL)
+                                        }
+                                        entry.staleDays?.let { days ->
+                                            KiraStatusPill(
+                                                text = stringResource(Res.string.life_hub_stale_badge, days),
+                                                tone = KiraPillTone.WARNING,
+                                            )
+                                        }
+                                    }
+                                    if (onDeleteLifeItem != null) {
+                                        KiraCircleIconButton(
+                                            icon = KiraIconKind.DELETE,
+                                            contentDescriptionText = stringResource(Res.string.life_hub_delete),
+                                            onClick = { onDeleteLifeItem(entry.id) },
+                                            sizeDp = 34,
+                                            modifier = Modifier.testTag("life_hub.delete.${entry.id}"),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = entry.title,
+                                    style = Kira.typography.body.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = Kira.colors.onSurface,
+                                )
+                                entry.entityName?.takeIf { it.isNotBlank() }?.let { entity ->
+                                    Text(
+                                        text = entity,
+                                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                        color = Kira.colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (entry.attributesPreview.isNotBlank()) {
+                                    Text(
+                                        text = entry.attributesPreview,
+                                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                        color = Kira.colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (onUpdateLifeItemStatus != null && entry.status == "open") {
+                                    val nextStatus = if (entry.archetype == "exchange") "settled" else "done"
+                                    val actionLabel = stringResource(
+                                        if (entry.archetype == "exchange") Res.string.life_hub_mark_settled else Res.string.life_hub_mark_done,
+                                    )
+                                    KiraButton(
+                                        text = actionLabel,
+                                        icon = KiraIconKind.CHECK,
+                                        onClick = { onUpdateLifeItemStatus(entry.id, nextStatus) },
+                                        style = KiraButtonStyle.Secondary,
+                                        modifier = Modifier.testTag("life_hub.action.${entry.id}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MemoryHubTab.NOTES -> {
+                    if (onCreateNote != null) {
+                        item(key = "notes.add") {
+                            Row(modifier = Modifier.fillMaxWidth().testTag("memory.notes.section")) {
+                                KiraButton(
+                                    text = stringResource(Res.string.memory_notes_add),
+                                    icon = KiraIconKind.PLUS,
+                                    onClick = { showAddNote = true },
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("memory.notes.add"),
+                                )
+                            }
+                        }
+                    }
+                    if (state.notes.isEmpty()) {
+                        item(key = "notes.empty") {
+                            KiraEmptyState(
+                                title = stringResource(Res.string.memory_notes_empty_title),
+                                subtitle = stringResource(Res.string.memory_notes_empty_subtitle),
+                                icon = KiraIconKind.EDIT,
+                            )
+                        }
+                    } else {
+                        items(state.notes, key = { "note:${it.id}" }) { note ->
+                            KiraCard(
+                                containerColor = Kira.colors.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth().testTag("memory.note.${note.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = note.title,
+                                        style = Kira.typography.label.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDirection = TextDirection.Content,
+                                        ),
+                                        color = Kira.colors.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (onDeleteNote != null) {
+                                        KiraCircleIconButton(
+                                            icon = KiraIconKind.DELETE,
+                                            contentDescriptionText = stringResource(Res.string.memory_note_delete, note.title),
+                                            onClick = { onDeleteNote(note.id) },
+                                            sizeDp = 34,
+                                            modifier = Modifier.testTag("memory.note.delete.${note.id}"),
+                                        )
+                                    }
+                                }
                                 if (note.body.isNotBlank()) {
                                     Text(
                                         text = note.body,
@@ -503,13 +768,140 @@ fun MemoryScreen(
                                         color = Kira.colors.onSurfaceVariant,
                                     )
                                 }
-                                note.checklist.forEach { item ->
-                                    KiraChip(
-                                        label = (if (item.done) "✓ " else "○ ") + item.text,
-                                        selected = item.done,
-                                        onClick = { onToggleChecklistItem?.invoke(item.id, !item.done) },
-                                        modifier = Modifier.testTag("memory.checklist.${item.id}"),
+                                if (note.checklist.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        note.checklist.forEach { item ->
+                                            KiraChip(
+                                                label = (if (item.done) "✓ " else "○ ") + item.text,
+                                                selected = item.done,
+                                                onClick = { onToggleChecklistItem?.invoke(item.id, !item.done) },
+                                                modifier = Modifier.testTag("memory.checklist.${item.id}"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MemoryHubTab.REMINDERS -> {
+                    if (state.reminders.isEmpty()) {
+                        item(key = "reminders.empty") {
+                            KiraEmptyState(
+                                title = stringResource(Res.string.memory_reminders_empty_title),
+                                subtitle = stringResource(Res.string.memory_reminders_empty_subtitle),
+                                icon = KiraIconKind.CLOCK,
+                            )
+                        }
+                    } else {
+                        items(state.reminders, key = { "rem:${it.id}" }) { rem ->
+                            val isDone = rem.state == "done"
+                            KiraCard(
+                                containerColor = Kira.colors.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth().testTag("memory.reminder.${rem.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = rem.title,
+                                            style = Kira.typography.body.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                textDirection = TextDirection.Content,
+                                            ),
+                                            color = Kira.colors.onSurface,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            KiraStatusPill(
+                                                text = rem.state,
+                                                tone = if (isDone) KiraPillTone.SUCCESS else KiraPillTone.ACCENT,
+                                            )
+                                            Text(
+                                                text = rem.localIso,
+                                                style = Kira.typography.caption,
+                                                color = Kira.colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (onDeleteReminder != null) {
+                                        KiraCircleIconButton(
+                                            icon = KiraIconKind.DELETE,
+                                            contentDescriptionText = stringResource(Res.string.life_hub_delete),
+                                            onClick = { onDeleteReminder(rem.id) },
+                                            sizeDp = 34,
+                                            modifier = Modifier.testTag("memory.reminder.delete.${rem.id}"),
+                                        )
+                                    }
+                                }
+                                if (!isDone && onMarkReminderDone != null) {
+                                    KiraButton(
+                                        text = stringResource(Res.string.life_hub_mark_done),
+                                        icon = KiraIconKind.CHECK,
+                                        onClick = { onMarkReminderDone(rem.id) },
+                                        style = KiraButtonStyle.Secondary,
+                                        modifier = Modifier.testTag("memory.reminder.done.${rem.id}"),
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MemoryHubTab.DOCS -> {
+                    if (state.knowledgeDocs.isEmpty()) {
+                        item(key = "docs.empty") {
+                            KiraEmptyState(
+                                title = stringResource(Res.string.memory_docs_empty_title),
+                                subtitle = stringResource(Res.string.memory_docs_empty_subtitle),
+                                icon = KiraIconKind.LAYERS,
+                                modifier = Modifier.testTag("memory.knowledge.section"),
+                            )
+                        }
+                    } else {
+                        items(state.knowledgeDocs, key = { "doc:${it.docId}" }) { doc ->
+                            KiraCard(
+                                containerColor = Kira.colors.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth().testTag("memory.doc.${doc.docId}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = doc.title,
+                                            style = Kira.typography.label.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                textDirection = TextDirection.Content,
+                                            ),
+                                            color = Kira.colors.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(Res.string.memory_knowledge_chunks, doc.pageCount, doc.chunkCount),
+                                            style = Kira.typography.caption,
+                                            color = Kira.colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (onDeleteKnowledgeDoc != null) {
+                                        KiraCircleIconButton(
+                                            icon = KiraIconKind.DELETE,
+                                            contentDescriptionText = stringResource(Res.string.memory_knowledge_delete, doc.title),
+                                            onClick = { docToDelete = doc },
+                                            sizeDp = 34,
+                                            modifier = Modifier.testTag("memory.doc.delete.${doc.docId}"),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -517,33 +909,10 @@ fun MemoryScreen(
                 }
             }
 
-            if (state.knowledgeDocs.isNotEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().testTag("memory.knowledge.section"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KiraSectionHeader(
-                            title = stringResource(Res.string.memory_knowledge_title),
-                            subtitle = stringResource(Res.string.memory_knowledge_subtitle),
-                        )
-                        state.knowledgeDocs.forEach { doc ->
-                            KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                                Text(doc.title, style = Kira.typography.label, color = Kira.colors.onSurface)
-                                Text(
-                                    text = stringResource(Res.string.memory_knowledge_chunks, doc.pageCount, doc.chunkCount),
-                                    style = Kira.typography.caption,
-                                    color = Kira.colors.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item { Spacer(Modifier.height(8.dp)) }
+            item(key = "hub.bottom.spacer") { Spacer(Modifier.height(8.dp)) }
         }
     }
+
     if (showAddMemory && onAddMemory != null) {
         var newType by remember { mutableStateOf("fact") }
         var newText by remember { mutableStateOf("") }
@@ -629,6 +998,21 @@ fun MemoryScreen(
             },
         )
     }
+    docToDelete?.let { doc ->
+        KiraDialog(
+            title = stringResource(Res.string.memory_knowledge_delete_title),
+            modifier = Modifier.testTag("memory.doc.delete.dialog"),
+            text = stringResource(Res.string.memory_knowledge_delete_message, doc.title),
+            confirmText = stringResource(Res.string.life_hub_delete),
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { docToDelete = null },
+            onConfirm = {
+                docToDelete = null
+                onDeleteKnowledgeDoc?.invoke(doc.docId)
+            },
+        )
+    }
     memoryToInspect?.let { inspection ->
         val memoryId = inspection.memoryId
         val dismiss = { if (memoryToInspect === inspection) memoryToInspect = null }
@@ -659,6 +1043,27 @@ private fun MemoryDetailsButton(memory: MemoryItemUi, onClick: () -> Unit) {
         modifier = Modifier.testTag("memory.details.${memory.id}").kiraActionSemantics(label, Role.Button, onClick = onClick),
     )
 }
+
+@Composable
+private fun lifeArchetypeLabel(archetype: String): String = stringResource(
+    when (archetype) {
+        "action" -> Res.string.life_hub_archetype_action
+        "exchange" -> Res.string.life_hub_archetype_exchange
+        "record" -> Res.string.life_hub_archetype_record
+        else -> Res.string.life_hub_archetype_all
+    },
+)
+
+@Composable
+private fun lifeStatusLabel(status: String): String = stringResource(
+    when (status) {
+        "done" -> Res.string.life_hub_status_done
+        "settled" -> Res.string.life_hub_status_settled
+        "returned" -> Res.string.life_hub_status_returned
+        "pinned" -> Res.string.life_hub_status_pinned
+        else -> Res.string.life_hub_status_open
+    },
+)
 
 @Composable
 internal fun memoryTypeLabel(type: String): String = stringResource(

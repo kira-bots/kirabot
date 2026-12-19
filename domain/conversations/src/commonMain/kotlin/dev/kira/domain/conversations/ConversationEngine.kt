@@ -304,6 +304,8 @@ class ConversationEngine(
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
     /** Optional Space-scoped document RAG lookup returning cited excerpts for the current turn (Phase 3B). */
     private val knowledgeSearch: ((SpaceId, String) -> List<String>)? = null,
+    /** Optional per-turn Life Hub context (existing categories, matching open/pinned items, stale items). */
+    private val lifeHubContextProvider: ((SpaceId, String, Long) -> String?)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -684,6 +686,7 @@ class ConversationEngine(
         }
         val retrieval = if (incognito) Retrieval(emptyList()) else retrieveFor(spaceId, chatId, userText)
         val docExcerpts = if (incognito) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
+        val lifeHubBlock = if (incognito) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
         val rollingSummary = if (incognito) null else rollingSummaryFor(chatId, activeHistory)
         val assembled = ContextAssembler.assemble(
             spaceInstructions = spaceInstructions,
@@ -703,6 +706,10 @@ class ConversationEngine(
             retrieval.note?.let { note ->
                 append("\n\n")
                 append(note)
+            }
+            lifeHubBlock?.takeIf { it.isNotBlank() }?.let { block ->
+                append("\n\n")
+                append(block)
             }
             // Last, after the cache-stable prefix: without today's date the model guessed one for "tomorrow at 9am"
             // and the reminder was refused as past (live OpenAI qualification, 2026-12-05).

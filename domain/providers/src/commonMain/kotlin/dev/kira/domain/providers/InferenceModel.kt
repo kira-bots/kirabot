@@ -99,6 +99,8 @@ data class CapabilitySet(
     val reasoning: Boolean = false,
     val contextWindow: Int = 32_768,
     val maxOutputTokens: Int = 4_096,
+    /** Explicit reasoning effort levels advertised by the provider or catalog (e.g. ["low", "high", "max"]). */
+    val reasoningEfforts: List<String> = emptyList(),
 ) {
     fun withOverrides(o: CapabilityOverrides): CapabilitySet = CapabilitySet(
         vision = o.vision ?: vision,
@@ -113,6 +115,7 @@ data class CapabilitySet(
         reasoning = o.reasoning ?: reasoning,
         contextWindow = o.contextWindow ?: contextWindow,
         maxOutputTokens = o.maxOutputTokens ?: maxOutputTokens,
+        reasoningEfforts = reasoningEfforts,
     )
 
     fun satisfies(req: CapabilityRequirements): Boolean =

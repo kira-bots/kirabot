@@ -523,6 +523,12 @@ fun KiraApp(
                                                 onExportMemories = { controller?.exportMemoriesJson() },
                                                 onCreateNote = { title, body -> controller?.createNote(title, body) },
                                                 onToggleChecklistItem = { itemId, done -> controller?.toggleChecklistItem(itemId, done) },
+                                                onDeleteNote = { noteId -> controller?.deleteNote(noteId) },
+                                                onDeleteKnowledgeDoc = { docId -> controller?.deleteKnowledgeDocument(docId) },
+                                                onUpdateLifeItemStatus = { id, status -> controller?.updateLifeItemStatus(id, status) },
+                                                onDeleteLifeItem = { id -> controller?.deleteLifeItem(id) },
+                                                onMarkReminderDone = { id -> controller?.markReminderDone(id) },
+                                                onDeleteReminder = { id -> controller?.deleteReminder(id) },
                                             )
                                         }
                                     }
@@ -635,9 +641,12 @@ fun KiraApp(
                                             onToggleMemorySearch = { controller?.setMemorySearchEnabled(it) },
                                             onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
                                             onSelectDefaultChatModel = { controller?.setDefaultChatModel(it) },
+                                            onSelectDecisionModel = { controller?.setDecisionModel(it) },
                                             onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },
                                             onSelectTranscriptionModel = { controller?.setTranscriptionModel(it) },
                                             onSelectThinkingEffort = { controller?.setThinkingEffort(it) },
+                                            onToggleAutoDeleteCompleted = { controller?.setAutoDeleteCompleted(it) },
+                                            onToggleShowMessageCost = { controller?.setShowMessageCost(it) },
                                             onSaveDiagnosticsToFile = fileSaver?.takeIf { controller != null }?.let { saver ->
                                                 { controller?.saveDiagnosticsToFile(saver) }
                                             },

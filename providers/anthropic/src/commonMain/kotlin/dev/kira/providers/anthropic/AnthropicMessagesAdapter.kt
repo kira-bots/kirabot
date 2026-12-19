@@ -344,16 +344,21 @@ class AnthropicMessagesAdapter(
         }
 
         val structuredSchema = request.responseSchema?.takeIf { request.tools.isEmpty() }
+        val emittedTools = if (request.enableWebSearch) {
+            request.tools.filterNot { it.name == "web_search" }
+        } else {
+            request.tools
+        }
         val toolsArray = buildJsonArray {
-            val cacheTools = CacheBreakpoint.TOOLS in request.cachePlan && remainingBreakpoints > 0 && request.tools.isNotEmpty()
+            val cacheTools = CacheBreakpoint.TOOLS in request.cachePlan && remainingBreakpoints > 0 && emittedTools.isNotEmpty()
             if (cacheTools) remainingBreakpoints--
-            request.tools.forEachIndexed { idx, tool ->
+            emittedTools.forEachIndexed { idx, tool ->
                 add(
                     buildJsonObject {
                         put("name", tool.name)
                         put("description", tool.description)
                         put("input_schema", tool.inputSchema)
-                        if (cacheTools && idx == request.tools.lastIndex) put("cache_control", EPHEMERAL_CACHE)
+                        if (cacheTools && idx == emittedTools.lastIndex) put("cache_control", EPHEMERAL_CACHE)
                     },
                 )
             }

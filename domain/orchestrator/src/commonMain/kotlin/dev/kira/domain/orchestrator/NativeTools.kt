@@ -6,6 +6,10 @@ import dev.kira.core.database.SearchQuery
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.net.EgressBroker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.kira.domain.memory.MemoryRetriever
 import dev.kira.domain.memory.MemorySensitivity
@@ -21,6 +25,7 @@ import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,6 +34,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -322,6 +329,114 @@ class MemorySaveTool(private val memoryService: MemoryToolWriter) : KiraTool {
     }
 }
 
+/** Updates an existing memory's value and display text in the current space. */
+class MemoryUpdateTool(private val memoryService: MemoryToolWriter) : KiraTool {
+    override val name = "memory_update"
+    override val description = "Update an existing saved memory by ID in the current space."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.MEMORY
+    override val inputSchema = objectSchema(
+        mapOf(
+            "id" to stringProp("Memory ID (e.g. from memory_search or [m:<id>])"),
+            "value" to stringProp("Updated value"),
+            "display" to stringProp("Updated human-readable summary sentence"),
+        ),
+        required = listOf("id", "value"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim()?.removePrefix("m:").orEmpty()
+        val value = args["value"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val display = args["display"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        if (id.isEmpty() || value.isEmpty()) return ToolOutcome.Error("invalid_args", "id and value are required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.memory_update", name, "${ctx.spaceId.value}/$id", args),
+                displaySummary = "Update memory $id: ${display ?: value}",
+            )
+        }
+        return when (val res = memoryService.updateFromTool(ctx.spaceId, id, value, display)) {
+            is Outcome.Failure -> ToolOutcome.Error("memory_update_failed", res.error.detail ?: "failed to update memory")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("id", res.value.id)
+                    put("display", res.value.displayText)
+                    put("status", res.value.status.wire)
+                },
+                displayText = "Updated memory [m:${res.value.id}]: ${res.value.displayText}",
+                provenanceRefs = listOf("m:${res.value.id}"),
+            )
+        }
+    }
+}
+
+/** Deletes a saved memory by ID (or by unique search match) in the current space. */
+class MemoryDeleteTool(
+    private val memoryService: MemoryToolWriter,
+    private val retriever: MemoryRetriever,
+    private val queryEmbedder: (suspend (String, SpaceId) -> Pair<String, FloatArray>?)? = null,
+) : KiraTool {
+    override val name = "memory_delete"
+    override val description = "Delete/forget a specific saved memory in the current space by ID or search query."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.MEMORY
+    override val inputSchema = objectSchema(
+        mapOf(
+            "id" to stringProp("Exact memory ID (without or with m: prefix)"),
+            "query" to stringProp("Search query to locate the memory when ID is unknown"),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val rawId = args["id"]?.jsonPrimitive?.contentOrNull?.trim()?.removePrefix("m:").orEmpty()
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val targetId = if (rawId.isNotEmpty()) {
+            rawId
+        } else if (query.isNotEmpty()) {
+            val emb = queryEmbedder?.let { e -> runCatching { withTimeoutOrNull(1_000L) { e(query, ctx.spaceId) } }.getOrNull() }
+            val hits = retriever.retrieve(ctx.spaceId, query, queryEmbedding = emb, matchAnyTerm = true)
+            when {
+                hits.isEmpty() -> return ToolOutcome.Error("not_found", "No saved memory matched \"$query\".")
+                hits.size == 1 -> hits.single().item.id
+                else -> return ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("status", "ambiguous")
+                        put("candidates", buildJsonArray {
+                            hits.take(5).forEach { h ->
+                                add(buildJsonObject {
+                                    put("id", h.item.id)
+                                    put("display", h.item.displayText)
+                                })
+                            }
+                        })
+                    },
+                    displayText = "Multiple memories matched \"$query\". Call memory_delete with a specific id:\n" +
+                        hits.take(5).joinToString("\n") { "- [m:${it.item.id}] ${it.item.displayText}" },
+                )
+            }
+        } else {
+            return ToolOutcome.Error("invalid_args", "Either id or query is required")
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.memory_delete", name, "${ctx.spaceId.value}/$targetId", buildJsonObject { put("id", targetId) }),
+                displaySummary = "Delete memory [m:$targetId]",
+            )
+        }
+        return when (val res = memoryService.forgetFromTool(ctx.spaceId, targetId)) {
+            is Outcome.Failure -> ToolOutcome.Error("memory_delete_failed", res.error.detail ?: "failed to delete memory")
+            is Outcome.Success -> if (res.value) {
+                ToolOutcome.Result(
+                    data = buildJsonObject { put("id", targetId); put("deleted", true) },
+                    displayText = "Deleted memory [m:$targetId].",
+                )
+            } else {
+                ToolOutcome.Error("not_found", "Memory $targetId not found in this space.")
+            }
+        }
+    }
+}
+
 /** Local notes & checklists tools (T-R1-TOOL-01, Issue #17). */
 class NoteCreateTool(private val store: KiraStore) : KiraTool {
     override val name = "note_create"
@@ -445,10 +560,353 @@ class ChecklistToggleTool(private val store: KiraStore) : KiraTool {
         if (!store.notes.setChecklistDone(ctx.spaceId.value, itemId, done)) {
             return ToolOutcome.Error("not_found", "No checklist item $itemId in this Space")
         }
+        var autoDeletedNoteId: String? = null
+        if (done && store.settings.get("app.auto_delete_completed") == "1") {
+            store.notes.listNotes(ctx.spaceId.value).forEach { note ->
+                val items = store.notes.listChecklist(note.id)
+                if (items.isNotEmpty() && items.any { it.id == itemId } && items.all { it.done != 0L }) {
+                    if (store.notes.deleteNote(note.id)) autoDeletedNoteId = note.id
+                }
+            }
+        }
         return ToolOutcome.Result(
-            data = buildJsonObject { put("item_id", itemId); put("done", done) },
-            displayText = "Checklist item $itemId marked ${if (done) "done" else "open"}",
+            data = buildJsonObject {
+                put("item_id", itemId)
+                put("done", done)
+                if (autoDeletedNoteId != null) put("auto_deleted_note_id", autoDeletedNoteId)
+            },
+            displayText = if (autoDeletedNoteId != null) {
+                "Checklist item $itemId marked done; completed note $autoDeletedNoteId auto-deleted."
+            } else {
+                "Checklist item $itemId marked ${if (done) "done" else "open"}"
+            },
         )
+    }
+}
+
+/** Updates an existing note's title or body in the current space. */
+class NoteUpdateTool(private val store: KiraStore) : KiraTool {
+    override val name = "note_update"
+    override val description = "Update an existing local note's title or body in the current space."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = objectSchema(
+        mapOf(
+            "id" to stringProp("Note ID from note_list or note_create"),
+            "title" to stringProp("New note title (optional)"),
+            "body" to stringProp("New note body text (optional)"),
+        ),
+        required = listOf("id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (id.isEmpty()) return ToolOutcome.Error("invalid_args", "id is required")
+        val existing = store.notes.getNote(id)
+        if (existing == null || existing.space_id != ctx.spaceId.value) {
+            return ToolOutcome.Error("not_found", "Note $id not found in this space.")
+        }
+        val nextTitle = args["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: existing.title
+        val nextBody = args["body"]?.jsonPrimitive?.contentOrNull ?: existing.body
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.note_update", name, "${ctx.spaceId.value}/$id", buildJsonObject {
+                    put("id", id); put("title", nextTitle); put("body", nextBody)
+                }),
+                displaySummary = "Update note \"$nextTitle\"",
+            )
+        }
+        val updated = store.notes.updateNote(id, nextTitle, nextBody)
+        return ToolOutcome.Result(
+            data = buildJsonObject { put("id", updated.id); put("title", updated.title) },
+            displayText = "Updated note \"${updated.title}\" (${updated.id})",
+        )
+    }
+}
+
+/** Deletes a local note by ID or unique title match in the current space. */
+class NoteDeleteTool(private val store: KiraStore) : KiraTool {
+    override val name = "note_delete"
+    override val description = "Delete a local note (and its checklist items) in the current space by ID or exact title."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = objectSchema(
+        mapOf(
+            "id" to stringProp("Note ID"),
+            "title" to stringProp("Note title (used if id is omitted)"),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val rawId = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val titleQuery = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val target = if (rawId.isNotEmpty()) {
+            store.notes.getNote(rawId)?.takeIf { it.space_id == ctx.spaceId.value }
+                ?: return ToolOutcome.Error("not_found", "Note $rawId not found in this space.")
+        } else if (titleQuery.isNotEmpty()) {
+            val notes = store.notes.listNotes(ctx.spaceId.value)
+            val exact = notes.filter { it.title.equals(titleQuery, ignoreCase = true) }
+            val matches = exact.ifEmpty { notes.filter { it.title.contains(titleQuery, ignoreCase = true) } }
+            when {
+                matches.isEmpty() -> return ToolOutcome.Error("not_found", "No note matching \"$titleQuery\" in this space.")
+                matches.size == 1 -> matches.single()
+                else -> return ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("status", "ambiguous")
+                        put("candidates", buildJsonArray {
+                            matches.forEach { n -> add(buildJsonObject { put("id", n.id); put("title", n.title) }) }
+                        })
+                    },
+                    displayText = "Multiple notes matched \"$titleQuery\". Call note_delete with a specific id:\n" +
+                        matches.joinToString("\n") { "- [${it.id}] ${it.title}" },
+                )
+            }
+        } else {
+            return ToolOutcome.Error("invalid_args", "Either id or title is required")
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "local.note_delete", name, "${ctx.spaceId.value}/${target.id}", buildJsonObject { put("id", target.id) }),
+                displaySummary = "Delete note \"${target.title}\"",
+            )
+        }
+        store.notes.deleteNote(target.id)
+        return ToolOutcome.Result(
+            data = buildJsonObject { put("id", target.id); put("title", target.title); put("deleted", true) },
+            displayText = "Deleted note \"${target.title}\" (${target.id}).",
+        )
+    }
+}
+
+/**
+ * Multi-source public internet search tool (`web_search`) working across all providers and models without
+ * requiring a separate search API key. Queries DuckDuckGo Instant Answers, Google News RSS (EN/AR), and
+ * Wikipedia Search API (EN/AR) in parallel through the SSRF-guarded [EgressBroker].
+ */
+class WebSearchTool(private val broker: EgressBroker) : KiraTool {
+    override val name = "web_search"
+    override val description = "Search the public internet for current news, facts, prices, documentation, and web links. Follow up with url_read to inspect a specific result page."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.WEB
+    override val inputSchema = objectSchema(
+        mapOf(
+            "query" to stringProp("Search query in English or Arabic"),
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max results (default 6, max 10)") },
+        ),
+        required = listOf("query"),
+    )
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    internal data class SearchResultItem(
+        val title: String,
+        val url: String,
+        val snippet: String,
+        val source: String,
+        val publishedAt: String? = null,
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (query.isEmpty()) return ToolOutcome.Error("invalid_args", "query is required")
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 10)
+        // Guard against covert private-data exfiltration via query parameters after reading private data or untrusted input.
+        if (ctx.isTainted || ctx.privateDataAccessed) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(ctx.spaceId, ctx.runId, "web.search", name, query.take(160), args),
+                displaySummary = "Search the web for \"$query\"",
+            )
+        }
+        val items = search(query, limit)
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("query", query)
+                put("count", items.size)
+                put("results", buildJsonArray {
+                    items.forEach { item ->
+                        add(buildJsonObject {
+                            put("title", item.title)
+                            put("url", item.url)
+                            put("snippet", item.snippet)
+                            put("source", item.source)
+                            item.publishedAt?.let { put("published_at", it) }
+                        })
+                    }
+                })
+            },
+            displayText = if (items.isEmpty()) {
+                "No public web search results found for \"$query\"."
+            } else {
+                items.joinToString("\n") { item ->
+                    val pub = item.publishedAt?.let { " ($it)" }.orEmpty()
+                    "- [${item.source}] ${item.title}$pub — ${item.snippet.take(220)} (${item.url})"
+                }
+            },
+            tainted = true,
+            taintSource = TaintSource.URL_READ,
+            provenanceRefs = items.map { "url:${it.url}" },
+        )
+    }
+
+    suspend fun searchFormatted(query: String, limit: Int = 6): String {
+        val items = search(query, limit)
+        return if (items.isEmpty()) {
+            "No public web search results found for \"$query\"."
+        } else {
+            items.joinToString("\n") { item ->
+                val pub = item.publishedAt?.let { " ($it)" }.orEmpty()
+                "- [${item.source}] ${item.title}$pub — ${item.snippet.take(220)} (${item.url})"
+            }
+        }
+    }
+
+    internal suspend fun search(query: String, limit: Int = 6): List<SearchResultItem> = withContext(Dispatchers.Default) {
+        coroutineScope {
+            val encoded = encodeQueryParam(query)
+            val hasArabic = query.any { it in '\u0600'..'\u06FF' }
+            val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 512L * 1024L)
+
+            val ddgJob = async {
+                runCatching {
+                    val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
+                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    parseDuckDuckGo(res.value.body.decodeToString())
+                }.getOrDefault(emptyList())
+            }
+            val newsJob = async {
+                runCatching {
+                    val locale = if (hasArabic) "hl=ar&gl=EG&ceid=EG:ar" else "hl=en-US&gl=US&ceid=US:en"
+                    val url = "https://news.google.com/rss/search?q=$encoded&$locale"
+                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit)
+                }.getOrDefault(emptyList())
+            }
+            val wikiJob = async {
+                runCatching {
+                    val lang = if (hasArabic) "ar" else "en"
+                    val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=${limit.coerceAtMost(4)}"
+                    val res = withTimeoutOrNull(8_000L) { reader.read(url) } as? Outcome.Success ?: return@runCatching emptyList()
+                    parseWikipedia(res.value.body.decodeToString(), lang)
+                }.getOrDefault(emptyList())
+            }
+
+            val combined = ddgJob.await() + newsJob.await() + wikiJob.await()
+            combined.distinctBy { it.url.ifBlank { it.title.lowercase() } }.take(limit)
+        }
+    }
+
+    private fun parseDuckDuckGo(raw: String): List<SearchResultItem> {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<SearchResultItem>()
+        val answer = obj["Answer"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (answer.isNotEmpty()) {
+            out += SearchResultItem(
+                title = obj["Heading"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Instant Answer",
+                url = obj["AbstractURL"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                snippet = answer,
+                source = "DuckDuckGo",
+            )
+        }
+        val abstractText = obj["AbstractText"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val abstractUrl = obj["AbstractURL"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (abstractText.isNotEmpty()) {
+            out += SearchResultItem(
+                title = obj["Heading"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Summary",
+                url = abstractUrl,
+                snippet = abstractText.take(360),
+                source = obj["AbstractSource"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "DuckDuckGo",
+            )
+        }
+        obj["RelatedTopics"]?.jsonArray.orEmpty().take(3).forEach { el ->
+            val topic = el as? JsonObject ?: return@forEach
+            val text = topic["Text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val url = topic["FirstURL"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (text.isNotEmpty() && url.isNotEmpty()) {
+                out += SearchResultItem(
+                    title = text.substringBefore(" - ").take(90),
+                    url = url,
+                    snippet = text.take(260),
+                    source = "DuckDuckGo",
+                )
+            }
+        }
+        return out
+    }
+
+    private fun parseGoogleNewsRss(xml: String, maxItems: Int): List<SearchResultItem> {
+        val out = mutableListOf<SearchResultItem>()
+        val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        for (match in itemRegex.findAll(xml)) {
+            if (out.size >= maxItems) break
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title").let(::decodeXmlEntities).trim()
+            val link = extractXmlTag(block, "link").let(::decodeXmlEntities).trim()
+            val pubDate = extractXmlTag(block, "pubDate").trim().takeIf { it.isNotEmpty() }
+            val source = extractXmlTag(block, "source").let(::decodeXmlEntities).trim().ifEmpty { "Google News" }
+            if (title.isNotEmpty() && link.isNotEmpty()) {
+                out += SearchResultItem(
+                    title = title,
+                    url = link,
+                    snippet = title,
+                    source = source,
+                    publishedAt = pubDate,
+                )
+            }
+        }
+        return out
+    }
+
+    private fun parseWikipedia(raw: String, lang: String): List<SearchResultItem> {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
+        val hits = (obj["query"] as? JsonObject)?.get("search")?.jsonArray.orEmpty()
+        return hits.mapNotNull { el ->
+            val item = el as? JsonObject ?: return@mapNotNull null
+            val title = item["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val pageId = item["pageid"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val rawSnippet = item["snippet"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val snippet = rawSnippet.replace(HTML_TAG_REGEX, "").let(::decodeXmlEntities).trim()
+            if (title.isEmpty() || pageId.isEmpty()) return@mapNotNull null
+            SearchResultItem(
+                title = title,
+                url = "https://$lang.wikipedia.org/?curid=$pageId",
+                snippet = snippet.take(300),
+                source = "Wikipedia ($lang)",
+            )
+        }
+    }
+
+    private fun extractXmlTag(xml: String, tag: String): String {
+        val regex = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val inner = regex.find(xml)?.groupValues?.get(1).orEmpty()
+        return inner.removePrefix("<![CDATA[").removeSuffix("]]>")
+    }
+
+    private fun decodeXmlEntities(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+
+    private fun encodeQueryParam(value: String): String = buildString {
+        for (b in value.encodeToByteArray()) {
+            val c = b.toInt() and 0xFF
+            when {
+                (c in 'a'.code..'z'.code) || (c in 'A'.code..'Z'.code) || (c in '0'.code..'9'.code) ||
+                    c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code -> append(c.toChar())
+                c == ' '.code -> append('+')
+                else -> {
+                    append('%')
+                    append("0123456789ABCDEF"[c shr 4])
+                    append("0123456789ABCDEF"[c and 0x0F])
+                }
+            }
+        }
+    }
+
+    companion object {
+        private val HTML_TAG_REGEX = Regex("<[^>]+>")
     }
 }
 
@@ -527,10 +985,15 @@ fun registerNativeTools(
         HistorySearchTool(store),
         MemorySearchTool(retriever, queryEmbedder),
         MemorySaveTool(memoryService),
+        MemoryUpdateTool(memoryService),
+        MemoryDeleteTool(memoryService, retriever, queryEmbedder),
         NoteCreateTool(store),
         NoteListTool(store),
+        NoteUpdateTool(store),
+        NoteDeleteTool(store),
         ChecklistAddTool(store),
         ChecklistToggleTool(store),
+        WebSearchTool(egressBroker),
         UrlReadTool(egressBroker),
     ).forEach(registry::register)
 }

@@ -33,6 +33,7 @@ import dev.kira.domain.providers.InferenceRequest
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.ThinkingEffortSupport
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.failWhenIdle
 import dev.kira.domain.tools.effects.EffectExecutor
@@ -140,7 +141,11 @@ class Orchestrator(
             retrievedMemories = emptyList(),
             maxContextTokens = route.capabilities.contextWindow,
         )
-        val effectiveSystemPrompt = assembled.systemPrompt
+        val effectiveSystemPrompt = if (toolDefs.any { it.name == ConsultDecisionModelTool.TOOL_NAME }) {
+            insertBeforeVolatileSections(assembled.systemPrompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
+        } else {
+            assembled.systemPrompt
+        }
         val conversation = when (
             val built = InferenceHistory.build(assembled.historyMessages, route, attachments, userMessage.id)
         ) {
@@ -233,6 +238,9 @@ class Orchestrator(
                     messages = conversation.toList(),
                     tools = toolDefs,
                     options = stepOptions,
+                    enableWebSearch = ToolScope.WEB in scopes && route.capabilities.webSearch &&
+                        wantsNativeWebSearch(userMessage.text) &&
+                        (route.account.dialect != Dialect.GEMINI || toolDefs.isEmpty()),
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
                     promptCacheKey = chatId.value,
                 )
@@ -648,22 +656,21 @@ class Orchestrator(
     }.toString()
 
     private fun buildChatOptions(route: ResolvedRoute): JsonObject {
-        val effort = store.settings.get(THINKING_EFFORT_SETTING)?.trim()?.lowercase()
-            ?.takeIf { it in VALID_THINKING_EFFORTS }
+        val supported = ThinkingEffortSupport.supportedEffortsFor(route)
+        if (supported.isEmpty()) return JsonObject(emptyMap())
+        val stored = ThinkingEffortSupport.normalize(store.settings.get(THINKING_EFFORT_SETTING))
             ?: DEFAULT_THINKING_EFFORT
+        val effort = ThinkingEffortSupport.coerceEffort(stored, supported) ?: return JsonObject(emptyMap())
         val lower = route.route.modelId.lowercase()
         return when (route.account.dialect) {
             Dialect.GEMINI -> buildJsonObject {
                 when {
-                    lower.startsWith("gemini-3") || lower.startsWith("gemini-4") -> {
-                        val isPro = "pro" in lower || "hydrogen" in lower
-                        val level = if (isPro && effort == "minimal") "low" else effort
-                        put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, level)
-                    }
+                    lower.startsWith("gemini-3") || lower.startsWith("gemini-4") ->
+                        put(DecisionProfile.GEMINI_THINKING_LEVEL_OPTION, effort)
                     lower.startsWith("gemini-2.5") -> {
                         val isPro = "pro" in lower
                         val budget = when (effort) {
-                            "minimal" -> if (isPro) 128 else 0
+                            "none", "minimal" -> if (isPro) 128 else 0
                             "low" -> 1024
                             "medium" -> 4096
                             else -> 8192
@@ -672,38 +679,19 @@ class Orchestrator(
                     }
                 }
             }
-            Dialect.OPENAI_RESPONSES -> {
-                val isOSeries = lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4")
-                val isGpt5 = lower.startsWith("gpt-5")
-                if (!isOSeries && !isGpt5) {
-                    JsonObject(emptyMap())
-                } else {
-                    val mapped = if (isOSeries && effort == "minimal") "low" else effort
-                    buildJsonObject { put("reasoning_effort", mapped) }
+            Dialect.OPENAI_RESPONSES -> buildJsonObject { put("reasoning_effort", effort) }
+            Dialect.OPENAI_CHAT_COMPAT -> buildJsonObject { put("reasoning_effort", effort) }
+            Dialect.ANTHROPIC_MESSAGES -> {
+                val budget = when (effort) {
+                    "none", "minimal" -> null
+                    "low" -> 1024
+                    "medium" -> 4096
+                    "high" -> 10000
+                    else -> 24000
                 }
+                if (budget == null) JsonObject(emptyMap())
+                else buildJsonObject { put("thinking_budget_tokens", budget) }
             }
-            Dialect.OPENAI_CHAT_COMPAT -> {
-                val isOpenCode = "opencode.ai" in route.account.baseUrl.lowercase()
-                if (!isOpenCode) {
-                    JsonObject(emptyMap())
-                } else {
-                    val mapped = when {
-                        lower.startsWith("deepseek-v4") -> when (effort) {
-                            "minimal", "low" -> "low"
-                            "medium" -> "high"
-                            else -> "max"
-                        }
-                        lower.startsWith("hy4") -> when (effort) {
-                            "minimal", "low" -> "none"
-                            else -> "high"
-                        }
-                        lower.startsWith("gpt-5") || lower.startsWith("gpt-6") -> if (effort == "minimal") "none" else effort
-                        else -> if (effort == "minimal") "low" else effort
-                    }
-                    buildJsonObject { put("reasoning_effort", mapped) }
-                }
-            }
-            else -> JsonObject(emptyMap())
         }
     }
 
@@ -722,8 +710,38 @@ class Orchestrator(
     companion object {
         const val THINKING_EFFORT_SETTING: String = "chat.thinking_effort"
         const val DEFAULT_THINKING_EFFORT: String = "low"
-        val VALID_THINKING_EFFORTS: Set<String> = setOf("minimal", "low", "medium", "high")
-        private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read")
+        val VALID_THINKING_EFFORTS: Set<String> = ThinkingEffortSupport.VALID_EFFORTS
+        private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read", "reminder_list", "query_life_items")
+        private val WEB_SEARCH_SIGNALS = listOf(
+            "search", "google", "look up", "lookup", "latest", "news", "current", "today's", "weather",
+            "price", "stock", "score", "who won", "release date", "online", "internet", "web",
+            "ابحث", "بحث", "دور على", "دورلي", "جوجل", "أخبار", "اخبار", "أحدث", "احدث", "سعر", "الطقس", "نتيجة", "انترنت", "الإنترنت",
+        )
+
+        internal fun wantsNativeWebSearch(text: String): Boolean {
+            val lower = text.lowercase()
+            return WEB_SEARCH_SIGNALS.any { it in lower }
+        }
+
+        private val VOLATILE_MARKERS = listOf(
+            "\n\n## Retrieved Context",
+            "\n\n## Life Hub Context",
+            "\n\nNote: the context planner",
+            "\n\nCurrent local time:",
+        )
+
+        internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String {
+            val base = systemPrompt?.takeIf { it.isNotBlank() } ?: return note
+            if (note in base) return base
+            val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
+                base.indexOf(marker).takeIf { it >= 0 }
+            }.minOrNull()
+            return if (splitAt == null) {
+                "$base\n\n$note"
+            } else {
+                base.substring(0, splitAt) + "\n\n" + note + base.substring(splitAt)
+            }
+        }
     }
 
     private data class ToolExecResult(

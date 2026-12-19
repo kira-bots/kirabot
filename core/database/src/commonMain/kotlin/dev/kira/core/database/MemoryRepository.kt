@@ -406,6 +406,10 @@ class MemoryRepository internal constructor(private val store: KiraStore) {
     fun listEmbeddings(ownerKind: String, modelId: String): List<Embedding> =
         store.db.memoryQueries.listEmbeddingsByKindAndModel(ownerKind, modelId).executeAsList()
 
+    fun deleteEmbeddingsForOwner(ownerKind: String, ownerId: String) = store.write {
+        db.memoryQueries.deleteEmbeddingsForOwner(ownerKind, ownerId)
+    }
+
     fun deleteEmbeddingsForModel(modelId: String) = store.write {
         db.memoryQueries.deleteEmbeddingsForModel(modelId)
     }

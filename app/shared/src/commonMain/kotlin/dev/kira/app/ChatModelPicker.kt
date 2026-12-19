@@ -17,6 +17,7 @@ import dev.kira.domain.providers.ModelSource
 import dev.kira.domain.providers.PickerModel
 import dev.kira.domain.providers.PriceTier
 import dev.kira.domain.providers.ProviderFamily
+import dev.kira.domain.providers.ThinkingEffortSupport
 import dev.kira.domain.usage.BudgetCheck
 import dev.kira.ui.chat.AutoReasonUi
 import dev.kira.ui.chat.DiscoveryErrorUi
@@ -134,9 +135,13 @@ class ChatModelPicker(
             notice = notice,
             catalogDate = catalogState.catalog.priceEvidenceDate,
             pricesStale = catalogState.isPriceStale,
-            thinkingEffort = rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING)?.trim()?.lowercase()
-                ?.takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
-                ?: Orchestrator.DEFAULT_THINKING_EFFORT,
+            thinkingEffort = run {
+                val stored = ThinkingEffortSupport.normalize(rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING))
+                    ?: Orchestrator.DEFAULT_THINKING_EFFORT
+                val supported = service.supportedThinkingEfforts(selection, spaceDefault)
+                ThinkingEffortSupport.coerceEffort(stored, supported) ?: stored
+            },
+            supportedThinkingEfforts = service.supportedThinkingEfforts(selection, spaceDefault),
         )
     }
 

@@ -135,8 +135,11 @@ import dev.kira.ui.designsystem.resources.picker_title
 import dev.kira.ui.designsystem.resources.settings_thinking_effort
 import dev.kira.ui.designsystem.resources.thinking_high
 import dev.kira.ui.designsystem.resources.thinking_low
+import dev.kira.ui.designsystem.resources.thinking_max
 import dev.kira.ui.designsystem.resources.thinking_medium
 import dev.kira.ui.designsystem.resources.thinking_minimal
+import dev.kira.ui.designsystem.resources.thinking_none
+import dev.kira.ui.designsystem.resources.thinking_xhigh
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -222,8 +225,10 @@ data class ModelPickerUi(
     val notice: ModelProblemUi? = null,
     val catalogDate: String? = null,
     val pricesStale: Boolean = false,
-    /** Selected chat thinking/reasoning effort (`minimal`, `low`, `medium`, `high`). */
+    /** Selected chat thinking/reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). */
     val thinkingEffort: String = "low",
+    /** Exact thinking effort levels supported by the currently active model; empty hides the selector. */
+    val supportedThinkingEfforts: List<String> = emptyList(),
 )
 
 /** Callbacks for [ModelPickerSheet]; the app controller implements them. */
@@ -436,11 +441,14 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 picker = picker,
                                 onClick = actions::chooseAuto,
                             )
-                            // Compact Thinking Effort selector right inside the model picker.
-                            ThinkingEffortCard(
-                                effort = picker.thinkingEffort,
-                                onSelect = actions::selectThinkingEffort,
-                            )
+                            // Compact model-aware Thinking Effort selector (only shown when the active model supports it).
+                            if (picker.supportedThinkingEfforts.isNotEmpty()) {
+                                ThinkingEffortCard(
+                                    effort = picker.thinkingEffort,
+                                    supportedEfforts = picker.supportedThinkingEfforts,
+                                    onSelect = actions::selectThinkingEffort,
+                                )
+                            }
                             picker.problem?.let { problem ->
                                 Row(
                                     modifier = Modifier
@@ -634,16 +642,16 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ThinkingEffortCard(effort: String, onSelect: (String) -> Unit) {
+private fun ThinkingEffortCard(
+    effort: String,
+    supportedEfforts: List<String>,
+    onSelect: (String) -> Unit,
+) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(14.dp)
-    val values = listOf("minimal", "low", "medium", "high")
-    val labels = listOf(
-        stringResource(Res.string.thinking_minimal),
-        stringResource(Res.string.thinking_low),
-        stringResource(Res.string.thinking_medium),
-        stringResource(Res.string.thinking_high),
-    )
+    val values = supportedEfforts.map { it.lowercase() }.distinct()
+    if (values.isEmpty()) return
+    val labels = values.map { thinkingEffortLabel(it) }
     val selectedIdx = values.indexOf(effort.lowercase()).coerceAtLeast(0)
     Column(
         modifier = Modifier
@@ -660,15 +668,51 @@ private fun ThinkingEffortCard(effort: String, onSelect: (String) -> Unit) {
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = colors.onSurfaceVariant,
         )
-        KiraSegmentedControl(
-            options = labels,
-            selectedIndex = selectedIdx,
-            onSelect = { idx -> onSelect(values[idx]) },
-            modifier = Modifier.fillMaxWidth(),
-            optionTagPrefix = "picker.thinking",
-        )
+        if (values.size == 1) {
+            KiraStatusPill(
+                text = labels.first(),
+                tone = KiraPillTone.ACCENT,
+                modifier = Modifier.testTag("picker.thinking.${values.first()}"),
+            )
+        } else if (values.size <= 4) {
+            KiraSegmentedControl(
+                options = labels,
+                selectedIndex = selectedIdx,
+                onSelect = { idx -> onSelect(values[idx]) },
+                modifier = Modifier.fillMaxWidth(),
+                optionTagPrefix = "picker.thinking",
+            )
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                values.forEachIndexed { idx, value ->
+                    KiraChip(
+                        label = labels[idx],
+                        selected = idx == selectedIdx,
+                        onClick = { onSelect(value) },
+                        modifier = Modifier.testTag("picker.thinking.$value"),
+                    )
+                }
+            }
+        }
     }
 }
+
+@Composable
+private fun thinkingEffortLabel(effort: String): String = stringResource(
+    when (effort.lowercase()) {
+        "none" -> Res.string.thinking_none
+        "minimal" -> Res.string.thinking_minimal
+        "low" -> Res.string.thinking_low
+        "medium" -> Res.string.thinking_medium
+        "high" -> Res.string.thinking_high
+        "xhigh" -> Res.string.thinking_xhigh
+        "max" -> Res.string.thinking_max
+        else -> Res.string.thinking_low
+    },
+)
 
 @Composable
 private fun PickerHeading(picker: ModelPickerUi, onRefresh: () -> Unit, onClose: () -> Unit) {

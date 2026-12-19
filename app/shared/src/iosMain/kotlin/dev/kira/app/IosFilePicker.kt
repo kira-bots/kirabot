@@ -19,8 +19,10 @@ import platform.Foundation.dataWithBytes
 import platform.Foundation.fileHandleForReadingFromURL
 import platform.Foundation.writeToURL
 import platform.Foundation.NSURL
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIPresentationController
 import platform.UIKit.UIViewController
 import platform.UniformTypeIdentifiers.UTType
 import platform.UniformTypeIdentifiers.UTTypeAudio
@@ -41,6 +43,24 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
     /** Held while the sheet is open: UIKit keeps only a weak reference to its delegate. */
     private var delegate: NSObject? = null
 
+    /**
+     * Resolves the topmost presented [UIViewController] so the document picker can present cleanly even when
+     * invoked from inside a Compose/UIKit modal sheet (e.g. `BackupSheet` -> "Save backup to a file").
+     * Presenting directly on the root host while a sheet is already presented is silently dropped by UIKit,
+     * which left the suspending coroutine hanging forever.
+     */
+    private fun topMostPresenter(): UIViewController {
+        var current = host()
+        var depth = 0
+        while (depth < 16) {
+            val next = current.presentedViewController ?: break
+            if (next.isBeingDismissed()) break
+            current = next
+            depth++
+        }
+        return current
+    }
+
     suspend fun pick(): FilePickResult =
         pick(listOf(UTTypeImage, UTTypePDF, UTTypeText, UTTypeJSON, UTTypeXML, UTTypeAudio), PICK_READ_LIMIT)
 
@@ -50,8 +70,13 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
     private suspend fun pick(types: List<UTType>, readLimit: Int): FilePickResult {
         val url = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<NSURL?> { continuation ->
+                val presenter = topMostPresenter()
+                if (presenter.presentedViewController != null) {
+                    if (continuation.isActive) continuation.resume(null)
+                    return@suspendCancellableCoroutine
+                }
                 val picker = UIDocumentPickerViewController(forOpeningContentTypes = types, asCopy = true)
-                val callback = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                val callback = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
                     override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                         delegate = null
                         if (continuation.isActive) continuation.resume(didPickDocumentsAtURLs.firstOrNull() as? NSURL)
@@ -61,12 +86,21 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                         delegate = null
                         if (continuation.isActive) continuation.resume(null)
                     }
+
+                    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                        delegate = null
+                        if (continuation.isActive) continuation.resume(null)
+                    }
                 }
                 delegate = callback
                 picker.delegate = callback
+                picker.presentationController?.delegate = callback
                 picker.allowsMultipleSelection = false
-                continuation.invokeOnCancellation { picker.dismissViewControllerAnimated(true, null) }
-                host().presentViewController(picker, animated = true, completion = null)
+                continuation.invokeOnCancellation {
+                    delegate = null
+                    picker.dismissViewControllerAnimated(true, null)
+                }
+                presenter.presentViewController(picker, animated = true, completion = null)
             }
         } ?: return FilePickResult.Cancelled
         return withContext(Dispatchers.IO) { read(url, readLimit) }
@@ -77,30 +111,44 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
      * user picks where its copy goes, and the temporary file is removed either way.
      */
     suspend fun save(suggestedName: String, bytes: ByteArray): FileSaveResult {
-        val url = NSURL.fileURLWithPath(NSTemporaryDirectory().trimEnd('/') + "/" + suggestedName)
+        val safeName = suggestedName.substringAfterLast('/').ifBlank { "kira-export.bin" }
+        val url = NSURL.fileURLWithPath(NSTemporaryDirectory().trimEnd('/') + "/" + safeName)
         if (!withContext(Dispatchers.IO) { writeTemporary(url, bytes) }) return FileSaveResult.FAILED
         try {
-            val exported = withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<Boolean> { continuation ->
+            return withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<FileSaveResult> { continuation ->
+                    val presenter = topMostPresenter()
+                    if (presenter.presentedViewController != null) {
+                        if (continuation.isActive) continuation.resume(FileSaveResult.FAILED)
+                        return@suspendCancellableCoroutine
+                    }
                     val picker = UIDocumentPickerViewController(forExportingURLs = listOf(url), asCopy = true)
-                    val callback = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                    val callback = object : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
                         override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                             delegate = null
-                            if (continuation.isActive) continuation.resume(true)
+                            if (continuation.isActive) continuation.resume(FileSaveResult.SAVED)
                         }
 
                         override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
                             delegate = null
-                            if (continuation.isActive) continuation.resume(false)
+                            if (continuation.isActive) continuation.resume(FileSaveResult.CANCELLED)
+                        }
+
+                        override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                            delegate = null
+                            if (continuation.isActive) continuation.resume(FileSaveResult.CANCELLED)
                         }
                     }
                     delegate = callback
                     picker.delegate = callback
-                    continuation.invokeOnCancellation { picker.dismissViewControllerAnimated(true, null) }
-                    host().presentViewController(picker, animated = true, completion = null)
+                    picker.presentationController?.delegate = callback
+                    continuation.invokeOnCancellation {
+                        delegate = null
+                        picker.dismissViewControllerAnimated(true, null)
+                    }
+                    presenter.presentViewController(picker, animated = true, completion = null)
                 }
             }
-            return if (exported) FileSaveResult.SAVED else FileSaveResult.CANCELLED
         } finally {
             NSFileManager.defaultManager.removeItemAtURL(url, null)
         }

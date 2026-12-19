@@ -227,6 +227,8 @@ data class ChatMessageUi(
     val reasoningSummary: String? = null,
     /** Persisted tool calls executed during this reply's run. */
     val toolCalls: List<WorkLogToolItem> = emptyList(),
+    /** Estimated API cost in USD micros (1_000_000 = $1.00) recorded for this assistant reply's run. */
+    val costMicros: Long? = null,
 )
 
 @Immutable
@@ -264,6 +266,8 @@ data class ChatScreenState(
     val isIncognito: Boolean = false,
     /** Available custom assistants (`handle` to `displayName`) for `@` mention quick-insertion. */
     val assistantMentions: List<Pair<String, String>> = emptyList(),
+    /** When true, show the minimal estimated API cost beneath each assistant reply. */
+    val showMessageCost: Boolean = false,
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -775,17 +779,36 @@ fun ChatScreen(
                                             modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
                                         )
                                     }
-                                    if (!msg.isUser && (msg.routeLabel != null || msg.routeRemoved)) {
-                                        Text(
-                                            text = if (msg.routeLabel != null) {
-                                                stringResource(Res.string.chat_answered_by, msg.routeLabel)
-                                            } else {
-                                                stringResource(Res.string.chat_answered_by_removed)
-                                            },
-                                            style = Kira.typography.caption,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(top = 4.dp).testTag("chat.msg.${msg.id}.route"),
-                                        )
+                                    val hasRouteMeta = !msg.isUser && (msg.routeLabel != null || msg.routeRemoved)
+                                    val costMicros = msg.costMicros?.takeIf { state.showMessageCost && !msg.isUser && it > 0L }
+                                    if (hasRouteMeta || costMicros != null) {
+                                        FlowRow(
+                                            modifier = Modifier.padding(top = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            if (hasRouteMeta) {
+                                                Text(
+                                                    text = if (msg.routeLabel != null) {
+                                                        stringResource(Res.string.chat_answered_by, msg.routeLabel)
+                                                    } else {
+                                                        stringResource(Res.string.chat_answered_by_removed)
+                                                    },
+                                                    style = Kira.typography.caption,
+                                                    color = colors.onSurfaceVariant,
+                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.route"),
+                                                )
+                                            }
+                                            if (costMicros != null) {
+                                                val prefix = if (hasRouteMeta) "· " else ""
+                                                Text(
+                                                    text = prefix + formatMessageCost(costMicros),
+                                                    style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.cost"),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1194,4 +1217,30 @@ private fun stateText(wire: String): String = when (wire) {
     "interrupted" -> stringResource(Res.string.chat_state_interrupted)
     "failed" -> stringResource(Res.string.chat_state_failed)
     else -> wire
+}
+
+/** Formats USD micros (`1_000_000 == $1.00`) into a minimal, readable cost caption. */
+fun formatMessageCost(micros: Long): String {
+    if (micros <= 0L) return "$0.00"
+    if (micros < 100L) return "<$0.0001"
+    return when {
+        micros < 10_000L -> {
+            val tenThousandths = (micros + 50L) / 100L
+            val whole = tenThousandths / 10_000L
+            val frac = (tenThousandths % 10_000L).toString().padStart(4, '0')
+            "$$whole.$frac"
+        }
+        micros < 1_000_000L -> {
+            val thousandths = (micros + 500L) / 1_000L
+            val whole = thousandths / 1_000L
+            val frac = (thousandths % 1_000L).toString().padStart(3, '0')
+            "$$whole.$frac"
+        }
+        else -> {
+            val cents = (micros + 5_000L) / 10_000L
+            val whole = cents / 100L
+            val frac = (cents % 100L).toString().padStart(2, '0')
+            "$$whole.$frac"
+        }
+    }
 }

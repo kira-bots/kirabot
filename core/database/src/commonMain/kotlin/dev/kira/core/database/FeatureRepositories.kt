@@ -264,6 +264,30 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         db.notificationsQueries.snoozeReminder(newDueAt, newLocalIso, now, id)
     }
 
+    fun updateReminder(
+        spaceId: String,
+        id: String,
+        title: String,
+        notes: String,
+        dueAt: Long,
+        timezone: String,
+        localIso: String,
+    ): Reminder? = store.write {
+        val existing = db.notificationsQueries.getReminder(id).executeAsOneOrNull() ?: return@write null
+        if (existing.space_id != spaceId) return@write null
+        db.notificationsQueries.updateReminderDetails(title.trim(), notes, dueAt, timezone, localIso, now, id)
+        event(spaceId, "reminder", id, "update", buildJsonObject { put("due_at", dueAt) })
+        db.notificationsQueries.getReminder(id).executeAsOneOrNull()
+    }
+
+    fun deleteReminder(spaceId: String, id: String): Boolean = store.write {
+        val existing = db.notificationsQueries.getReminder(id).executeAsOneOrNull() ?: return@write false
+        if (existing.space_id != spaceId) return@write false
+        db.notificationsQueries.deleteReminder(id)
+        event(spaceId, "reminder", id, "delete")
+        true
+    }
+
     fun postInboxItem(
         spaceId: String,
         kind: String,

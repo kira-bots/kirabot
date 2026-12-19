@@ -51,6 +51,7 @@ class KiraStore internal constructor(
     val usage = UsageRepository(this)
     val memories = MemoryRepository(this)
     val notes = NoteRepository(this)
+    val lifeHub = LifeHubRepository(this)
     val egressLog = EgressLogRepository(this)
     val mcp = McpRepository(this)
     val t3 = T3Repository(this)

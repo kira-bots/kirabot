@@ -3440,6 +3440,43 @@
       }
     },
     {
+      "summary": "Scroll the revised preference Details button into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefer short answers with links.",
+            "visible": true
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefer short answers with links.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the memory list settle before reopening Details.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Reopen Details and read the stored revision.",
       "action": {
         "selector": {

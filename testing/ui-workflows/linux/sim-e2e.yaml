@@ -149,25 +149,18 @@
       }
     },
     {
-      "summary": "Scroll Settings down to Tools (MCP Hub).",
+      "summary": "Open Agents from the desktop sidebar.",
       "action": {
-        "command": "element.scroll_into_view",
-        "params": {
-          "selector": {
-            "label_contains": "Manage connected tool servers"
-          },
-          "container_selector": {
-            "role": "scroll pane",
-            "index": 1
-          },
-          "direction": "down",
-          "max_scrolls": 20
+        "selector": {
+          "role": "page tab",
+          "label": "Agents",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Manage connected tool servers",
+            "label": "Tools",
             "visible": true
           },
           "state": "present"
@@ -176,10 +169,10 @@
       }
     },
     {
-      "summary": "Open Tools (MCP Hub) from Settings.",
+      "summary": "Switch to the Tools (MCP Hub) tab.",
       "action": {
         "selector": {
-          "label_contains": "Manage connected tool servers",
+          "label": "Tools",
           "visible": true
         }
       },
@@ -209,6 +202,17 @@
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the Add MCP server sheet finish opening.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
       }
     },
     {

@@ -2339,6 +2339,35 @@
       }
     },
     {
+      "summary": "Scroll the revised preference Details button into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefer short answers with links.",
+            "visible": true
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Details: Prefer short answers with links.",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Reopen Details and read the stored revision.",
       "action": {
         "selector": {

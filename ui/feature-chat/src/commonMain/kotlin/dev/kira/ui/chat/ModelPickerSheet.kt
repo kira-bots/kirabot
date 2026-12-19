@@ -59,6 +59,7 @@ import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
@@ -131,6 +132,11 @@ import dev.kira.ui.designsystem.resources.picker_status_key_missing
 import dev.kira.ui.designsystem.resources.picker_status_route_off
 import dev.kira.ui.designsystem.resources.picker_status_set_up
 import dev.kira.ui.designsystem.resources.picker_title
+import dev.kira.ui.designsystem.resources.settings_thinking_effort
+import dev.kira.ui.designsystem.resources.thinking_high
+import dev.kira.ui.designsystem.resources.thinking_low
+import dev.kira.ui.designsystem.resources.thinking_medium
+import dev.kira.ui.designsystem.resources.thinking_minimal
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -216,6 +222,8 @@ data class ModelPickerUi(
     val notice: ModelProblemUi? = null,
     val catalogDate: String? = null,
     val pricesStale: Boolean = false,
+    /** Selected chat thinking/reasoning effort (`minimal`, `low`, `medium`, `high`). */
+    val thinkingEffort: String = "low",
 )
 
 /** Callbacks for [ModelPickerSheet]; the app controller implements them. */
@@ -228,6 +236,7 @@ interface ModelPickerActions {
     fun toggleFilter(id: ModelFilterId)
     fun refresh()
     fun configure(sectionId: String)
+    fun selectThinkingEffort(effort: String) = Unit
 
     companion object {
         val None: ModelPickerActions = object : ModelPickerActions {
@@ -427,6 +436,11 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 picker = picker,
                                 onClick = actions::chooseAuto,
                             )
+                            // Compact Thinking Effort selector right inside the model picker.
+                            ThinkingEffortCard(
+                                effort = picker.thinkingEffort,
+                                onSelect = actions::selectThinkingEffort,
+                            )
                             picker.problem?.let { problem ->
                                 Row(
                                     modifier = Modifier
@@ -616,6 +630,43 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
                 KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
             }
         }
+    }
+}
+
+@Composable
+private fun ThinkingEffortCard(effort: String, onSelect: (String) -> Unit) {
+    val colors = Kira.colors
+    val shape = RoundedCornerShape(14.dp)
+    val values = listOf("minimal", "low", "medium", "high")
+    val labels = listOf(
+        stringResource(Res.string.thinking_minimal),
+        stringResource(Res.string.thinking_low),
+        stringResource(Res.string.thinking_medium),
+        stringResource(Res.string.thinking_high),
+    )
+    val selectedIdx = values.indexOf(effort.lowercase()).coerceAtLeast(0)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, colors.borderSubtle, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("picker.thinking"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(Res.string.settings_thinking_effort),
+            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onSurfaceVariant,
+        )
+        KiraSegmentedControl(
+            options = labels,
+            selectedIndex = selectedIdx,
+            onSelect = { idx -> onSelect(values[idx]) },
+            modifier = Modifier.fillMaxWidth(),
+            optionTagPrefix = "picker.thinking",
+        )
     }
 }
 

@@ -4,6 +4,7 @@ import dev.kira.app.di.KiraRuntime
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
+import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.providers.AutoReason
 import dev.kira.domain.providers.EffectiveModel
 import dev.kira.domain.providers.ModelAvailability
@@ -133,6 +134,9 @@ class ChatModelPicker(
             notice = notice,
             catalogDate = catalogState.catalog.priceEvidenceDate,
             pricesStale = catalogState.isPriceStale,
+            thinkingEffort = rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING)?.trim()?.lowercase()
+                ?.takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+                ?: Orchestrator.DEFAULT_THINKING_EFFORT,
         )
     }
 
@@ -212,12 +216,21 @@ class ChatModelPicker(
         }
     }
 
+    override fun selectThinkingEffort(effort: String) {
+        val normalized = effort.trim().lowercase().takeIf { it in Orchestrator.VALID_THINKING_EFFORTS }
+            ?: Orchestrator.DEFAULT_THINKING_EFFORT
+        rt.store.settings.put(Orchestrator.THINKING_EFFORT_SETTING, normalized)
+        rebuild()
+        scope.launch { onSelectionChanged() }
+    }
+
     override fun configure(sectionId: String) {
         val family = ProviderFamily.entries.firstOrNull { it.name.lowercase() == sectionId } ?: return
         val request = when (family) {
             ProviderFamily.OPENAI -> ModelSetupRequest(ModelProvider.OPENAI)
             ProviderFamily.ANTHROPIC -> ModelSetupRequest(ModelProvider.ANTHROPIC)
             ProviderFamily.GEMINI -> ModelSetupRequest(ModelProvider.GEMINI)
+            ProviderFamily.OPENCODE_GO -> ModelSetupRequest(ModelProvider.OPENCODE_GO)
             ProviderFamily.OPENROUTER -> ModelSetupRequest(ModelProvider.OPENROUTER)
             ProviderFamily.COMPATIBLE -> ModelSetupRequest(ModelProvider.COMPATIBLE)
         }

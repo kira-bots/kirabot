@@ -49,6 +49,7 @@ import org.jetbrains.compose.resources.stringResource
 enum class ModelProvider(val label: String, val supportsLiveVoice: Boolean = false) {
     OPENAI("OpenAI", supportsLiveVoice = true),
     GEMINI("Gemini", supportsLiveVoice = true),
+    OPENCODE_GO("OpenCode Go"),
     ANTHROPIC("Anthropic"),
     DEEPSEEK("DeepSeek"),
     OPENROUTER("OpenRouter"),
@@ -83,7 +84,9 @@ fun ModelSetupSheet(
     var provider by remember { mutableStateOf(initialProvider) }
     var endpoint by remember { mutableStateOf(initialEndpoint) }
     var apiKey by remember { mutableStateOf("") }
-    var modelId by remember { mutableStateOf("") }
+    var modelId by remember {
+        mutableStateOf(if (initialProvider == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else "")
+    }
     var liveModelId by remember { mutableStateOf("") }
     var transcriptionModelId by remember { mutableStateOf("") }
     var showProviders by remember { mutableStateOf(false) }
@@ -116,7 +119,7 @@ fun ModelSetupSheet(
                             provider = item
                             endpoint = ""
                             apiKey = ""
-                            modelId = ""
+                            modelId = if (item == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else ""
                             liveModelId = ""
                             transcriptionModelId = ""
                             failed = false

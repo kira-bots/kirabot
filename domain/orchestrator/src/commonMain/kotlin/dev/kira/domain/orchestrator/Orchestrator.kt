@@ -680,6 +680,23 @@ class Orchestrator(
                     buildJsonObject { put("reasoning_effort", mapped) }
                 }
             }
+            Dialect.OPENAI_CHAT_COMPAT -> {
+                val isOpenCode = "opencode.ai" in route.account.baseUrl.lowercase()
+                if (!isOpenCode) {
+                    JsonObject(emptyMap())
+                } else {
+                    val mapped = when {
+                        lower.startsWith("deepseek-v4") -> when (effort) {
+                            "minimal", "low" -> "low"
+                            "medium" -> "high"
+                            else -> "max"
+                        }
+                        lower.startsWith("gpt-5") || lower.startsWith("gpt-6") -> effort
+                        else -> if (effort == "minimal") "low" else effort
+                    }
+                    buildJsonObject { put("reasoning_effort", mapped) }
+                }
+            }
             else -> JsonObject(emptyMap())
         }
     }

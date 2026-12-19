@@ -16,12 +16,14 @@ enum class ProviderFamily(val label: String) {
     OPENAI("OpenAI"),
     ANTHROPIC("Anthropic"),
     GEMINI("Google Gemini"),
+    OPENCODE_GO("OpenCode Go"),
     OPENROUTER("OpenRouter"),
     COMPATIBLE("OpenAI-compatible & local"),
     ;
 
     companion object {
         const val OPENROUTER_HOST: String = "openrouter.ai"
+        const val OPENCODE_HOST: String = "opencode.ai"
 
         fun of(account: ProviderAccount): ProviderFamily = when (account.dialect) {
             Dialect.OPENAI_RESPONSES -> OPENAI
@@ -29,10 +31,10 @@ enum class ProviderFamily(val label: String) {
             Dialect.GEMINI -> GEMINI
             Dialect.OPENAI_CHAT_COMPAT -> {
                 val host = Origin.parse(account.baseUrl)?.host?.lowercase().orEmpty()
-                if (account.authKind == AuthKind.OPENROUTER_PKCE || host == OPENROUTER_HOST || host.endsWith(".$OPENROUTER_HOST")) {
-                    OPENROUTER
-                } else {
-                    COMPATIBLE
+                when {
+                    host == OPENCODE_HOST || host.endsWith(".$OPENCODE_HOST") -> OPENCODE_GO
+                    account.authKind == AuthKind.OPENROUTER_PKCE || host == OPENROUTER_HOST || host.endsWith(".$OPENROUTER_HOST") -> OPENROUTER
+                    else -> COMPATIBLE
                 }
             }
         }

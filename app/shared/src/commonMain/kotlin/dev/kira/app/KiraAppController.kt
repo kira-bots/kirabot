@@ -2057,6 +2057,13 @@ class KiraAppController(
                 modelId = DEFAULT_GEMINI_CHAT_MODEL,
                 liveModelId = DEFAULT_GEMINI_LIVE_MODEL,
             )
+            "opencode_go" -> ModelSetupInput(
+                provider = ModelProvider.OPENCODE_GO,
+                endpoint = OPENCODE_GO_BASE_URL,
+                apiKey = trimmed,
+                modelId = DEFAULT_OPENCODE_CHAT_MODEL,
+                liveModelId = "",
+            )
             "deepseek" -> ModelSetupInput(
                 provider = ModelProvider.DEEPSEEK,
                 endpoint = "https://api.deepseek.com/v1",
@@ -2886,6 +2893,7 @@ class KiraAppController(
             ?: Orchestrator.DEFAULT_THINKING_EFFORT
         rt.store.settings.put(Orchestrator.THINKING_EFFORT_SETTING, normalized)
         _ui.update { prev -> prev.copy(settings = prev.settings.copy(thinkingEffort = normalized)) }
+        modelPicker?.rebuild()
     }
 
     /** Sets (or clears to Auto when null) the default chat model used automatically for all new chats. */
@@ -2983,13 +2991,17 @@ class KiraAppController(
         val (dialect, endpoint) = when (input.provider) {
             ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
             ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
+            ModelProvider.OPENCODE_GO -> Dialect.OPENAI_CHAT_COMPAT to OPENCODE_GO_BASE_URL
             ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
             ModelProvider.DEEPSEEK -> Dialect.OPENAI_CHAT_COMPAT to "https://api.deepseek.com/v1"
             ModelProvider.OPENROUTER -> Dialect.OPENAI_CHAT_COMPAT to "https://openrouter.ai/api/v1"
             ModelProvider.COMPATIBLE -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
         }
         val compatible = input.provider == ModelProvider.COMPATIBLE
-        if (input.modelId.isBlank() || (input.liveModelId.isNotBlank() && !input.provider.supportsLiveVoice)) return false
+        val effectiveModelId = input.modelId.ifBlank {
+            if (input.provider == ModelProvider.OPENCODE_GO) DEFAULT_OPENCODE_CHAT_MODEL else ""
+        }
+        if (effectiveModelId.isBlank() || (input.liveModelId.isNotBlank() && !input.provider.supportsLiveVoice)) return false
         val account = (rt.accounts.addAccount(
             label = input.provider.label,
             dialect = dialect,
@@ -3005,7 +3017,7 @@ class KiraAppController(
         }
         var saved = false
         try {
-            if (rt.routes.addRoute(account.id, input.modelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
+            if (rt.routes.addRoute(account.id, effectiveModelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
                 return false
             }
             if (input.provider == ModelProvider.GEMINI) {
@@ -3663,6 +3675,8 @@ internal const val DEFAULT_GEMINI_CHAT_MODEL: String = "gemini-3.8-flash"
 internal const val DEFAULT_GEMINI_FAST_MODEL: String = "gemini-3.5-flash-lite"
 internal const val DEFAULT_GEMINI_LIVE_MODEL: String = "gemini-4-live"
 internal const val DEFAULT_OPENAI_LIVE_MODEL: String = "gpt-realtime-2.1"
+internal const val OPENCODE_GO_BASE_URL: String = "https://opencode.ai/inference/go/openai/v1"
+internal const val DEFAULT_OPENCODE_CHAT_MODEL: String = "deepseek-v4.1-flash"
 
 private fun parseSettingsModelKey(key: String): Pair<String, String>? {
     val idx = key.indexOf("::")

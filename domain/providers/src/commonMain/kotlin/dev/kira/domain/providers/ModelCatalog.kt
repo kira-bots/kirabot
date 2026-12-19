@@ -356,6 +356,51 @@ object BundledCatalog {
                 evidenceDate = GEMINI_EVIDENCE_DATE,
             ),
             CatalogModel(
+                id = "deepseek-v4.1-flash",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "DeepSeek V4.1 Flash",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, jsonSchema = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_000_000, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 150_000,
+                    cachedInputMicrosPerMillion = 3_000,
+                    outputMicrosPerMillion = 600_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "deepseek-v4.1-flash-fast",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "DeepSeek V4.1 Flash Fast",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, jsonSchema = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_000_000, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 300_000,
+                    cachedInputMicrosPerMillion = 6_000,
+                    outputMicrosPerMillion = 1_200_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "deepseek-v4-pro",
+                dialect = Dialect.OPENAI_CHAT_COMPAT.wire,
+                displayName = "DeepSeek V4 Pro",
+                capabilities = CapabilitySet(
+                    vision = true, tools = true, jsonSchema = true, promptCaching = true, reasoning = true,
+                    contextWindow = 1_000_000, maxOutputTokens = 65_536,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 500_000,
+                    cachedInputMicrosPerMillion = 10_000,
+                    outputMicrosPerMillion = 2_000_000,
+                ),
+                evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
                 id = "gemini-embedding-001",
                 dialect = Dialect.GEMINI.wire,
                 displayName = "Gemini Embedding 001",

@@ -1,5 +1,6 @@
 package dev.kira.providers.openaicompat
 
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
@@ -41,6 +42,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -96,19 +98,43 @@ class OpenAiCompatAdapter(
             }
             val models = list.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
+                val modelType = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
+                // OpenCode Go lists decision and embedding models alongside chat models; keep chat models for chat discovery.
+                if (modelType == "decision" || modelType == "embedding" || modelType == "embeddings") return@mapNotNull null
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull
                     ?: obj["name"]?.jsonPrimitive?.contentOrNull
                     ?: return@mapNotNull null
+                val limitObj = obj["limit"] as? JsonObject
                 val ctx = obj["context_length"]?.jsonPrimitive?.intOrNull
                     ?: obj["context_window"]?.jsonPrimitive?.intOrNull
+                    ?: limitObj?.get("context")?.jsonPrimitive?.intOrNull
+                val maxOut = limitObj?.get("output")?.jsonPrimitive?.intOrNull
                 val supported = obj["supported_parameters"]?.jsonArray
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     ?.toSet()
-                val caps = if (ctx != null || supported != null) {
+                val capObj = obj["capabilities"] as? JsonObject
+                val inputModalities = (obj["modalities"] as? JsonObject)
+                    ?.get("input")?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                    .orEmpty()
+                val hasVision = inputModalities.any { it.startsWith("image/") || it == "image" }
+                val hasAudioIn = inputModalities.any { it.startsWith("audio/") || it == "audio" }
+                val hasPdf = inputModalities.any { it == "application/pdf" || it == "pdf" }
+                val capTools = (capObj?.get("tools") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
+                    ?: capObj?.get("tools")?.jsonPrimitive?.booleanOrNull
+                val capReasoning = (capObj?.get("reasoning") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
+                    ?: capObj?.get("reasoning")?.jsonPrimitive?.booleanOrNull
+                val capStructured = capObj?.get("structured_output")?.jsonPrimitive?.booleanOrNull
+                val caps = if (ctx != null || supported != null || capObj != null || inputModalities.isNotEmpty()) {
                     CapabilitySet(
-                        tools = supported?.contains("tools") ?: false,
-                        jsonSchema = supported?.contains("response_format") ?: false,
+                        vision = hasVision,
+                        pdf = hasPdf,
+                        audioIn = hasAudioIn,
+                        tools = capTools ?: supported?.contains("tools") ?: false,
+                        reasoning = capReasoning ?: false,
+                        jsonSchema = capStructured ?: supported?.contains("response_format") ?: false,
                         contextWindow = ctx ?: 32_768,
+                        maxOutputTokens = maxOut ?: 4_096,
                     )
                 } else {
                     null
@@ -145,6 +171,11 @@ class OpenAiCompatAdapter(
             is Outcome.Success -> c.value
         }
         val payload = buildChatCompletionsRequestBody(request).toString()
+        val startMark = kotlin.time.TimeSource.Monotonic.markNow()
+        KiraLog.i(
+            "OpenAiCompat",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${request.tools.size} payloadBytes=${payload.length} effort=${request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull ?: "default"}",
+        )
         // The call each `index` is currently streaming. Gemini's OpenAI-compatible endpoint can stream parallel calls
         // without distinct indexes, so a delta with a new `id` always starts a new call (live Android run 46801334517).
         val activeCallsByIndex = mutableMapOf<Int, String>()
@@ -160,11 +191,12 @@ class OpenAiCompatAdapter(
             client.preparePost(ProviderHttp.endpoint(request.account.baseUrl, "/chat/completions")) {
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.Accept, "text/event-stream")
-                applyHeaders(request.account, apiKey)
+                applyHeaders(request.account, apiKey, sessionId = request.promptCacheKey)
                 setBody(payload)
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     val errBody = response.bodyAsText()
+                    KiraLog.e("OpenAiCompat", "stream HTTP ${response.status.value} model=${request.route.modelId} body=${errBody.take(300)}")
                     failed = true
                     send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)))
                     return@execute
@@ -258,7 +290,13 @@ class OpenAiCompatAdapter(
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
                     startedCalls.forEach { send(InferenceEvent.ToolCallEnd(it, thoughtSignature = signatures[it])) }
-                    lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                    lastUsage?.let { u ->
+                        KiraLog.i(
+                            "OpenAiCompat",
+                            "stream done model=${request.route.modelId} ms=${startMark.elapsedNow().inWholeMilliseconds} stop=$stopReason in=${u.inputTokens} cached=${u.cachedInputTokens} out=${u.outputTokens} toolCalls=${startedCalls.size}",
+                        )
+                        send(InferenceEvent.Usage(u))
+                    }
                     send(InferenceEvent.Completed(stopReason))
                 }
             }
@@ -330,17 +368,25 @@ class OpenAiCompatAdapter(
         if (!isReasoningModel(request)) {
             request.temperature?.let { put("temperature", it) }
         }
+        request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+            put("reasoning_effort", it)
+        }
+        // Keep the system prompt byte-identical across turns so prefix prompt caching (e.g. OpenCode Go 98% cache
+        // discount) hits consistently; move volatile time & retrieved-memory suffixes onto the latest user message.
+        val (stableSystem, volatileSuffix) = splitVolatileSystemSections(request.systemPrompt)
+        val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
         put(
             "messages",
             buildJsonArray {
-                request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
+                stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
                     add(buildJsonObject { put("role", "system"); put("content", sys) })
                 }
-                request.messages.forEach { msg ->
+                request.messages.forEachIndexed { idx, msg ->
                     val toolCalls = msg.parts.filterIsInstance<InferencePart.ToolCall>()
                     val toolResults = msg.parts.filterIsInstance<InferencePart.ToolResult>()
                     val attachments = msg.parts.filterIsInstance<InferencePart.Attachment>()
                     val textParts = msg.parts.filterIsInstance<InferencePart.Text>()
+                    val prefixNote = if (idx == lastUserIdx && !volatileSuffix.isNullOrBlank()) "$volatileSuffix\n\n" else ""
 
                     if (toolResults.isNotEmpty()) {
                         toolResults.forEach { tr ->
@@ -357,6 +403,7 @@ class OpenAiCompatAdapter(
                         // file part and audio as input_audio (Chat Completions content parts). Dropping them left the
                         // model answering about a file it never received (#110).
                         val contentArray = buildJsonArray {
+                            if (prefixNote.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", prefixNote.trimEnd()) })
                             textParts.forEach { add(buildJsonObject { put("type", "text"); put("text", it.text) }) }
                             attachments.forEach { att ->
                                 val data = att.base64Data
@@ -399,6 +446,7 @@ class OpenAiCompatAdapter(
                         add(buildJsonObject { put("role", msg.role.wire); put("content", contentArray) })
                     } else {
                         val combinedText = buildString {
+                            if (prefixNote.isNotEmpty()) append(prefixNote)
                             textParts.forEach { append(it.text) }
                             attachments.mapNotNull { it.extractedText }.forEach {
                                 if (isNotEmpty()) append("\n\n")
@@ -500,6 +548,16 @@ class OpenAiCompatAdapter(
         return (google["thought_signature"] ?: google["thoughtSignature"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
     }
 
+    private fun splitVolatileSystemSections(systemPrompt: String?): Pair<String?, String?> {
+        if (systemPrompt.isNullOrBlank()) return null to null
+        val markers = listOf("\n\n## Retrieved Memories", "\n\n## Current Time")
+        val splitIdx = markers.mapNotNull { m -> systemPrompt.indexOf(m).takeIf { it >= 0 } }.minOrNull()
+            ?: return systemPrompt to null
+        val stable = systemPrompt.substring(0, splitIdx).trimEnd()
+        val volatile = systemPrompt.substring(splitIdx).trim()
+        return stable.ifBlank { null } to volatile.ifBlank { null }
+    }
+
     private fun isReasoningModel(request: InferenceRequest): Boolean {
         if (request.route.capabilityOverrides.reasoning == true) return true
         val modelPart = request.route.modelId.substringAfter('/').lowercase()
@@ -507,20 +565,36 @@ class OpenAiCompatAdapter(
             modelPart.startsWith("o3") ||
             modelPart.startsWith("o4") ||
             modelPart.startsWith("gpt-5") ||
+            modelPart.startsWith("gpt-6") ||
             modelPart.startsWith("deepseek-reasoner") ||
-            modelPart.startsWith("deepseek-r1")
+            modelPart.startsWith("deepseek-r1") ||
+            modelPart.startsWith("deepseek-v4")
     }
 
-    private fun io.ktor.client.request.HttpRequestBuilder.applyHeaders(account: ProviderAccount, apiKey: String?) {
+    private fun io.ktor.client.request.HttpRequestBuilder.applyHeaders(
+        account: ProviderAccount,
+        apiKey: String?,
+        sessionId: String? = null,
+    ) {
         if (apiKey != null) header(HttpHeaders.Authorization, "Bearer $apiKey")
-        if ("openrouter.ai" in account.baseUrl.lowercase()) {
+        val lowerBase = account.baseUrl.lowercase()
+        if ("openrouter.ai" in lowerBase) {
             // Only send HTTP-Referer when explicitly configured (avoid unconfirmed hard-coded domain, Issue #20).
             if (!account.extraHeaders.containsKey("X-Title")) header("X-Title", OPENROUTER_TITLE)
+        }
+        if ("opencode.ai" in lowerBase) {
+            // Required by OpenCode Go: identify client UA and send stable conversation session ID for prompt caching.
+            if (!account.extraHeaders.containsKey(HttpHeaders.UserAgent)) header(HttpHeaders.UserAgent, OPENCODE_USER_AGENT)
+            if (!sessionId.isNullOrBlank() && !account.extraHeaders.containsKey(OPENCODE_SESSION_HEADER)) {
+                header(OPENCODE_SESSION_HEADER, sessionId)
+            }
         }
         account.extraHeaders.forEach { (k, v) -> header(k, v) }
     }
 
     companion object {
         const val OPENROUTER_TITLE: String = "Kira Assistant"
+        const val OPENCODE_USER_AGENT: String = "Kira/1.0"
+        const val OPENCODE_SESSION_HEADER: String = "x-opencode-session"
     }
 }

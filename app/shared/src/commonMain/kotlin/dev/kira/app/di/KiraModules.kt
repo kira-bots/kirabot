@@ -29,6 +29,8 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.map
+import dev.kira.core.net.AddressClass
+import dev.kira.core.net.AddressClassifier
 import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
@@ -36,6 +38,7 @@ import dev.kira.core.net.EgressLogEntry
 import dev.kira.core.net.EgressLogSink
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.core.net.IpAddress
 import dev.kira.core.net.Origin
 import dev.kira.core.net.UrlReader
 import dev.kira.core.secrets.SecretRef
@@ -295,14 +298,19 @@ class KiraRuntime(
         val baseUrl = store.settings.get(WebSearchTool.BYOK_BASE_URL_SETTING)?.trim()
         val entries = if (provider == "searxng" && !baseUrl.isNullOrBlank()) {
             Origin.parse(baseUrl)?.let { origin ->
-                listOf(
-                    AllowedDestination(
-                        origin = origin,
-                        purposes = setOf(EgressPurpose.SEARCH),
-                        allowCleartext = origin.isCleartext,
-                        label = "SearXNG",
-                    ),
-                )
+                val allowLocalCleartext = isCleartextAllowedForSearchOrigin(origin)
+                if (origin.isCleartext && !allowLocalCleartext) {
+                    emptyList()
+                } else {
+                    listOf(
+                        AllowedDestination(
+                            origin = origin,
+                            purposes = setOf(EgressPurpose.SEARCH),
+                            allowCleartext = allowLocalCleartext,
+                            label = "SearXNG",
+                        ),
+                    )
+                }
             }.orEmpty()
         } else {
             emptyList()
@@ -1360,4 +1368,28 @@ internal fun backgroundUsageSink(store: KiraStore, usageService: UsageService) =
 }
 
 internal const val SEVEN_DAY_TRASH_MILLIS: Long = 7L * 24L * 60L * 60L * 1000L
+
+/**
+ * Allows cleartext HTTP only for explicitly local/private/Tailscale SearXNG hosts.
+ * Never allows cleartext for public internet hosts or link-local metadata addresses (`169.254.169.254`, `fe80::`).
+ */
+internal fun isCleartextAllowedForSearchOrigin(origin: Origin): Boolean {
+    val host = origin.host
+    val parsedIp = IpAddress.parse(host)
+    if (parsedIp != null) {
+        return when (AddressClassifier.classify(parsedIp)) {
+            AddressClass.LOOPBACK,
+            AddressClass.PRIVATE,
+            AddressClass.SHARED_CGNAT,
+            AddressClass.UNIQUE_LOCAL,
+            -> true
+            else -> false
+        }
+    }
+    return host == "localhost" ||
+        host.endsWith(".local") ||
+        host.endsWith(".lan") ||
+        host.endsWith(".home.arpa") ||
+        host.endsWith(".ts.net")
+}
 

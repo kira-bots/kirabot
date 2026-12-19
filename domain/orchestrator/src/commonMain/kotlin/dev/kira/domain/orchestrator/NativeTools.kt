@@ -12,7 +12,8 @@ import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
 import io.ktor.client.request.get
 import io.ktor.client.request.header
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -1007,7 +1008,20 @@ class WebSearchTool(
                 errorHint = "SearXNG returned HTTP $status.",
             )
         }
-        val bodyText = response.bodyAsText()
+        val bodyText = run {
+            val channel = response.bodyAsChannel()
+            val maxBytes = 768 * 1024
+            val out = ByteArray(maxBytes)
+            val chunk = ByteArray(8 * 1024)
+            var total = 0
+            while (total < maxBytes) {
+                val n = channel.readAvailable(chunk, 0, minOf(chunk.size, maxBytes - total))
+                if (n <= 0) break
+                chunk.copyInto(out, destinationOffset = total, startIndex = 0, endIndex = n)
+                total += n
+            }
+            out.decodeToString(0, total)
+        }
         val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
             ?: return SearchOutcome(emptyList(), "SearXNG returned invalid JSON response.")
         val items = root["results"]?.jsonArray.orEmpty().take(limit).mapNotNull { el ->

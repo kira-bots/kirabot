@@ -239,9 +239,12 @@ object DeterministicRouter {
         "write", "add", "remind", "set", "make", "send", "tell", "show", "find", "search", "convert", "calculate",
         "translate", "create", "book", "check", "give", "list", "read", "save", "note", "open", "play", "call", "help",
         "suggest", "recommend", "plan", "explain", "need", "want", "wanna", "please", "can", "could", "would", "let",
+        "fix", "debug", "refactor", "review", "summarize", "analyze", "compare", "build", "implement", "deploy",
+        "browse", "research", "audit", "test", "optimize", "design", "draft", "edit", "delete", "update",
         "اكتب", "اكتبلي", "ضيف", "ضيفلي", "فكرني", "ذكرني", "حط", "حطلي", "اعمل", "اعملي", "ابعت", "ابعتلي", "قول",
         "قولي", "قوللي", "وريني", "دور", "احسب", "ترجم", "ترجملي", "حول", "احفظ", "افتكر", "شوف", "هات",
         "اقترح", "اقترحي", "رشح", "رشحلي", "ساعدني", "اشرح", "اشرحلي", "فهمني", "جهز", "جهزلي", "نظم", "رتب",
+        "صلح", "راجع", "لخص", "حلل", "قارن", "ابني", "افتح", "تصفح", "ابحث",
         "عايز", "عايزه", "عاوز", "عاوزه", "محتاج", "محتاجه", "ابغى", "ابي", "اريد", "بدي", "ممكن", "لو",
         "ekteb", "fakarny", "fakarni", "e7seb", "zawed", "3ayez", "3ayza", "3awez", "me7tag", "momken",
     ).map(::socialWords).toSet()

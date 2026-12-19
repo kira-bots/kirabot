@@ -143,6 +143,7 @@ import dev.kira.ui.settings.StoreRecoverySheet
 import dev.kira.ui.settings.ModelSetupSheet
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.voice.VoiceScreen
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -279,9 +280,11 @@ fun KiraApp(
     LaunchedEffect(hasReminders, seedPopulated) {
         if (hasReminders && !seedPopulated) requestNotifications?.invoke()
     }
-    LaunchedEffect(deepLinks) {
+    LaunchedEffect(deepLinks, ui.ready) {
+        if (!ui.ready) return@LaunchedEffect
         deepLinks?.collect { link ->
             if (link != null) {
+                (deepLinks as? MutableStateFlow<String?>)?.compareAndSet(link, null)
                 if (showGallery && link.trim().equals("kira://seed-visual-tour", ignoreCase = true)) {
                     controller?.seedPopulatedWorkspace(includeVisualTourExtras = true)
                     navigation = KiraShellNavigation(KiraRoute.Chat())

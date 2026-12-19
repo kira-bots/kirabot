@@ -227,6 +227,12 @@ fun interface RetrievalGate {
     ): RetrievalDecision = decide(spaceId, chatId, userText)
 
     /**
+     * Copies a cached plan from [fromChatId] to [toChatId] when a Main Kira turn spawns a child thread,
+     * eliminating a redundant second Decision Model / ContextPlanner HTTP call inside the orchestrator.
+     */
+    suspend fun carryPlan(fromChatId: ChatId, toChatId: ChatId) = Unit
+
+    /**
      * Whether [ConversationEngine] should start the fallback memory search for [userText] concurrently while
      * [decide] waits on T1, so a planner timeout adds no extra fallback-search wait. Defaults to false so
      * small talk and ordinary non-memory turns never run speculative searches.
@@ -551,6 +557,7 @@ class ConversationEngine(
             store.messages.transition(childUserMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
             val committedHomeUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
             val committedChildUser = store.messages.get(childUserMsg.id.value)!!.toModel(store.messages.parts(childUserMsg.id.value))
+            retrievalGate?.carryPlan(chatId, childChatId)
             val assistant = startAssistantStream(
                 spaceId = spaceId,
                 chatId = childChatId,
@@ -638,9 +645,18 @@ class ConversationEngine(
         val latestAssistant = store.messages.list(threadChatId.value)
             .lastOrNull { it.role == MessageRole.ASSISTANT.wire }
             ?.let { it.toModel(store.messages.parts(it.id)) }
+        // Deny any lingering awaiting_approval effects on the archived thread so Inbox cards don't resume into it.
+        val threadRunIds = store.runs.forChat(threadChatId.value).mapTo(mutableSetOf()) { it.id }
+        if (threadRunIds.isNotEmpty()) {
+            store.effects.inState("awaiting_approval")
+                .filter { it.run_id in threadRunIds }
+                .forEach { eff ->
+                    runCatching { store.effects.transition(eff.id, "awaiting_approval", "denied", "kept in main") }
+                }
+        }
         store.chats.archive(threadChatId.value)
 
-        if (latestAssistant != null && latestAssistant.text.isNotBlank()) {
+        if (latestAssistant != null && latestAssistant.state == MessageState.COMPLETE && latestAssistant.text.isNotBlank()) {
             val inlineRow = store.messages.startAssistant(
                 chatId = parentChatId.value,
                 parentId = sourceMessageId.value,
@@ -890,7 +906,11 @@ class ConversationEngine(
     }
 
     /** Dispatches queued offline messages younger than 24 h (architecture §12). Returns IDs older than 24 h that need confirmation. */
-    suspend fun flushOfflineQueue(spaceId: SpaceId, chatId: ChatId): List<MessageId> = withContext(io) {
+    suspend fun flushOfflineQueue(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        explicitRouteId: RouteId? = null,
+    ): List<MessageId> = withContext(io) {
         if (!isOnline()) return@withContext emptyList()
         val now = clock.nowMillis()
         val queued = store.messages.list(chatId.value)
@@ -900,7 +920,7 @@ class ConversationEngine(
             if (now - row.created_at > STALE_QUEUE_MILLIS) {
                 stale += MessageId(row.id)
             } else {
-                retry(spaceId, chatId, MessageId(row.id))
+                retry(spaceId, chatId, MessageId(row.id), explicitRouteId = explicitRouteId)
             }
         }
         stale

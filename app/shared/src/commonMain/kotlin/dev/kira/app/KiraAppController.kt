@@ -3,6 +3,8 @@ package dev.kira.app
 import dev.kira.app.di.KiraRuntime
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
+import dev.kira.app.di.isCleartextAllowedForSearchOrigin
+import dev.kira.core.net.Origin
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
@@ -452,7 +454,13 @@ class KiraAppController(
             runCatching { rt.reminderService.sweepMissed() }
             val sel = conversationSelection.value
             if (sel.spaceId != null && sel.chatId != null) {
-                runCatching { rt.conversationEngine.flushOfflineQueue(sel.spaceId, sel.chatId) }
+                runCatching {
+                    rt.conversationEngine.flushOfflineQueue(
+                        sel.spaceId,
+                        sel.chatId,
+                        explicitRouteId = modelPicker?.explicitRoute(sel.chatId.value),
+                    )
+                }
             }
             refreshAll()
         }
@@ -1222,7 +1230,7 @@ class KiraAppController(
                 if (firstIssue == null) firstIssue = ChatIssue.ATTACHMENT_TYPE
                 continue
             }
-            val (normalizedBytes, normalizedMime) = if (rawMime.startsWith("image/")) {
+            val (normalizedBytes, normalizedMime) = if (rawMime.startsWith("image/") && !file.preNormalized) {
                 withContext(Dispatchers.Default) { normalizeImageForAttachment(file.bytes, rawMime) }
             } else {
                 file.bytes to rawMime
@@ -2123,6 +2131,10 @@ class KiraAppController(
                 _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
                 val activeTurnChatId = res.value.spawnedThreadId ?: cid
                 if (res.value.spawnedThreadId != null) {
+                    // Preserve any per-chat Manual model pick from Main Kira on the spawned thread.
+                    modelPicker?.explicitRoute(cid.value)?.let { manualRoute ->
+                        modelPicker?.selections?.set(res.value.spawnedThreadId!!.value, ModelSelection.Manual(manualRoute))
+                    }
                     // Refresh right away so the inline Thread Card appears live under the user message while running.
                     refreshAll()
                 }
@@ -3342,9 +3354,18 @@ class KiraAppController(
             } else {
                 rt.store.settings.put(WebSearchTool.BYOK_PROVIDER_SETTING, cleanProvider)
                 if (cleanProvider == "searxng") {
-                    val cleanUrl = baseUrl?.trim().orEmpty()
-                    if (cleanUrl.isNotEmpty()) {
-                        rt.store.settings.put(WebSearchTool.BYOK_BASE_URL_SETTING, cleanUrl)
+                    val cleanUrl = baseUrl?.trim()
+                        ?.trimEnd('/')
+                        ?.let { if (it.endsWith("/search", ignoreCase = true)) it.dropLast(7).trimEnd('/') else it }
+                        .orEmpty()
+                    val parsedOrigin = Origin.parse(cleanUrl)
+                    val safeUrl = if (parsedOrigin != null && (!parsedOrigin.isCleartext || isCleartextAllowedForSearchOrigin(parsedOrigin))) {
+                        cleanUrl
+                    } else {
+                        ""
+                    }
+                    if (safeUrl.isNotEmpty()) {
+                        rt.store.settings.put(WebSearchTool.BYOK_BASE_URL_SETTING, safeUrl)
                     } else {
                         rt.store.settings.delete(WebSearchTool.BYOK_BASE_URL_SETTING)
                     }

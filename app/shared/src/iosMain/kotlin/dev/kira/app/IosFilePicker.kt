@@ -56,6 +56,8 @@ import platform.UniformTypeIdentifiers.UTTypePDF
 import platform.UniformTypeIdentifiers.UTTypeText
 import platform.UniformTypeIdentifiers.UTTypeXML
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 /** Opens this app's page in the iOS Settings app (used when camera permission was previously denied). */
 internal fun openIosAppSettings() {
@@ -151,8 +153,10 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 picker.delegate = callback
                 picker.presentationController?.delegate = callback
                 continuation.invokeOnCancellation {
-                    delegate = null
-                    picker.dismissViewControllerAnimated(true, null)
+                    dispatch_async(dispatch_get_main_queue()) {
+                        delegate = null
+                        picker.dismissViewControllerAnimated(true, null)
+                    }
                 }
                 presenter.presentViewController(picker, animated = true, completion = null)
             }
@@ -160,7 +164,7 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
 
         return withContext(Dispatchers.IO) {
             val normalized = normalizeUiImageToJpeg(capturedImage) ?: return@withContext FilePickResult.Unreadable
-            FilePickResult.Picked(PickedFile("photo.jpg", normalized.second, normalized.first))
+            FilePickResult.Picked(PickedFile("photo.jpg", normalized.second, normalized.first, preNormalized = true))
         }
     }
 
@@ -199,8 +203,10 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 picker.delegate = callback
                 picker.presentationController?.delegate = callback
                 continuation.invokeOnCancellation {
-                    delegate = null
-                    picker.dismissViewControllerAnimated(true, null)
+                    dispatch_async(dispatch_get_main_queue()) {
+                        delegate = null
+                        picker.dismissViewControllerAnimated(true, null)
+                    }
                 }
                 presenter.presentViewController(picker, animated = true, completion = null)
             }
@@ -274,8 +280,10 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                 picker.presentationController?.delegate = callback
                 picker.allowsMultipleSelection = allowMultiple
                 continuation.invokeOnCancellation {
-                    delegate = null
-                    picker.dismissViewControllerAnimated(true, null)
+                    dispatch_async(dispatch_get_main_queue()) {
+                        delegate = null
+                        picker.dismissViewControllerAnimated(true, null)
+                    }
                 }
                 presenter.presentViewController(picker, animated = true, completion = null)
             }
@@ -328,8 +336,10 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                     picker.delegate = callback
                     picker.presentationController?.delegate = callback
                     continuation.invokeOnCancellation {
-                        delegate = null
-                        picker.dismissViewControllerAnimated(true, null)
+                        dispatch_async(dispatch_get_main_queue()) {
+                            delegate = null
+                            picker.dismissViewControllerAnimated(true, null)
+                        }
                     }
                     presenter.presentViewController(picker, animated = true, completion = null)
                 }

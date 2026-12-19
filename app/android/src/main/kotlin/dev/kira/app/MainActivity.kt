@@ -50,6 +50,7 @@ import java.io.File
 import java.io.InputStream
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -96,6 +97,7 @@ class MainActivity : FragmentActivity() {
         )
         // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).
         if (savedInstanceState == null) {
+            runCatching { File(cacheDir, "camera").deleteRecursively() }
             handleShareIntent(intent, koin.get())
             handleOAuthCallbackIntent(intent, koin.get<PlatformServices>().oauthBrowser)
         }
@@ -179,8 +181,10 @@ class MainActivity : FragmentActivity() {
                     withContext(Dispatchers.IO) {
                         val rawBytes = tempFile.inputStream().use { it.readAtMost(PICK_READ_LIMIT) }
                         val (normBytes, normMime) = normalizeImageForAttachment(rawBytes, "image/jpeg")
-                        FilePickResult.Picked(PickedFile("photo.jpg", normMime, normBytes))
+                        FilePickResult.Picked(PickedFile("photo.jpg", normMime, normBytes, preNormalized = true))
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     FilePickResult.Unreadable
                 } finally {

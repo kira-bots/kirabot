@@ -95,6 +95,12 @@ class TurnRouter(
         )
     }
 
+    override suspend fun carryPlan(fromChatId: ChatId, toChatId: ChatId) {
+        lock.withLock {
+            latest[fromChatId]?.let { latest[toChatId] = it }
+        }
+    }
+
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
     suspend fun scopesFor(spaceId: SpaceId, chatId: ChatId, userText: String): Set<ToolScope> {
         val plan = lock.withLock { latest[chatId]?.takeIf { it.text == userText }?.plan }

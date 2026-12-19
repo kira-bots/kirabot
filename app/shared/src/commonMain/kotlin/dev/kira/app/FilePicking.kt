@@ -1,7 +1,13 @@
 package dev.kira.app
 
 /** A file the user picked to attach. [bytes] holds at most [PICK_READ_LIMIT] bytes, enough to tell an oversized file. */
-class PickedFile(val name: String, val mimeType: String, val bytes: ByteArray)
+class PickedFile(
+    val name: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+    /** True when platform camera capture already baked EXIF orientation and compressed the image. */
+    val preNormalized: Boolean = false,
+)
 
 /** What a host's file/media picker returned (AT-CHAT-02). */
 sealed interface FilePickResult {

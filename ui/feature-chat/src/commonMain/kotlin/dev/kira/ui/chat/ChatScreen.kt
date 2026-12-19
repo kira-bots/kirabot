@@ -323,6 +323,10 @@ data class ChatScreenState(
     val assistantMentions: List<Pair<String, String>> = emptyList(),
     /** When true, show the minimal estimated API cost beneath each assistant reply. */
     val showMessageCost: Boolean = false,
+    /** Active on-device or daemon live browser session docked cleanly above the composer. */
+    val liveBrowser: LiveBrowserBarUi? = null,
+    /** Space-scoped skills (`slug` to `description`) surfaced in the `/` quick-trigger popover. */
+    val skillSlashCommands: List<Pair<String, String>> = emptyList(),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -427,6 +431,9 @@ fun ChatScreen(
     onForgetMemory: (String) -> Unit = {},
     onSlashNavigate: (String) -> Unit = {},
     resolveCitation: ((String) -> String?)? = null,
+    onBrowserTakeControl: () -> Unit = {},
+    onBrowserReturnControl: () -> Unit = {},
+    onBrowserClose: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
@@ -1069,10 +1076,20 @@ fun ChatScreen(
                 }
             }
 
+            state.liveBrowser?.let { liveSession ->
+                KiraLiveBrowserBar(
+                    session = liveSession,
+                    onTakeControl = onBrowserTakeControl,
+                    onReturnControl = onBrowserReturnControl,
+                    onClose = onBrowserClose,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
             // Slash command quick-trigger popover above the composer when typing `/...`.
             val slashQuery = draft.text.takeIf { it.startsWith("/") && !it.contains("\n") && it.length <= 24 }
             if (slashQuery != null) {
-                val commands = listOf(
+                val builtInCommands = listOf(
                     Triple("/new", stringResource(Res.string.slash_new_desc), "new"),
                     Triple("/private", stringResource(Res.string.slash_private_desc), "private"),
                     Triple("/assistants", stringResource(Res.string.slash_assistants_desc), "assistants"),
@@ -1081,7 +1098,12 @@ fun ChatScreen(
                     Triple("/mcp", stringResource(Res.string.slash_mcp_desc), "mcp"),
                     Triple("/voice", stringResource(Res.string.slash_voice_desc), "voice"),
                     Triple("/settings", stringResource(Res.string.slash_settings_desc), "settings"),
-                ).filter { (cmd, _, _) -> cmd.startsWith(slashQuery, ignoreCase = true) }
+                )
+                val skillCommands = state.skillSlashCommands.map { (slug, desc) ->
+                    Triple("/$slug", desc.ifBlank { "/$slug" }, "skill:$slug")
+                }
+                val commands = (builtInCommands + skillCommands)
+                    .filter { (cmd, _, _) -> cmd.startsWith(slashQuery, ignoreCase = true) }
                 if (commands.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -1094,20 +1116,23 @@ fun ChatScreen(
                             .testTag("chat.slash.menu"),
                     ) {
                         commands.forEach { (cmd, desc, action) ->
+                            val invokeSlash: () -> Unit = {
+                                if (action.startsWith("skill:")) {
+                                    val inserted = "$cmd "
+                                    draft = TextFieldValue(inserted, TextRange(inserted.length))
+                                    onDraftChanged(inserted)
+                                } else {
+                                    draft = TextFieldValue()
+                                    onDraftChanged("")
+                                    if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("chat.slash.$action")
-                                    .kiraActionSemantics("$cmd — $desc", Role.Button) {
-                                        draft = TextFieldValue()
-                                        onDraftChanged("")
-                                        if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
-                                    }
-                                    .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
-                                        draft = TextFieldValue()
-                                        onDraftChanged("")
-                                        if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
-                                    }
+                                    .kiraActionSemantics("$cmd — $desc", Role.Button, onClick = invokeSlash)
+                                    .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button, onClick = invokeSlash)
                                     .heightIn(min = 44.dp)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,

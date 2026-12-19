@@ -1,0 +1,689 @@
+import Darwin
+import Foundation
+import UIKit
+import WebKit
+import KiraShared
+
+/// Wraps non-Sendable Objective-C/Kotlin callback blocks cleanly across Swift 6 actor hops.
+private final class SendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
+/// Native Swift `WKWebView` Tier 1 Live Browser bridge for iOS (Track B).
+///
+/// - Enforces HTTPS-only and blocks loopback/RFC1918/CGNAT/link-local/ULA/local hostnames inside
+///   `WKNavigationDelegate`.
+/// - Uses `WKWebsiteDataStore.default()` for persistent user logins and `.nonPersistent()` for
+///   incognito sessions.
+/// - Hosts the live `WKWebView` in a `UINavigationController` + `UISheetPresentationController`
+///   (`.medium()` / `.large()` detents, Back/Forward/Reload/URL bar + "Return to Kira") when
+///   interactive, and parks it in a hidden 1x1 container on the key window when collapsed so JS
+///   and session state stay warm.
+/// - Crosses the Kotlin/Native ObjC boundary strictly with `String` / `String?`.
+@MainActor
+final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate {
+    static let shared = KiraLiveBrowserBridge()
+
+    private var webView: WKWebView?
+    private var parkedContainer: UIView?
+    private var presentedNav: UINavigationController?
+    private weak var sheetController: LiveBrowserSheetViewController?
+    private var currentIncognito: Bool = false
+    private var userHasControl: Bool = false
+    private var eventSink: (@Sendable (String) -> Void)?
+
+    private var pendingNavigation: PendingNavigation?
+
+    private struct PendingNavigation {
+        let snapshotScript: String?
+        let timeoutWork: DispatchWorkItem
+        let completion: @Sendable (String?, String?) -> Void
+    }
+
+    nonisolated static func install() {
+        MainViewControllerKt.installNativeLiveBrowser(
+            execute: { requestId, commandJson, onComplete in
+                let boxedComplete = SendableBox(onComplete)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        KiraLiveBrowserBridge.shared.handleCommand(
+                            requestId: requestId,
+                            commandJson: commandJson,
+                            onComplete: { result, err in _ = boxedComplete.value(result, err) }
+                        )
+                    }
+                }
+            },
+            registerEventSink: { onEvent in
+                let boxedEvent = SendableBox(onEvent)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        KiraLiveBrowserBridge.shared.setEventSink { eventJson in
+                            _ = boxedEvent.value(eventJson)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    func setEventSink(_ sink: @escaping @Sendable (String) -> Void) {
+        self.eventSink = sink
+    }
+
+    func handleCommand(
+        requestId: String,
+        commandJson: String,
+        onComplete: @escaping @Sendable (String?, String?) -> Void
+    ) {
+        guard let data = commandJson.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let op = obj["op"] as? String else {
+            onComplete(nil, "invalid browser command json")
+            return
+        }
+
+        switch op {
+        case "open":
+            let urlStr = (obj["url"] as? String) ?? ""
+            let incognito = (obj["incognito"] as? Bool) ?? false
+            let snapScript = obj["snapshotScript"] as? String
+            self.openUrl(urlStr, incognito: incognito, snapshotScript: snapScript, completion: onComplete)
+
+        case "eval":
+            let script = (obj["script"] as? String) ?? ""
+            self.evalScript(script, completion: onComplete)
+
+        case "navigate_back":
+            let snapScript = obj["snapshotScript"] as? String
+            self.navigateBack(snapshotScript: snapScript, completion: onComplete)
+
+        case "screenshot":
+            self.takeScreenshot(completion: onComplete)
+
+        case "present":
+            let takeControl = (obj["userTakeControl"] as? Bool) ?? true
+            self.presentSheet(userTakeControl: takeControl)
+            onComplete("{\"ok\":true}", nil)
+
+        case "dismiss":
+            self.dismissSheet(emitUserReturned: false)
+            onComplete("{\"ok\":true}", nil)
+
+        case "set_user_control":
+            self.userHasControl = (obj["active"] as? Bool) ?? false
+            self.emitStateEvent()
+            onComplete("{\"ok\":true}", nil)
+
+        case "close":
+            self.closeSession()
+            onComplete("{\"ok\":true}", nil)
+
+        case "clear_data":
+            self.clearPersistentData(completion: onComplete)
+
+        default:
+            onComplete(nil, "unknown browser op: \(op)")
+        }
+    }
+
+    // MARK: - Core Operations (Main Thread)
+
+    private func ensureWebView(incognito: Bool) -> WKWebView {
+        if let existing = webView, currentIncognito == incognito {
+            parkWebViewIfNeeded(existing)
+            return existing
+        }
+        if webView != nil {
+            destroyWebView()
+        }
+        currentIncognito = incognito
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = incognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        wv.navigationDelegate = self
+        wv.allowsBackForwardNavigationGestures = true
+        self.webView = wv
+        parkWebViewIfNeeded(wv)
+        return wv
+    }
+
+    private func keyWindow() -> UIWindow? {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if let key = windowScene.windows.first(where: { $0.isKeyWindow }) {
+                return key
+            }
+            if let first = windowScene.windows.first {
+                return first
+            }
+        }
+        return nil
+    }
+
+    private func topViewController() -> UIViewController? {
+        guard var top = keyWindow()?.rootViewController else { return nil }
+        while let next = top.presentedViewController {
+            top = next
+        }
+        return top
+    }
+
+    private func parkWebViewIfNeeded(_ wv: WKWebView) {
+        if presentedNav != nil { return }
+        guard let window = keyWindow() else { return }
+        let container: UIView
+        if let existing = parkedContainer, existing.superview != nil {
+            container = existing
+        } else {
+            let hidden = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            hidden.alpha = 0.01
+            hidden.isUserInteractionEnabled = false
+            hidden.clipsToBounds = true
+            window.addSubview(hidden)
+            self.parkedContainer = hidden
+            container = hidden
+        }
+        if wv.superview !== container {
+            wv.removeFromSuperview()
+            wv.translatesAutoresizingMaskIntoConstraints = true
+            wv.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            container.addSubview(wv)
+        }
+    }
+
+    private func openUrl(
+        _ rawUrl: String,
+        incognito: Bool,
+        snapshotScript: String?,
+        completion: @escaping @Sendable (String?, String?) -> Void
+    ) {
+        guard let url = URL(string: rawUrl), Self.isUrlAllowed(url) else {
+            completion(nil, "Blocked URL (HTTPS public hosts only): \(rawUrl)")
+            return
+        }
+        let wv = ensureWebView(incognito: incognito)
+        failPendingNavigation(error: "superseded by new navigation")
+        schedulePendingNavigation(snapshotScript: snapshotScript, completion: completion)
+        wv.load(URLRequest(url: url))
+    }
+
+    private func navigateBack(
+        snapshotScript: String?,
+        completion: @escaping @Sendable (String?, String?) -> Void
+    ) {
+        guard let wv = webView else {
+            completion(nil, "No live browser page is open")
+            return
+        }
+        if !wv.canGoBack {
+            if let script = snapshotScript {
+                evalScript(script, completion: completion)
+            } else {
+                completion("{\"ok\":true}", nil)
+            }
+            return
+        }
+        failPendingNavigation(error: "superseded by back navigation")
+        schedulePendingNavigation(snapshotScript: snapshotScript, completion: completion)
+        wv.goBack()
+    }
+
+    private func schedulePendingNavigation(
+        snapshotScript: String?,
+        completion: @escaping @Sendable (String?, String?) -> Void
+    ) {
+        let timeout = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let pending = self.pendingNavigation else { return }
+                self.pendingNavigation = nil
+                if let script = pending.snapshotScript, self.webView != nil {
+                    // If the page partially rendered before timing out, still attempt a snapshot.
+                    self.evalScript(script, completion: pending.completion)
+                } else {
+                    pending.completion(nil, "Navigation timed out")
+                }
+            }
+        }
+        self.pendingNavigation = PendingNavigation(
+            snapshotScript: snapshotScript,
+            timeoutWork: timeout,
+            completion: completion
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(20), execute: timeout)
+    }
+
+    private func failPendingNavigation(error: String) {
+        guard let pending = pendingNavigation else { return }
+        pendingNavigation = nil
+        pending.timeoutWork.cancel()
+        pending.completion(nil, error)
+    }
+
+    private func completePendingNavigationSuccess() {
+        guard let pending = pendingNavigation else { return }
+        pendingNavigation = nil
+        pending.timeoutWork.cancel()
+        let completion = pending.completion
+        if let script = pending.snapshotScript {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.evalScript(script, completion: completion)
+                }
+            }
+        } else {
+            completion("{\"ok\":true}", nil)
+        }
+    }
+
+    private func evalScript(_ script: String, completion: @escaping @Sendable (String?, String?) -> Void) {
+        guard let wv = webView else {
+            completion(nil, "No live browser page is open")
+            return
+        }
+        wv.evaluateJavaScript(script) { result, error in
+            if let error {
+                completion(nil, error.localizedDescription)
+                return
+            }
+            if let str = result as? String {
+                completion(str, nil)
+            } else if let obj = result, JSONSerialization.isValidJSONObject(obj),
+                      let data = try? JSONSerialization.data(withJSONObject: obj),
+                      let str = String(data: data, encoding: .utf8) {
+                completion(str, nil)
+            } else {
+                completion("{}", nil)
+            }
+        }
+    }
+
+    private func takeScreenshot(completion: @escaping @Sendable (String?, String?) -> Void) {
+        guard let wv = webView else {
+            completion(nil, "No live browser page is open")
+            return
+        }
+        let config = WKSnapshotConfiguration()
+        wv.takeSnapshot(with: config) { image, error in
+            if let error {
+                completion(nil, error.localizedDescription)
+                return
+            }
+            guard let img = image, let png = img.pngData() else {
+                completion(nil, "Screenshot failed")
+                return
+            }
+            let payload: [String: Any] = [
+                "pngBase64": png.base64EncodedString(),
+                "width": Int(img.size.width * img.scale),
+                "height": Int(img.size.height * img.scale),
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                completion(jsonStr, nil)
+            } else {
+                completion(nil, "Screenshot JSON serialization failed")
+            }
+        }
+    }
+
+    private func presentSheet(userTakeControl: Bool) {
+        self.userHasControl = userTakeControl
+        guard let wv = webView else { return }
+        if presentedNav != nil {
+            sheetController?.updateChrome()
+            emitStateEvent()
+            return
+        }
+        guard let presenter = topViewController() else { return }
+
+        let vc = LiveBrowserSheetViewController(webView: wv) { [weak self] in
+            self?.dismissSheet(emitUserReturned: true)
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .pageSheet
+        nav.presentationController?.delegate = self
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            sheet.largestUndimmedDetentIdentifier = .medium
+        }
+        self.sheetController = vc
+        self.presentedNav = nav
+        presenter.present(nav, animated: true) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.emitStateEvent()
+            }
+        }
+    }
+
+    private func dismissSheet(emitUserReturned: Bool) {
+        let nav = presentedNav
+        presentedNav = nil
+        sheetController = nil
+        userHasControl = false
+        let finish: () -> Void = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let wv = self.webView {
+                    self.parkWebViewIfNeeded(wv)
+                }
+                if emitUserReturned {
+                    self.emitUserReturnedEvent()
+                } else {
+                    self.emitStateEvent()
+                }
+            }
+        }
+        if let nav, nav.presentingViewController != nil {
+            nav.dismiss(animated: true, completion: finish)
+        } else {
+            finish()
+        }
+    }
+
+    private func closeSession() {
+        failPendingNavigation(error: "browser closed")
+        dismissSheet(emitUserReturned: false)
+        destroyWebView()
+        emitEvent(["event": "closed"])
+    }
+
+    private func destroyWebView() {
+        if let wv = webView {
+            wv.navigationDelegate = nil
+            wv.stopLoading()
+            wv.removeFromSuperview()
+        }
+        webView = nil
+        parkedContainer?.removeFromSuperview()
+        parkedContainer = nil
+        userHasControl = false
+    }
+
+    private func clearPersistentData(completion: @escaping @Sendable (String?, String?) -> Void) {
+        let store = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.fetchDataRecords(ofTypes: types) { records in
+            store.removeData(ofTypes: types, for: records) {
+                store.httpCookieStore.getAllCookies { cookies in
+                    let group = DispatchGroup()
+                    for cookie in cookies {
+                        group.enter()
+                        store.httpCookieStore.delete(cookie) {
+                            group.leave()
+                        }
+                    }
+                    group.notify(queue: .main) {
+                        completion("{\"cleared\":true}", nil)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - UIAdaptivePresentationControllerDelegate
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        presentedNav = nil
+        sheetController = nil
+        userHasControl = false
+        if let wv = webView {
+            parkWebViewIfNeeded(wv)
+        }
+        emitUserReturnedEvent()
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url else {
+            return .cancel
+        }
+        if url.absoluteString == "about:blank" {
+            return .allow
+        }
+        if Self.isUrlAllowed(url) {
+            return .allow
+        } else {
+            if navigationAction.targetFrame?.isMainFrame != false {
+                failPendingNavigation(error: "Blocked URL: \(url.absoluteString)")
+            }
+            return .cancel
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        sheetController?.updateChrome()
+        emitStateEvent()
+        completePendingNavigationSuccess()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        sheetController?.updateChrome()
+        emitStateEvent()
+        failPendingNavigation(error: error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        sheetController?.updateChrome()
+        emitStateEvent()
+        failPendingNavigation(error: error.localizedDescription)
+    }
+
+    // MARK: - Event Emission
+
+    private func emitStateEvent() {
+        guard let wv = webView else { return }
+        emitEvent([
+            "event": "state",
+            "url": wv.url?.absoluteString ?? "",
+            "domain": wv.url?.host ?? "",
+            "title": wv.title ?? "",
+            "loading": wv.isLoading,
+            "userHasControl": userHasControl,
+            "sheetOpen": presentedNav != nil,
+        ])
+    }
+
+    private func emitUserReturnedEvent() {
+        emitEvent([
+            "event": "user_returned",
+            "url": webView?.url?.absoluteString ?? "",
+            "domain": webView?.url?.host ?? "",
+            "title": webView?.title ?? "",
+        ])
+    }
+
+    private func emitEvent(_ payload: [String: Any]) {
+        guard let sink = eventSink,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            sink(jsonStr)
+        }
+    }
+
+    // MARK: - HTTPS & SSRF URL Guard
+
+    nonisolated static func isUrlAllowed(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" else { return false }
+        if url.user != nil || url.password != nil { return false }
+        guard let rawHost = url.host, !rawHost.isEmpty else { return false }
+        let host = rawHost
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if host.isEmpty { return false }
+        if host == "localhost" || host.hasSuffix(".localhost") ||
+            host.hasSuffix(".local") || host.hasSuffix(".internal") ||
+            host.hasSuffix(".home.arpa") || host.hasSuffix(".lan") {
+            return false
+        }
+        if let v4 = parseIPv4(host) {
+            return isPublicIPv4(v4)
+        }
+        if let v6 = parseIPv6(host) {
+            return isPublicIPv6(v6)
+        }
+        if !host.contains(".") { return false }
+        if let lastLabel = host.split(separator: ".").last {
+            let s = String(lastLabel)
+            if s.allSatisfy({ $0.isNumber }) || s.hasPrefix("0x") {
+                return false
+            }
+        }
+        return true
+    }
+
+    nonisolated private static func parseIPv4(_ host: String) -> [UInt8]? {
+        var addr = in_addr()
+        let ok = host.withCString { inet_pton(AF_INET, $0, &addr) }
+        guard ok == 1 else { return nil }
+        let n = UInt32(bigEndian: addr.s_addr)
+        return [
+            UInt8((n >> 24) & 0xFF),
+            UInt8((n >> 16) & 0xFF),
+            UInt8((n >> 8) & 0xFF),
+            UInt8(n & 0xFF),
+        ]
+    }
+
+    nonisolated private static func isPublicIPv4(_ b: [UInt8]) -> Bool {
+        let a = Int(b[0]), c = Int(b[1]), d = Int(b[2])
+        if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+        if a == 100 && (64...127).contains(c) { return false }
+        if a == 169 && c == 254 { return false }
+        if a == 172 && (16...31).contains(c) { return false }
+        if a == 192 && c == 168 { return false }
+        if a == 192 && c == 0 && (d == 0 || d == 2) { return false }
+        if a == 198 && (c == 18 || c == 19) { return false }
+        if a == 198 && c == 51 && d == 100 { return false }
+        if a == 203 && c == 0 && d == 113 { return false }
+        return true
+    }
+
+    nonisolated private static func parseIPv6(_ host: String) -> [UInt8]? {
+        let clean = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+        var addr = in6_addr()
+        let ok = clean.withCString { inet_pton(AF_INET6, $0, &addr) }
+        guard ok == 1 else { return nil }
+        return withUnsafeBytes(of: &addr) { Array($0) }
+    }
+
+    nonisolated private static func isPublicIPv6(_ b: [UInt8]) -> Bool {
+        guard b.count == 16 else { return false }
+        func word(_ i: Int) -> UInt16 {
+            (UInt16(b[2 * i]) << 8) | UInt16(b[2 * i + 1])
+        }
+        if b.allSatisfy({ $0 == 0 }) { return false } // ::
+        if (0..<7).allSatisfy({ word($0) == 0 }) && word(7) == 1 { return false } // ::1
+        if (0..<5).allSatisfy({ word($0) == 0 }) && word(5) == 0xFFFF {
+            return isPublicIPv4([b[12], b[13], b[14], b[15]])
+        }
+        if (word(0) & 0xFE00) == 0xFC00 { return false } // fc00::/7 ULA
+        if (word(0) & 0xFFC0) == 0xFE80 { return false } // fe80::/10 link-local
+        if (word(0) & 0xFF00) == 0xFF00 { return false } // multicast
+        return (word(0) & 0xE000) == 0x2000 // 2000::/3 global unicast
+    }
+}
+
+/// Interactive sheet hosting the live `WKWebView` with Back/Forward/Reload/URL bar + "Return to Kira".
+private final class LiveBrowserSheetViewController: UIViewController {
+    private let webView: WKWebView
+    private let onReturn: @MainActor () -> Void
+    private var backItem: UIBarButtonItem?
+    private var forwardItem: UIBarButtonItem?
+
+    init(webView: WKWebView, onReturn: @escaping @MainActor () -> Void) {
+        self.webView = webView
+        self.onReturn = onReturn
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        let back = UIBarButtonItem(
+            image: UIImage(systemName: "chevron.backward"),
+            style: .plain,
+            target: self,
+            action: #selector(goBackTapped)
+        )
+        let forward = UIBarButtonItem(
+            image: UIImage(systemName: "chevron.forward"),
+            style: .plain,
+            target: self,
+            action: #selector(goForwardTapped)
+        )
+        let reload = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.clockwise"),
+            style: .plain,
+            target: self,
+            action: #selector(reloadTapped)
+        )
+        let returnTitle = (Locale.preferredLanguages.first?.hasPrefix("ar") == true)
+            ? "العودة إلى كيرا"
+            : "Return to Kira"
+        let returnBtn = UIBarButtonItem(
+            title: returnTitle,
+            style: .done,
+            target: self,
+            action: #selector(returnTapped)
+        )
+        self.backItem = back
+        self.forwardItem = forward
+        navigationItem.leftBarButtonItems = [back, forward, reload]
+        navigationItem.rightBarButtonItem = returnBtn
+
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        updateChrome()
+    }
+
+    func updateChrome() {
+        title = webView.url?.host ?? webView.title ?? "Browser"
+        backItem?.isEnabled = webView.canGoBack
+        forwardItem?.isEnabled = webView.canGoForward
+    }
+
+    @objc private func goBackTapped() {
+        if webView.canGoBack { webView.goBack() }
+        updateChrome()
+    }
+
+    @objc private func goForwardTapped() {
+        if webView.canGoForward { webView.goForward() }
+        updateChrome()
+    }
+
+    @objc private func reloadTapped() {
+        webView.reload()
+    }
+
+    @objc private func returnTapped() {
+        onReturn()
+    }
+}

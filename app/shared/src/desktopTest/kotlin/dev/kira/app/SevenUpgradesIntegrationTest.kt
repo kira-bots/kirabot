@@ -316,7 +316,6 @@ class SevenUpgradesIntegrationTest {
                     driver.execute(null, "DROP INDEX IF EXISTS skill_by_space_slug", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS skill_by_space_activation", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS mcp_server_by_daemon", 0)
-
                     driver.execute(null, "DROP TABLE IF EXISTS skill", 0)
                     driver.execute(null, "DROP TABLE IF EXISTS kira_daemon", 0)
                     driver.execute(null, "DROP TABLE IF EXISTS sync_state", 0)

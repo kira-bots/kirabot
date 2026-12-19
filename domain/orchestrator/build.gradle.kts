@@ -13,6 +13,7 @@ kotlin {
             api(projects.domain.conversations)
             api(projects.domain.usage)
             api(projects.domain.memory)
+            implementation(projects.core.crypto)
             implementation(projects.core.database)
             implementation(projects.core.net)
             implementation(libs.kotlinx.datetime)

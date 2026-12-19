@@ -100,6 +100,8 @@ class Orchestrator(
     private val preconfiguredToolParams: suspend (SpaceId, String) -> Map<String, kotlinx.serialization.json.JsonElement> = { _, _ -> emptyMap() },
     /** Optional per-turn filter to omit inactive feature tools (keeps prompt schemas lean and cache-stable). */
     private val toolFilter: suspend (SpaceId, ChatId, List<dev.kira.domain.providers.ToolDefinition>) -> List<dev.kira.domain.providers.ToolDefinition> = { _, _, defs -> defs },
+    /** Optional `/slug` quick-invocation resolver for space-scoped Markdown skills (zero system-prompt mutation). */
+    private val slashSkillMatcher: ((SpaceId, String) -> SlashSkillMatch?)? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -172,6 +174,23 @@ class Orchestrator(
         val allowedWebUrls = extractUserWebUrls(userMessage.text).toMutableSet()
         val privateDataState = PrivateDataFlag()
         val untrustedWrapper = UntrustedDataWrapper()
+
+        // Space-scoped `/slug` quick-invocation: attaches the matched skill to the current turn's user message
+        // without mutating the cached system prompt prefix. Imported skills taint the run and wrap as untrusted data.
+        slashSkillMatcher?.invoke(spaceId, userMessage.text)?.let { match ->
+            val rawBody = "# /${match.skill.slug} — ${match.skill.name}\n${match.skill.bodyMd}"
+            val injected = if (match.isTrusted) {
+                "<active_skill slug=\"${match.skill.slug}\" name=\"${match.skill.name}\">\n$rawBody\n</active_skill>"
+            } else {
+                taintTracker.mark(runId, TaintSource.IMPORTED_SKILL)
+                untrustedWrapper.wrap("skill_load", rawBody)
+            }
+            val lastUserIdx = conversation.indexOfLast { it.role == MessageRole.USER }
+            if (lastUserIdx >= 0) {
+                val msg = conversation[lastUserIdx]
+                conversation[lastUserIdx] = msg.copy(parts = msg.parts + InferencePart.Text("\n\n$injected"))
+            }
+        }
         var totalUsage = TokenUsage()
         var step = 0
         var finalStop = StopReason.END_TURN
@@ -497,7 +516,7 @@ class Orchestrator(
 
         val inherentlyTainted = tool.untrustedByDefault && (
             tool.effectClass == EffectClass.EXTERNAL_READ ||
-                (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
+                (tool.effectClass != EffectClass.EXTERNAL_WRITE && (tool.scope == ToolScope.MCP || tool.scope == ToolScope.WEB || tool.scope == ToolScope.BROWSER || tool.scope == ToolScope.T3 || tool.scope == ToolScope.CALENDAR))
             )
         val row = store.runs.startToolCall(runId.value, call.name, rawArgs, tainted = inherentlyTainted)
         val t0 = clock.nowMillis()
@@ -548,6 +567,7 @@ class Orchestrator(
                     if (isTainted) {
                         val source = outcome.taintSource ?: when (tool.scope) {
                             ToolScope.WEB -> TaintSource.URL_READ
+                            ToolScope.BROWSER -> TaintSource.LIVE_BROWSER
                             ToolScope.MCP -> TaintSource.MCP_TOOL
                             ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
                             ToolScope.CALENDAR -> TaintSource.CALENDAR

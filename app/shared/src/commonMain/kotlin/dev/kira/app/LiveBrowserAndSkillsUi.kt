@@ -1,0 +1,45 @@
+package dev.kira.app
+
+import dev.kira.domain.orchestrator.BrowserAgentStatus
+import dev.kira.domain.orchestrator.BrowserSessionState
+import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
+import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
+import dev.kira.domain.orchestrator.SpaceSkill
+import dev.kira.ui.chat.ChatApprovalUi
+import dev.kira.ui.chat.LiveBrowserBarUi
+import dev.kira.ui.chat.LiveBrowserStatusUi
+import dev.kira.ui.memory.SkillItemUi
+
+internal fun BrowserSessionState.toLiveBrowserBarUi(
+    pendingApprovals: List<ChatApprovalUi> = emptyList(),
+): LiveBrowserBarUi {
+    val waitingApproval = pendingApprovals.any { it.kind == KIND_BROWSER_OPEN || it.kind == KIND_BROWSER_COMMIT }
+    val mappedStatus = when {
+        userHasControl || status == BrowserAgentStatus.USER_CONTROL -> LiveBrowserStatusUi.USER_CONTROL
+        waitingApproval || status == BrowserAgentStatus.WAITING_APPROVAL -> LiveBrowserStatusUi.WAITING_APPROVAL
+        loading || status == BrowserAgentStatus.LOADING -> LiveBrowserStatusUi.LOADING
+        status == BrowserAgentStatus.ERROR -> LiveBrowserStatusUi.ERROR
+        else -> LiveBrowserStatusUi.BROWSING
+    }
+    return LiveBrowserBarUi(
+        url = url,
+        domain = domain,
+        title = title,
+        status = mappedStatus,
+        userHasControl = userHasControl,
+        sheetOpen = sheetOpen,
+        incognito = incognito,
+    )
+}
+
+internal fun SpaceSkill.toSkillItemUi(): SkillItemUi = SkillItemUi(
+    id = id,
+    slug = slug,
+    name = name,
+    description = description,
+    activation = activation.wire,
+    trust = trust.wire,
+    sha256 = sha256,
+    bodyMd = bodyMd,
+    isGlobal = spaceId == null,
+)

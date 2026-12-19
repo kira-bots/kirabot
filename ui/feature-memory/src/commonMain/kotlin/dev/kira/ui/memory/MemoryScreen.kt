@@ -113,6 +113,8 @@ import dev.kira.ui.designsystem.resources.memory_tab_life_hub
 import dev.kira.ui.designsystem.resources.memory_tab_memories
 import dev.kira.ui.designsystem.resources.memory_tab_notes
 import dev.kira.ui.designsystem.resources.memory_tab_reminders
+import dev.kira.ui.designsystem.resources.memory_tab_skills
+import dev.kira.ui.designsystem.resources.skills_title
 import dev.kira.ui.designsystem.resources.memory_tab_trash
 import dev.kira.ui.designsystem.resources.memory_trash_days_left
 import dev.kira.ui.designsystem.resources.memory_trash_delete_forever
@@ -238,6 +240,8 @@ data class MemoryScreenState(
     val knowledgeDocs: List<KnowledgeDocUi> = emptyList(),
     val lifeItems: List<LifeItemUi> = emptyList(),
     val reminders: List<MemoryReminderUi> = emptyList(),
+    val skills: List<SkillItemUi> = emptyList(),
+    val skillError: String? = null,
     val trashedItems: List<TrashedItemUi> = emptyList(),
 ) {
     fun containsMemory(id: String): Boolean =
@@ -250,6 +254,7 @@ private enum class MemoryHubTab(val key: String) {
     NOTES("notes"),
     REMINDERS("reminders"),
     DOCS("docs"),
+    SKILLS("skills"),
     TRASH("trash"),
 }
 
@@ -288,6 +293,12 @@ fun MemoryScreen(
     onRestoreTrashedItem: ((kind: String, id: String) -> Unit)? = null,
     onDeleteTrashedPermanently: ((kind: String, id: String) -> Unit)? = null,
     onEmptyTrash: (() -> Unit)? = null,
+    onSaveSkill: ((SkillDraftInput) -> Unit)? = null,
+    onImportSkill: ((rawMarkdown: String) -> Unit)? = null,
+    onToggleSkillActivation: ((id: String, always: Boolean) -> Unit)? = null,
+    onPromoteSkill: ((id: String) -> Unit)? = null,
+    onDemoteSkill: ((id: String) -> Unit)? = null,
+    onDeleteSkill: ((id: String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var activeTabKey by rememberSaveable { mutableStateOf(MemoryHubTab.MEMORIES.key) }
@@ -303,6 +314,11 @@ fun MemoryScreen(
     var memoryToInspect by remember { mutableStateOf<MemoryInspection?>(null) }
     var showAddMemory by remember { mutableStateOf(false) }
     var showAddNote by remember { mutableStateOf(false) }
+    var showSkillEditor by remember { mutableStateOf(false) }
+    var editingSkill by remember { mutableStateOf<SkillItemUi?>(null) }
+    var showSkillImport by remember { mutableStateOf(false) }
+    var reviewingSkill by remember { mutableStateOf<SkillItemUi?>(null) }
+    var skillToDelete by remember { mutableStateOf<SkillItemUi?>(null) }
 
     val filteredMemories = state.activeMemories.filter { mem ->
         val matchesCategory = when (categoryFilter) {
@@ -355,6 +371,7 @@ fun MemoryScreen(
                             Triple(MemoryHubTab.NOTES, Res.string.memory_tab_notes, state.notes.size),
                             Triple(MemoryHubTab.REMINDERS, Res.string.memory_tab_reminders, state.reminders.size),
                             Triple(MemoryHubTab.DOCS, Res.string.memory_tab_docs, state.knowledgeDocs.size),
+                            Triple(MemoryHubTab.SKILLS, Res.string.memory_tab_skills, state.skills.size),
                             Triple(MemoryHubTab.TRASH, Res.string.memory_tab_trash, state.trashedItems.size),
                         )
                         items(tabs, key = { it.first.key }) { (tab, labelRes, count) ->
@@ -941,6 +958,27 @@ fun MemoryScreen(
                         }
                     }
                 }
+                MemoryHubTab.SKILLS -> {
+                    skillsTabItems(
+                        skills = state.skills,
+                        skillError = state.skillError,
+                        onNewSkill = {
+                            editingSkill = null
+                            showSkillEditor = true
+                        },
+                        onImportSkill = { showSkillImport = true },
+                        onEditSkill = { skill ->
+                            editingSkill = skill
+                            showSkillEditor = true
+                        },
+                        onToggleActivation = { skill ->
+                            onToggleSkillActivation?.invoke(skill.id, !skill.isAlways)
+                        },
+                        onReviewSkill = { skill -> reviewingSkill = skill },
+                        onDemoteSkill = { skill -> onDemoteSkill?.invoke(skill.id) },
+                        onRequestDelete = { skill -> skillToDelete = skill },
+                    )
+                }
                 MemoryHubTab.TRASH -> {
                     item(key = "trash.header") {
                         Row(
@@ -987,6 +1025,7 @@ fun MemoryScreen(
                                 "note" -> stringResource(Res.string.memory_trash_kind_note)
                                 "reminder" -> stringResource(Res.string.memory_trash_kind_reminder)
                                 "life_item" -> stringResource(Res.string.memory_trash_kind_life_item)
+                                "skill" -> stringResource(Res.string.skills_title)
                                 else -> item.kind
                             }
                             val remainingLabel = if (item.daysRemaining <= 0) {
@@ -1170,6 +1209,41 @@ fun MemoryScreen(
                 docToDelete = null
                 onDeleteKnowledgeDoc?.invoke(doc.docId)
             },
+        )
+    }
+    if (showSkillEditor && onSaveSkill != null) {
+        SkillEditorSheet(
+            editing = editingSkill,
+            onSave = onSaveSkill,
+            onDismiss = {
+                showSkillEditor = false
+                editingSkill = null
+            },
+        )
+    }
+    if (showSkillImport && onImportSkill != null) {
+        SkillImportSheet(
+            onImport = onImportSkill,
+            onDismiss = { showSkillImport = false },
+        )
+    }
+    reviewingSkill?.let { skill ->
+        if (onPromoteSkill != null) {
+            SkillReviewSheet(
+                skill = skill,
+                onPromote = onPromoteSkill,
+                onDismiss = { reviewingSkill = null },
+            )
+        }
+    }
+    skillToDelete?.let { skill ->
+        SkillDeleteConfirmDialog(
+            skill = skill,
+            onConfirm = {
+                skillToDelete = null
+                onDeleteSkill?.invoke(skill.id)
+            },
+            onDismiss = { skillToDelete = null },
         )
     }
     memoryToInspect?.let { inspection ->

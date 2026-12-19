@@ -75,22 +75,32 @@ import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.notifications.TodayBuilder
 import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.AssistantAndRoutineService
+import dev.kira.domain.orchestrator.BROWSER_TOOL_NAMES
+import dev.kira.domain.orchestrator.BrowserSessionPort
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.ContextPlanner
 import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.DecisionTurnClassifier
+import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
+import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
 import dev.kira.domain.orchestrator.RoutineEngine
+import dev.kira.domain.orchestrator.SkillLoadTool
+import dev.kira.domain.orchestrator.SkillService
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.TurnRouter
 import dev.kira.domain.orchestrator.WebSearchByokConfig
 import dev.kira.domain.orchestrator.WebSearchResultItem
 import dev.kira.domain.orchestrator.WebSearchTool
+import dev.kira.domain.orchestrator.browserCommitEffectExecutor
+import dev.kira.domain.orchestrator.browserOpenEffectExecutor
 import dev.kira.domain.orchestrator.registerLifeHubTools
+import dev.kira.domain.orchestrator.registerLiveBrowserTools
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.orchestrator.registerPhase3Tools
+import dev.kira.domain.orchestrator.registerSkillTools
 import dev.kira.domain.orchestrator.webhookEffectExecutor
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
@@ -207,6 +217,8 @@ class PlatformServices(
     val mcpStdio: McpClientPort? = null,
     /** Platform text-to-speech engine for message Read-Aloud. */
     val speech: SpeechPort? = null,
+    /** On-device Tier 1 live browser (`WKWebView` / Android `WebView`); defaults to [BrowserSessionPort.Unsupported]. */
+    val browser: BrowserSessionPort = BrowserSessionPort.Unsupported,
 )
 
 /**
@@ -277,6 +289,8 @@ class KiraRuntime(
     val backgroundScheduler: BackgroundSchedulerPort,
     val shareIntake: ShareIntakeBridge,
     val blobs: BlobStorage,
+    val browser: BrowserSessionPort,
+    val skills: SkillService,
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
     val backupVault: LocalBackupVault by lazy { LocalBackupVault(blobs, backupService, store) }
@@ -338,14 +352,15 @@ class KiraRuntime(
     /** Optional dynamic lookup populated by ModelPickerService for discovered decision API base URLs. */
     var decisionBaseUrlLookup: (dev.kira.core.model.ProviderAccountId, String) -> String? = { _, _ -> null }
 
-    /** Purges trashed Memories, Notes, Reminders, and Life Hub items older than 7 days. */
+    /** Purges trashed Memories, Notes, Reminders, Life Hub items, and Skills older than 7 days. */
     suspend fun purgeSevenDayTrash(): Int {
         val cutoff = clock.nowMillis() - SEVEN_DAY_TRASH_MILLIS
         val mem = memoryService.purgeExpiredTrash(cutoff)
         val notes = store.notes.purgeExpiredTrash(cutoff)
         val rems = reminderService.purgeExpiredTrash(cutoff)
         val life = store.lifeHub.purgeExpiredTrash(cutoff)
-        return mem + notes + rems + life
+        val skills = store.skills.purgeExpiredTrash(cutoff)
+        return mem + notes + rems + life + skills
     }
 
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
@@ -511,6 +526,7 @@ class KiraRuntime(
             val knowledgeIndex = KnowledgeIndex(store, vectorIndex)
             val assistants = AssistantAndRoutineService(store, clock)
             val routineEngine = RoutineEngine(assistants, routeSelector, dialects, clock)
+            val skillService = SkillService(store)
             val memoryEmbeddings = MemoryEmbeddings(
                 store,
                 EmbeddingService(store, routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService)),
@@ -1003,6 +1019,8 @@ class KiraRuntime(
             effectDispatcher.registerExecutor(KIND_WEBHOOK, webhookEffectExecutor(broker) { ref ->
                 runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
             })
+            effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(platform.browser))
+            effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(platform.browser))
 
             lateinit var runtimeRef: KiraRuntime
             val decisionModelResolver = DecisionModelConfigResolver(
@@ -1048,6 +1066,8 @@ class KiraRuntime(
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
+            registerLiveBrowserTools(toolRegistry, platform.browser)
+            registerSkillTools(toolRegistry, skillService)
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
@@ -1071,6 +1091,8 @@ class KiraRuntime(
                     store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire).isNotEmpty()
                 },
                 hasSpaceDocs = { space -> knowledgeIndex.hasDocuments(space) },
+                browserSupported = { platform.browser.supported },
+                activeBrowserSession = { platform.browser.session.value != null },
             )
             val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             effectDispatcher.registerExecutor(
@@ -1101,6 +1123,8 @@ class KiraRuntime(
                             store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
                         )
                     val hasDecisionModel = decisionModelResolver.resolve() != null
+                    val hasSkills = skillService.hasSkills(space)
+                    val browserSupported = platform.browser.supported
                     defs.filter { def ->
                         when (def.name) {
                             "knowledge_search" -> hasDocs
@@ -1109,10 +1133,13 @@ class KiraRuntime(
                             "chat_attachments_list" -> hasChatAttachments
                             "chat_attachment_upload" -> hasUploadTarget
                             ConsultDecisionModelTool.TOOL_NAME -> hasDecisionModel
+                            SkillLoadTool.TOOL_NAME -> hasSkills
+                            in BROWSER_TOOL_NAMES -> browserSupported
                             else -> true
                         }
                     }
                 },
+                slashSkillMatcher = { space, text -> skillService.matchSlashInvocation(space, text) },
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).
@@ -1147,6 +1174,9 @@ class KiraRuntime(
                 },
                 lifeHubContextProvider = { space, text, now ->
                     LifeHubContextBuilder.build(store, space, text, now)
+                },
+                spaceSkillsProvider = { space ->
+                    skillService.buildCachedSystemSkillBlock(space)
                 },
             )
 
@@ -1228,6 +1258,8 @@ class KiraRuntime(
                 backgroundScheduler = platform.backgroundScheduler,
                 shareIntake = platform.shareIntake,
                 blobs = platform.blobs,
+                browser = platform.browser,
+                skills = skillService,
             )
             return runtimeRef
         }
@@ -1248,6 +1280,7 @@ fun foundationModule(platform: PlatformServices): Module = module {
     single { platform.audio }
     single { platform.shareIntake }
     single { platform.userPresence }
+    single { platform.browser }
     single { DestinationPolicy() }
     single { LogRingBuffer().also { KiraLog.attach(it) } }
     single { InMemoryEgressLog() }

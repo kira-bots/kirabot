@@ -17,6 +17,8 @@ import dev.kira.core.net.installNativePinnedHttpTransport
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.audio.IosSpeechPort
 import dev.kira.platform.background.IosBackgroundScheduler
+import dev.kira.platform.browser.IosLiveBrowser
+import dev.kira.platform.browser.installNativeLiveBrowserBridge
 import dev.kira.platform.calendar.IosCalendarPort
 import dev.kira.platform.keystore.IosUserPresenceVault
 import dev.kira.platform.keystore.KeychainSecretStore
@@ -63,6 +65,7 @@ fun MainViewController(
             userPresence = IosUserPresenceVault(),
             appVersion = "1.0.0-rc.2",
             oauthBrowser = iosOAuthBrowser,
+            browser = iosLiveBrowser,
         ),
     )
     registerResumeObservers()
@@ -131,9 +134,25 @@ private val iosOAuthBrowser = IosOAuthBrowser(
 @Suppress("unused")
 fun handleDeepLinkUrl(url: String): Boolean = publishIosDeepLink(url)
 
+private val iosLiveBrowser = IosLiveBrowser()
+
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
 @Suppress("unused")
 fun handleOAuthCallbackUrl(url: String): Boolean = iosOAuthBrowser.handleHttpsCallback(url)
+
+/**
+ * Registers the native Swift `WKWebView` Tier 1 Live Browser bridge from `KiraIOSApp.init()`.
+ * Uses strictly `String` / `String?` across the Kotlin/Native ObjC boundary.
+ */
+@Suppress("unused")
+fun installNativeLiveBrowser(
+    execute: (
+        requestId: String,
+        commandJson: String,
+        onComplete: (String?, String?) -> Unit,
+    ) -> Unit,
+    registerEventSink: (onEvent: (String) -> Unit) -> Unit,
+) = installNativeLiveBrowserBridge(execute, registerEventSink)
 
 /**
  * Registers the Swift-side `NWConnection` SSRF-pinned HTTP bridge before Koin initializes [dev.kira.core.net.EgressBroker].

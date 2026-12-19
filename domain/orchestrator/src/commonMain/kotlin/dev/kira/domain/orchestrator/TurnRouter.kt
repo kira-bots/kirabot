@@ -37,6 +37,10 @@ class TurnRouter(
     private val hasMemories: (SpaceId) -> Boolean = { false },
     /** Whether the space has uploaded documents for Space RAG. */
     private val hasSpaceDocs: (SpaceId) -> Boolean = { false },
+    /** Whether the live browser port is supported on this platform. */
+    private val browserSupported: () -> Boolean = { false },
+    /** Whether a live browser session is currently active. */
+    private val activeBrowserSession: () -> Boolean = { false },
 ) : RetrievalGate {
     private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
@@ -105,7 +109,14 @@ class TurnRouter(
     suspend fun scopesFor(spaceId: SpaceId, chatId: ChatId, userText: String): Set<ToolScope> {
         val plan = lock.withLock { latest[chatId]?.takeIf { it.text == userText }?.plan }
             ?: planFor(spaceId, chatId, userText)
-        return ToolSubsetter.scopesFor(plan, webEnabled(spaceId), hasMcpServers(), hasT3Machines())
+        return ToolSubsetter.scopesFor(
+            plan = plan,
+            webEnabledInSpace = webEnabled(spaceId),
+            hasMcpServers = hasMcpServers(),
+            hasT3Machines = hasT3Machines(),
+            browserSupported = browserSupported(),
+            activeBrowserSession = activeBrowserSession(),
+        )
     }
 
     /** Runs T0 and, when needed, dedicated Decision Model or T1 for [userText], and remembers the plan for the chat's turn. */

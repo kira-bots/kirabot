@@ -1,6 +1,7 @@
 package dev.kira.core.database
 
 import dev.kira.core.database.db.Kira_daemon
+import dev.kira.core.database.db.ListTrashedSkillsForSpace
 import dev.kira.core.database.db.Skill
 import dev.kira.core.database.db.Sync_state
 import kotlinx.serialization.json.buildJsonObject
@@ -49,6 +50,17 @@ class SkillRepository internal constructor(private val store: KiraStore) {
 
     fun listForSpace(spaceId: String): List<Skill> =
         store.db.skillQueries.listActiveSkillsForSpace(space_id = spaceId).executeAsList()
+
+    fun listTrashedForSpace(spaceId: String): List<ListTrashedSkillsForSpace> =
+        store.db.skillQueries.listTrashedSkillsForSpace(space_id = spaceId).executeAsList()
+
+    fun purgeExpiredTrash(cutoffMillis: Long): Int = store.write {
+        val expired = db.skillQueries.listExpiredTrashedSkills(cutoff = cutoffMillis).executeAsList()
+        if (expired.isEmpty()) return@write 0
+        db.skillQueries.purgeExpiredTrashedSkills(cutoff = cutoffMillis)
+        expired.forEach { skill -> event(skill.space_id ?: "global", "skill", skill.id, "purge") }
+        expired.size
+    }
 
     fun update(
         id: String,

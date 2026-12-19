@@ -1,0 +1,1063 @@
+//! High-level Tier 2 browser session manager & `browser.*` JSON-RPC dispatcher.
+//!
+//! Coordinates lazy Chrome + Xvfb lifecycle, encrypted profile sealing on idle hibernation,
+//! viewport-pruned snapshots, deterministic pre-click HITL + red-box screenshot escalation,
+//! and ack-paced human takeover screencasting with total LLM blindness.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde_json::{json, Value};
+use thiserror::Error;
+use tokio::sync::Mutex;
+use tracing::{debug, info};
+
+use crate::cdp::{is_scheme_allowed, CdpError, KeyEventParams, MouseEventParams};
+use crate::hitl_guard::{
+    annotate_red_box_jpeg, classify_action, ActionKind, ActionTarget, AnnotateError, Decision,
+    Rect,
+};
+use crate::launcher::{should_hibernate, LauncherConfig, LauncherError, RunningBrowser};
+use crate::profile_vault::{ProfileKey, ProfileVault, VaultError};
+use crate::screencast::{
+    detect_passkey_hint, PasskeyHint, ScreencastConfig, ScreencastController, ScreencastError,
+    ScreencastFrame,
+};
+use crate::snapshot::{
+    parse_cdp_ax_tree, parse_cdp_dom_snapshot, BrowserPageSnapshot, SnapshotCompiler,
+    SnapshotError, ViewportMetrics, DEFAULT_SNAPSHOT_ELEMENTS,
+};
+use crate::ssrf_proxy::{HostResolver, SsrfError, SsrfGuard};
+
+const MOBILE_VIEWPORT: (u32, u32) = (390, 844);
+const DESKTOP_VIEWPORT: (u32, u32) = (1280, 800);
+
+#[derive(Debug, Error)]
+pub enum BrowserServiceError {
+    #[error("invalid RPC parameters: {0}")]
+    InvalidParams(String),
+    #[error("unknown browser RPC method: {0}")]
+    UnknownMethod(String),
+    #[error("SSRF check rejected destination: {0}")]
+    Ssrf(#[from] SsrfError),
+    #[error("launcher error: {0}")]
+    Launcher(#[from] LauncherError),
+    #[error("vault error: {0}")]
+    Vault(#[from] VaultError),
+    #[error("CDP error: {0}")]
+    Cdp(#[from] CdpError),
+    #[error("snapshot error: {0}")]
+    Snapshot(#[from] SnapshotError),
+    #[error("screencast/takeover policy: {0}")]
+    Screencast(#[from] ScreencastError),
+    #[error("screenshot annotation failed: {0}")]
+    Annotate(#[from] AnnotateError),
+}
+
+struct ManagedSession {
+    browser: RunningBrowser,
+    page_session_id: Option<String>,
+    compiler: SnapshotCompiler,
+    screencast: Arc<ScreencastController>,
+    mobile_viewport: bool,
+    viewport_width: u32,
+    viewport_height: u32,
+    current_url: String,
+    current_title: String,
+    password_focused: bool,
+    last_frame_bytes: usize,
+    screencast_listener: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Manages Tier 2 authenticated browser sessions across `(space_id, profile_id)` keys.
+pub struct BrowserService {
+    vault: Arc<ProfileVault>,
+    launcher_config: LauncherConfig,
+    resolver: Option<Arc<dyn HostResolver>>,
+    sessions: Mutex<HashMap<ProfileKey, ManagedSession>>,
+}
+
+impl BrowserService {
+    pub fn new(
+        vault: Arc<ProfileVault>,
+        launcher_config: LauncherConfig,
+        resolver: Option<Arc<dyn HostResolver>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            vault,
+            launcher_config,
+            resolver,
+            sessions: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Spawns a periodic idle-hibernation task that shuts down idle Chrome instances and
+    /// seals their encrypted profiles back to disk (0 MB RAM at rest).
+    pub fn spawn_hibernation_loop(self: &Arc<Self>, poll_interval: Duration) -> tokio::task::JoinHandle<()> {
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(poll_interval);
+            loop {
+                interval.tick().await;
+                svc.hibernate_idle_sessions().await;
+            }
+        })
+    }
+
+    pub async fn hibernate_idle_sessions(&self) {
+        let threshold = self.launcher_config.idle_hibernate_after;
+        let to_hibernate: Vec<ProfileKey> = {
+            let guard = self.sessions.lock().await;
+            let mut keys = Vec::new();
+            for (k, s) in guard.iter() {
+                let idle = s.browser.idle_duration().await;
+                if should_hibernate(idle, threshold, s.screencast.is_takeover_active()) {
+                    keys.push(k.clone());
+                }
+            }
+            keys
+        };
+
+        for key in to_hibernate {
+            if let Some(session) = self.sessions.lock().await.remove(&key) {
+                info!(
+                    "hibernating idle browser session ({}/{})",
+                    key.space_id(),
+                    key.profile_id()
+                );
+                if let Some(h) = session.screencast_listener {
+                    h.abort();
+                }
+                session.screencast.end_takeover();
+                let _ = session.browser.hibernate(&self.vault).await;
+            }
+        }
+    }
+
+    /// Dispatches a `browser.*` JSON-RPC request from `kira-daemon` / `DaemonBrowserAdapter`.
+    pub async fn handle_rpc(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, BrowserServiceError> {
+        let key = extract_profile_key(&params)?;
+        match method {
+            "browser.open" => self.rpc_open(key, params).await,
+            "browser.snapshot" => self.rpc_snapshot(key, params).await,
+            "browser.act" => self.rpc_act(key, params).await,
+            "browser.screenshot" => self.rpc_screenshot(key, params).await,
+            "browser.back" => self.rpc_back(key).await,
+            "browser.close" => self.rpc_close(key).await,
+            "browser.clear_profile" => self.rpc_clear_profile(key).await,
+            "browser.takeover.start" => self.rpc_takeover_start(key, params).await,
+            "browser.takeover.stop" => self.rpc_takeover_stop(key).await,
+            "browser.takeover.frame" => self.rpc_takeover_frame(key, params).await,
+            "browser.takeover.input" => self.rpc_takeover_input(key, params).await,
+            "browser.takeover.viewport" => self.rpc_takeover_viewport(key, params).await,
+            other => Err(BrowserServiceError::UnknownMethod(other.to_string())),
+        }
+    }
+
+    async fn ensure_session<'a>(
+        &self,
+        sessions: &'a mut HashMap<ProfileKey, ManagedSession>,
+        key: &ProfileKey,
+    ) -> Result<&'a mut ManagedSession, BrowserServiceError> {
+        if !sessions.contains_key(key) {
+            let browser = RunningBrowser::launch(
+                &self.vault,
+                key,
+                &self.launcher_config,
+                self.resolver.clone(),
+            )
+            .await?;
+
+            // Discover initial page target and apply browser hardening.
+            let targets = browser.cdp.send("Target.getTargets", json!({})).await?;
+            let page_target_id = targets
+                .get("targetInfos")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|t| {
+                        t.get("type").and_then(Value::as_str) == Some("page")
+                    })
+                })
+                .and_then(|t| t.get("targetId"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+
+            let page_session_id = if let Some(tid) = page_target_id {
+                let attach = browser
+                    .cdp
+                    .send(
+                        "Target.attachToTarget",
+                        json!({ "targetId": tid, "flatten": true }),
+                    )
+                    .await?;
+                attach
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            } else {
+                None
+            };
+
+            browser
+                .cdp
+                .apply_hardening(page_session_id.clone())
+                .await?;
+            let _ = browser
+                .cdp
+                .send_with_session("Page.enable", json!({}), page_session_id.as_deref())
+                .await;
+            let _ = browser
+                .cdp
+                .send_with_session("DOM.enable", json!({}), page_session_id.as_deref())
+                .await;
+            let _ = browser
+                .cdp
+                .send_with_session("Accessibility.enable", json!({}), page_session_id.as_deref())
+                .await;
+
+            sessions.insert(
+                key.clone(),
+                ManagedSession {
+                    browser,
+                    page_session_id,
+                    compiler: SnapshotCompiler::new(),
+                    screencast: Arc::new(ScreencastController::default()),
+                    mobile_viewport: false,
+                    viewport_width: DESKTOP_VIEWPORT.0,
+                    viewport_height: DESKTOP_VIEWPORT.1,
+                    current_url: "about:blank".to_string(),
+                    current_title: String::new(),
+                    password_focused: false,
+                    last_frame_bytes: 0,
+                    screencast_listener: None,
+                },
+            );
+        }
+        let session = sessions.get_mut(key).expect("session just inserted");
+        session.browser.touch_activity().await;
+        Ok(session)
+    }
+
+    async fn rpc_open(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let url = params
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'url'".into()))?;
+        if !is_scheme_allowed(url) {
+            return Err(BrowserServiceError::Cdp(CdpError::BlockedScheme(url.to_string())));
+        }
+        if !url.eq_ignore_ascii_case("about:blank") {
+            let guard = SsrfGuard::new(
+                self.resolver
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(crate::ssrf_proxy::TokioHostResolver)),
+                self.launcher_config.ssrf_policy.clone(),
+            );
+            guard.check_url(url).await?;
+        }
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        session.screencast.assert_llm_permitted()?;
+
+        session
+            .browser
+            .cdp
+            .page_navigate(url, session.page_session_id.as_deref())
+            .await?;
+        session.current_url = url.to_string();
+
+        let (snap, passkey_hint) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+        Ok(json!({
+            "status": "ok",
+            "snapshot": snap,
+            "passkeyHint": passkey_hint,
+        }))
+    }
+
+    async fn rpc_snapshot(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let max_elements = params
+            .get("maxElements")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_SNAPSHOT_ELEMENTS);
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        session.screencast.assert_llm_permitted()?;
+
+        let (snap, passkey_hint) = capture_compiled_snapshot(session, max_elements).await?;
+        Ok(json!({
+            "status": "ok",
+            "snapshot": snap,
+            "passkeyHint": passkey_hint,
+        }))
+    }
+
+    async fn rpc_act(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let action_name = params
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'action'".into()))?;
+        let approved = params.get("approved").and_then(Value::as_bool).unwrap_or(false);
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        session.screencast.assert_llm_permitted()?;
+        let sid = session.page_session_id.as_deref();
+
+        if action_name == "scroll" {
+            let direction = params.get("direction").and_then(Value::as_str).unwrap_or("down");
+            let pixels = params.get("pixels").and_then(Value::as_f64).unwrap_or(600.0);
+            let dy = if direction.eq_ignore_ascii_case("up") {
+                -pixels.abs()
+            } else {
+                pixels.abs()
+            };
+            session
+                .browser
+                .cdp
+                .input_dispatch_mouse_event(
+                    &MouseEventParams {
+                        event_type: "mouseWheel".into(),
+                        x: (session.viewport_width as f64) / 2.0,
+                        y: (session.viewport_height as f64) / 2.0,
+                        button: None,
+                        click_count: None,
+                        delta_x: Some(0.0),
+                        delta_y: Some(dy),
+                        modifiers: None,
+                    },
+                    sid,
+                )
+                .await?;
+            let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+            return Ok(json!({ "status": "ok", "snapshot": snap }));
+        }
+
+        let snapshot_id = params
+            .get("snapshotId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'snapshotId'".into()))?;
+        let ref_id = params
+            .get("ref")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'ref'".into()))?;
+
+        let (page_url, resolved) = {
+            let (u, r) = session.compiler.resolve_ref(snapshot_id, ref_id)?;
+            (u.to_string(), r.clone())
+        };
+
+        let kind = match action_name {
+            "click" => ActionKind::Click,
+            "type" => ActionKind::Type {
+                submit: params.get("submit").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "select" => ActionKind::Select,
+            "press_enter" => ActionKind::PressEnter,
+            other => {
+                return Err(BrowserServiceError::InvalidParams(format!(
+                    "unsupported browser action: {other}"
+                )));
+            }
+        };
+
+        let decision = classify_action(&ActionTarget {
+            page_url: &page_url,
+            action: kind,
+            role: &resolved.role,
+            tag: &resolved.tag,
+            label: &resolved.label,
+            input_type: resolved.input_type.as_deref(),
+            autocomplete: resolved.autocomplete.as_deref(),
+            form_method: resolved.form_method.as_deref(),
+            rect: Some(resolved.rect),
+        });
+
+        match decision {
+            Decision::RequireHumanTakeover { reason, detail } => {
+                return Ok(json!({
+                    "status": "require_takeover",
+                    "reason": reason,
+                    "detail": detail,
+                }));
+            }
+            Decision::RequireHitl {
+                summary,
+                matched_rule,
+                target_rect,
+            } if !approved => {
+                let raw_b64 = session
+                    .browser
+                    .cdp
+                    .page_capture_screenshot("jpeg", Some(75), None, sid)
+                    .await?;
+                let raw_bytes = BASE64
+                    .decode(raw_b64.as_bytes())
+                    .map_err(|e| BrowserServiceError::InvalidParams(e.to_string()))?;
+                let annotated = if let Some(rect) = target_rect {
+                    annotate_red_box_jpeg(&raw_bytes, rect, 1.0)?
+                } else {
+                    raw_bytes
+                };
+                return Ok(json!({
+                    "status": "require_hitl",
+                    "summary": summary,
+                    "matchedRule": matched_rule,
+                    "targetRect": target_rect,
+                    "annotatedScreenshotBase64": BASE64.encode(annotated),
+                }));
+            }
+            Decision::Allow | Decision::RequireHitl { .. } => {}
+        }
+
+        // Scroll target into view and dispatch CDP action.
+        let _ = session
+            .browser
+            .cdp
+            .dom_scroll_into_view_if_needed(resolved.backend_node_id, sid)
+            .await;
+        let click_rect = query_element_rect(&session.browser.cdp, resolved.backend_node_id, sid)
+            .await
+            .unwrap_or(resolved.rect);
+        let (cx, cy) = click_rect.center();
+
+        match kind {
+            ActionKind::Click => {
+                dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
+            }
+            ActionKind::Type { submit } => {
+                let text = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'text'".into()))?;
+                dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
+                session.browser.cdp.input_insert_text(text, sid).await?;
+                if submit {
+                    dispatch_special_key(&session.browser.cdp, "Enter", sid).await?;
+                }
+            }
+            ActionKind::Select => {
+                let value = params
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'value'".into()))?;
+                dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
+                session.browser.cdp.input_insert_text(value, sid).await?;
+                dispatch_special_key(&session.browser.cdp, "Enter", sid).await?;
+            }
+            ActionKind::PressEnter => {
+                dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
+                dispatch_special_key(&session.browser.cdp, "Enter", sid).await?;
+            }
+            ActionKind::Scroll => {}
+        }
+
+        let (snap, passkey_hint) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+        Ok(json!({
+            "status": "ok",
+            "snapshot": snap,
+            "passkeyHint": passkey_hint,
+        }))
+    }
+
+    async fn rpc_screenshot(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let highlight_ref = params.get("highlightRef").and_then(Value::as_str);
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        session.screencast.assert_llm_permitted()?;
+        let sid = session.page_session_id.as_deref();
+
+        let raw_b64 = session
+            .browser
+            .cdp
+            .page_capture_screenshot("jpeg", Some(78), None, sid)
+            .await?;
+        let final_b64 = if let Some(ref_id) = highlight_ref {
+            if let Some(active_id) = session.compiler.active_snapshot_id().map(ToString::to_string) {
+                if let Ok((_, elem)) = session.compiler.resolve_ref(&active_id, ref_id) {
+                    let raw = BASE64
+                        .decode(raw_b64.as_bytes())
+                        .map_err(|e| BrowserServiceError::InvalidParams(e.to_string()))?;
+                    let annotated = annotate_red_box_jpeg(&raw, elem.rect, 1.0)?;
+                    BASE64.encode(annotated)
+                } else {
+                    raw_b64
+                }
+            } else {
+                raw_b64
+            }
+        } else {
+            raw_b64
+        };
+
+        Ok(json!({
+            "mimeType": "image/jpeg",
+            "base64": final_b64,
+            "width": session.viewport_width,
+            "height": session.viewport_height,
+        }))
+    }
+
+    async fn rpc_back(&self, key: ProfileKey) -> Result<Value, BrowserServiceError> {
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        session.screencast.assert_llm_permitted()?;
+        let sid = session.page_session_id.as_deref();
+
+        let hist = session
+            .browser
+            .cdp
+            .send_with_session("Page.getNavigationHistory", json!({}), sid)
+            .await?;
+        if let (Some(idx), Some(entries)) = (
+            hist.get("currentIndex").and_then(Value::as_u64),
+            hist.get("entries").and_then(Value::as_array),
+        ) {
+            if idx > 0 {
+                if let Some(entry_id) = entries
+                    .get((idx - 1) as usize)
+                    .and_then(|e| e.get("id"))
+                    .and_then(Value::as_i64)
+                {
+                    let _ = session
+                        .browser
+                        .cdp
+                        .send_with_session(
+                            "Page.navigateToHistoryEntry",
+                            json!({ "entryId": entry_id }),
+                            sid,
+                        )
+                        .await;
+                }
+            }
+        }
+
+        let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+        Ok(json!({ "status": "ok", "snapshot": snap }))
+    }
+
+    async fn rpc_close(&self, key: ProfileKey) -> Result<Value, BrowserServiceError> {
+        if let Some(session) = self.sessions.lock().await.remove(&key) {
+            if let Some(h) = session.screencast_listener {
+                h.abort();
+            }
+            session.screencast.end_takeover();
+            session.browser.hibernate(&self.vault).await?;
+        }
+        Ok(json!({ "closed": true }))
+    }
+
+    async fn rpc_clear_profile(&self, key: ProfileKey) -> Result<Value, BrowserServiceError> {
+        let active_mounted = if let Some(session) = self.sessions.lock().await.remove(&key) {
+            let mounted = session.browser.mounted.clone();
+            if let Some(h) = session.screencast_listener {
+                h.abort();
+            }
+            session.screencast.end_takeover();
+            let _ = session.browser.hibernate(&self.vault).await;
+            Some(mounted)
+        } else {
+            None
+        };
+        self.vault.delete_profile(&key, active_mounted.as_ref())?;
+        Ok(json!({ "shredded": true }))
+    }
+
+    async fn rpc_takeover_start(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+
+        let cfg_override = ScreencastConfig {
+            quality: params.get("quality").and_then(Value::as_u64).unwrap_or(55) as u8,
+            max_width: params.get("maxWidth").and_then(Value::as_u64).unwrap_or(640) as u32,
+            ..Default::default()
+        };
+
+        let cfg = session
+            .screencast
+            .start_cdp_screencast(
+                &session.browser.cdp,
+                session.page_session_id.as_deref(),
+                Some(cfg_override),
+            )
+            .await?;
+
+        // Invalidate any stale LLM snapshot while human is entering secrets.
+        session.compiler.invalidate();
+
+        if let Some(old) = session.screencast_listener.take() {
+            old.abort();
+        }
+        let cdp = Arc::clone(&session.browser.cdp);
+        let sc = Arc::clone(&session.screencast);
+        let page_sid = session.page_session_id.clone();
+        let mut rx = cdp.subscribe();
+        session.screencast_listener = Some(tokio::spawn(async move {
+            while let Ok(evt) = rx.recv().await {
+                if evt.method != "Page.screencastFrame" {
+                    continue;
+                }
+                let Some(frame_sid) = evt.params.get("sessionId").and_then(Value::as_i64) else {
+                    continue;
+                };
+                let data = evt
+                    .params
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let meta = evt.params.get("metadata");
+                let dev_w = meta
+                    .and_then(|m| m.get("deviceWidth"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(640) as u32;
+                let dev_h = meta
+                    .and_then(|m| m.get("deviceHeight"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(960) as u32;
+                let scale = meta
+                    .and_then(|m| m.get("pageScaleFactor"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let encoded_bytes = (data.len() * 3) / 4;
+
+                let dropped_sid = sc.push_frame(ScreencastFrame {
+                    cdp_frame_session_id: frame_sid,
+                    jpeg_base64: data,
+                    device_width: dev_w,
+                    device_height: dev_h,
+                    page_scale_factor: scale,
+                    received_epoch_ms: now_ms,
+                    encoded_bytes,
+                });
+                if let Some(old_sid) = dropped_sid {
+                    let _ = cdp.page_screencast_frame_ack(old_sid, page_sid.as_deref()).await;
+                }
+            }
+        }));
+
+        let passkey_hint = detect_passkey_hint(&session.current_url, &session.current_title, "", &[], false);
+
+        Ok(json!({
+            "active": true,
+            "quality": cfg.quality,
+            "maxWidth": cfg.max_width,
+            "viewportWidth": session.viewport_width,
+            "viewportHeight": session.viewport_height,
+            "mobile": session.mobile_viewport,
+            "passkeyHint": passkey_hint,
+        }))
+    }
+
+    async fn rpc_takeover_stop(&self, key: ProfileKey) -> Result<Value, BrowserServiceError> {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(session) = sessions.get_mut(&key) {
+            if let Some(h) = session.screencast_listener.take() {
+                h.abort();
+            }
+            let _ = session
+                .screencast
+                .stop_cdp_screencast(&session.browser.cdp, session.page_session_id.as_deref())
+                .await;
+            session.password_focused = false;
+        }
+        Ok(json!({ "active": false }))
+    }
+
+    async fn rpc_takeover_frame(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        let sid = session.page_session_id.as_deref();
+
+        if let Some(ack_sid) = params.get("ackSessionId").and_then(Value::as_i64) {
+            let _ = session.browser.cdp.page_screencast_frame_ack(ack_sid, sid).await;
+            session.screencast.record_client_ack(ack_sid, session.last_frame_bytes);
+        }
+
+        let frame = session.screencast.take_next_frame()?;
+        if let Some(ref f) = frame {
+            session.last_frame_bytes = f.encoded_bytes;
+        }
+        let passkey_hint = detect_passkey_hint(&session.current_url, &session.current_title, "", &[], false);
+
+        Ok(json!({
+            "active": session.screencast.is_takeover_active(),
+            "frameBase64": frame.as_ref().map(|f| &f.jpeg_base64),
+            "sessionId": frame.as_ref().map(|f| f.cdp_frame_session_id),
+            "width": session.viewport_width,
+            "height": session.viewport_height,
+            "url": session.current_url,
+            "title": session.current_title,
+            "passwordFocused": session.password_focused,
+            "passkeyHint": passkey_hint,
+        }))
+    }
+
+    async fn rpc_takeover_input(&self, key: ProfileKey, params: Value) -> Result<Value, BrowserServiceError> {
+        let kind = params
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'kind'".into()))?;
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        if !session.screencast.is_takeover_active() {
+            return Err(BrowserServiceError::Screencast(ScreencastError::NotStreaming));
+        }
+        let sid = session.page_session_id.as_deref();
+
+        match kind {
+            "tap" => {
+                let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                dispatch_click(&session.browser.cdp, x, y, sid).await?;
+                // Check DOM node at tapped coordinates for password input focus without reading its value.
+                if let Ok(loc) = session
+                    .browser
+                    .cdp
+                    .dom_get_node_for_location(x.round() as i32, y.round() as i32, sid)
+                    .await
+                {
+                    if let Some(bnid) = loc.get("backendNodeId").and_then(Value::as_i64) {
+                        session.password_focused =
+                            is_backend_node_password(&session.browser.cdp, bnid, sid).await;
+                    }
+                }
+            }
+            "scroll" => {
+                let x = params
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .unwrap_or((session.viewport_width as f64) / 2.0);
+                let y = params
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .unwrap_or((session.viewport_height as f64) / 2.0);
+                let dx = params.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
+                let dy = params.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0);
+                session
+                    .browser
+                    .cdp
+                    .input_dispatch_mouse_event(
+                        &MouseEventParams {
+                            event_type: "mouseWheel".into(),
+                            x,
+                            y,
+                            button: None,
+                            click_count: None,
+                            delta_x: Some(dx),
+                            delta_y: Some(dy),
+                            modifiers: None,
+                        },
+                        sid,
+                    )
+                    .await?;
+            }
+            "insert_text" => {
+                let text = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'text'".into()))?;
+                // Never log text — may contain user passwords or Arabic/RTL personal text.
+                session.browser.cdp.input_insert_text(text, sid).await?;
+            }
+            "key" => {
+                let key_name = params
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'key'".into()))?;
+                dispatch_special_key(&session.browser.cdp, key_name, sid).await?;
+            }
+            other => {
+                return Err(BrowserServiceError::InvalidParams(format!(
+                    "unsupported takeover input kind: {other}"
+                )));
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "passwordFocused": session.password_focused,
+        }))
+    }
+
+    async fn rpc_takeover_viewport(
+        &self,
+        key: ProfileKey,
+        params: Value,
+    ) -> Result<Value, BrowserServiceError> {
+        let mobile = params.get("mobile").and_then(Value::as_bool).unwrap_or(true);
+        let (width, height) = if mobile { MOBILE_VIEWPORT } else { DESKTOP_VIEWPORT };
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        let sid = session.page_session_id.as_deref();
+
+        session
+            .browser
+            .cdp
+            .emulation_set_device_metrics_override(width, height, if mobile { 2.0 } else { 1.0 }, mobile, sid)
+            .await?;
+        session.mobile_viewport = mobile;
+        session.viewport_width = width;
+        session.viewport_height = height;
+
+        Ok(json!({
+            "width": width,
+            "height": height,
+            "mobile": mobile,
+        }))
+    }
+}
+
+fn extract_profile_key(params: &Value) -> Result<ProfileKey, BrowserServiceError> {
+    let space_id = params
+        .get("spaceId")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let profile_id = params
+        .get("profileId")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    Ok(ProfileKey::new(space_id, profile_id)?)
+}
+
+async fn capture_compiled_snapshot(
+    session: &mut ManagedSession,
+    max_elements: usize,
+) -> Result<(BrowserPageSnapshot, Option<PasskeyHint>), BrowserServiceError> {
+    let sid = session.page_session_id.as_deref();
+    let metrics_val = session.browser.cdp.page_get_layout_metrics(sid).await.unwrap_or(Value::Null);
+    let viewport = parse_viewport_metrics(&metrics_val, session.viewport_width, session.viewport_height);
+
+    let ax_val = session
+        .browser
+        .cdp
+        .accessibility_get_full_ax_tree(None, sid)
+        .await?;
+    let dom_val = session
+        .browser
+        .cdp
+        .dom_snapshot_capture_snapshot(&[], true, sid)
+        .await?;
+
+    let ax_nodes = parse_cdp_ax_tree(&ax_val);
+    let dom_meta = parse_cdp_dom_snapshot(&dom_val);
+
+    // Derive visible text excerpt from static text AX nodes without evaluating arbitrary JS.
+    let visible_text: String = ax_nodes
+        .iter()
+        .filter(|n| !n.ignored && n.role.eq_ignore_ascii_case("statictext") && !n.name.trim().is_empty())
+        .map(|n| n.name.trim())
+        .take(80)
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let ax_labels: Vec<&str> = ax_nodes.iter().map(|n| n.name.as_str()).collect();
+    let passkey_hint = detect_passkey_hint(
+        &session.current_url,
+        &session.current_title,
+        &visible_text,
+        &ax_labels,
+        false,
+    );
+
+    let snap = session.compiler.compile(
+        &session.current_url,
+        &session.current_title,
+        viewport,
+        &ax_nodes,
+        &dom_meta,
+        &visible_text,
+        max_elements,
+    );
+    Ok((snap, passkey_hint))
+}
+
+fn parse_viewport_metrics(val: &Value, fallback_w: u32, fallback_h: u32) -> ViewportMetrics {
+    let visual = val.get("cssVisualViewport").or_else(|| val.get("visualViewport"));
+    let content = val.get("cssContentSize").or_else(|| val.get("contentSize"));
+    ViewportMetrics {
+        width: visual
+            .and_then(|v| v.get("clientWidth"))
+            .and_then(Value::as_f64)
+            .unwrap_or(fallback_w as f64),
+        height: visual
+            .and_then(|v| v.get("clientHeight"))
+            .and_then(Value::as_f64)
+            .unwrap_or(fallback_h as f64),
+        scroll_x: visual
+            .and_then(|v| v.get("pageX"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        scroll_y: visual
+            .and_then(|v| v.get("pageY"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        content_height: content
+            .and_then(|c| c.get("height"))
+            .and_then(Value::as_f64)
+            .unwrap_or(fallback_h as f64),
+    }
+}
+
+async fn query_element_rect(
+    cdp: &Arc<crate::cdp::CdpClient>,
+    backend_node_id: i64,
+    sid: Option<&str>,
+) -> Option<Rect> {
+    let quads = cdp.dom_get_content_quads(backend_node_id, sid).await.ok()?;
+    let q = quads.get("quads")?.as_array()?.first()?.as_array()?;
+    if q.len() < 8 {
+        return None;
+    }
+    let xs = [q[0].as_f64()?, q[2].as_f64()?, q[4].as_f64()?, q[6].as_f64()?];
+    let ys = [q[1].as_f64()?, q[3].as_f64()?, q[5].as_f64()?, q[7].as_f64()?];
+    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
+    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
+    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    Some(Rect {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(1.0),
+        height: (max_y - min_y).max(1.0),
+    })
+}
+
+async fn is_backend_node_password(
+    cdp: &Arc<crate::cdp::CdpClient>,
+    backend_node_id: i64,
+    sid: Option<&str>,
+) -> bool {
+    let Ok(desc) = cdp
+        .send_with_session("DOM.describeNode", json!({ "backendNodeId": backend_node_id }), sid)
+        .await
+    else {
+        return false;
+    };
+    let Some(attrs) = desc
+        .get("node")
+        .and_then(|n| n.get("attributes"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    let mut i = 0;
+    while i + 1 < attrs.len() {
+        let name = attrs[i].as_str().unwrap_or("");
+        let val = attrs[i + 1].as_str().unwrap_or("");
+        if name.eq_ignore_ascii_case("type") && val.eq_ignore_ascii_case("password") {
+            return true;
+        }
+        if name.eq_ignore_ascii_case("autocomplete") && val.to_ascii_lowercase().contains("password") {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+async fn dispatch_click(
+    cdp: &Arc<crate::cdp::CdpClient>,
+    x: f64,
+    y: f64,
+    sid: Option<&str>,
+) -> Result<(), CdpError> {
+    cdp.input_dispatch_mouse_event(
+        &MouseEventParams {
+            event_type: "mouseMoved".into(),
+            x,
+            y,
+            button: None,
+            click_count: None,
+            delta_x: None,
+            delta_y: None,
+            modifiers: None,
+        },
+        sid,
+    )
+    .await?;
+    cdp.input_dispatch_mouse_event(
+        &MouseEventParams {
+            event_type: "mousePressed".into(),
+            x,
+            y,
+            button: Some("left".into()),
+            click_count: Some(1),
+            delta_x: None,
+            delta_y: None,
+            modifiers: None,
+        },
+        sid,
+    )
+    .await?;
+    cdp.input_dispatch_mouse_event(
+        &MouseEventParams {
+            event_type: "mouseReleased".into(),
+            x,
+            y,
+            button: Some("left".into()),
+            click_count: Some(1),
+            delta_x: None,
+            delta_y: None,
+            modifiers: None,
+        },
+        sid,
+    )
+    .await?;
+    debug!("dispatched click at ({x:.1}, {y:.1})");
+    Ok(())
+}
+
+async fn dispatch_special_key(
+    cdp: &Arc<crate::cdp::CdpClient>,
+    key_name: &str,
+    sid: Option<&str>,
+) -> Result<(), CdpError> {
+    let (key, code, vk, text) = match key_name {
+        "Enter" => ("Enter", "Enter", 13, Some("\r".to_string())),
+        "Backspace" => ("Backspace", "Backspace", 8, None),
+        "Tab" => ("Tab", "Tab", 9, None),
+        "Escape" => ("Escape", "Escape", 27, None),
+        other => (other, other, 0, None),
+    };
+    cdp.input_dispatch_key_event(
+        &KeyEventParams {
+            event_type: "keyDown".into(),
+            key: Some(key.into()),
+            code: Some(code.into()),
+            text,
+            windows_virtual_key_code: Some(vk),
+            modifiers: None,
+        },
+        sid,
+    )
+    .await?;
+    cdp.input_dispatch_key_event(
+        &KeyEventParams {
+            event_type: "keyUp".into(),
+            key: Some(key.into()),
+            code: Some(code.into()),
+            text: None,
+            windows_virtual_key_code: Some(vk),
+            modifiers: None,
+        },
+        sid,
+    )
+    .await?;
+    Ok(())
+}

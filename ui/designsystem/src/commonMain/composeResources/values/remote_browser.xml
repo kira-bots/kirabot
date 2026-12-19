@@ -1,0 +1,24 @@
+<resources>
+    <string name="remote_browser_title">Remote Browser</string>
+    <string name="remote_browser_human_control_badge">Human Control · Kira Paused &amp; Blind</string>
+    <string name="remote_browser_done_hand_back">Done — Hand Back to Kira</string>
+    <string name="remote_browser_viewport_mobile">Mobile</string>
+    <string name="remote_browser_viewport_desktop">Desktop</string>
+    <string name="remote_browser_viewport_toggle_cd">Switch between mobile and desktop viewport</string>
+    <string name="remote_browser_waiting_frame">Connecting live server browser…</string>
+    <string name="remote_browser_canvas_cd">Interactive remote browser viewport</string>
+    <string name="remote_browser_text_placeholder">Type text to send (Arabic &amp; RTL supported)…</string>
+    <string name="remote_browser_password_placeholder">Enter password (masked, hidden from Kira)…</string>
+    <string name="remote_browser_send_text">Insert</string>
+    <string name="remote_browser_key_backspace">Backspace</string>
+    <string name="remote_browser_key_enter">Enter</string>
+    <string name="remote_browser_key_tab">Tab</string>
+    <string name="remote_browser_mask_toggle_cd">Toggle password masking</string>
+    <string name="remote_browser_passkey_title">Passkey sign-in detected</string>
+    <string name="remote_browser_passkey_body">Passkeys on a remote server require Bluetooth proximity to your phone. Continue directly in your phone browser instead.</string>
+    <string name="remote_browser_continue_on_phone">Continue on Phone (Tier 1)</string>
+    <string name="remote_browser_takeover_reason_password">Password entry — Kira is paused and blind to your screen and keystrokes.</string>
+    <string name="remote_browser_takeover_reason_payment">Payment details — Kira is paused and blind while you enter card details.</string>
+    <string name="remote_browser_takeover_reason_otp">Verification code — Enter your 2FA code directly.</string>
+    <string name="remote_browser_takeover_reason_captcha">Human verification — Complete the challenge directly, then hand back control.</string>
+</resources>

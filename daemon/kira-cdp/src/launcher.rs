@@ -1,0 +1,468 @@
+//! Lazy Chrome + Xvfb launcher using `--remote-debugging-pipe` (`fd 3`/`fd 4`),
+//! mandatory loopback SSRF proxy wiring, and automatic idle hibernation (0 MB RAM at rest).
+
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+use nix::unistd::{close, dup, dup2, pipe};
+use thiserror::Error;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tracing::{debug, info, warn};
+
+use crate::cdp::{CdpClient, CdpError};
+use crate::profile_vault::{MountedProfile, ProfileKey, ProfileVault, VaultError};
+use crate::ssrf_proxy::{HostResolver, SsrfPolicy, SsrfProxyServer, TokioHostResolver};
+
+pub const DEFAULT_XVFB_DISPLAY: &str = ":99";
+pub const DEFAULT_IDLE_HIBERNATE_SECS: u64 = 12 * 60; // 12 minutes (within 10–15 min window)
+pub const DEFAULT_RENDERER_PROCESS_LIMIT: u32 = 2;
+pub const DEFAULT_JS_MAX_OLD_SPACE_MB: u32 = 384;
+
+#[derive(Debug, Error)]
+pub enum LauncherError {
+    #[error("Chrome/Chromium binary not found (checked google-chrome-stable, google-chrome, chromium, chromium-browser)")]
+    ChromeNotFound,
+    #[error("Xvfb binary not found or failed to start: {0}")]
+    XvfbFailed(String),
+    #[error("process spawn/IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("profile vault error: {0}")]
+    Vault(#[from] VaultError),
+    #[error("CDP connection error: {0}")]
+    Cdp(#[from] CdpError),
+    #[error("pipe setup error: {0}")]
+    Pipe(String),
+}
+
+/// Configuration for launching isolated Chrome + Xvfb browser sessions.
+#[derive(Debug, Clone)]
+pub struct LauncherConfig {
+    pub chrome_binary: Option<PathBuf>,
+    pub xvfb_display: String,
+    pub screen_spec: String,
+    pub renderer_process_limit: u32,
+    pub js_max_old_space_mb: u32,
+    pub idle_hibernate_after: Duration,
+    /// Only enable when running inside an unprivileged container without user namespaces.
+    pub disable_sandbox_for_container: bool,
+    pub ssrf_policy: SsrfPolicy,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            chrome_binary: None,
+            xvfb_display: DEFAULT_XVFB_DISPLAY.to_string(),
+            screen_spec: "1280x960x24".to_string(),
+            renderer_process_limit: DEFAULT_RENDERER_PROCESS_LIMIT,
+            js_max_old_space_mb: DEFAULT_JS_MAX_OLD_SPACE_MB,
+            idle_hibernate_after: Duration::from_secs(DEFAULT_IDLE_HIBERNATE_SECS),
+            disable_sandbox_for_container: false,
+            ssrf_policy: SsrfPolicy::default(),
+        }
+    }
+}
+
+/// Discovers `google-chrome-stable` with fallback to `google-chrome`, `chromium`, `chromium-browser`.
+pub fn discover_chrome_binary(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Ok(env_bin) = std::env::var("KIRA_CHROME_BIN") {
+        let p = PathBuf::from(env_bin);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let candidates = [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+    ];
+    let standard_dirs = [
+        "/usr/bin",
+        "/usr/local/bin",
+        "/snap/bin",
+        "/opt/google/chrome",
+    ];
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for bin in &candidates {
+                let candidate = dir.join(bin);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    for dir in &standard_dirs {
+        for bin in &candidates {
+            let candidate = Path::new(dir).join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Builds the exact standard Chrome CLI arguments for an isolated, SSRF-proxied, pipe-controlled
+/// session. Never exposes `--remote-debugging-port` and never applies deceptive spoofing flags.
+pub fn build_chrome_args(
+    mounted: &MountedProfile,
+    proxy_port: u16,
+    config: &LauncherConfig,
+) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={}", mounted.user_data_dir.display()),
+        format!("--disk-cache-dir={}", mounted.disk_cache_dir.display()),
+        "--password-store=basic".to_string(),
+        "--remote-debugging-pipe".to_string(),
+        format!("--proxy-server=http://127.0.0.1:{proxy_port}"),
+        "--proxy-bypass-list=<-loopback>".to_string(),
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".to_string(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+        "--disable-quic".to_string(),
+        "--disable-dev-shm-usage".to_string(),
+        "--disable-gpu".to_string(),
+        format!("--renderer-process-limit={}", config.renderer_process_limit.max(1)),
+        format!("--js-flags=--max-old-space-size={}", config.js_max_old_space_mb.max(128)),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--disable-background-networking".to_string(),
+        "--disable-sync".to_string(),
+        "--window-size=1280,960".to_string(),
+        "about:blank".to_string(),
+    ];
+    if config.disable_sandbox_for_container {
+        args.push("--no-sandbox".to_string());
+    }
+    args
+}
+
+/// Builds the exact `Xvfb` launch arguments (`Xvfb :99 -screen 0 1280x960x24 -nolisten tcp -noreset`).
+pub fn build_xvfb_args(display: &str, screen_spec: &str) -> Vec<String> {
+    vec![
+        display.to_string(),
+        "-screen".to_string(),
+        "0".to_string(),
+        screen_spec.to_string(),
+        "-nolisten".to_string(),
+        "tcp".to_string(),
+        "-noreset".to_string(),
+    ]
+}
+
+fn display_socket_path(display: &str) -> PathBuf {
+    let num = display.trim_start_matches(':').split('.').next().unwrap_or("99");
+    PathBuf::from(format!("/tmp/.X11-unix/X{num}"))
+}
+
+/// Manages a lazily spawned `Xvfb` process if the configured X11 display is not already active.
+pub struct XvfbGuard {
+    display: String,
+    child: Option<Child>,
+}
+
+impl XvfbGuard {
+    pub async fn ensure_running(x_display: &str, screen_spec: &str) -> Result<Self, LauncherError> {
+        let sock = display_socket_path(x_display);
+        if sock.exists() {
+            debug!("reusing existing Xvfb display {x_display}");
+            return Ok(Self {
+                display: x_display.to_string(),
+                child: None,
+            });
+        }
+
+        let args = build_xvfb_args(x_display, screen_spec);
+        let child = Command::new("Xvfb")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| LauncherError::XvfbFailed(e.to_string()))?;
+
+        // Wait up to 3s for Xvfb Unix socket readiness.
+        for _ in 0..30 {
+            if sock.exists() {
+                info!("started Xvfb on {x_display} ({screen_spec})");
+                return Ok(Self {
+                    display: x_display.to_string(),
+                    child: Some(child),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(LauncherError::XvfbFailed(format!(
+            "timed out waiting for Xvfb socket {}",
+            sock.display()
+        )))
+    }
+
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    pub async fn shutdown(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+    }
+}
+
+/// Live Chrome + SSRF Proxy + Xvfb + encrypted profile instance.
+pub struct RunningBrowser {
+    pub cdp: Arc<CdpClient>,
+    pub mounted: MountedProfile,
+    pub proxy: SsrfProxyServer,
+    pub xvfb: XvfbGuard,
+    chrome_child: Child,
+    last_activity: Mutex<Instant>,
+}
+
+impl RunningBrowser {
+    /// Launches Chrome wired to a freshly started loopback [`SsrfProxyServer`] and `\0`-framed
+    /// `--remote-debugging-pipe` (`fd 3`/`fd 4`).
+    pub async fn launch(
+        vault: &ProfileVault,
+        profile_key: &ProfileKey,
+        config: &LauncherConfig,
+        resolver: Option<Arc<dyn HostResolver>>,
+    ) -> Result<Self, LauncherError> {
+        let chrome_bin = discover_chrome_binary(config.chrome_binary.as_deref())
+            .ok_or(LauncherError::ChromeNotFound)?;
+
+        let mounted = vault.open_profile(profile_key)?;
+        let resolver = resolver.unwrap_or_else(|| Arc::new(TokioHostResolver));
+        let proxy = match SsrfProxyServer::start(resolver, config.ssrf_policy.clone()).await {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = vault.seal_profile(&mounted);
+                return Err(LauncherError::Io(err));
+            }
+        };
+
+        let xvfb = match XvfbGuard::ensure_running(&config.xvfb_display, &config.screen_spec).await {
+            Ok(x) => x,
+            Err(err) => {
+                proxy.shutdown().await;
+                let _ = vault.seal_profile(&mounted);
+                return Err(err);
+            }
+        };
+
+        let args = build_chrome_args(&mounted, proxy.local_addr().port(), config);
+
+        // Create Unix pipes for `--remote-debugging-pipe`:
+        // Chrome reads from FD 3 (`chrome_read`), Chrome writes to FD 4 (`chrome_write`).
+        let (chrome_read, parent_write) =
+            pipe().map_err(|e| LauncherError::Pipe(format!("pipe(fd3) failed: {e}")))?;
+        let (parent_read, chrome_write) =
+            pipe().map_err(|e| LauncherError::Pipe(format!("pipe(fd4) failed: {e}")))?;
+
+        set_cloexec(&parent_write)?;
+        set_cloexec(&parent_read)?;
+
+        let c_read_raw = chrome_read.as_raw_fd();
+        let c_write_raw = chrome_write.as_raw_fd();
+
+        let mut cmd = Command::new(&chrome_bin);
+        cmd.args(&args)
+            .env("DISPLAY", xvfb.display())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        // SAFETY: Only async-signal-safe syscalls (`dup`, `dup2`, `fcntl`, `close`) are called
+        // inside `pre_exec` to bind the child pipe ends strictly to FD 3 and FD 4.
+        unsafe {
+            cmd.pre_exec(move || {
+                let r = c_read_raw;
+                let mut w = c_write_raw;
+                let mut moved_w = None;
+                if w == 3 {
+                    let fresh = dup(w)
+                        .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                    moved_w = Some(fresh);
+                    w = fresh;
+                }
+                if r != 3 {
+                    dup2(r, 3)
+                        .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                }
+                if w != 4 {
+                    dup2(w, 4)
+                        .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                }
+                fcntl(3, FcntlArg::F_SETFD(FdFlag::empty()))
+                    .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                fcntl(4, FcntlArg::F_SETFD(FdFlag::empty()))
+                    .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                if r > 4 {
+                    let _ = close(r);
+                }
+                if w > 4 {
+                    let _ = close(w);
+                }
+                if let Some(orig) = moved_w {
+                    if orig != w && orig > 4 {
+                        let _ = close(orig);
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        let chrome_child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                proxy.shutdown().await;
+                let _ = vault.seal_profile(&mounted);
+                return Err(LauncherError::Io(err));
+            }
+        };
+
+        // Close child pipe ends in parent immediately so EOF works when Chrome exits.
+        drop(chrome_read);
+        drop(chrome_write);
+
+        let cdp = CdpClient::from_pipe_fds(parent_write, parent_read)?;
+
+        Ok(Self {
+            cdp,
+            mounted,
+            proxy,
+            xvfb,
+            chrome_child,
+            last_activity: Mutex::new(Instant::now()),
+        })
+    }
+
+    pub async fn touch_activity(&self) {
+        *self.last_activity.lock().await = Instant::now();
+    }
+
+    pub async fn idle_duration(&self) -> Duration {
+        self.last_activity.lock().await.elapsed()
+    }
+
+    /// Gracefully closes Chrome, seals the encrypted profile back to disk, shuts down the
+    /// loopback SSRF proxy and Xvfb, returning runtime RAM usage to 0 MB.
+    pub async fn hibernate(mut self, vault: &ProfileVault) -> Result<(), LauncherError> {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.cdp.send("Browser.close", serde_json::json!({})),
+        )
+        .await;
+        self.cdp.shutdown().await;
+
+        if tokio::time::timeout(Duration::from_secs(5), self.chrome_child.wait())
+            .await
+            .is_err()
+        {
+            warn!("Chrome did not exit cleanly within 5s; forcing kill before profile seal");
+            let _ = self.chrome_child.start_kill();
+            let _ = self.chrome_child.wait().await;
+        }
+
+        self.proxy.shutdown().await;
+        self.xvfb.shutdown().await;
+        vault.seal_profile(&self.mounted)?;
+        Ok(())
+    }
+}
+
+/// Evaluates whether an idle session should hibernate now.
+pub fn should_hibernate(idle_elapsed: Duration, threshold: Duration, takeover_active: bool) -> bool {
+    if takeover_active {
+        // Never abruptly kill a live human login session; apply a generous 3x safety ceiling.
+        return idle_elapsed >= threshold.saturating_mul(3);
+    }
+    idle_elapsed >= threshold
+}
+
+fn set_cloexec(fd: &OwnedFd) -> Result<(), LauncherError> {
+    fcntl(fd.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
+        .map_err(|e| LauncherError::Pipe(format!("F_SETFD(FD_CLOEXEC) failed: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile_vault::{VaultBackend, VaultMasterKey};
+    use tempfile::TempDir;
+
+    #[test]
+    fn chrome_args_enforce_pipe_ssrf_proxy_ram_limits_and_zero_tcp_debug_port() {
+        let v_dir = TempDir::new().unwrap();
+        let r_dir = TempDir::new().unwrap();
+        let vault = ProfileVault::new(
+            v_dir.path(),
+            r_dir.path(),
+            VaultMasterKey::generate(),
+            VaultBackend::EncryptedTarTmpfs,
+        )
+        .unwrap();
+        let key = ProfileKey::new("space1", "prof1").unwrap();
+        let mounted = vault.open_profile(&key).unwrap();
+        let cfg = LauncherConfig::default();
+
+        let args = build_chrome_args(&mounted, 41234, &cfg);
+
+        assert!(args.iter().any(|a| a == "--remote-debugging-pipe"));
+        assert!(args.iter().all(|a| !a.starts_with("--remote-debugging-port")));
+        assert!(args.iter().any(|a| a == "--password-store=basic"));
+        assert!(args.iter().any(|a| a == "--proxy-server=http://127.0.0.1:41234"));
+        assert!(args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(args.iter().any(|a| a == "--disable-quic"));
+        assert!(args.iter().any(|a| a == "--disable-dev-shm-usage"));
+        assert!(args.iter().any(|a| a == "--disable-gpu"));
+        assert!(args.iter().any(|a| a == "--renderer-process-limit=2"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--js-flags=--max-old-space-size=384"));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("--user-data-dir=")));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("--disk-cache-dir=")));
+
+        let xvfb = build_xvfb_args(":99", "1280x960x24");
+        assert_eq!(
+            xvfb,
+            vec![":99", "-screen", "0", "1280x960x24", "-nolisten", "tcp", "-noreset"]
+        );
+
+        let _ = vault.delete_profile(&key, Some(&mounted));
+    }
+
+    #[test]
+    fn hibernation_policy_respects_idle_threshold_and_human_takeover() {
+        let threshold = Duration::from_secs(12 * 60);
+        assert!(!should_hibernate(Duration::from_secs(60), threshold, false));
+        assert!(should_hibernate(Duration::from_secs(12 * 60), threshold, false));
+        assert!(!should_hibernate(Duration::from_secs(12 * 60), threshold, true));
+        assert!(should_hibernate(Duration::from_secs(36 * 60), threshold, true));
+    }
+}

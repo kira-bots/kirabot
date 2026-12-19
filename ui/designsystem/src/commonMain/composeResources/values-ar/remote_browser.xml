@@ -1,0 +1,24 @@
+<resources>
+    <string name="remote_browser_title">المتصفح البعيد</string>
+    <string name="remote_browser_human_control_badge">تحكم بشري · كيرا متوقفة ولا ترى الشاشة</string>
+    <string name="remote_browser_done_hand_back">تم — إعادة التحكم لكيرا</string>
+    <string name="remote_browser_viewport_mobile">جوال</string>
+    <string name="remote_browser_viewport_desktop">سطح المكتب</string>
+    <string name="remote_browser_viewport_toggle_cd">التبديل بين عرض الجوال وعرض سطح المكتب</string>
+    <string name="remote_browser_waiting_frame">جاري الاتصال بالمتصفح المباشر على الخادم…</string>
+    <string name="remote_browser_canvas_cd">شاشة تفاعلية للمتصفح البعيد</string>
+    <string name="remote_browser_text_placeholder">اكتب نصاً للإرسال (يدعم العربية)…</string>
+    <string name="remote_browser_password_placeholder">أدخل كلمة المرور (مقنّعة ومخفية عن كيرا)…</string>
+    <string name="remote_browser_send_text">إدخال</string>
+    <string name="remote_browser_key_backspace">مسح</string>
+    <string name="remote_browser_key_enter">إرسال</string>
+    <string name="remote_browser_key_tab">انتقال</string>
+    <string name="remote_browser_mask_toggle_cd">تبديل إخفاء كلمة المرور</string>
+    <string name="remote_browser_passkey_title">تم اكتشاف تسجيل الدخول بمفتاح المرور</string>
+    <string name="remote_browser_passkey_body">مفاتيح المرور على الخادم البعيد تتطلب القرب عبر البلوتوث من هاتفك. يمكنك المتابعة مباشرة على متصفح هاتفك.</string>
+    <string name="remote_browser_continue_on_phone">المتابعة على الهاتف (المستوى ١)</string>
+    <string name="remote_browser_takeover_reason_password">إدخال كلمة المرور — كيرا متوقفة ولا يمكنها رؤية شاشتك أو ما تكتبه.</string>
+    <string name="remote_browser_takeover_reason_payment">بيانات الدفع — كيرا متوقفة ولا ترى الشاشة أثناء إدخال بيانات البطاقة.</string>
+    <string name="remote_browser_takeover_reason_otp">رمز التحقق — أدخل رمز التحقق الثنائي مباشرة.</string>
+    <string name="remote_browser_takeover_reason_captcha">التحقق البشري — أكمل التحقق مباشرة ثم أعد التحكم لكيرا.</string>
+</resources>

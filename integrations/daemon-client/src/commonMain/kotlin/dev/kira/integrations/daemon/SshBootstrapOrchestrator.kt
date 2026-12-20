@@ -36,7 +36,7 @@ data class SshExecOutput(
 
 @Serializable
 data class SshBootstrapOptions(
-    val releaseBaseUrl: String = "https://github.com/Apdelrahman1911/kirabot/releases/latest/download",
+    val releaseBaseUrl: String = "https://github.com/kira-bots/kirabot/releases/latest/download",
     val port: Int = 8443,
     val label: String? = null,
     val dataDir: String? = null,

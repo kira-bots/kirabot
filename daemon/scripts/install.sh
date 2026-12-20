@@ -1,14 +1,24 @@
 #!/bin/sh
 # Kira Daemon 1-line verified installer
-# Usage: curl -fsSL https://raw.githubusercontent.com/Apdelrahman1911/kirabot/main/daemon/scripts/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh
 set -eu
 
-RELEASE_BASE="${KIRA_RELEASE_BASE:-https://github.com/Apdelrahman1911/kirabot/releases/latest/download}"
+RELEASE_BASE="${KIRA_RELEASE_BASE:-https://github.com/kira-bots/kirabot/releases/latest/download}"
 KIRA_PORT="${KIRA_PORT:-8443}"
 KIRA_BIND="${KIRA_BIND:-0.0.0.0:${KIRA_PORT}}"
 KIRA_DATA_DIR="${KIRA_DATA_DIR:-$HOME/.kira-daemon}"
-KIRA_LABEL="${KIRA_LABEL:-$(hostname 2>/dev/null || echo kira-daemon)}"
-BIN_DIR="${KIRA_BIN_DIR:-$HOME/.local/bin}"
+DEFAULT_LABEL="$(hostname 2>/dev/null || echo kira-daemon)"
+case "$DEFAULT_LABEL" in
+  ""|"(none)"|"localhost"|"localhost.localdomain") DEFAULT_LABEL="kira-daemon" ;;
+esac
+KIRA_LABEL="${KIRA_LABEL:-$DEFAULT_LABEL}"
+if [ -n "${KIRA_BIN_DIR:-}" ]; then
+  BIN_DIR="$KIRA_BIN_DIR"
+elif [ "$(id -u)" = "0" ]; then
+  BIN_DIR="/usr/local/bin"
+else
+  BIN_DIR="$HOME/.local/bin"
+fi
 BIN_PATH="$BIN_DIR/kira-daemon"
 
 UNAME_SM="$(uname -sm)"
@@ -27,7 +37,8 @@ echo "Installing kira-daemon ($ASSET)..."
 mkdir -p "$BIN_DIR" "$KIRA_DATA_DIR"
 chmod 700 "$KIRA_DATA_DIR"
 
-TMP_DIR="$(mktemp -d)"
+TMP_DIR="$KIRA_DATA_DIR/.install-tmp.$$"
+mkdir -p "$TMP_DIR"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 fetch() {
@@ -106,6 +117,31 @@ EOF
   launchctl unload "$PLIST_PATH" 2>/dev/null || true
   launchctl load -w "$PLIST_PATH" 2>/dev/null || true
   echo "Installed launchd service: $PLIST_PATH"
+elif [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  UNIT_PATH="/etc/systemd/system/kira-daemon.service"
+  cat > "$UNIT_PATH" <<EOF
+[Unit]
+Description=Kira Bot Companion Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=$KIRA_DATA_DIR
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now kira-daemon.service
+  echo "Installed hardened systemd service: kira-daemon.service"
 elif command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
   UNIT_DIR="$HOME/.config/systemd/user"
   mkdir -p "$UNIT_DIR"
@@ -132,5 +168,9 @@ EOF
   systemctl --user enable --now kira-daemon.service
   echo "Installed hardened systemd user service: kira-daemon.service"
 else
-  echo "Start manually with: $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR"
+  echo ""
+  echo "systemd is not active here. Start kira-daemon with:"
+  echo "  $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR"
+  echo "Or run in the background:"
+  echo "  nohup $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR > $KIRA_DATA_DIR/daemon.log 2>&1 &"
 fi

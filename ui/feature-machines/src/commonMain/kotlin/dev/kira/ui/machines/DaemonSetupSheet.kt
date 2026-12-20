@@ -720,12 +720,12 @@ private fun CommandCopyCard(
 }
 
 const val DEFAULT_CURL_INSTALL_COMMAND: String =
-    "curl -fsSL https://raw.githubusercontent.com/Apdelrahman1911/kirabot/main/daemon/scripts/install.sh | sh"
+    "curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
 
 val DEFAULT_DOCKER_COMPOSE_YAML: String = """
 services:
   kira-daemon:
-    image: ghcr.io/apdelrahman1911/kira-daemon:latest
+    image: ghcr.io/kira-bots/kira-daemon:latest
     restart: unless-stopped
     ports:
       - "8443:8443"

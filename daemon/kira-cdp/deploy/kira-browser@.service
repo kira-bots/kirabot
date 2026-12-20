@@ -1,6 +1,6 @@
 [Unit]
 Description=Kira Tier 2 Authenticated Browser Worker (%i)
-Documentation=https://github.com/Apdelrahman1911/kirabot
+Documentation=https://github.com/kira-bots/kirabot
 After=network-online.target
 Wants=network-online.target
 

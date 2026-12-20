@@ -82,7 +82,7 @@ data class DiscoveredDaemonHost(
  */
 object DaemonInstallSnippets {
     const val DEFAULT_INSTALL_SCRIPT_URL: String =
-        "https://raw.githubusercontent.com/Apdelrahman1911/kirabot/main/daemon/scripts/install.sh"
+        "https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh"
 
     fun oneLineCurlCommand(installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL): String =
         "curl -fsSL $installScriptUrl | sh"
@@ -91,7 +91,7 @@ object DaemonInstallSnippets {
         """
         services:
           kira-daemon:
-            image: ghcr.io/apdelrahman1911/kira-daemon:latest
+            image: ghcr.io/kira-bots/kira-daemon:latest
             restart: unless-stopped
             ports:
               - "$port:8443"

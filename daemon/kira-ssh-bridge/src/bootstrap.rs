@@ -4,7 +4,7 @@ use thiserror::Error;
 pub const BOOTSTRAP_JSON_BEGIN: &str = "---KIRA_BOOTSTRAP_JSON_BEGIN---";
 pub const BOOTSTRAP_JSON_END: &str = "---KIRA_BOOTSTRAP_JSON_END---";
 pub const DEFAULT_RELEASE_BASE_URL: &str =
-    "https://github.com/Apdelrahman1911/kirabot/releases/latest/download";
+    "https://github.com/kira-bots/kirabot/releases/latest/download";
 
 #[derive(Debug, Error)]
 pub enum BootstrapError {

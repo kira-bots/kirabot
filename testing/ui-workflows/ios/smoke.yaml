@@ -8,7 +8,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -55,7 +55,7 @@
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -158,7 +158,7 @@
       "summary": "Return to Chats and verify the composer is reachable.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }

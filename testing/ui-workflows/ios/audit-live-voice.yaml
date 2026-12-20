@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -242,7 +242,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Settings",
             "visible": true
           },
@@ -255,7 +255,7 @@
       "summary": "Open Settings from the native bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -381,7 +381,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الرئيسية",
             "visible": true
           },
@@ -596,7 +596,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الإعدادات",
             "visible": true
           },
@@ -609,7 +609,7 @@
       "summary": "Open Settings in Arabic to restore the environment.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "الإعدادات",
           "visible": true
         }
@@ -725,7 +725,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },

@@ -562,7 +562,7 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!state.isHomeChat && onBackToHome != null) {
+                            if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
                                 KiraChip(
                                     label = stringResource(Res.string.chat_back_to_home),
                                     selected = false,

@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -262,7 +262,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -275,7 +275,7 @@
       "summary": "Open Memory through its labeled navigation item.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -409,7 +409,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }

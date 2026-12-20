@@ -55,7 +55,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -68,7 +68,7 @@
       "summary": "Open Agents in the navigation bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Workspaces",
           "visible": true
         }
@@ -566,7 +566,7 @@
       "summary": "Return to Chats for the next workflows.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }

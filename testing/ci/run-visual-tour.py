@@ -202,6 +202,8 @@ class TourDriver:
         self.dismiss_keyboard()
         if self.target == "ios":
             selectors = [
+                {"role": "button", "label": en_label, "visible": True},
+                {"role": "button", "label": ar_label, "visible": True},
                 {"role": "radio", "label": en_label, "visible": True},
                 {"role": "radio", "label": ar_label, "visible": True},
                 {"accessibility_id": nav_id, "visible": True},

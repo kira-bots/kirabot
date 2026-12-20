@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -53,7 +53,7 @@
       "summary": "Open Kira's model setup controls.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -337,7 +337,7 @@
       "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }

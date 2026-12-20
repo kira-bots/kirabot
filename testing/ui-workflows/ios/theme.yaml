@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -109,7 +109,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -203,7 +203,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -241,7 +241,7 @@
       "summary": "Leave the drawer through Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -260,7 +260,7 @@
       "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }

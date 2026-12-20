@@ -650,20 +650,25 @@ class KiraAppController(
             refreshAll()
         }
 
+        var lastChangeAtMs = 0L
         scope.launch {
             rt.store.changes.drop(1).collect {
+                lastChangeAtMs = rt.clock.nowMillis()
                 refreshSignals.trySend(Unit)
             }
         }
         scope.launch {
-            // Non-cancelling CONFLATED refresh loop: in-flight refreshes always complete while rapid bursts coalesce.
+            // Non-cancelling CONFLATED refresh loop with trailing debounce during active turns:
+            // lets the first streaming bubble reach _ui immediately (<5 ms), coalesces rapid tool/journal
+            // write bursts without contending for SQLite mid-tool, and never cancels an in-flight refreshAll().
             for (signal in refreshSignals) {
-                val streamingNow = rt.conversationEngine.streamingChats.value.isNotEmpty()
-                val realStreamingVisible = _ui.value.chat.messages.any {
-                    it.stateLabel == "streaming" && !it.id.startsWith("optimistic-")
-                }
-                if (streamingNow && realStreamingVisible) {
-                    delay(60L)
+                while (
+                    rt.conversationEngine.streamingChats.value.isNotEmpty() &&
+                    _ui.value.chat.messages.any { it.stateLabel == "streaming" && !it.id.startsWith("optimistic-") }
+                ) {
+                    val remaining = 90L - (rt.clock.nowMillis() - lastChangeAtMs)
+                    if (remaining <= 0L) break
+                    delay(remaining)
                 }
                 refreshAll()
             }
@@ -693,8 +698,10 @@ class KiraAppController(
         scope.launch {
             rt.conversationEngine.liveReplies.collect { live ->
                 if (live.isEmpty()) return@collect
+                val streamingChatIds = rt.conversationEngine.streamingChats.value
                 _ui.update { ui ->
-                    val messages = withLiveText(ui.chat.messages, live)
+                    val activeStreaming = ui.chat.activeChatId?.let(::ChatId) in streamingChatIds
+                    val messages = withLiveText(ui.chat.messages, live, allowSyntheticStreaming = activeStreaming)
                     if (messages == ui.chat.messages) ui else ui.copy(chat = ui.chat.copy(messages = messages))
                 }
             }
@@ -5145,14 +5152,38 @@ private fun RemoteSignInFailure.toMcpProblem(): McpConnectProblem = when (this) 
 }
 
 /** Streaming replies show their newest live text; the store holds it only from the engine's checkpoints. */
-private fun withLiveText(messages: List<ChatMessageUi>, live: Map<String, String>): List<ChatMessageUi> =
-    if (live.isEmpty()) {
-        messages
-    } else {
-        messages.map { m ->
-            live[m.id]?.takeIf { m.stateLabel == MessageState.STREAMING.wire && it != m.text }?.let { m.copy(text = it) } ?: m
+private fun withLiveText(
+    messages: List<ChatMessageUi>,
+    live: Map<String, String>,
+    allowSyntheticStreaming: Boolean = false,
+): List<ChatMessageUi> {
+    if (live.isEmpty()) return messages
+    var matchedAny = false
+    val updated = messages.map { m ->
+        val text = live[m.id]
+        if (text != null && m.stateLabel == MessageState.STREAMING.wire) {
+            matchedAny = true
+            if (text != m.text) m.copy(text = text) else m
+        } else {
+            m
         }
     }
+    if (matchedAny || !allowSyntheticStreaming || live.size != 1) return updated
+    val (msgId, text) = live.entries.first()
+    if (updated.any { it.id == msgId }) return updated
+    val optIdx = updated.indexOfLast { it.id.startsWith("optimistic-assistant-") }
+    if (optIdx >= 0) {
+        return updated.toMutableList().apply {
+            this[optIdx] = this[optIdx].copy(id = msgId, text = text, stateLabel = MessageState.STREAMING.wire)
+        }
+    }
+    return updated + ChatMessageUi(
+        id = msgId,
+        isUser = false,
+        text = text,
+        stateLabel = MessageState.STREAMING.wire,
+    )
+}
 
 /** The embedding model Kira uses for memory search on each provider that offers one (T-R1-MEM-04, catalog). */
 internal fun embeddingModelFor(dialect: Dialect): String? = when (dialect) {

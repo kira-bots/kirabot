@@ -301,7 +301,7 @@
       }
     },
     {
-      "summary": "Back to portrait: secondary Inbox screen shows Back.",
+      "summary": "Back to portrait: bottom tab navigation returns.",
       "action": {
         "command": "device.orientation",
         "params": {
@@ -312,7 +312,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.back",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
@@ -321,10 +321,10 @@
       }
     },
     {
-      "summary": "Return from Inbox back to Chats.",
+      "summary": "Back to Home.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "resource_id": "nav.chat",
           "visible": true
         }
       },

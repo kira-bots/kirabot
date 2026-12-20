@@ -28,7 +28,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }

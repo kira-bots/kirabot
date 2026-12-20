@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -103,7 +103,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -229,7 +229,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الرئيسية",
             "visible": true
           },
@@ -314,7 +314,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الرئيسية",
             "visible": true
           },
@@ -327,7 +327,7 @@
       "summary": "Open Memory at the large size in Arabic.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "الذاكرة",
           "visible": true
         }
@@ -495,7 +495,7 @@
       "summary": "Open Settings in Arabic.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "الإعدادات",
           "visible": true
         }
@@ -611,7 +611,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },

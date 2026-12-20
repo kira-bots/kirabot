@@ -24,7 +24,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -50,7 +50,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -166,7 +166,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -179,7 +179,7 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -198,7 +198,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -296,7 +296,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الرئيسية",
             "visible": true
           },
@@ -377,7 +377,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "الرئيسية",
             "visible": true
           },
@@ -390,7 +390,7 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "الرئيسية",
           "visible": true
         }
@@ -409,7 +409,7 @@
       "summary": "Open Settings from the Arabic bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "الإعدادات",
           "visible": true
         }
@@ -516,7 +516,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },

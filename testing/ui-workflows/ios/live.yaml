@@ -45,7 +45,7 @@
       "summary": "Open the Settings tab.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -501,7 +501,7 @@
       "summary": "Return to Home chat.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -1536,7 +1536,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -1692,7 +1692,7 @@
       "summary": "Go back to Home.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }

@@ -7,7 +7,7 @@
       "summary": "The compact shell shows the native tab bar, so the starting tab does not depend on which destination the previous flow left open. Select Chats explicitly to establish the originating screen for the repeated tab round trips.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -15,11 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
-            "properties": {
-              "checked": true
-            },
             "visible": true
           },
           "state": "present"
@@ -73,7 +70,7 @@
       "summary": "Record the active Space that must survive both tab round trips. Open Memory from the native tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -93,7 +90,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -173,7 +170,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -186,7 +183,7 @@
       "summary": "Open Agents from the native tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Workspaces",
           "visible": true
         }
@@ -225,7 +222,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -247,7 +244,7 @@
       "summary": "Return to the originating Chats tab after the first round trip.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -267,7 +264,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -391,7 +388,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -404,7 +401,7 @@
       "summary": "Open Settings from the native bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -460,7 +457,7 @@
       "summary": "Chats did not take over when Settings closed. Open Agents on the second pass.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Workspaces",
           "visible": true
         }
@@ -480,7 +477,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -502,7 +499,7 @@
       "summary": "Open Memory on the second pass.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -522,7 +519,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -544,7 +541,7 @@
       "summary": "Return to the originating Chats tab after the second round trip.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -564,7 +561,7 @@
       "before": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },

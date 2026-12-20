@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -178,7 +178,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -438,7 +438,7 @@
       "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -468,7 +468,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -505,6 +505,17 @@
     },
     {
       "summary": "The seeded workstation memory is listed.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -570,6 +581,17 @@
     },
     {
       "summary": "The workstation is no longer in the active memory count.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "direction": "up",
+          "step_distance": 0.35,
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -613,7 +635,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -651,7 +673,7 @@
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -734,7 +756,7 @@
       "summary": "Open Agents to inspect the seeded T3 source.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Workspaces",
           "visible": true
         }
@@ -1243,7 +1265,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -1418,7 +1440,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -1431,7 +1453,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -1704,7 +1726,7 @@
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -1756,7 +1778,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -2017,7 +2039,7 @@
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -2055,6 +2077,17 @@
     },
     {
       "summary": "The restore brought the forgotten memory back from the encrypted backup.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -2079,7 +2112,7 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -2252,7 +2285,7 @@
       "summary": "Open Memory via the bottom tab bar after diagnostics.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -3187,7 +3220,7 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "radio",
+            "role": "button",
             "label": "Home",
             "visible": true
           },
@@ -3225,7 +3258,7 @@
       "summary": "Open Memory after restarting.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }

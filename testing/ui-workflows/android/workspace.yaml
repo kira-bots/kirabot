@@ -448,7 +448,20 @@
       }
     },
     {
-      "summary": "The seeded workstation memory is listed.",
+      "summary": "Scroll the filtered workstation memory into view.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -497,7 +510,20 @@
       }
     },
     {
-      "summary": "The workstation is no longer in the active memory count.",
+      "summary": "Scroll back up to check the updated memory count.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "All (2)"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "up",
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -1489,6 +1515,19 @@
     },
     {
       "summary": "The restore brought the forgotten memory back from the encrypted backup.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Primary development workstation"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {

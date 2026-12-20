@@ -2501,13 +2501,14 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll",
+        "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.scroll"
+            "label": "Memory details"
           },
           "direction": "up",
-          "distance": 0.45
+          "step_distance": 0.35,
+          "max_scrolls": 6
         }
       },
       "expect": {
@@ -2723,13 +2724,14 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll",
+        "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.scroll"
+            "label": "Memory details"
           },
           "direction": "up",
-          "distance": 0.45
+          "step_distance": 0.35,
+          "max_scrolls": 6
         }
       },
       "expect": {
@@ -2966,13 +2968,14 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll",
+        "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.scroll"
+            "label": "Memory details"
           },
           "direction": "up",
-          "distance": 0.45
+          "step_distance": 0.35,
+          "max_scrolls": 6
         }
       },
       "expect": {
@@ -3592,13 +3595,14 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll",
+        "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.scroll"
+            "label": "Memory details"
           },
           "direction": "up",
-          "distance": 0.45
+          "step_distance": 0.35,
+          "max_scrolls": 6
         }
       },
       "expect": {

@@ -210,7 +210,65 @@ else
   echo "  nohup $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS} > $KIRA_DATA_DIR/daemon.log 2>&1 &"
 fi
 
+open_firewall_port() {
+  if [ "${KIRA_OPEN_FIREWALL:-1}" = "0" ] || [ "$(uname -s)" != "Linux" ]; then
+    return 0
+  fi
+  FW_SUDO=""
+  if [ "$(id -u)" != "0" ]; then
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      FW_SUDO="sudo -n"
+    else
+      echo "Firewall: run as root or open inbound TCP port ${KIRA_PORT} manually if a host firewall is active."
+      return 0
+    fi
+  fi
+
+  FW_OPENED=""
+  if command -v ufw >/dev/null 2>&1 && $FW_SUDO ufw status 2>/dev/null | grep -qi "Status: active"; then
+    if $FW_SUDO ufw allow "${KIRA_PORT}/tcp" >/dev/null 2>&1; then
+      FW_OPENED="${FW_OPENED} ufw"
+    fi
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && $FW_SUDO firewall-cmd --state >/dev/null 2>&1; then
+    if $FW_SUDO firewall-cmd --permanent --add-port="${KIRA_PORT}/tcp" >/dev/null 2>&1 \
+      && $FW_SUDO firewall-cmd --reload >/dev/null 2>&1; then
+      FW_OPENED="${FW_OPENED} firewalld"
+    fi
+  fi
+  if [ -z "$FW_OPENED" ] && command -v iptables >/dev/null 2>&1; then
+    if ! $FW_SUDO iptables -C INPUT -p tcp --dport "${KIRA_PORT}" -j ACCEPT 2>/dev/null; then
+      if $FW_SUDO iptables -S INPUT 2>/dev/null | grep -Eq '(-P INPUT (DROP|REJECT)|-j (DROP|REJECT))'; then
+        if $FW_SUDO iptables -I INPUT -p tcp --dport "${KIRA_PORT}" -j ACCEPT 2>/dev/null; then
+          FW_OPENED="${FW_OPENED} iptables"
+          if command -v netfilter-persistent >/dev/null 2>&1; then
+            $FW_SUDO netfilter-persistent save >/dev/null 2>&1 || true
+          fi
+        fi
+      fi
+    else
+      FW_OPENED="${FW_OPENED} iptables(existing)"
+    fi
+  fi
+
+  if [ -n "$FW_OPENED" ]; then
+    echo "Firewall: opened inbound TCP port ${KIRA_PORT} (${FW_OPENED# })."
+  fi
+}
+
+open_firewall_port
+
 ENDPOINT_HOST="${PUBLIC_HOST:-${TS_IP:-<server-ip>}}"
 echo ""
 echo "Endpoint: https://${ENDPOINT_HOST}:${KIRA_PORT}"
-echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed (or connect over Tailscale)."
+if [ -n "$PUBLIC_HOST" ] && command -v curl >/dev/null 2>&1; then
+  sleep 1
+  if curl -sk --max-time 3 "https://${PUBLIC_HOST}:${KIRA_PORT}/v1/host" >/dev/null 2>&1; then
+    echo "Reachability: OK — https://${PUBLIC_HOST}:${KIRA_PORT} is directly reachable from the internet."
+  else
+    echo "Warning: kira-daemon is listening on port ${KIRA_PORT}, but https://${PUBLIC_HOST}:${KIRA_PORT} was not directly reachable."
+    echo "If this VPS has an external cloud firewall / security group (AWS/Hetzner/Oracle) or runs behind a NAT sandbox (e.g. Oblien), allow inbound TCP ${KIRA_PORT} in your provider dashboard or use a tunnel."
+  fi
+else
+  echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed by your cloud provider if pairing over the public internet."
+fi

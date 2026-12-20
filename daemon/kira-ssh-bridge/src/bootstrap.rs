@@ -193,6 +193,7 @@ BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir 
 set -eu
 
 RELEASE_BASE={base_url_q}
+KIRA_PORT={port}
 KIRA_BIND={bind_q}
 KIRA_DATA_DIR={data_dir_expr}
 BIN_DIR="$HOME/.local/bin"
@@ -317,7 +318,7 @@ EOF
   systemctl --user daemon-reload
   systemctl --user enable kira-daemon.service
   systemctl --user restart kira-daemon.service
-elif command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
+elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
   INIT_SYSTEM="systemd-system"
   cat > /etc/systemd/system/kira-daemon.service <<EOF
 [Unit]
@@ -351,11 +352,51 @@ else
   echo $! > "$KIRA_DATA_DIR/daemon.pid"
 fi
 
+# 6. Open OS firewall port automatically on Linux VPS hosts (best-effort)
+if [ "$(uname -s)" = "Linux" ]; then
+  FW_SUDO=""
+  if [ "$(id -u)" = "0" ]; then
+    FW_SUDO=""
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    FW_SUDO="sudo -n"
+  else
+    FW_SUDO="SKIP"
+  fi
+  if [ "$FW_SUDO" != "SKIP" ]; then
+    FW_OPENED=""
+    if command -v ufw >/dev/null 2>&1 && $FW_SUDO ufw status 2>/dev/null | grep -qi "Status: active"; then
+      $FW_SUDO ufw allow "$KIRA_PORT/tcp" >/dev/null 2>&1 && FW_OPENED="ufw" || true
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && $FW_SUDO firewall-cmd --state >/dev/null 2>&1; then
+      if $FW_SUDO firewall-cmd --permanent --add-port="$KIRA_PORT/tcp" >/dev/null 2>&1 \
+        && $FW_SUDO firewall-cmd --reload >/dev/null 2>&1; then
+        FW_OPENED="${{FW_OPENED:+$FW_OPENED,}}firewalld"
+      fi
+    fi
+    if [ -z "$FW_OPENED" ] && command -v iptables >/dev/null 2>&1; then
+      if ! $FW_SUDO iptables -C INPUT -p tcp --dport "$KIRA_PORT" -j ACCEPT 2>/dev/null; then
+        if $FW_SUDO iptables -S INPUT 2>/dev/null | grep -Eq '(-P INPUT (DROP|REJECT)|-j (DROP|REJECT))'; then
+          if $FW_SUDO iptables -I INPUT -p tcp --dport "$KIRA_PORT" -j ACCEPT 2>/dev/null; then
+            FW_OPENED="iptables"
+            if command -v netfilter-persistent >/dev/null 2>&1; then
+              $FW_SUDO netfilter-persistent save >/dev/null 2>&1 || true
+            fi
+          fi
+        fi
+      fi
+    fi
+    if [ -n "$FW_OPENED" ]; then
+      echo "KIRA_FIREWALL_OPENED=$FW_OPENED"
+    fi
+  fi
+fi
+
 echo "KIRA_INIT_SYSTEM=$INIT_SYSTEM"
 echo "{begin}"
 printf '%s\n' "$BUNDLE_JSON"
 echo "{end}"
 "#,
+        port = opts.port,
         begin = BOOTSTRAP_JSON_BEGIN,
         end = BOOTSTRAP_JSON_END,
     );
@@ -421,6 +462,11 @@ mod tests {
         assert!(script.contains("--label 'Home'\\''s $(rm -rf /)'"));
         // Public host is passed to init with --public-host and --san when Tailscale is absent.
         assert!(script.contains("--public-host '203.0.113.77' --san '203.0.113.77'"));
+        // Auto-opens OS firewall port on Linux VPS hosts and guards systemd check with /run/systemd/system.
+        assert!(script.contains("KIRA_PORT=9443"));
+        assert!(script.contains("ufw allow \"$KIRA_PORT/tcp\""));
+        assert!(script.contains("firewall-cmd --permanent --add-port=\"$KIRA_PORT/tcp\""));
+        assert!(script.contains("[ -d /run/systemd/system ]"));
 
         // Rejects whitespace/control injection in public_host.
         let bad_host = BootstrapOptions {

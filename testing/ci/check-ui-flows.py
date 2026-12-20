@@ -39,6 +39,7 @@ SELECTOR_KEYS = {"id", "role", "name", "name_contains", "text", "text_contains",
 PROPERTY_FLAGS = {"focused", "selected", "checked", "editable", "checkable", "clickable",
                   "scrollable", "password", "adjustable", "expanded", "modal"}
 TOP_LEVEL_FIELDS = {"version", "steps", "target", "inputs", "blocks"}
+MAX_STEPS = 240  # INPUT_LIMIT in ui-test-actions interaction_trace.py / workflow.py expand_steps.
 TARGETS = {"android", "ios", "macos", "windows", "linux"}
 NOT_REPLAYABLE = {
     "element.click": "use a selector click or element.perform_action with action click",
@@ -113,6 +114,8 @@ def flow_errors(flow, name):
     errors = []
     if not isinstance(flow, dict) or not isinstance(flow.get("steps"), list) or not flow["steps"]:
         return [f"{name}: needs a non-empty steps list"]
+    if len(flow["steps"]) > MAX_STEPS:
+        errors.append(f"{name}: has {len(flow['steps'])} steps, exceeding ui-test-actions INPUT_LIMIT ({MAX_STEPS})")
     if flow.get("version") != 1:
         errors.append(f"{name}: version must be 1")
     errors += [f"{name}: unknown top-level field '{k}'" for k in flow if k not in TOP_LEVEL_FIELDS]
@@ -213,6 +216,8 @@ def self_test():
     ]}
     errs = flow_errors(bad, "bad")
     assert any("version must be 1" in e for e in flow_errors({"target": "ios", "steps": good["steps"]}, "v")), "missing version"
+    too_long = {"version": 1, "target": "ios", "steps": [good["steps"][0]] * (MAX_STEPS + 1)}
+    assert any(f"INPUT_LIMIT ({MAX_STEPS})" in e for e in flow_errors(too_long, "long")), "step limit"
     ios = {"version": 1, "target": "ios", "steps": [{"action": {"command": "text.insert", "params": {"text": "x", "replace": True}}}]}
     assert any("method native" in e for e in flow_errors(ios, "ios")), flow_errors(ios, "ios")
     ios["steps"][0]["action"]["params"] = {"text": "x", "method": "native"}

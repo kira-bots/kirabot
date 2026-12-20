@@ -162,17 +162,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "The opened chat contains the found message.",
       "expect": {
         "element": {
@@ -585,17 +574,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "The workstation is no longer in the active memory count.",
       "expect": {
         "element": {
@@ -718,17 +696,6 @@
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
@@ -909,17 +876,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Read position 18 from the local T3 projection.",
       "expect": {
         "element": {
@@ -959,17 +915,6 @@
           "state": "absent"
         },
         "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
@@ -1160,17 +1105,6 @@
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
@@ -1863,17 +1797,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "The active memory count is 2: the refused restore added nothing.",
       "expect": {
         "element": {
@@ -2209,17 +2132,6 @@
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
@@ -2739,17 +2651,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Verify that cancelling kept the original value.",
       "expect": {
         "element": {
@@ -3066,17 +2967,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Read the revised preference in the list.",
       "expect": {
         "element": {
@@ -3313,17 +3203,6 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Saving the edit leaves this memory waiting for review.",
       "expect": {
         "element": {
@@ -3486,17 +3365,6 @@
           "state": "present"
         },
         "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
